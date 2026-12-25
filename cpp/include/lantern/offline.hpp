@@ -52,6 +52,11 @@ inline constexpr std::chrono::seconds offline_ask_every { 60 };
 inline constexpr std::chrono::seconds offline_ask_timeout { 10 };
 // A client asks for a permit once in this long at most (§ 27.6), in seconds.
 inline constexpr std::int64_t offline_permit_every = 86400;
+// For how long a permit and a card are good (`offline.lifetime`), in seconds:
+// a good default, the least and the most.
+inline constexpr std::uint32_t offline_lifetime       = 604'800;
+inline constexpr std::uint32_t offline_lifetime_least = 3600;
+inline constexpr std::uint32_t offline_lifetime_most  = 2'592'000;
 
 // What a permit states (§ 27.1).
 struct PermitClaims
@@ -98,7 +103,8 @@ struct CardClaims
 // What a server took back (§ 27.3): each list in ascending order, with a time.
 struct Withdrawn
 {
-    using Keyid = std::array<char, 43>;
+    using allocator_type = Allocator;
+    using Keyid          = std::array<char, 43>;
 
     std::int64_t iat = 0; // when it last changed
     Vector<std::pair<Keyid, std::int64_t>> keys;
@@ -109,6 +115,23 @@ struct Withdrawn
         , files(allocator)
     {
     }
+    Withdrawn(const Withdrawn& other, const allocator_type& allocator)
+        : iat(other.iat)
+        , keys(other.keys, allocator)
+        , files(other.files, allocator)
+    {
+    }
+    Withdrawn(Withdrawn&& other, const allocator_type& allocator)
+        : iat(other.iat)
+        , keys(std::move(other.keys), allocator)
+        , files(std::move(other.files), allocator)
+    {
+    }
+    Withdrawn(const Withdrawn&)            = default;
+    Withdrawn(Withdrawn&&)                 = default;
+    Withdrawn& operator=(const Withdrawn&) = default;
+    Withdrawn& operator=(Withdrawn&&)      = default;
+    ~Withdrawn()                           = default;
     // Whether `permit` no longer opens the file `sha256`.
     [[nodiscard]] bool ends(const PermitClaims& permit, const Digest& sha256) const noexcept;
 };
@@ -117,6 +140,18 @@ struct Withdrawn
 // an error otherwise, a newer schema included (L-27.4-6).
 [[nodiscard]] Result<Withdrawn> read_withdrawn(
     std::string_view text, const GrantKey& server, const DecodeOptions& options = {});
+
+// A server's side: the permit, the card and the document of what was withdrawn
+// that `claims` or `what` state, signed by the grant key of `seed` for the
+// server `uid`, in the one form each may have. Category::usage for what that
+// form cannot state. A Server (server.hpp) does it all by itself, with
+// ServerOptions::offline.
+[[nodiscard]] Result<String> sign_permit(const Ed25519Seed& seed, std::string_view uid,
+    const PermitClaims& claims, const Allocator& allocator = {});
+[[nodiscard]] Result<String> sign_card(
+    const Ed25519Seed& seed, std::string_view uid, const CardClaims& claims, const Allocator& allocator = {});
+[[nodiscard]] Result<String> sign_withdrawn(
+    const Ed25519Seed& seed, std::string_view uid, const Withdrawn& what, const Allocator& allocator = {});
 
 // A client's side.
 

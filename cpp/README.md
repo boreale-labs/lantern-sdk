@@ -59,7 +59,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | ✓ | – |
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
-| `offline` | ✓ | – |
+| `offline` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What it does
@@ -159,7 +159,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 - **While the server is away** (§ 27, `offline.hpp`, `nearby.hpp`): the permit
   it signed in advance, kept with the catalogue, on which its mirrors and the
   consoles it vouches for give the same files; and the side of a console that
-  shares, `OfflineHolder` (below).
+  shares, `OfflineHolder` (below). A `Server` signs those permits and takes
+  them back (`offline_store.hpp`).
 - **What slows a download** (`transfers.hpp`): what a server says of itself
   (`Lantern-Pace`, § 6.7), the waits it asks for, and the section `transfers`
   of telemetry (§ 5.10) made from what the app measured ([below](#what-slows-a-download)).
@@ -909,6 +910,8 @@ server keeps across a restart, each its own blob:
   deletions (`<name>.<account>`), read the first time the account is asked for.
 - `DurableAppBackupStore`: the list of the apps' own backups (`<name>`), and the bytes of each in a blob of its own
   (`<name>.<backup id>`), written before the list names them and removed before it stops naming them.
+- `DurableOfflineStore`: what was signed for when the server is away, and what was withdrawn since (`<name>`), with the list of files of each
+  permit still good in a blob of its own. A server that forgot it would never take a right back (L-27.3-2).
 - `DurableTelemetryStore`: the list of what is kept and of the agreements that ended, with the week's rankings (`<name>`), and each entry with its
   history in a blob of its own (`<name>.<SHA-256 of whose it is>`). A change that fails is not kept in memory either, and
   what was stopped before a crash is erased at the next `open()`.
@@ -1804,6 +1807,27 @@ The app fills the members `host`, `permit`, `proof`, `holder`, `signature_input`
 stolen, altered, expired, withdrawn, made for another holder or used twice, and never says which. A console keeps
 its own `uid`: a card asked for under another one than its last is refused.
 
+A `Server` signs these permits (`offline_store.hpp`). It needs `accounts` and `grant_seed`, which signs them too:
+
+```cpp
+auto signed_for = lantern::DurableOfflineStore::open(blobs);   // to take it back: never in memory on a real server
+options.offline          = signed_for->get();                  // the family `offline`
+options.offline_settings = { .lifetime = 7 * 86400 };
+options.offline_app      = &shelf;                             // an OfflineApp: mirrors(), away(); null: neither
+// Its owner's switches, while it runs: consoles may give files too
+server->set_offline_settings({ .lifetime = 7 * 86400, .peers = true });
+```
+
+- A permit cannot be called back from a holder that is cut off too: `lifetime` (an hour to 30 days) is the longest that a
+  right taken away can last there. Say so where the owner sets it (L-27.7-1).
+- What is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what each
+  device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file removed are found
+  there, and mirrors learn of them within a minute.
+- `OfflineApp::mirrors()` names the mirrors that take permits, each with its `spki`.
+- `OfflineApp::away()` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not
+  withdrawn for that; it fails while the library is being read, rather than withdraw everything.
+- A server whose store cannot be written signs nothing: the request is a `500`.
+
 ### What slows a download
 
 `ClientConfig::pace` hears what the server and its mirrors say of their own
@@ -2117,7 +2141,6 @@ if (done)
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
-- **The server's side of § 27**: `lantern::Server` signs no permit; the Python library does.
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

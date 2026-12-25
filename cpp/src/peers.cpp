@@ -130,13 +130,7 @@ Result<String> make_grant(const Ed25519Seed& seed, std::string_view uid, const D
     payload.append(R"(,"uid":")");
     payload.append(uid);
     payload.append(R"("})");
-    const auto* bytes              = reinterpret_cast<const std::uint8_t*>(payload.data());
-    const SignatureBytes signature = ed25519_sign(seed, std::span(bytes, payload.size()));
-    String grant(allocator);
-    base64url_encode(std::span(bytes, payload.size()), grant);
-    grant.push_back('.');
-    base64url_encode(signature, grant);
-    return grant;
+    return detail::sign_statement(seed, payload, allocator);
 }
 
 Result<GrantClaims> verify_grant(std::string_view grant, const Digest& sha256, std::int64_t now,

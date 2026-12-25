@@ -11,6 +11,10 @@
 #include <string_view>
 #include <system_error>
 
+#include <lantern/ed25519.hpp>
+#include <lantern/encoding.hpp>
+#include <lantern/memory.hpp>
+
 namespace lantern::detail
 {
 
@@ -82,6 +86,17 @@ inline bool take(std::string_view& text, std::string_view prefix) noexcept
         return false;
     text.remove_prefix(prefix.size());
     return true;
+}
+
+// The statement whose payload is `payload`, signed.
+inline String sign_statement(const Ed25519Seed& seed, std::string_view payload, const Allocator& allocator)
+{
+    const std::span bytes(reinterpret_cast<const std::uint8_t*>(payload.data()), payload.size());
+    String out(allocator);
+    base64url_encode(bytes, out);
+    out.push_back('.');
+    base64url_encode(ed25519_sign(seed, bytes), out);
+    return out;
 }
 
 } // namespace lantern::detail

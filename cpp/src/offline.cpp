@@ -389,6 +389,127 @@ Result<Withdrawn> read_withdrawn(std::string_view text, const GrantKey& server, 
 namespace
 {
 
+void append_number(String& out, std::uint64_t value)
+{
+    std::array<char, 24> number {};
+    out.append(number.data(), std::to_chars(number.data(), number.data() + number.size(), value).ptr);
+}
+
+bool is_time(std::int64_t value) noexcept
+{
+    return value >= 0 && std::cmp_less(value, number_limit);
+}
+
+// [[name, time], …], as canonical JSON writes it; false for a list § 27.3 does not have.
+template <class Name, class View>
+bool write_entries(String& out, const Vector<std::pair<Name, std::int64_t>>& list, View view)
+{
+    if (list.size() > offline_withdrawn_limit)
+        return false;
+    out.push_back('[');
+    const Name* before = nullptr;
+    for (const auto& [name, time] : list)
+    {
+        if (!is_time(time) || (before != nullptr && !(*before < name)))
+            return false;
+        out.append(before != nullptr ? R"(,[")" : R"([")");
+        const auto text = view(name);
+        out.append(text.data(), text.size());
+        out.append("\",");
+        append_number(out, static_cast<std::uint64_t>(time));
+        out.push_back(']');
+        before = &name;
+    }
+    out.push_back(']');
+    return true;
+}
+
+} // namespace
+
+Result<String> sign_permit(
+    const Ed25519Seed& seed, std::string_view uid, const PermitClaims& claims, const Allocator& allocator)
+{
+    if (!detail::is_uuid(uid) || !is_base64url(claims.account(), 8, claims.account_text.size())
+        || claims.count > offline_files_limit || !is_time(claims.exp) || !is_time(claims.iat))
+        return fail(Category::usage, "a permit cannot state this (SPEC.md 27.1)");
+    // These keys in this order and no space (§ 27.1)
+    String payload(allocator);
+    payload.append(R"({"account":")");
+    payload.append(claims.account());
+    payload.append(R"(","count":)");
+    append_number(payload, claims.count);
+    payload.append(R"(,"exp":)");
+    append_number(payload, static_cast<std::uint64_t>(claims.exp));
+    payload.append(R"(,"iat":)");
+    append_number(payload, static_cast<std::uint64_t>(claims.iat));
+    payload.append(R"(,"key":")");
+    base64_encode(claims.key, payload);
+    payload.append(R"(","purpose":")");
+    payload.append(permit_purpose);
+    payload.append(R"(","root":")");
+    payload.append(hex_view(to_hex(claims.root)));
+    payload.append(R"(","uid":")");
+    payload.append(uid);
+    payload.append(R"("})");
+    return detail::sign_statement(seed, payload, allocator);
+}
+
+Result<String> sign_card(
+    const Ed25519Seed& seed, std::string_view uid, const CardClaims& claims, const Allocator& allocator)
+{
+    if (!detail::is_uuid(uid) || !is_peer_uid(claims.peer_view()) || !is_time(claims.exp)
+        || !is_time(claims.iat))
+        return fail(Category::usage, "a card cannot state this (SPEC.md 27.5)");
+    String payload(allocator);
+    payload.append(R"({"exp":)");
+    append_number(payload, static_cast<std::uint64_t>(claims.exp));
+    payload.append(R"(,"iat":)");
+    append_number(payload, static_cast<std::uint64_t>(claims.iat));
+    payload.append(R"(,"peer":")");
+    payload.append(claims.peer_view());
+    payload.append(R"(","purpose":")");
+    payload.append(card_purpose);
+    payload.append(R"(","spki":")");
+    payload.append(hex_view(to_hex(claims.spki)));
+    payload.append(R"(","uid":")");
+    payload.append(uid);
+    payload.append(R"("})");
+    return detail::sign_statement(seed, payload, allocator);
+}
+
+Result<String> sign_withdrawn(
+    const Ed25519Seed& seed, std::string_view uid, const Withdrawn& what, const Allocator& allocator)
+{
+    // Its canonical JSON (§ 2.3), then the signature in it
+    String out(allocator);
+    out.append(R"({"files":)");
+    const bool files = write_entries(out, what.files, [](const Digest& file) { return to_hex(file); });
+    out.append(R"(,"iat":)");
+    append_number(out, static_cast<std::uint64_t>(what.iat));
+    out.append(R"(,"keys":)");
+    const bool keys = write_entries(
+        out, what.keys, [](const Withdrawn::Keyid& keyid) { return std::string_view(keyid); });
+    if (!files || !keys || !is_time(what.iat) || !detail::is_uuid(uid))
+        return fail(Category::usage, "a list of what was withdrawn cannot state this (SPEC.md 27.3)");
+    out.append(R"(,"purpose":")");
+    out.append(withdrawn_purpose);
+    out.append(R"(","schema":)");
+    append_number(out, known_schema);
+    out.append(R"(,"uid":")");
+    out.append(uid);
+    out.append(R"("})");
+    const SignatureBytes signature
+        = ed25519_sign(seed, std::span(reinterpret_cast<const std::uint8_t*>(out.data()), out.size()));
+    out.pop_back();
+    out.append(R"(,"signature":")");
+    base64_encode(signature, out);
+    out.append(R"("})");
+    return out;
+}
+
+namespace
+{
+
 Result<Withdrawn> withdrawn_of(const json::Value& root, const GrantKey& server, const Allocator& allocator)
 {
     std::uint64_t schema = 0;
@@ -516,6 +637,16 @@ bool read_permit_files(const json::Value* list, Vector<Digest>& out)
     return true;
 }
 
+std::string_view permit_mirror_url(std::string_view url) noexcept
+{
+    const auto parts = split_url(url);
+    if (!parts || parts->scheme != "https" || url.find_first_of("?#@ ") != std::string_view::npos)
+        return {};
+    while (url.ends_with('/'))
+        url.remove_suffix(1);
+    return url;
+}
+
 void read_permit_mirrors(const json::Value* list, Vector<OfflineMirror>& out)
 {
     out.clear();
@@ -526,17 +657,14 @@ void read_permit_mirrors(const json::Value* list, Vector<OfflineMirror>& out)
     {
         if (!item.is_object())
             continue;
-        std::string_view url = text_at(item, "url");
-        const auto parts     = split_url(url);
-        if (!parts || parts->scheme != "https" || url.find_first_of("?#@ ") != std::string_view::npos)
+        const std::string_view url = permit_mirror_url(text_at(item, "url"));
+        if (url.empty())
             continue;
         // One with a wrong fingerprint is skipped, never read as one without
         const json::Value* spki = item.find("spki");
         const auto digest = spki != nullptr && spki->is_string() ? sha256_of(spki->text()) : std::nullopt;
         if (spki != nullptr && !digest)
             continue;
-        while (url.ends_with('/'))
-            url.remove_suffix(1);
         OfflineMirror& mirror = out.emplace_back();
         mirror.url            = url;
         mirror.spki           = digest;

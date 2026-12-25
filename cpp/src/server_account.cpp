@@ -618,6 +618,8 @@ Result<void> forget_account_data(const ServerState& state, std::string_view user
     }
     if (auto erased = forget_telemetry(state, user); !erased)
         return erased;
+    if (auto erased = forget_offline(state, user); !erased)
+        return erased;
     if (state.messages != nullptr)
     {
         const std::scoped_lock lock(state.messages_mutex);

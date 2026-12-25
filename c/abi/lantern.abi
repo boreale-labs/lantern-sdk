@@ -227,7 +227,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 51
+define LANTERN_C_API_VERSION: 52
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -1118,12 +1118,20 @@ function lantern_nup_files_free: void lantern_nup_files_free(lantern_nup_files*f
 function lantern_nup_files_get_count: size_t lantern_nup_files_get_count(const lantern_nup_files*files)
 function lantern_nup_files_get_path_at: lantern_str lantern_nup_files_get_path_at(const lantern_nup_files*files, size_t index)
 function lantern_nup_files_get_size_at: uint64_t lantern_nup_files_get_size_at(const lantern_nup_files*files, size_t index)
+function lantern_offline_app_create: lantern_status lantern_offline_app_create(const lantern_offline_app_callbacks*callbacks, const lantern_allocator*allocator, lantern_offline_app**out, lantern_error*error)
+function lantern_offline_app_free: void lantern_offline_app_free(lantern_offline_app*app)
 function lantern_offline_erases: bool lantern_offline_erases(const lantern_error*error)
+function lantern_offline_file_sink_add: lantern_status lantern_offline_file_sink_add(lantern_offline_file_sink*sink, const uint8_t*sha256)
 function lantern_offline_holder_create: lantern_status lantern_offline_holder_create(const lantern_offline_holder_options*options, const lantern_offline_home_callbacks*home, lantern_clock*clock, const lantern_allocator*allocator, lantern_offline_holder**out, lantern_error*error)
 function lantern_offline_holder_follow: bool lantern_offline_holder_follow(lantern_offline_holder*holder)
 function lantern_offline_holder_free: void lantern_offline_holder_free(lantern_offline_holder*holder)
 function lantern_offline_holder_set_card: void lantern_offline_holder_set_card(lantern_offline_holder*holder, const char*card)
 function lantern_offline_holder_set_enabled: void lantern_offline_holder_set_enabled(lantern_offline_holder*holder, bool enabled)
+function lantern_offline_mirror_sink_add: lantern_status lantern_offline_mirror_sink_add(lantern_offline_mirror_sink*sink, const char*url, const uint8_t*spki)
+function lantern_offline_store_create_durable: lantern_status lantern_offline_store_create_durable(lantern_blob_store*blobs, const char*name, const lantern_allocator*allocator, lantern_offline_store**out, lantern_error*error)
+function lantern_offline_store_create_memory: lantern_status lantern_offline_store_create_memory(const lantern_allocator*allocator, lantern_offline_store**out, lantern_error*error)
+function lantern_offline_store_free: void lantern_offline_store_free(lantern_offline_store*store)
+function lantern_offline_store_state: lantern_durable_state lantern_offline_store_state(const lantern_offline_store*store)
 function lantern_pace_watch_create: lantern_status lantern_pace_watch_create(const lantern_pace_callbacks*callbacks, const lantern_allocator*allocator, lantern_pace_watch**out, lantern_error*error)
 function lantern_pace_watch_free: void lantern_pace_watch_free(lantern_pace_watch*watch)
 function lantern_package_console_check: lantern_console_check lantern_package_console_check(const lantern_package*package, const char*mine, const char*stated)
@@ -1501,6 +1509,7 @@ function lantern_server_maintenance_free: void lantern_server_maintenance_free(l
 function lantern_server_message_parts: void lantern_server_message_parts(const lantern_server*server, lantern_message_parts*out)
 function lantern_server_message_recipients: lantern_status lantern_server_message_recipients(const lantern_server*server, const char*id, const lantern_allocator*allocator, lantern_kept_recipients**out, lantern_error*error)
 function lantern_server_messages: lantern_status lantern_server_messages(const lantern_server*server, const char*user, const lantern_allocator*allocator, lantern_kept_messages**out, lantern_error*error)
+function lantern_server_offline_settings: void lantern_server_offline_settings(const lantern_server*server, lantern_offline_settings*out)
 function lantern_server_plan_maintenance: lantern_status lantern_server_plan_maintenance(const lantern_server*server, const lantern_planned_maintenance*plan, int64_t*start, lantern_error*error)
 function lantern_server_planned_maintenance: bool lantern_server_planned_maintenance(const lantern_server*server, bool*active, int64_t*start, int64_t*end)
 function lantern_server_rankings: lantern_status lantern_server_rankings(const lantern_server*server, const lantern_allocator*allocator, lantern_kept_rankings**out, lantern_error*error)
@@ -1519,6 +1528,7 @@ function lantern_server_revoke_device: lantern_status lantern_server_revoke_devi
 function lantern_server_set_app_backups_mode: lantern_status lantern_server_set_app_backups_mode(const lantern_server*server, lantern_app_backups_mode mode, lantern_error*error)
 function lantern_server_set_line: void lantern_server_set_line(const lantern_server*server, lantern_file_line*line)
 function lantern_server_set_message_parts: lantern_status lantern_server_set_message_parts(const lantern_server*server, const lantern_message_parts*parts, lantern_error*error)
+function lantern_server_set_offline_settings: lantern_status lantern_server_set_offline_settings(const lantern_server*server, const lantern_offline_settings*settings, lantern_error*error)
 function lantern_server_set_telemetry_settings: lantern_status lantern_server_set_telemetry_settings(const lantern_server*server, const lantern_telemetry_settings*settings, lantern_error*error)
 function lantern_server_settle_requests: lantern_status lantern_server_settle_requests(const lantern_server*server, size_t*settled, lantern_error*error)
 function lantern_server_shutdown: void lantern_server_shutdown(const lantern_server*server)
@@ -1991,7 +2001,11 @@ opaque lantern_messages
 opaque lantern_mirror
 opaque lantern_nearby_file
 opaque lantern_nup_files
+opaque lantern_offline_app
+opaque lantern_offline_file_sink
 opaque lantern_offline_holder
+opaque lantern_offline_mirror_sink
+opaque lantern_offline_store
 opaque lantern_pace_watch
 opaque lantern_package
 opaque lantern_pairing
@@ -2194,8 +2208,11 @@ struct lantern_message_info: size_t struct_size; const char*id; bool from_server
 struct lantern_message_parts: size_t struct_size; bool quiet; uint32_t displays; uint32_t rich; uint32_t image; uint32_t actions; bool views
 struct lantern_message_subject_input: size_t struct_size; const char*kind; const char*platform; const char*title_id; const char*homebrew
 struct lantern_missing_request: size_t struct_size; const lantern_installed_app*installed; size_t installed_count; const char*const*want; size_t want_count; const char*const*formats; size_t formats_count; const char*const*satisfies; size_t satisfies_count
+struct lantern_offline_app_callbacks: size_t struct_size; void*user; lantern_status(*mirrors)(void*user, const lantern_offline_query*query, lantern_offline_mirror_sink*sink, lantern_error*error); void(*left_out)(void*user, lantern_str url); lantern_status(*away)(void*user, lantern_offline_file_sink*sink, lantern_error*error); void(*release)(void*user)
 struct lantern_offline_holder_options: size_t struct_size; const lantern_grant_key*server; bool has_spki; uint8_t spki[32]; const char*account; bool everyone; const char*kept; const char*const*hosts; size_t host_count
 struct lantern_offline_home_callbacks: size_t struct_size; void*user; void(*ask_withdrawn)(void*user, lantern_withdrawn_answer*answer); void(*keep)(void*user, lantern_str kept); void(*release)(void*user)
+struct lantern_offline_query: size_t struct_size; lantern_str platform; lantern_str address; lantern_str account; lantern_str device_id
+struct lantern_offline_settings: size_t struct_size; bool off; uint32_t lifetime; bool peers
 struct lantern_pace: lantern_pace_word word; lantern_pace_on on; uint32_t ends_in
 struct lantern_pace_callbacks: size_t struct_size; void*user; void(*heard)(void*user, const lantern_pace_heard*said); bool(*pause)(void*user, uint32_t milliseconds); void(*release)(void*user); bool(*maintenance)(void*user, const lantern_maintenance*said); bool(*queued)(void*user, const lantern_queue_place*place)
 struct lantern_pace_heard: size_t struct_size; uint8_t file[32]; lantern_bytes_from from; lantern_pace pace; uint64_t wait_ms
@@ -2238,7 +2255,7 @@ struct lantern_section_entry: size_t struct_size; const char*id; const char*titl
 struct lantern_seed: const uint8_t*bytes; size_t size
 struct lantern_server_about: size_t struct_size; const char*provider; const char*text; const lantern_localized_text*texts; size_t text_count; const uint8_t*icon; size_t icon_size; const char*website; const char*account_url
 struct lantern_server_message: size_t struct_size; const char*body; const char*user; bool everyone; const char*by; const char*client_id; const char*language; const char*reply_to; const char*subject_kind; const char*subject_platform; const char*subject_ident; const char*level; bool has_expires; int64_t expires; const char*author; const lantern_message_content*content
-struct lantern_server_options: size_t struct_size; const char*uid; const char*name; const char*base; const char*scheme; const char*const*cors_origins; size_t cors_origin_count; bool hsts; uint32_t hsts_max_age; bool no_compression; uint32_t compression_min; uint32_t page_limit; uint32_t default_page_size; uint32_t cursor_lifetime; const char*software_name; const char*software_version; const char*motd; lantern_account_store*accounts; bool require_auth; bool bound_only; bool no_admin; uint32_t skew; uint32_t nonce_limit; const char*verify; const uint8_t*spki; uint32_t token_lifetime; uint32_t pairing_interval; uint32_t pairing_expires; uint32_t pairing_requests; uint32_t pairing_window; uint32_t invitation_attempts; uint32_t invitation_window; lantern_request_store*requests; bool no_settle_requests; lantern_save_store*saves; uint64_t save_body; uint64_t save_size; uint64_t save_chunk; uint32_t saves_kept; uint32_t upload_hours; bool no_encrypted_saves; bool deltas; const uint8_t*grant_seed; uint32_t grant_lifetime; bool events; uint32_t heartbeat; uint32_t event_streams; uint32_t wait_limit; uint32_t events_kept; uint32_t stream_lifetime; lantern_sync_store*sync; const lantern_server_about*about; const lantern_localized_text*motds; size_t motd_count; const char*language; lantern_activity_store*activity; uint32_t activity_days; lantern_message_store*messages; uint32_t message_size; uint32_t messages_per_minute; uint32_t messages_per_day; uint32_t messages_kept; uint32_t message_days; lantern_app_backup_store*app_backups; lantern_app_backups_mode app_backups_mode; uint32_t app_backups_kept; uint64_t app_backup_size; uint64_t app_backups_total; const lantern_message_parts*message_parts; lantern_telemetry_store*telemetry; const lantern_telemetry_settings*telemetry_settings; const lantern_ranking_title*ranking_titles; size_t ranking_title_count; const uint8_t*secret; lantern_event_log*event_log; void(*maintenance_told)(void*user, bool active, uint32_t spread); void*maintenance_user; lantern_file_line*line
+struct lantern_server_options: size_t struct_size; const char*uid; const char*name; const char*base; const char*scheme; const char*const*cors_origins; size_t cors_origin_count; bool hsts; uint32_t hsts_max_age; bool no_compression; uint32_t compression_min; uint32_t page_limit; uint32_t default_page_size; uint32_t cursor_lifetime; const char*software_name; const char*software_version; const char*motd; lantern_account_store*accounts; bool require_auth; bool bound_only; bool no_admin; uint32_t skew; uint32_t nonce_limit; const char*verify; const uint8_t*spki; uint32_t token_lifetime; uint32_t pairing_interval; uint32_t pairing_expires; uint32_t pairing_requests; uint32_t pairing_window; uint32_t invitation_attempts; uint32_t invitation_window; lantern_request_store*requests; bool no_settle_requests; lantern_save_store*saves; uint64_t save_body; uint64_t save_size; uint64_t save_chunk; uint32_t saves_kept; uint32_t upload_hours; bool no_encrypted_saves; bool deltas; const uint8_t*grant_seed; uint32_t grant_lifetime; bool events; uint32_t heartbeat; uint32_t event_streams; uint32_t wait_limit; uint32_t events_kept; uint32_t stream_lifetime; lantern_sync_store*sync; const lantern_server_about*about; const lantern_localized_text*motds; size_t motd_count; const char*language; lantern_activity_store*activity; uint32_t activity_days; lantern_message_store*messages; uint32_t message_size; uint32_t messages_per_minute; uint32_t messages_per_day; uint32_t messages_kept; uint32_t message_days; lantern_app_backup_store*app_backups; lantern_app_backups_mode app_backups_mode; uint32_t app_backups_kept; uint64_t app_backup_size; uint64_t app_backups_total; const lantern_message_parts*message_parts; lantern_telemetry_store*telemetry; const lantern_telemetry_settings*telemetry_settings; const lantern_ranking_title*ranking_titles; size_t ranking_title_count; const uint8_t*secret; lantern_event_log*event_log; void(*maintenance_told)(void*user, bool active, uint32_t spread); void*maintenance_user; lantern_file_line*line; lantern_offline_store*offline; const lantern_offline_settings*offline_settings; lantern_offline_app*offline_app
 struct lantern_server_request: size_t struct_size; lantern_str method; lantern_str target; const lantern_header*headers; size_t header_count; const uint8_t*body; size_t body_size; lantern_str scheme; lantern_str remote; bool resumed; uint64_t waited_ms
 struct lantern_shown_message: size_t struct_size; const char*level; bool badge; uint32_t display; bool rich; size_t actions[LANTERN_MESSAGE_ACTIONS_MAX]; size_t action_count; bool stop
 struct lantern_signature_check: size_t struct_size; const char*method; const char*target_uri; const char*authorization; const char*content_digest; bool has_body; const char*signature_input; const char*signature; uint8_t public_key[32]; int64_t now; uint32_t skew; bool has_body_sha256; uint8_t body_sha256[32]; const char*permit; const char*proof; const char*holder

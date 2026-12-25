@@ -372,6 +372,17 @@ ProblemError internal_error(const ServerState& state)
     return make_problem(state, 500, Code::internal, "The server failed; try again later.");
 }
 
+std::optional<ProblemError> refused_by_app(
+    const ServerState& state, const Error& error, std::string_view title)
+{
+    if (error.status() < 400 || error.status() > 599)
+        return std::nullopt;
+    ProblemError problem = make_problem(state, error.status(), error.effective_code(), error.detail(), title);
+    if (error.retry_after() != 0)
+        problem.headers.set("Retry-After", number_text(error.retry_after(), state.allocator));
+    return problem;
+}
+
 namespace
 {
 

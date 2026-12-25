@@ -67,6 +67,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/maintenance_server_tests.c
     unit/line_server_tests.c
     unit/sync_server_tests.c
+    unit/offline_server_tests.c
     unit/offline_tests.c
     unit/sources_tests.c
     unit/transfers_tests.c

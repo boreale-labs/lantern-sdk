@@ -15,5 +15,8 @@ namespace lantern::detail
 // Its mirrors, less those that cannot be used: in clear, or whose fingerprint
 // cannot be read (§ 27.1).
 void read_permit_mirrors(const json::Value* list, Vector<OfflineMirror>& out);
+// The base of a mirror that takes permits, without the slashes at its end;
+// empty for an address that is not one.
+[[nodiscard]] std::string_view permit_mirror_url(std::string_view url) noexcept;
 
 } // namespace lantern::detail

@@ -122,6 +122,7 @@ set(LANTERN_C_SOURCES
     src/generated/documents.cpp
     src/homebrew.cpp
     src/message_store.cpp
+    src/offline_store.cpp
     src/rich_messages.cpp
     src/telemetry.cpp
     src/telemetry_store.cpp

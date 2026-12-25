@@ -8,6 +8,7 @@
 #include <tuple>
 #include <utility>
 
+#include <lantern/encoding.hpp>
 #include <lantern/hkdf.hpp>
 
 #include "persist_internal.hpp"
@@ -2027,6 +2028,382 @@ Result<void> DurableTelemetryStore::keep_rankings(std::string_view rankings)
     if (!saved)
         rankings_ = std::move(before); // what is not saved is not kept
     return saved;
+}
+
+// The permits.
+//
+// The lists are written before the blob that names them, and go after it: a crash leaves a list that nothing
+// names, which the next permit of the same list writes again.
+
+namespace
+{
+
+constexpr std::array<std::string_view, 7> offline_root { "schema", "iat", "keys", "files", "permits", "cards",
+    "accounts" };
+constexpr std::array<std::string_view, 7> permit_keys { "device", "user", "platform", "key", "iat", "exp",
+    "root" };
+constexpr std::array<std::string_view, 3> card_keys { "peer", "device", "exp" };
+constexpr std::array<std::string_view, 2> permit_account_keys { "user", "account" };
+constexpr std::array<std::string_view, 2> permit_list_keys { "schema", "files" };
+constexpr std::size_t offline_name_limit = 31;
+
+bool read_keyid(std::string_view text, Withdrawn::Keyid& out) noexcept
+{
+    if (!is_base64url(text, out.size(), out.size()))
+        return false;
+    std::ranges::copy(text, out.begin());
+    return true;
+}
+
+bool read_digest(std::string_view text, Digest& out) noexcept
+{
+    return detail::hex_decode(text, out);
+}
+
+// [[name, time], …], each name once and in ascending order.
+template <class Name, class Read>
+Result<void> read_times(
+    const json::Value& root, std::string_view key, Vector<std::pair<Name, std::int64_t>>& out, Read read)
+{
+    const json::Value* list = field(root, key);
+    if (list == nullptr || !list->is_array())
+        return std::unexpected(malformed(key));
+    out.reserve(list->items().size());
+    for (const json::Value& entry : list->items())
+    {
+        Name name {};
+        const bool pair = entry.is_array() && entry.items().size() == 2 && entry.items()[0].is_string()
+            && entry.items()[1].is_number() && read(entry.items()[0].text(), name);
+        const auto time = pair ? entry.items()[1].to_i64() : std::nullopt;
+        if (!time || (!out.empty() && !(out.back().first < name)))
+            return std::unexpected(malformed(key));
+        out.emplace_back(name, *time);
+    }
+    return {};
+}
+
+template <class Name, class Text>
+void write_times(
+    json::Writer& w, std::string_view key, const Vector<std::pair<Name, std::int64_t>>& list, Text text)
+{
+    w.key(key);
+    w.begin_array();
+    for (const auto& [name, time] : list)
+    {
+        const auto written = text(name);
+        w.begin_array();
+        w.string(std::string_view(written.data(), written.size()));
+        w.number(time);
+        w.end_array();
+    }
+    w.end_array();
+}
+
+// The paths of what is kept, for the keys a version does not know.
+String path_of(const FollowedPermit& one, const Allocator& allocator)
+{
+    String out = path_of("permit", one.device, allocator);
+    out.push_back(' ');
+    out.append(one.platform);
+    out.push_back(' ');
+    detail::hex_encode(one.root, out);
+    return out;
+}
+
+String path_of(const KeptCard& one, const Allocator& allocator)
+{
+    return path_of("card", one.peer, allocator);
+}
+
+String path_of(const PermitAccount& one, const Allocator& allocator)
+{
+    return path_of("account", one.user, allocator);
+}
+
+// Forgets the unknown keys of what `now` no longer has.
+template <class T>
+void forget_gone(ExtrasMap& extras, const Vector<T>& before, const Vector<T>& now, const Allocator& allocator)
+{
+    for (const T& one : before)
+    {
+        const String path = path_of(one, allocator);
+        if (extras.has(path)
+            && std::ranges::none_of(now, [&](const T& other) { return path_of(other, allocator) == path; }))
+            extras.forget(path);
+    }
+}
+
+// Reads `key`, an array of objects, one by one.
+template <class Read> Result<void> each_of(const json::Value& root, std::string_view key, Read read)
+{
+    const json::Value* list = field(root, key);
+    if (list == nullptr || !list->is_array())
+        return std::unexpected(malformed(key));
+    for (const json::Value& item : list->items())
+    {
+        if (!read(item))
+            return std::unexpected(malformed(key));
+    }
+    return {};
+}
+
+} // namespace
+
+DurableOfflineStore::DurableOfflineStore(BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : allocator_(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , records_(allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableOfflineStore::~DurableOfflineStore() = default;
+
+Result<std::unique_ptr<DurableOfflineStore>> DurableOfflineStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name) || name.size() > offline_name_limit)
+        return fail(Category::usage, "not a blob's name, or one of more than 31 bytes");
+    std::unique_ptr<DurableOfflineStore> store(new DurableOfflineStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+String DurableOfflineStore::blob_of(const Digest& root) const
+{
+    String out(name_, allocator_);
+    out.push_back('.');
+    detail::hex_encode(root, out);
+    return out;
+}
+
+Result<void> DurableOfflineStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the permits", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, offline_root);
+    auto iat = integer_of(root, "iat", 0);
+    if (!iat)
+        return std::unexpected(iat.error());
+    OfflineRecords& to = records_;
+    to.withdrawn.iat   = *iat;
+    if (auto read = read_times(root, "keys", to.withdrawn.keys, read_keyid); !read)
+        return read;
+    if (auto read = read_times(root, "files", to.withdrawn.files, read_digest); !read)
+        return read;
+    const auto permit = [&](const json::Value& item)
+    {
+        FollowedPermit& one = to.permits.emplace_back();
+        String key(allocator_);
+        String of(allocator_);
+        const std::array<TextMember, 5> texts { { { "device", &one.device }, { "user", &one.user },
+            { "key", &key }, { "root", &of }, { "platform", &one.platform } } };
+        auto made = integer_of(item, "iat", -1);
+        auto exp  = integer_of(item, "exp", -1);
+        if (!read_texts(item, texts, 4, allocator_) || !made || !exp || *made < 0 || *exp < 0
+            || !read_keyid(key, one.key) || !read_digest(of, one.root))
+            return false;
+        one.iat = *made;
+        one.exp = *exp;
+        extras_->keep(path_of(one, allocator_), item, permit_keys);
+        return true;
+    };
+    const auto card = [&](const json::Value& item)
+    {
+        KeptCard& one = to.cards.emplace_back();
+        const std::array<TextMember, 2> texts { { { "peer", &one.peer }, { "device", &one.device } } };
+        auto exp = integer_of(item, "exp", -1);
+        if (!read_texts(item, texts, 2, allocator_) || !exp || *exp < 0)
+            return false;
+        one.exp = *exp;
+        extras_->keep(path_of(one, allocator_), item, card_keys);
+        return true;
+    };
+    const auto account = [&](const json::Value& item)
+    {
+        PermitAccount& one = to.accounts.emplace_back();
+        const std::array<TextMember, 2> texts { { { "user", &one.user }, { "account", &one.value } } };
+        if (!read_texts(item, texts, 2, allocator_))
+            return false;
+        extras_->keep(path_of(one, allocator_), item, permit_account_keys);
+        return true;
+    };
+    if (auto read = each_of(root, "permits", permit); !read)
+        return read;
+    if (auto read = each_of(root, "cards", card); !read)
+        return read;
+    return each_of(root, "accounts", account);
+}
+
+Result<OfflineRecords> DurableOfflineStore::records(const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    return OfflineRecords(records_, allocator);
+}
+
+Result<std::optional<Vector<Digest>>> DurableOfflineStore::list(
+    const Digest& root, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    const auto held = blobs_->read(blob_of(root), detail::blob_limit, allocator_);
+    if (!held)
+        return std::unexpected(held.error());
+    std::optional<Vector<Digest>> out;
+    if (!*held)
+        return out;
+    // One that is not of the form is one it does not have: what it opened is withdrawn, not left open
+    const auto document = detail::parse_blob(**held, "a permit's list");
+    if (!document || detail::check_schema(document->root()) != detail::SchemaCheck::current)
+        return out;
+    const json::Value* files = field(document->root(), "files");
+    if (files == nullptr || !files->is_array())
+        return out;
+    Vector<Digest> read(allocator);
+    read.reserve(files->items().size());
+    for (const json::Value& item : files->items())
+    {
+        Digest file {};
+        if (!item.is_string() || !read_digest(item.text(), file) || (!read.empty() && !(read.back() < file)))
+            return out;
+        read.push_back(file);
+    }
+    out.emplace(std::move(read));
+    return out;
+}
+
+Result<void> DurableOfflineStore::write_list(const PermitList& list) const
+{
+    const String blob = blob_of(list.root);
+    // Its name says what is in it: one that is there was left by a crash, or is a later version's
+    const auto there = open_blob(*blobs_, blob, "a permit's list", allocator_);
+    if (there)
+    {
+        if (auto newer = refuse_newer(there->found); !newer)
+            return newer;
+    }
+    ExtrasMap extras(allocator_);
+    if (there && there->document)
+        extras.keep("", there->document->root(), permit_list_keys);
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    extras.write(w, "");
+    w.key("files");
+    w.begin_array();
+    for (const Digest& file : list.files)
+    {
+        const auto hex = to_hex(file);
+        w.string(std::string_view(hex.data(), hex.size()));
+    }
+    w.end_array();
+    w.end_object();
+    return detail::write_blob(*blobs_, blob, text);
+}
+
+Result<void> DurableOfflineStore::save(const OfflineRecords& records) const
+{
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    extras_->write(w, "");
+    w.key("iat");
+    w.number(records.withdrawn.iat);
+    write_times(w, "keys", records.withdrawn.keys, [](const Withdrawn::Keyid& keyid) { return keyid; });
+    write_times(w, "files", records.withdrawn.files, [](const Digest& file) { return to_hex(file); });
+    w.key("permits");
+    w.begin_array();
+    for (const FollowedPermit& one : records.permits)
+    {
+        const auto root = to_hex(one.root);
+        w.begin_object();
+        w.key("device");
+        w.string(one.device);
+        w.key("user");
+        w.string(one.user);
+        write_text(w, "platform", one.platform);
+        w.key("key");
+        w.string(std::string_view(one.key.data(), one.key.size()));
+        w.key("iat");
+        w.number(one.iat);
+        w.key("exp");
+        w.number(one.exp);
+        w.key("root");
+        w.string(std::string_view(root.data(), root.size()));
+        extras_->write(w, path_of(one, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.key("cards");
+    w.begin_array();
+    for (const KeptCard& one : records.cards)
+    {
+        w.begin_object();
+        w.key("peer");
+        w.string(one.peer);
+        w.key("device");
+        w.string(one.device);
+        w.key("exp");
+        w.number(one.exp);
+        extras_->write(w, path_of(one, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.key("accounts");
+    w.begin_array();
+    for (const PermitAccount& one : records.accounts)
+    {
+        w.begin_object();
+        w.key("user");
+        w.string(one.user);
+        w.key("account");
+        w.string(one.value);
+        extras_->write(w, path_of(one, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    return detail::write_blob(*blobs_, name_, text);
+}
+
+Result<void> DurableOfflineStore::keep(const OfflineRecords& records, std::span<const PermitList> added)
+{
+    const std::scoped_lock lock(mutex_);
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    const auto names = [](const OfflineRecords& in, const Digest& root)
+    { return std::ranges::contains(in.permits, root, &FollowedPermit::root); };
+    for (const PermitList& one : added)
+    {
+        if (names(records_, one.root) || !names(records, one.root))
+            continue;
+        if (auto written = write_list(one); !written)
+            return written;
+    }
+    if (auto saved = save(records); !saved)
+        return saved;
+    state_ = DurableState::loaded;
+    std::pmr::set<Digest> gone(allocator_);
+    for (const FollowedPermit& one : records_.permits)
+    {
+        if (!names(records, one.root) && gone.insert(one.root).second)
+            std::ignore = blobs_->remove(blob_of(one.root)); // left there, nothing names it
+    }
+    forget_gone(*extras_, records_.permits, records.permits, allocator_);
+    forget_gone(*extras_, records_.cards, records.cards, allocator_);
+    forget_gone(*extras_, records_.accounts, records.accounts, allocator_);
+    records_ = OfflineRecords(records, allocator_);
+    return {};
 }
 
 // The sync data.
