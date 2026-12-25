@@ -17,6 +17,7 @@ import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account, Authenticate } from "./library.ts";
+import type { Maintenance } from "./maintenance.ts";
 import type { MessageParts } from "./message_parts.ts";
 import type { MessageLimits, MessageStore } from "./messages.ts";
 import type { Pacer } from "./pace.ts";
@@ -472,6 +473,12 @@ export interface LanternAppOptions {
    * (Lantern-Pace, SPEC.md § 6.7).
    */
   pace?: Pacer;
+  /**
+   * What the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case. While it lasts, the
+   * handshake says so, the routes it closes answer 503 `maintenance`, and the files begun go on for a while; every
+   * stream hears when it begins, changes and ends. A host that adds routes of its own asks `app.checkOpen()` first.
+   */
+  maintenance?: Maintenance;
   /** Sync (SPEC.md § 20): where it is kept (true: MemorySyncStore), and limits.sync_items (10,000). */
   sync?: SyncStore | true;
   syncItems?: number;

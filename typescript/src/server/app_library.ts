@@ -135,6 +135,8 @@ export abstract class AppLibrary extends AppBase {
     const file = await this.library.file(id);
     if (file === undefined || (await this.fileHidden(account, id))) throw notFound("No such file; read the app again.");
     const response = fileResponse(request, file);
+    const length = request.method === "GET" ? Number(response.headers.get("Content-Length") ?? 0) : 0;
+    this.checkOpen(request, account, "library", { file: id, length });
     if (request.method !== "GET") return response;
     if (this.pacer !== undefined) {
       const { sha256, size } = file;

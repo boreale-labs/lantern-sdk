@@ -3,7 +3,7 @@
  * and the waits they ask for.
  */
 
-import { ProblemError } from "../errors.ts";
+import { InMaintenance, ProblemError } from "../errors.ts";
 import { PACE_HEADER, type Pace, readPace, toldToAnyone } from "../transfers.ts";
 
 /** How long a client waits for its server without a byte, in seconds, before it leaves its caller to decide. */
@@ -50,7 +50,8 @@ export class Later {
    * more than `patience`: when to come back is then the caller's to say.
    */
   holds(url: string, error: unknown, server: boolean): number | undefined {
-    if (!isLater(error)) return undefined;
+    // The end of a maintenance is waited for as the app says, however long (SPEC.md § 4.4).
+    if (!isLater(error) || (server && error instanceof InMaintenance)) return undefined;
     const { times, asked } = this.#waits.get(url) ?? { times: 0, asked: 0 };
     const wait = Math.max(Math.min(60, 2 ** times) * (1 + Math.random() / 4), error.retryAfter ?? 0);
     if (server && asked + wait > this.#patience) return undefined;

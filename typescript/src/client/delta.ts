@@ -10,6 +10,7 @@
  */
 
 import { assembleInto, deltaPlan, type ReadRange, readChunkIndex } from "../chunks.ts";
+import { InMaintenance } from "../errors.ts";
 import type { ChunksRef } from "../generated/models.ts";
 import type { HasherFactory } from "../sha256.ts";
 import type { DownloadSink } from "./download.ts";
@@ -63,7 +64,8 @@ async function takeLeftover(sink: DownloadSink, max: number): Promise<Uint8Array
  * checked by its SHA-256, so a stale or foreign one is harmless; with no seed of the caller's, it alone lets the
  * delta go on. Undefined, with `sink` empty (untouched when it was not written to), when it could not be done or
  * would gain nothing: no index, none usable, no chunk found in the seeds or the leftover, a source that failed,
- * a chunk or a file that does not match: the caller then reads the whole file (L-22.3-4).
+ * a chunk or a file that does not match: the caller then reads the whole file (L-22.3-4). A maintenance of the server
+ * is none of these: InMaintenance is thrown, and the sink keeps what was put together.
  */
 export async function deltaDownload(args: {
   file: DeltaFile;
@@ -125,7 +127,8 @@ export async function deltaDownload(args: {
     );
     await sink.commit();
     return report;
-  } catch {
+  } catch (e) {
+    if (e instanceof InMaintenance) throw e; // what is there is a seed of the next call
     if (touched) await sink.reset();
     return undefined;
   } finally {
