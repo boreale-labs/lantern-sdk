@@ -155,7 +155,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `PeerGate`, a peer's side without networking of its own (below).
   The mirrors a server names in a grant (§ 19.7, `sources.hpp`), measured,
   left when they lie or slow down, passed by while they ask to come back
-  later, each chunk checked as it comes (§ 22.5).
+  later, each chunk checked as it comes (§ 22.5), by the server's index or the
+  one that another server of the same file gave (`use_index()`, § 22.6).
 - **While the server is away** (§ 27, `offline.hpp`, `nearby.hpp`): the permit
   it signed in advance, kept with the catalogue, on which its mirrors and the
   consoles it vouches for give the same files; and the side of a console that

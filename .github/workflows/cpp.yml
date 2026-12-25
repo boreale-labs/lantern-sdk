@@ -74,6 +74,23 @@ jobs:
       - name: gen_unicode.py --check
         run: python3 cpp/tools/gen_unicode.py --check
 
+  # The one path of the library that no desktop takes: SHA-256 by an ARMv8 processor's instructions, under QEMU
+  arm-sha2:
+    name: linux (arm64, SHA-2 instructions)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the cross compiler
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends g++-aarch64-linux-gnu qemu-user
+      - name: Known digests
+        run: cpp/tools/arm-sha2.sh
+
   # GCC 16, the newest release (Ubuntu 26.04 only has a snapshot of it from
   # before), from GCC's official image on Debian 13: the hardened dev
   # build, without exceptions, and under ASan and UBSan. SYS_PTRACE for

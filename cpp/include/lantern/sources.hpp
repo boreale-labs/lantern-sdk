@@ -178,6 +178,11 @@ class FileSources
     [[nodiscard]] DownloadTarget target() const noexcept;
     // The server's chunk index, checked; null when the file has none usable.
     [[nodiscard]] const ChunkIndex* index() const noexcept { return index_ ? &*index_ : nullptr; }
+    // The file's index from elsewhere than its server's answer to find_sources():
+    // read before with chunk_index_of(), or that of another server which lists the very
+    // same file (§ 22.6), whose bytes it then checks. Before any read. False, and the
+    // index it had is kept, for one that is not this file's.
+    bool use_index(const ChunkIndex& index);
     // Where chunk `number` of the index begins.
     [[nodiscard]] std::uint64_t offset_of(std::size_t number) const noexcept;
     // The chunks that hold `range`: the first, and how many. {0, 0} without

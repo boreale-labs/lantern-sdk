@@ -4,6 +4,10 @@
 #include <bit>
 #include <cstring>
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+#include <arm_neon.h>
+#endif
+
 namespace lantern
 {
 
@@ -95,7 +99,43 @@ Sha256::Sha256() noexcept
     state_.h = initial;
 }
 
-void Sha256::compress(const std::uint8_t* block) noexcept
+#if defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)
+
+void Sha256::compress(const std::uint8_t* blocks, std::size_t count) noexcept
+{
+    uint32x4_t abcd = vld1q_u32(state_.h.data());
+    uint32x4_t efgh = vld1q_u32(state_.h.data() + 4);
+    for (; count > 0; --count, blocks += 64)
+    {
+        const uint32x4_t abcd_before = abcd;
+        const uint32x4_t efgh_before = efgh;
+        std::array<uint32x4_t, 4> w {};
+        for (std::size_t i = 0; i < 4; ++i)
+            w[i] = vreinterpretq_u32_u8(vrev32q_u8(vld1q_u8(blocks + 16 * i)));
+        for (std::size_t i = 0; i < 16; ++i)
+        {
+            // Rounds 4i to 4i + 3; past the block's own words, those of the schedule take their place
+            if (i >= 4)
+                w[i % 4] = vsha256su1q_u32(
+                    vsha256su0q_u32(w[i % 4], w[(i + 1) % 4]), w[(i + 2) % 4], w[(i + 3) % 4]);
+            const uint32x4_t wk    = vaddq_u32(w[i % 4], vld1q_u32(round_constants.data() + 4 * i));
+            const uint32x4_t first = abcd;
+            abcd                   = vsha256hq_u32(abcd, efgh, wk);
+            efgh                   = vsha256h2q_u32(efgh, first, wk);
+        }
+        abcd = vaddq_u32(abcd, abcd_before);
+        efgh = vaddq_u32(efgh, efgh_before);
+    }
+    vst1q_u32(state_.h.data(), abcd);
+    vst1q_u32(state_.h.data() + 4, efgh);
+}
+
+#else
+
+namespace
+{
+
+void compress_one(std::array<std::uint32_t, 8>& state, const std::uint8_t* block) noexcept
 {
     std::array<std::uint32_t, 64> w {};
     for (std::size_t i = 0; i < 16; ++i)
@@ -111,14 +151,14 @@ void Sha256::compress(const std::uint8_t* block) noexcept
         const std::uint32_t s1 = std::rotr(w[i - 2], 17) ^ std::rotr(w[i - 2], 19) ^ (w[i - 2] >> 10U);
         w[i]                   = w[i - 16] + s0 + w[i - 7] + s1;
     }
-    std::uint32_t a = state_.h[0];
-    std::uint32_t b = state_.h[1];
-    std::uint32_t c = state_.h[2];
-    std::uint32_t d = state_.h[3];
-    std::uint32_t e = state_.h[4];
-    std::uint32_t f = state_.h[5];
-    std::uint32_t g = state_.h[6];
-    std::uint32_t h = state_.h[7];
+    std::uint32_t a = state[0];
+    std::uint32_t b = state[1];
+    std::uint32_t c = state[2];
+    std::uint32_t d = state[3];
+    std::uint32_t e = state[4];
+    std::uint32_t f = state[5];
+    std::uint32_t g = state[6];
+    std::uint32_t h = state[7];
     for (std::size_t i = 0; i < 64; ++i)
     {
         const std::uint32_t s1     = std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25);
@@ -136,15 +176,25 @@ void Sha256::compress(const std::uint8_t* block) noexcept
         b                          = a;
         a                          = t1 + t2;
     }
-    state_.h[0] += a;
-    state_.h[1] += b;
-    state_.h[2] += c;
-    state_.h[3] += d;
-    state_.h[4] += e;
-    state_.h[5] += f;
-    state_.h[6] += g;
-    state_.h[7] += h;
+    state[0] += a;
+    state[1] += b;
+    state[2] += c;
+    state[3] += d;
+    state[4] += e;
+    state[5] += f;
+    state[6] += g;
+    state[7] += h;
 }
+
+} // namespace
+
+void Sha256::compress(const std::uint8_t* blocks, std::size_t count) noexcept
+{
+    for (; count > 0; --count, blocks += 64)
+        compress_one(state_.h, blocks);
+}
+
+#endif
 
 void Sha256::update(std::span<const std::byte> bytes) noexcept
 {
@@ -163,14 +213,11 @@ void Sha256::update(std::span<const std::byte> bytes) noexcept
         filled += take;
         if (filled < 64)
             return;
-        compress(state_.block.data());
+        compress(state_.block.data(), 1);
     }
-    while (size >= 64)
-    {
-        compress(data);
-        data += 64;
-        size -= 64;
-    }
+    compress(data, size / 64);
+    data += size / 64 * 64;
+    size %= 64;
     if (size != 0)
         std::memcpy(state_.block.data(), data, size);
 }
@@ -188,13 +235,13 @@ Digest Sha256::finish() noexcept
     if (filled > 56)
     {
         std::memset(state_.block.data() + filled, 0, 64 - filled);
-        compress(state_.block.data());
+        compress(state_.block.data(), 1);
         filled = 0;
     }
     std::memset(state_.block.data() + filled, 0, 56 - filled);
     for (std::size_t i = 0; i < 8; ++i)
         state_.block[56 + i] = static_cast<std::uint8_t>(bits >> (56 - 8 * i));
-    compress(state_.block.data());
+    compress(state_.block.data(), 1);
     Digest out {};
     for (std::size_t i = 0; i < 8; ++i)
     {
