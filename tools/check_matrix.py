@@ -201,6 +201,8 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "sync": ["Syncer", "PullAsync", "PushAsync"],
         "deltas": ["DownloadWithSeedsAsync"],
         "queue": ["QueuePlaceAsync", "UseQueuePassAsync", "LeaveQueueAsync"],
+        "offline": ["PermitAsync", "AskWithdrawnAsync", "ShareCardAsync", "DropCardAsync", "DownloadWithoutServerAsync",
+                    "ReadWithoutServerAsync"],
     },
 }
 #: Where each client's calls are defined, how a definition reads, and where its tests are.

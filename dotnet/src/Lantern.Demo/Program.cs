@@ -75,6 +75,7 @@ var server = new LanternServer(
         Sync = auth is null ? null : new MemorySyncStore(),
         Events = new EventOptions(),
         Peers = new PeersOptions(),
+        Offline = auth is null ? null : new OfflineOptions { Store = new MemoryOffline() },
         Queue = line,
     });
 line.Tell = server.TurnCame;

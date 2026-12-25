@@ -200,13 +200,63 @@ public sealed class SourceTests
     /// <summary>A clock a test moves.</summary>
     internal sealed class Hand : TimeProvider
     {
-        public DateTimeOffset Now { get; set; } = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+        private readonly List<Alarm> _alarms = [];
+        private DateTimeOffset _now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
+
+        public DateTimeOffset Now
+        {
+            get => _now;
+            set
+            {
+                _now = value;
+                foreach (var alarm in _alarms.Where(a => a.At <= value).ToList())
+                {
+                    _alarms.Remove(alarm);
+                    alarm.Rings();
+                }
+            }
+        }
 
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
 
         public override DateTimeOffset GetUtcNow() => Now;
 
         public override long GetTimestamp() => Now.UtcTicks;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var alarm = new Alarm(this, () => callback(state));
+            alarm.Change(dueTime, period);
+            return alarm;
+        }
+
+        /// <summary>A timer that rings once, when the test's clock passes it.</summary>
+        private sealed class Alarm(Hand hand, Action rings) : ITimer
+        {
+            public DateTimeOffset At { get; private set; }
+
+            public Action Rings => rings;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                hand._alarms.Remove(this);
+                if (dueTime >= TimeSpan.Zero)
+                {
+                    At = hand.Now + dueTime;
+                    hand._alarms.Add(this);
+                }
+
+                return true;
+            }
+
+            public void Dispose() => hand._alarms.Remove(this);
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     // L-19.7-22: half the rate it had for 10 seconds; not again before a minute.
@@ -238,17 +288,17 @@ public sealed class SourceTests
         bool Slowly()
         {
             var watch = new LanternClient.SpeedWatch(route, route.Current());
-            for (var i = 0; i < 3 && !watch.Slow; i++)
+            for (var i = 0; i < 3 && watch.Slow is null; i++)
             {
                 time.Now += TimeSpan.FromSeconds(6); // 50 KB/s: above the floor, under half of what it gave
                 watch.Count(300_000, TimeSpan.FromSeconds(6));
             }
 
-            return watch.Slow;
+            return watch.Slow is not null;
         }
 
         Assert.True(Slowly());
-        await route.FailedAsync(route.Current(), new SlowSourceException(), TestContext.Current.CancellationToken);
+        await route.FailedAsync(route.Current(), new SlowSourceException(50_000), TestContext.Current.CancellationToken);
         Assert.Equal(Address(1), route.Current().Url);
         Assert.False(Slowly(), "changed twice within a minute");
         time.Now += TimeSpan.FromMinutes(1);

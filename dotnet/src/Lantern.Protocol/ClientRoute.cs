@@ -27,7 +27,11 @@ internal sealed record SourcePace
 }
 
 /// <summary>A mirror or a peer that sends too slowly to go on with (Annex B.19).</summary>
-internal sealed class SlowSourceException() : LanternException("too slow");
+internal sealed class SlowSourceException(double rate) : LanternException("too slow")
+{
+    /// <summary>The bytes per second it was found to give.</summary>
+    internal double Rate => rate;
+}
 
 /// <summary>A place a file is read from.</summary>
 /// <param name="Kind">What it is.</param>
@@ -129,7 +133,7 @@ public sealed partial class LanternClient
             call.Headers.Add((QueueRules.Header, QueueRules.Can));
         }
 
-        var response = await Transport.SendAsync(Prepare(call, target), _options.Timeout, cancellationToken).ConfigureAwait(false);
+        var response = await Transport.SendAsync(Prepare(call, target), RequestTimeout, cancellationToken).ConfigureAwait(false);
         lock (_gate)
         {
             _lastSpki = response.Spki;
@@ -185,6 +189,9 @@ public sealed partial class LanternClient
 
         /// <summary>How the mirrors are read.</summary>
         internal SourcePace Pace => client.Pace;
+
+        /// <summary>Who else gives the file, one that is read while its server may be away (§ 27.6); <c>null</c> for any other.</summary>
+        internal Nearby? Nearby { get; init; }
 
         /// <summary>What is learnt of the mirrors.</summary>
         internal MirrorMemory Memory { get; } = sources.Memory ?? new MirrorMemory();
@@ -328,6 +335,14 @@ public sealed partial class LanternClient
         /// </summary>
         internal RouteOrigin Current()
         {
+            if (Nearby is { } nearby)
+            {
+                return nearby.Current(Left, Later) is { } holder
+                    ? new RouteOrigin(holder.Peer is null ? Source.Named : Source.Peer, holder.Url, null, false, (start, end, token) =>
+                        client.OpenHolderAsync(nearby, holder, expected.Sha256, start, end, sources, token))
+                    : new RouteOrigin(Source.Server, file, null, false, AskServerAsync);
+            }
+
             var all = Origins();
             var free = all.FindAll(o => Later.Left(o.Url) == TimeSpan.Zero);
             var origin = free.Find(o => o.Url == _at) ?? free.FirstOrDefault();
@@ -355,7 +370,7 @@ public sealed partial class LanternClient
             var who = new Taker();
             try
             {
-                await client.WaitTurnAsync(who, expected.Sha256, file, cancellationToken).ConfigureAwait(false); // each range: a turn may end between two
+                await client.WaitTurnAsync(who, expected.Sha256, file, Nearby is not null, cancellationToken).ConfigureAwait(false); // each range: a turn may end between two
                 var response = await client.AskServerAsync(expected.Sha256, file, start, end, cancellationToken).ConfigureAwait(false);
                 client._line.Served(who);
                 _begun = true;
@@ -372,6 +387,11 @@ public sealed partial class LanternClient
         {
             if (OnTrial() is null && Current() is var origin && Later.Left(origin.Url) is var left && left > TimeSpan.Zero)
             {
+                if (Nearby is { } nearby && !origin.IsServer && nearby.ServerIn is var until && until < left)
+                {
+                    left = until; // never past the time to try the server again
+                }
+
                 await client.PauseAsync(expected.Sha256, origin.Kind, Later.PaceOf(origin.Url), left, cancellationToken).ConfigureAwait(false);
             }
         }
@@ -463,6 +483,12 @@ public sealed partial class LanternClient
         /// </summary>
         internal async Task<bool> FailedAsync(RouteOrigin origin, Exception error, CancellationToken cancellationToken)
         {
+            if (Nearby is { } others && origin.IsServer && Nearby.TakesOver(error))
+            {
+                _begun = false;
+                return others.ServerFailed(error, Left);
+            }
+
             if (origin.IsServer && error is ProblemException { Kind: ProblemKind.InMaintenance } said)
             {
                 await client.WaitOverAsync(expected.Sha256, file, said, cancellationToken).ConfigureAwait(false);
@@ -480,7 +506,7 @@ public sealed partial class LanternClient
                 return !queued.Left && client.Queues(file); // asked again, it waits first
             }
 
-            if (Later.Holds(origin.Url, error, origin.IsServer))
+            if (Later.Holds(origin.Url, error, origin.IsServer, Nearby is not null))
             {
                 return true;
             }
@@ -490,9 +516,14 @@ public sealed partial class LanternClient
                 return false;
             }
 
+            if (error is SlowSourceException slow && Nearby?.Slowed(origin.Url, slow.Rate, Left) == true)
+            {
+                return true;
+            }
+
             switch (error)
             {
-                case IntegrityException when origin.Kind == Source.Named:
+                case IntegrityException when origin.Kind == Source.Named || Nearby is not null:
                     Memory.Lied(origin.Url);
                     break;
                 case UnexpectedResponseException { Status: { } status }
@@ -507,7 +538,23 @@ public sealed partial class LanternClient
             }
 
             _left.Add(origin.Url);
+            Nearby?.CheckSomebody(Left);
             return true;
         }
+
+        /// <summary>
+        /// Has the server waited for no longer than <see cref="SourcePace.Silence"/> by what the caller, an async method, does
+        /// next, when others may stand in for it (L-27.6-1).
+        /// </summary>
+        internal void Hurry()
+        {
+            if (Nearby is not null)
+            {
+                client._hurry.Value = Pace.Silence;
+            }
+        }
+
+        /// <summary>Whether this file is not read from there any more.</summary>
+        internal bool Left(string url) => _left.Contains(url) || Memory.Banned(url);
     }
 }

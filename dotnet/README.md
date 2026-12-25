@@ -48,7 +48,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | – | – |
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
-| `offline` | – | – |
+| `offline` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -76,6 +76,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.Transfers`, `Pace`, `PaceHeard`, `MeasuredDownload` | What slows a download (SPEC.md § 6.7, § 5.10, [below](#what-slows-a-download)): `ReadPace` reads a `Lantern-Pace`, `Section` makes the telemetry section `transfers` |
 | `LanternClient.Maintenance`, `HandshakeDue`, `MaintenanceRules`, `Lantern.Server.ServerMaintenance`, `PlannedMaintenance` | A maintenance of the server, on both sides (SPEC.md § 4.4, [below](#a-maintenance)): what is closed is not asked for, a file waits and goes on where it stopped, and a server plans, says and ends it |
 | `LanternClient.Place`, `QueuePlaceAsync`, `UseQueuePassAsync`, `LeaveQueueAsync`, `QueueRules`, `Lantern.Server.IFileLine` | A line for the files of a server whose bytes are too few for all, on both sides (SPEC.md § 25, [below](#waiting-ones-turn)): a file waits for its turn and begins by itself |
+| `LanternClient.PermitAsync`, `DownloadWithoutServerAsync`, `ReadWithoutServerAsync`, `KeptPermit`, `OfflineRules`, `Lantern.Server.Holder`, `OfflineOptions` | Files that go on while the server is away, on a permit it signed in advance, on both sides (SPEC.md § 27, [below](#while-the-server-is-away)) |
 | `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
@@ -101,7 +102,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
 | `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent; `trustedProxies` and `secure` are for a server [behind a reverse proxy](#behind-a-reverse-proxy) |
-| `Lantern.Server.Sqlite` | What a server holds, kept in SQLite files that survive a restart: `SqliteAccounts` (the accounts, their devices and the invitations) for `ServerAuth`, `SqliteRequests` for `ServerOptions.Requests`, `SqliteSync` for `ServerOptions.Sync`, `SqliteEvents` for `EventOptions.Store`, `SqliteJournal` for the changes of a library, `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages`, `SqliteTelemetry` for `ServerOptions.Telemetry` (below) |
+| `Lantern.Server.Sqlite` | What a server holds, kept in SQLite files that survive a restart: `SqliteAccounts` (the accounts, their devices and the invitations) for `ServerAuth`, `SqliteRequests` for `ServerOptions.Requests`, `SqliteSync` for `ServerOptions.Sync`, `SqliteEvents` for `EventOptions.Store`, `SqliteJournal` for the changes of a library, `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages`, `SqliteTelemetry` for `ServerOptions.Telemetry`, `SqliteOffline` for `ServerOptions.Offline` (below) |
 
 ```csharp
 using Lantern;
@@ -593,6 +594,85 @@ server.TurnCame(callerKey, 60); // a turn has come: its device hears the event `
 - What is refused anyway takes no place, a maintenance included; its time does not count in `Keep`: `server.Maintenance` says when there is one.
 - A line that fails goes to `ServerOptions.OnError`, and the file is sent. `server.Queue` sets it, or removes it, while the server runs.
 
+### While the server is away
+
+A server may sign in advance what a device may read (SPEC.md § 27). With this _permit_, mirrors, and consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a token bound to a device key (`SetToken` with a `SigningKey`) has one.
+
+```csharp
+// At each refresh of the catalogue; it asks the server once a day at most, and gives back what is kept otherwise
+try
+{
+    kept = await client.PermitAsync(kept, "switch"); // null: this server gives none any more, erase it
+}
+catch (LanternException error) when (OfflineRules.Erases(error))
+{
+    kept = null; // the token was revoked, or the account frozen
+}
+catch (LanternException)
+{
+    // Keep it: the server is only away
+}
+
+store.Save(catalogue, kept?.ToJson()); // both in one write, where the token is kept
+
+// A file of the catalogue kept, whether the server answers or not
+using var consoles = new PinningPeerTransport(found, pins);
+var from = await client.DownloadWithoutServerAsync(
+    app, kept, new FileSink("frostline.nsz"), new Sources { SourceTransport = mirrors, Memory = memory, Peers = found, PeerTransport = consoles });
+```
+
+- `KeptPermit.FromJson` reads what was kept, checked again whole: `null` for anything else.
+- The server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or answers `5xx` other than a waiting line; an answer such as `404` or `401` is thrown as usual. While a holder gives, the server is tried again each minute, and goes on with the file from where it stands.
+- The permit's mirrors come first, then two consoles at most, of a private network, over HTTPS. One that drips, or asks to wait for longer than `ClientOptions.Patience`, is left; a slow one alone is cut now and then to try the server. A mirror is known by its `spki`, or by the CA store; a console by the card its server signed for its certificate, so the user is asked nothing and no pin changes (L-27.5-7). Until then it is sent no permit. A `PeerTransport` of your own implements `IPeerKeys` for that.
+- Each request is signed by the device key for the certificate the holder shows, so what a holder receives opens nothing elsewhere. It holds no name, token or server address.
+- Sizes, hashes and chunk indexes are the server's own, from the catalogue kept: a holder that lies is left, and the next one goes on from the last chunk checked. A clock that drifted is put right by the holder's `Date`, once, for these requests alone (L-27.6-5).
+- Without anyone to give the file, the server's own error is thrown. `ReadWithoutServerAsync` is the same for an installer, as `ReadAppCheckedAsync`.
+
+The server's side needs accounts (`ServerOptions.Auth`) and `ServerOptions.Peers`, whose key signs permits too:
+
+```csharp
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "My shelf",
+    Auth = auth,
+    Peers = new PeersOptions { Seed = seed },
+    Offline = new OfflineOptions
+    {
+        Store = new SqliteOffline("offline.sqlite3"), // what it signed, to take it back: never in memory on a real server
+        Settings = new OfflineSettings { Lifetime = 7 * 86400 },
+        Mirrors = (query, _) => Task.FromResult(north.For(query)), // the mirrors that take permits, each with its spki
+    },
+});
+server.OfflineSettings = server.OfflineSettings with { Peers = true }; // its owner's switches, while it runs
+```
+
+- A permit cannot be called back from a holder that is cut off too: `Lifetime` (an hour to 30 days) is the longest that a right taken away can last there. Say so where the owner sets it (L-27.7-1).
+- What is withdrawn needs no call of yours. At each request of the family, the lists it signed are compared with what each device may read now: a device revoked, an account frozen or deleted, a scope or a rating cap, a file hidden or removed are found there, and mirrors learn of them within a minute.
+- `OfflineOptions.Away` gives the SHA-256 of the files that are away for a moment (a disk unplugged), which are not withdrawn for that; it throws while the library is being read, rather than withdraw everything.
+
+Who gives on permits, a mirror or a console that shares, asks a `Holder` before each file. The library has no peer server: the route is yours.
+
+```csharp
+var holder = new Holder(new HolderOptions
+{
+    Uid = uid,
+    Key = grantKey,
+    Ask = client.AskWithdrawnAsync,
+    Spki = spki,
+    Account = kept.Says.Account, // a console: the devices of its own account alone
+    Kept = state,                // to start again while its server is away
+    Save = KeepStateAsync,
+});
+_ = holder.WatchAsync(stopping); // asks each minute what was withdrawn
+
+// GET <base>/v1/blobs/sha256/{sha}, with Lantern-Permit: 403, the same whatever the reason
+var reply = await holder.RefuseAsync(request, sha) ?? Give(sha, holder.Date); // this Date, for a client whose clock is wrong
+```
+
+- A console that shares needs HTTPS and its server's card (`ShareCardAsync`, asked each day, given at `/v1/offline/cards/{uid}`). It stops when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9), and says so with `DropCardAsync`.
+- A mirror behind a proxy of the same device that holds the certificate listens on loopback, with its name in `HolderOptions.Hosts`.
+
 ### Behind a reverse proxy
 
 A server remembers `ServerAuth.NonceLimit` signed requests (200,000 unless told): one key may hold a tenth of them, and one network, an IPv4 address or an IPv6 /64, a quarter or `ServerAuth.NonceNetworkLimit`; past any, `429 slow_down`. The limits of pairing and of event streams count by address too, and behind a proxy every client has the proxy's. Name it, and they count a client by its `X-Forwarded-For` address, as far as these proxies vouch for it:
@@ -650,7 +730,7 @@ app.MapLantern(server);
 await app.RunAsync();
 ```
 
-`src/Lantern.Demo` serves a fictional library this way (`dotnet run --project src/Lantern.Demo -- --addr 127.0.0.1:8090`), and CI runs the specification's conformance suite against it: it reaches Lantern Core +titles +homebrew +cheats without a token, and Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas with a paired device's token and key (`--pairing`).
+`src/Lantern.Demo` serves a fictional library this way (`dotnet run --project src/Lantern.Demo -- --addr 127.0.0.1:8090`), and CI runs the specification's conformance suite against it: it reaches Lantern Core +titles +homebrew +cheats without a token, and Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline with a paired device's token and key (`--pairing`).
 
 The models are generated: `python3 tools/generate.py` writes them from the specification (the submodule), `--check` fails when what is committed is stale (CI runs it).
 
