@@ -938,7 +938,7 @@ signature's window (`auth.skew`).
 and the conformance run: a thread for each connection (`ListenOptions::max_connections`, 64, then a
 429), a whole-request `deadline` (30 s) on top of the `timeout` of each read, `Connection: close`, a body
 of `Content-Length` bytes, plain HTTP on loopback by default; the connections the
-server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR]`
+server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR] [--maintenance]`
 (`examples/`) serves a small fictional library through it, says who runs it (`examples/demo_about.hpp`), keeps backups
 (`MemorySaveStore`), the apps' own ones (`MemoryAppBackupStore`), activity, messages and telemetry (`--telemetry view,history`, or `off`; `--rankings-accounts N`), requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
 memory (`--state DIR`: the accounts, their activity, messages, telemetry and apps' backups, requests, sync data, journal of events and secret in
@@ -952,12 +952,12 @@ build/dev/examples/lantern_demo_server 8080 &
 python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --origin https://app.example.org
 ```
 
-`ctest -R conformance` plays the suite seven times, each against a demo of its
+`ctest -R conformance` plays the suite nine times, each against a demo of its
 own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
 the token against `--private --telemetry view,history`, with the token against
-`--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, and twice with it against `--state` (on an empty folder, then on
-the folder the first left: a restart). No check fails; the two warnings are plain HTTP on
+`--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, twice with it against `--state` (on an empty folder, then on
+the folder the first left: a restart), and against `--maintenance`, without and with it (what a maintenance says and closes). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
 **Lantern Core**, +titles, +homebrew, +saves, +cheats (a set written, replaced
 and deleted), +requests, +account (its devices and activity, its own alone, a download
@@ -1544,6 +1544,42 @@ downloads) gives them one `ServerMaintenance` (`ClientConfig::maintenance`):
 one of them reads the handshake for all. After `sign_out()` or another token,
 the handshake is read again, since a server may let its administrators in.
 
+A `Server` plans its own:
+
+```cpp
+lantern::PlannedMaintenance plan;
+plan.start  = now + 3600;                                // 0: now; planned, it is announced and closes nothing yet
+plan.end    = now + 3 * 3600;                            // 0: it ends by itself after `longest` (a day)
+plan.texts  = texts;                                     // { "en", "The shelf moves to a larger disk." }, { "fr", ... }
+plan.open   = open;                                      // "events", "saves": the families that go on
+plan.spread = 15 * 60;                                   // over how long the consoles come back
+if (auto planned = server->plan_maintenance(plan); !planned)
+    return planned.error();
+server->stop_maintenance();                              // over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed
+answers `503` with the code `maintenance` and a `Retry-After` drawn for each
+answer. It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin`
+  (`admin = false` changes it), and the calls above are your program's, which
+  needs no token;
+- **the files begun before it go on** for `grace` seconds (15 minutes; 0 for none);
+- **`accounts`** set to false says that the accounts cannot be read, while they
+  are restored: a token gets `503`, never a `401` that would have the consoles
+  forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**: write what you planned, with the
+  start `plan_maintenance()` gives, and plan it again at the next start.
+
+It moves on with the requests, the streams and the long polls. A server that
+nobody asks anything may call `follow_maintenance()` from a timer, for
+`ServerOptions::maintenance_observer` to hear of its beginning and end on time.
+Each process has its own: plan it in every one, with the same `start`. A host
+that adds routes, or serves the files itself, calls
+`check_open(request, "library", { file, length })` and sends the answer it
+gives, if any.
+
 ### Waiting one's turn
 
 A server that sends as many files as it can (§ 25) may have the others wait
@@ -2044,8 +2080,7 @@ if (done)
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
 - **The server's side of § 27**: `lantern::Server` signs no permit; the Python library does.
-- **The server's side of § 4.4 and § 25**: `lantern::Server` has no maintenance
-  and no line for its files; the client acts on both.
+- **The server's side of § 25**: `lantern::Server` has no line for its files; the client acts on one.
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

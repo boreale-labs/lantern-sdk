@@ -414,6 +414,8 @@ std::expected<Caller, ProblemError> identify(const ServerState& state, const Ser
         = space == std::string_view::npos ? std::string_view {} : trim(text.substr(space + 1));
     if (!equal_fold(scheme, "bearer") || value.empty())
         return std::unexpected(unauthorized(state, "Send a token: Authorization: Bearer <token>.", false));
+    if (auto unread = accounts_unread(state))
+        return std::unexpected(std::move(*unread));
     // A server without accounts issues no token: every one is unknown
     if (state.accounts == nullptr)
         return std::unexpected(unauthorized(state, "Unknown, revoked or expired token.", true));
