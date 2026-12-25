@@ -188,9 +188,10 @@ std::optional<milliseconds> ServerMaintenance::holds(std::string_view family) co
 void ServerMaintenance::read(std::optional<Maintenance> said)
 {
     const std::scoped_lock lock(mutex_);
-    said_.reset();
     if (said)
         said_.emplace(*said, allocator_);
+    else
+        said_.reset();
     since_ = now();
     again_.reset();
     ++reads_;
