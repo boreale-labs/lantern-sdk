@@ -85,13 +85,16 @@ extension ClientMaintenance on Client {
     return due == null ? null : Duration(microseconds: (due * 1e6).ceil());
   }
 
-  /// What the event `maintenance` asks for, if [event] is one.
+  /// What the event `maintenance` or `turn` asks for, if [event] is one.
   void _announced(ServerEvent event) {
     if (event.event == 'maintenance') {
       final random = Uint8List(4);
       _options.entropy(random);
       final drawn = random.fold(0.0, (sum, byte) => (sum + byte) / 256);
       _waiting.announced(maintenanceWait(event.data['spread'], drawn));
+    }
+    if (event.event == 'turn') {
+      _line.turnCame(); // the files that wait are asked for now (L-25.5-2)
     }
   }
 
@@ -144,8 +147,8 @@ extension ClientMaintenance on Client {
     );
   }
 
-  /// The error of an answer of the server's own; its maintenance is kept when it
-  /// says one. A mirror's or a peer's is never the server's.
+  /// The error of an answer of the server's own; its maintenance, or this
+  /// device's place, is kept when it says one. A mirror's or a peer's is never the server's.
   LanternException _refusal(
     String what,
     int status,
@@ -155,6 +158,9 @@ extension ClientMaintenance on Client {
     final error = Client._error(what, status, headers, body);
     if (error is ProblemException && error.kind == ProblemKind.inMaintenance) {
       _waiting.keep(error.maintenance);
+    }
+    if (error is ProblemException && error.kind == ProblemKind.queued) {
+      _line.said(error.queue);
     }
     return error;
   }

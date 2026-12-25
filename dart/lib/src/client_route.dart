@@ -64,6 +64,8 @@ final class _Reading {
   /// maintenance or not.
   bool _begun = false;
 
+  final _Taker _who = _Taker();
+
   _Reading(
     this.client,
     this.expected,
@@ -108,6 +110,14 @@ final class _Reading {
           }
           continue;
         }
+        if (ask.place.via == Via.server &&
+            _isQueued(error) &&
+            client._queues(ask.place.url)) {
+          if (identical(error, _who.gaveUp)) {
+            rethrow;
+          }
+          continue; // asked again, it waits first
+        }
         route.failed(ask.place, error);
       }
     }
@@ -129,9 +139,21 @@ final class _Reading {
     if (!_begun) {
       await client._enter(client._fileFamily(url));
     }
-    final response = await client._openRange(url, expected, ask.start, ask.end);
-    _begun = true;
-    return response;
+    try {
+      // Each range: a turn may end between two
+      await client._waitTurn(_who, expected.sha256, url);
+      final response = await client._openRange(
+        url,
+        expected,
+        ask.start,
+        ask.end,
+      );
+      _begun = true;
+      client._line.served(_who);
+      return response;
+    } finally {
+      client._line.release(_who);
+    }
   }
 
   static Source _sourceOf(Place place) => switch (place.via) {
@@ -380,7 +402,7 @@ extension ClientRoutes on Client {
 
   /// The file by the sources its grant names, then the others. What was checked
   /// chunk by chunk stays in [sink] for the next call when the server fails
-  /// too, the rest is dropped, but for a maintenance.
+  /// too, the rest is dropped, but for a maintenance or a turn not waited for.
   Future<Source> _downloadRoute(
     String url,
     List<Mirror> mirrors,
@@ -417,7 +439,7 @@ extension ClientRoutes on Client {
       await _download(url, sink, expected);
       return Source.server;
     } on Object catch (error) {
-      if (!reader.byChunks && !_inMaintenance(error)) {
+      if (!reader.byChunks && !_inMaintenance(error) && !_isQueued(error)) {
         await sink.reset();
       }
       rethrow;

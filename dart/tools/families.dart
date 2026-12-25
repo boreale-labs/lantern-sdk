@@ -14,6 +14,7 @@ import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:lantern_protocol/server.dart';
 
 import '../example/_demo_library.dart';
+import '../example/_demo_line.dart';
 
 const String _host = '127.0.0.1:8080';
 
@@ -77,6 +78,7 @@ Future<void> main() async {
       uid: demoUid,
       name: 'Demo shelf',
       base: demoBase,
+      queue: DemoLine(1),
       auth: ServerAuth(
         accounts,
         MemoryTokens(),

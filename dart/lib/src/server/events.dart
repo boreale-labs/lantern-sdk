@@ -111,6 +111,7 @@ const Map<String, String> eventScopes = <String, String>{
   'pairing': 'admin',
   'sync': 'sync.read',
   'message': 'messages',
+  'turn': 'library',
 };
 
 /// An event as kept: its place in the journal, its id, its type, its data, and

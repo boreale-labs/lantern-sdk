@@ -84,7 +84,11 @@ extension ClientDeltas on Client {
   ) async {
     final call = _Call('file', '')
       ..url = target
-      ..headers.addAll([('Range', 'bytes=$start-$end'), ('Accept', '*/*')]);
+      ..headers.addAll([
+        ('Range', 'bytes=$start-$end'),
+        ('Accept', '*/*'),
+        if (_queues(target)) (queueHeader, queueCanWait),
+      ]);
     final request = await _prepare(call, target);
     final response = await transport.send(request, timeout: _options.timeout);
     _lastSpki = response.spki;
@@ -133,7 +137,8 @@ extension ClientDeltas on Client {
   /// A maintenance of the server (SPEC.md § 4.4) is none of these: it is waited
   /// for as [ClientOptions.onMaintenance] says, and its error is thrown
   /// otherwise. What was put together then stays in the sink, which counts as one
-  /// more seed of the next call.
+  /// more seed of the next call. This device's turn (§ 25) is waited for as
+  /// [ClientOptions.onQueue] says, the same.
   ///
   /// Throws as [download] does, when the whole file is read; a
   /// [PinMismatchException] or an [InsecureTransportException] at once.
@@ -213,7 +218,7 @@ extension ClientDeltas on Client {
     } on Object catch (error) {
       // A source or a chunk failed: what was written is dropped, and the file
       // is read whole (L-22.3-4), unless that would do no better
-      if (_inMaintenance(error)) {
+      if (_inMaintenance(error) || _isQueued(error)) {
         rethrow; // what is there is a seed of the next call
       }
       if (error is _Stopped || isLater(error)) {

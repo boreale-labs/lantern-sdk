@@ -43,6 +43,7 @@ export 'src/server/messages.dart'
         UnknownImageException;
 export 'src/server/problem.dart';
 export 'src/server/proxies.dart' show TrustedProxies;
+export 'src/server/queue.dart';
 export 'src/server/rankings.dart';
 export 'src/server/requests.dart';
 export 'src/server/saves.dart';

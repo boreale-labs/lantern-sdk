@@ -12,10 +12,12 @@ library;
 import 'dart:typed_data';
 
 import 'error.dart';
-import 'generated/models.dart' show Maintenance, Problem, errorCodes;
+import 'generated/models.dart'
+    show Maintenance, Problem, QueuePlace, errorCodes;
 import 'http.dart' show parseHttpDate;
 import 'limits.dart';
 import 'maintenance.dart';
+import 'queue.dart' show readQueued;
 import 'transfers.dart' show Pace;
 
 const int _detailLimit = 512;
@@ -80,6 +82,13 @@ enum ProblemKind {
   /// (L-4.4-15).
   inMaintenance,
 
+  /// 503 `queued` (SPEC.md § 25): the file waits for its turn, and
+  /// [ProblemException.queue] says where this device stands. It is no failure
+  /// (L-25.5-1): a client with a `ClientOptions.onQueue` waits by itself, and
+  /// throws it only when that says to stop; what is already there is kept, and
+  /// the next call goes on from it.
+  queued,
+
   /// Any other status.
   other;
 
@@ -119,6 +128,10 @@ final class ProblemException extends LanternException {
   /// knows of a maintenance throws it without asking the server (L-4.4-16).
   final Maintenance? maintenance;
 
+  /// Where this device stands in the line for files, always there for
+  /// [ProblemKind.queued]: it waits.
+  final QueuePlace? queue;
+
   /// An error answer.
   const ProblemException({
     required this.status,
@@ -129,6 +142,7 @@ final class ProblemException extends LanternException {
     this.retryAfter,
     this.pace,
     this.maintenance,
+    this.queue,
   });
 
   @override
@@ -188,6 +202,22 @@ ProblemException maintenanceError(Problem problem, Maintenance said) =>
       maintenance: said,
     );
 
+/// The error of a file that waits at [place], as `readQueued` gave it.
+ProblemException queuedError(
+  Problem problem,
+  QueuePlace place, [
+  String? pace,
+]) => ProblemException(
+  status: 503,
+  kind: ProblemKind.queued,
+  problem: problem,
+  code: 'queued',
+  detail: _detailOf(problem),
+  retryAfter: place.retry,
+  pace: Pace.parse(pace),
+  queue: place,
+);
+
 /// The error for an answer: its kind by status, its problem document when the
 /// body is one (an unreadable body still gives the status). [retryAfter] is
 /// the value of the `Retry-After` header, [pace] that of `Lantern-Pace`, [date]
@@ -227,6 +257,10 @@ ProblemException problemError(
               now,
             )!,
     );
+  }
+  if (status == 503 && problem != null && code == 'queued') {
+    final place = readQueued(problem.queue, _seconds(retryAfter));
+    return queuedError(problem, place, pace);
   }
   return ProblemException(
     status: status,

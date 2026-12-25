@@ -23,6 +23,7 @@ const List<String> _scopedFamilies = <String>[
   'sync',
   'peers',
   'deltas',
+  'queue',
 ];
 
 /// What a maintenance of the server closes, and what it says of itself (SPEC.md

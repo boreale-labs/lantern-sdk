@@ -8,12 +8,14 @@
 // [later] (the file that owns it); one that is neither fails by its name. Those
 // awaited in some languages only (--list --all) are read too, when tested here.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/io.dart';
 import 'package:lantern_protocol/lantern_protocol.dart';
+import 'package:lantern_protocol/src/later.dart';
 import 'package:test/test.dart';
 
 import 'support/servers.dart';
@@ -45,13 +47,14 @@ Future<(Client, IoTransport)> clientOf(
   bool signs = false,
   String? pin,
   String? base,
+  FutureOr<bool> Function(QueuePlace)? onQueue,
 }) async {
   final transport = IoTransport(pin: pin);
   addTearDown(() => transport.close(force: true));
   final client = Client(
     h.url,
     transport,
-    ClientOptions(platform: 'switch', base: base),
+    ClientOptions(platform: 'switch', base: base, onQueue: onQueue),
   )..setToken(h.token, signs ? await deviceKey() : null);
   return (client, transport);
 }
@@ -214,6 +217,47 @@ void main() {
       expect(seen.where((r) => r.path.contains('/files/')), hasLength(1));
       expect(seen.where((r) => r.path.endsWith('/apps')), hasLength(2));
       expect(seen.every((r) => r.authorization != null), isTrue);
+    });
+
+    // L-25.5-2, L-25.5-5
+    test('queue-hostile: each place is a wait of a minute', () async {
+      final h = await scenario('queue-hostile');
+      var now = 0.0;
+      elapsedForTests = () => now;
+      sleepForTests = (time) async => now += time.inMicroseconds / 1e6;
+      addTearDown(() => elapsedForTests = sleepForTests = null);
+      final told = <QueuePlace>[];
+      final (client, _) = await clientOf(
+        h,
+        onQueue: (place) {
+          told.add(place);
+          return told.length < 3;
+        },
+      );
+      final app = (await client.apps()).items.first;
+      await expectLater(
+        client.downloadApp(app, MemorySink()),
+        throwsA(
+          isA<ProblemException>().having(
+            (e) => e.kind,
+            'kind',
+            ProblemKind.queued,
+          ),
+        ),
+        reason: h.expect,
+      );
+      expect(now, 120);
+      expect(told, hasLength(3));
+      for (final place in told) {
+        expect(place.toJson(), {
+          'state': 'waiting',
+          'retry': 60,
+          'keep': 120,
+          'priority': false,
+        });
+      }
+      final seen = await h.waitFor(5);
+      expect(seen.where((r) => r.path.contains('/files/')), hasLength(3));
     });
 
     test('later-for-ever: the app is told, and nobody waits', () async {

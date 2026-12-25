@@ -288,7 +288,6 @@ SCENARIOS: dict[str, Scenario] = {
             "is a text, a retry of 0 (Retry-After: soon), a keep of a second, a priority `yes`, 100000 passes.",
             "Read a place that waits 60 seconds, kept 120, and nothing more of it (L-25.5-5): ask for the file again "
             "only after these 60 seconds, however often the app does (L-25.5-2), until its user gives up.",
-            awaited=True,
         ),
         Scenario(
             "pickups-hostile",
