@@ -68,7 +68,7 @@
   "a_ready": "可以，只要你能跟上它的變動：1.0 之前，新版本可能會重新命名或修改呼叫。每個版本都會說明改了什麼。",
   "changelog": "更新內容",
   "q_mobile": "可以用它寫 iPhone 或 Android 應用程式嗎？",
-  "a_mobile": "可以。C 版本專為 Swift 和 Kotlin 準備，Dart 版本可用於 Flutter。",
+  "a_mobile": "可以。C 版本專為 Swift 和 Kotlin 準備，Dart 版本可用於 Flutter。用 Swift 和 Kotlin 時，伺服器無法連線期間，手機也可以把自己的檔案提供給附近的主機。",
   "q_games": "裡面附遊戲嗎？",
   "a_games": "沒有。SDK 只讀取和提供伺服器主人的遊戲庫，本身不含任何遊戲。本頁的遊戲都是虛構的。",
   "q_other": "沒有我用的語言怎麼辦？",

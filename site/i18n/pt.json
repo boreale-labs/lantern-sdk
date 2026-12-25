@@ -68,7 +68,7 @@
   "a_ready": "Sim, se puder acompanhar as alterações: até à 1.0, uma nova versão pode renomear ou mudar chamadas. Cada versão diz o que mudou.",
   "changelog": "O que mudou",
   "q_mobile": "Posso escrever com ele uma aplicação para iPhone ou Android?",
-  "a_mobile": "Sim. A versão em C é feita para Swift e Kotlin, e a de Dart funciona com o Flutter.",
+  "a_mobile": "Sim. A versão em C é feita para Swift e Kotlin, e a de Dart funciona com o Flutter. Em Swift e Kotlin, um telemóvel também pode dar os seus ficheiros às consolas próximas enquanto o servidor está indisponível.",
   "q_games": "Traz jogos?",
   "a_games": "Não. O SDK lê e serve a biblioteca de quem mantém o servidor, e não contém nenhuma. Os jogos desta página são inventados.",
   "q_other": "E se a minha linguagem não estiver aqui?",

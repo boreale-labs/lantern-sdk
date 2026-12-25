@@ -7,7 +7,8 @@
 // for, the account and the messages; Messages.kt what a message holds beyond its
 // text, Saves.kt the encrypted saves, Sections.kt the lists of games, Sources.kt
 // the downloads, from the server and its mirrors, Offline.kt those that go on
-// while the server is away, and Telemetry.kt the telemetry. The CI compiles them and runs their tests
+// while the server is away, Sharing.kt a phone that gives its files to consoles then,
+// and Telemetry.kt the telemetry. The CI compiles them and runs their tests
 // (c/bindings/kotlin/src/test) against the library.
 package dev.boreale.lantern
 
@@ -360,6 +361,25 @@ internal object Native {
     external fun permitEnds(handle: Long): Long
     external fun permitFree(handle: Long)
     external fun offlineErases(httpStatus: Int, code: String): Boolean
+    external fun permitPeers(handle: Long): Boolean
+    external fun spkiOf(certificate: ByteArray): ByteArray
+    external fun sharingCreate(
+        box: SharingBox, permit: Long, spki: ByteArray, everyone: Boolean, slots: Int, base: String, kept: String?,
+    ): Long
+    external fun sharingFree(handle: Long)
+    external fun sharingSetEnabled(handle: Long, enabled: Boolean)
+    external fun sharingFollow(handle: Long): Boolean
+    external fun sharingSetCard(handle: Long, card: ByteArray?): ByteArray
+    external fun sharingHandle(handle: Long, texts: Array<ByteArray?>, tls: Boolean, on: Boolean): ArrayList<ByteArray>
+    external fun sharingRelease(handle: Long)
+    external fun clientAskWithdrawn(handle: Long, answer: Long)
+    external fun clientShareCard(handle: Long, uid: String, spki: ByteArray): ByteArray
+    external fun clientDropCard(handle: Long)
+    external fun announcementCreate(
+        permit: Long, texts: Array<ByteArray?>, port: Int, slots: Int, spki: ByteArray, txt: ArrayList<ByteArray>,
+    ): Long
+    external fun announcementFree(handle: Long)
+    external fun announcementReply(handle: Long, datagram: ByteArray, from: String): ByteArray?
     external fun checkAccepts(check: Long, certificate: ByteArray): Boolean
     external fun sourceMemoryCreate(): Long
     external fun sourceMemoryFree(handle: Long)

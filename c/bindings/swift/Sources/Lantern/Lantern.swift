@@ -6,7 +6,8 @@
 // messages; Messages.swift what a message holds beyond its text, Saves.swift the
 // encrypted saves, Sections.swift the lists of games, Sources.swift the
 // downloads, from the server and its mirrors, Offline.swift those that go on
-// while the server is away, and Telemetry.swift the telemetry. The CI builds the package and runs its tests.
+// while the server is away, Sharing.swift a phone that gives its files to consoles
+// then, and Telemetry.swift the telemetry. The CI builds the package and runs its tests.
 import CLantern
 import Foundation
 

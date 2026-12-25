@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 52
+#define LANTERN_C_API_VERSION 53
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -2498,6 +2498,41 @@ LANTERN_API bool lantern_peer_serves(const lantern_peer_reply* reply, const char
 LANTERN_API lantern_status lantern_peer_blob_url(const lantern_peer_endpoint* peer, const uint8_t sha256[32],
     const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
 
+/* Since API 53. What a device that shares its files says of itself (§ 19.5),
+ * while it shares and no longer. */
+typedef struct lantern_peer_announcement
+{
+    size_t struct_size;
+    const char* uid; /* its own, a UUID in lower case, kept from one run to the next */
+    const char* name;
+    uint16_t port; /* of the app's HTTP server */
+    const char* base; /* NULL: "/lantern" */
+    /* The SHA-256 of its certificate's SubjectPublicKeyInfo, when it speaks
+     * HTTPS (lantern_spki_sha256()); without it, plain HTTP. */
+    bool has_spki;
+    uint8_t spki[32];
+    uint32_t slots; /* downloads at once, 1 to 8; 0: 2 */
+    const char* const* servers; /* the uids of the servers it paired with, 1 to 16 */
+    size_t server_count;
+} lantern_peer_announcement;
+/* The TXT pairs, "key=value", of its DNS-SD record of type _lantern-peer._tcp,
+ * for the system's own service (NsdManager, Bonjour). LANTERN_ERROR_USAGE when
+ * a pair passes the 255 bytes of DNS-SD: 6 servers at most there. */
+LANTERN_API lantern_status lantern_peer_txt(const lantern_peer_announcement* announcement,
+    const lantern_allocator* allocator, lantern_strings** out, lantern_error* error);
+/* What it answers to the datagrams of UDP port 47115 (§ 4.1), over the app's
+ * socket. Not thread-safe: one call at a time. */
+typedef struct lantern_peer_responder lantern_peer_responder;
+/* `announcement` is copied. */
+LANTERN_API lantern_status lantern_peer_responder_create(const lantern_peer_announcement* announcement,
+    const lantern_allocator* allocator, lantern_peer_responder** out, lantern_error* error);
+LANTERN_API void lantern_peer_responder_free(lantern_peer_responder* responder);
+/* The datagram to send back to `from` (an address, without its port); false to
+ * stay silent: not a request for the peers, not a local address, or its sixth
+ * of the second. *out is borrowed until the next call. */
+LANTERN_API bool lantern_peer_responder_reply(
+    lantern_peer_responder* responder, const uint8_t* bytes, size_t size, const char* from, lantern_str* out);
+
 /* The peer's side: what a console that shares its files answers, without
  * networking of its own. The app's HTTP server asks the gate, then streams
  * the file the answer names. Not thread-safe: one call at a time. */
@@ -2616,6 +2651,10 @@ LANTERN_API int64_t lantern_kept_permit_ends(const lantern_kept_permit* kept);
 LANTERN_API lantern_str lantern_kept_permit_account(const lantern_kept_permit* kept);
 /* Whether the server lets consoles give files on a permit. */
 LANTERN_API bool lantern_kept_permit_peers(const lantern_kept_permit* kept);
+/* Since API 53. Its server's uid and key, for lantern_offline_holder_options
+ * when no handshake is at hand (after a restart). The uid is borrowed. False
+ * for a NULL argument. */
+LANTERN_API bool lantern_kept_permit_server(const lantern_kept_permit* kept, lantern_grant_key* out);
 
 /* The permit to keep in place of `kept` (NULL: none yet), a new object even
  * when nothing changed: the server is asked once a day at most. *out is NULL
@@ -2731,6 +2770,11 @@ LANTERN_API void lantern_offline_holder_free(lantern_offline_holder* holder);
 LANTERN_API bool lantern_offline_holder_follow(lantern_offline_holder* holder);
 /* The card to give to whoever connects; NULL: none. */
 LANTERN_API void lantern_offline_holder_set_card(lantern_offline_holder* holder, const char* card);
+/* Since API 53. What keep() is given, the card with it: keep it once the card
+ * changed, so that a restart while the server is away still has it. Empty
+ * when what was kept is of a newer version: write nothing over it. */
+LANTERN_API lantern_status lantern_offline_holder_kept(const lantern_offline_holder* holder,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
 /* False when its user stops sharing, when the server no longer lets consoles
  * give, and when it refuses a card (L-27.5-9). True when made. */
 LANTERN_API void lantern_offline_holder_set_enabled(lantern_offline_holder* holder, bool enabled);

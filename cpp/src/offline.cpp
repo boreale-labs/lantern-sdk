@@ -777,6 +777,7 @@ OfflineHolder::OfflineHolder(const OfflineHolderOptions& options, OfflineHome& h
         return; // another server's, or another key: nothing of it counts
     given_                  = number_at(root, "time").value_or(0);
     refused_                = true_at(root, "refused");
+    card_                   = text_at(root, "card");
     const json::Value* list = root.find("withdrawn");
     if (list == nullptr)
         return;
@@ -793,6 +794,8 @@ String OfflineHolder::kept() const
 {
     const std::scoped_lock lock(mutex_);
     String out(allocator_);
+    if (!keeps_)
+        return out;
     json::Writer w(out);
     w.begin_object();
     w.key("schema");
@@ -807,6 +810,11 @@ String OfflineHolder::kept() const
     w.number(given_);
     w.key("refused");
     w.boolean(refused_);
+    if (!card_.empty())
+    {
+        w.key("card");
+        w.string(card_);
+    }
     if (withdrawn_)
     {
         w.key("withdrawn");

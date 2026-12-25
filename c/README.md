@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 52).
+specification's **draft 0.11** (C API version 53).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -177,8 +177,11 @@ runs on, the account and its messages, writes one, and signs out. Beside it:
   `openNearby` reads a file from the server, and once it is away from the
   mirrors of the permit, then from those consoles. A transport that does not
   show a mirror's or a console's certificate to `accepts` gets no permit to
-  send. The other side, a phone that gives its files to consoles, has no
-  binding: it stays the C API's (`lantern_peer_gate_*`).
+  send.
+- `Sharing.swift`: the other side, [a phone that gives its
+  files](#a-phone-that-gives-its-files) to the consoles nearby. Off when made;
+  a `Sharing` answers what the app's HTTPS server receives, asks the server
+  what it withdrew and for the card of each day, and says what to announce.
 - `Transfers.swift`: what the server and its mirrors say of their own pace, to
   the app's `PaceWatch`, which can also cancel the wait for a server that asks
   to come back later, or for its turn in the line of a `ServerLine`; a `MeasuredDownload`, its cause and what telemetry tells
@@ -207,9 +210,9 @@ that calls `handle()` in the process. Like the C server, it must not call
 
 `bindings/kotlin` is an example: `Lantern.kt` (a client over the app's HTTP
 stack, errors as exceptions), with `Messages.kt`, `Saves.kt`, `Sections.kt`,
-`Sources.kt`, `Offline.kt`, `Transfers.kt` and `Telemetry.kt` for the same calls as the Swift
+`Sources.kt`, `Offline.kt`, `Sharing.kt`, `Transfers.kt` and `Telemetry.kt` for the same calls as the Swift
 files of these names, and its JNI side (`lantern_jni.c`, `lantern_jni_account.c`,
-`lantern_jni_sources.c`, `lantern_jni_offline.c`, `lantern_jni_telemetry.c`, `lantern_jni_transfers.c`), one native method per call. Names and messages
+`lantern_jni_sources.c`, `lantern_jni_offline.c`, `lantern_jni_sharing.c`, `lantern_jni_telemetry.c`, `lantern_jni_transfers.c`), one native method per call. Names and messages
 cross it as UTF-8 bytes: a JNI string is modified UTF-8, which writes an emoji
 another way. It is a Gradle
 build too: the CI (`kotlin` in `c.yml`) compiles the files with warnings as
@@ -223,6 +226,9 @@ in memory, one native method per C call (`lantern_server_create()`,
 server handing each request to it (on Android, Ktor or NanoHTTPD call the same
 `handle()`). `ServerTest.kt` starts it on the loopback and reads it with the
 Kotlin `Client`, a plain download and a `Range`, and an unknown route.
+`HttpsServerExample.kt` is the same for a phone that gives its files: the JDK's
+HTTPS server asks a `Sharing` and sends the bytes it names. `SharingTest.kt`
+has a console's client download from it.
 
 ```sh
 cmake -S c/bindings/kotlin/src/main/c -B build/jni -G Ninja && cmake --build build/jni
@@ -762,6 +768,10 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 53 of the API only added to version 52, for a phone that gives its files ([below](#a-phone-that-gives-its-files)):
+`lantern_peer_announcement`, `lantern_peer_txt()`, `lantern_peer_responder_create()`, `_reply()` and `_free()`,
+`lantern_kept_permit_server()` and `lantern_offline_holder_kept()`.
+
 Version 52 of the API only added to version 51, for the permits a `lantern_server` signs for when it is away
 (SPEC.md § 27, [below](#while-the-server-is-away)): `lantern_offline_store`, in memory or durable,
 `lantern_offline_app` and its callbacks, `lantern_offline_settings`, `offline`, `offline_settings` and `offline_app` in
@@ -1070,6 +1080,50 @@ lantern_server_set_offline_settings(server, &settings, &error);   /* or options.
 - A server whose store cannot be written signs nothing: the request is a `500`.
 
 [The C++ README](../cpp/README.md#while-the-server-is-away) says more of what is checked, and by whom.
+
+### A phone that gives its files
+
+Since version 53 in Swift and Kotlin (`Sharing.swift`, `Sharing.kt`): a phone, or any device with an app, gives the
+files it holds to the consoles of its network while the server is away, on the permits above. One object holds the gate,
+the `lantern_offline_holder` and their callbacks.
+
+```kotlin
+val sharing = Sharing(permit, uid, certificate, files, client, state = kept) { state -> save(state) }
+if (userAgreed && sharing.start()) {                    // false: the server's owner does not allow it
+    val https = serveFiles(sharing, InetSocketAddress(47116), keys, password) { part -> open(part) }
+    sharing.announce("Pocket phone", 47116)             // its type and TXT pairs, for NsdManager
+}
+sharing.follow()                                        // every few seconds, from one thread
+```
+
+```swift
+let sharing = try Sharing(permit: permit, uid: uid, certificate: der, files: files, client: client, state: kept) { save($0) }
+let answer = try sharing.answer(method: method, target: target, headers: headers, remote: address, tls: true)
+defer { answer.finish() }                               // sent, or cut: its place back
+```
+
+- **Ask its user first** (L-27.5-5). It is off when made, `stop()` takes effect before the server is told, and it turns
+  itself off when the server refuses the card (L-27.5-9): `follow()` then throws why. Cut the transfers under way when
+  `isOn` turns false.
+- **The HTTP server stays the app's**, as the port. It speaks HTTPS with a certificate of its own, whose key is kept from
+  one run to the next, as is `uid`: the card that the server signs names both. It sends every header of the answer, the
+  `Date` included, in place of its own (L-27.4-3), and says itself whether a request came over TLS.
+- **Close each answer** (`close()`, `finish()`), even when the connection was cut: it holds one of the two downloads that
+  go on at once. The calls to the gate are made one at a time inside; `answer()` may come from several threads.
+- **Keep what `keep` gives**: the last list of what was withdrawn, and the card. A phone that starts while the server is
+  away gives nothing without it.
+- `client` is for `Sharing` alone, and its transport gives up after ten seconds.
+- **What to announce**, only while it is on: a DNS-SD record of type `_lantern-peer._tcp` with the pairs given, through
+  `NsdManager` or Bonjour, and, where the app may listen on UDP port 47115, the reply to a datagram. In C,
+  `lantern_peer_txt()` and `lantern_peer_responder_create()` give both.
+- It gives to the devices of its user's account alone, unless they choose everyone's (L-27.5-6). The grants of a server
+  that answers (§ 19.3) do not say whose device asks, so they are taken in that case only.
+- **A phone that sleeps cuts its connections**, most of the time: expect it to give files while its app is open. This has
+  not been measured on a phone.
+
+In C, the same is made of `lantern_offline_holder_create()`, with `lantern_kept_permit_server()` and
+`lantern_kept_permit_account()` when no handshake is at hand, `lantern_peer_gate_create()` and
+`lantern_peer_gate_set_offline()`. Call `lantern_offline_holder_kept()` once the card changed, to keep it at once.
 
 ## What slows a download
 
@@ -1843,5 +1897,5 @@ the reference server.
 | `abi/lantern.abi` | The ABI as kept, from `tools/abi_dump.py` |
 | `examples/` | The example above, `download_from_peer.c` (a peer trusted, `min_system` said), and `demo_server.c`, the server over a library of callbacks, which also writes it as a static library (`--export`) and keeps its state in a folder (`--state`, `folder_blobs.h`) |
 | `tests/` | Unit, integration and conformance tests, in C (and the Python that runs the suite), and the fuzz target |
-| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors and while the server is away, what slows them, telemetry, a small server), tested in CI |
+| `bindings/swift`, `bindings/kotlin` | The bindings' examples (handshake, icon, a page of apps, account, messages, encrypted saves, sections, downloads from mirrors and while the server is away, a phone that gives its files then, what slows them, telemetry, a small server), tested in CI |
 | `tools/abi_compare.py`, `tools/xcframework.sh` | The binary-interface check against the base; the XCFramework's build |

@@ -57,11 +57,19 @@ struct Announced
     std::uint16_t https_port = 443;
 };
 
+struct PeerAnnouncement; // peers.hpp
+
 // The reply to discovery datagrams (L-4.1-1 to L-4.1-3).
 class DiscoveryResponder
 {
   public:
     explicit DiscoveryResponder(const Announced& announced, const Allocator& allocator = {});
+
+    // A console's that shares its files (§ 19.5): it answers with
+    // peer_reply_text(), and only a datagram that asks for the peers. An error
+    // for an announcement of another form.
+    [[nodiscard]] static Result<DiscoveryResponder> for_peer(
+        const PeerAnnouncement& peer, const Allocator& allocator = {});
 
     // The reply to one datagram from `from`, or nothing to stay silent: the
     // datagram is too long, not a request of schema 1, from a global address, or
@@ -80,10 +88,13 @@ class DiscoveryResponder
         std::size_t count = 0;
     };
 
+    DiscoveryResponder(String&& reply, const Allocator& allocator);
+
     [[nodiscard]] bool allowed(std::string_view from, std::chrono::steady_clock::time_point now);
 
     Allocator allocator_;
     String reply_;
+    bool peer_ = false;
     Vector<Source> sources_;
 };
 

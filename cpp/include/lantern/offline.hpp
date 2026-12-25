@@ -366,6 +366,8 @@ class OfflineHolder
 
     // The card its server gave it (Client::share_card()), which it gives to
     // whoever connects; empty: none. Ask for one each day while it shares.
+    // OfflineHome::keep() is given it from the next minute on; keep kept() to
+    // have it through a restart at once.
     void set_card(std::string_view card);
     [[nodiscard]] String card(const Allocator& allocator = {}) const;
     [[nodiscard]] std::string_view server_uid() const noexcept { return uid_; }
@@ -380,6 +382,9 @@ class OfflineHolder
     // The time it goes by: its clock, never before the last its server gave
     // (L-27.4-2). Its answers' Date must be this one (L-27.4-3).
     [[nodiscard]] std::int64_t now() const;
+    // What OfflineHome::keep() is given: the last list, the time and the card.
+    // Empty when what was kept is of a newer version, not to be written over.
+    [[nodiscard]] String kept() const;
 
   protected:
     // What the minutes are counted with. The wall clock counts too: a console
@@ -408,7 +413,6 @@ class OfflineHolder
     void ask();
     [[nodiscard]] bool serves() const;
     void learn(const WithdrawnAnswer& answer);
-    [[nodiscard]] String kept() const;
     [[nodiscard]] OfflineRefusal take_nonce(std::string_view keyid, std::string_view nonce);
 
     Allocator allocator_;
