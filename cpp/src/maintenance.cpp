@@ -61,7 +61,8 @@ std::optional<std::int64_t> moment(std::string_view text) noexcept
     if (!date.ok())
         return std::nullopt;
     const auto midnight = std::chrono::sys_seconds(std::chrono::sys_days(date)).time_since_epoch();
-    return static_cast<std::int64_t>(midnight.count()) + *hour * 3600 + *minute * 60 + *second;
+    return static_cast<std::int64_t>(midnight.count()) + std::int64_t { *hour } * 3600
+        + std::int64_t { *minute } * 60 + *second;
 }
 
 struct RouteFamily
@@ -91,8 +92,8 @@ constexpr std::array<RouteFamily, 22> route_families { {
     { "requests", "requests" },
     { "account", "account" },
     { "messages", "messages" },
-    { "pickups", "pickups" },
     { "pairing", "pairing" },
+    { "pickups", "pickups" },
     { "admin", "admin" },
 } };
 
@@ -140,8 +141,12 @@ std::string_view detail::family_of_route(std::string_view path, std::string_view
     const std::string_view first = path.substr(0, path.find('/'));
     if (first == "changes" && (query.starts_with("wait=") || query.contains("&wait=")))
         return "events";
-    const auto at = std::ranges::find(route_families, first, &RouteFamily::route);
-    return at == route_families.end() ? std::string_view {} : at->family;
+    for (const RouteFamily& known : route_families)
+    {
+        if (known.route == first)
+            return known.family;
+    }
+    return {};
 }
 
 // What the clients of a server share.
