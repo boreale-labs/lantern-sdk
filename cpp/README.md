@@ -57,7 +57,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
 | `pickups` | ✓ | – |
-| `queue` | – | – |
+| `queue` | ✓ | – |
 | `companions` | – | – |
 | `offline` | – | – |
 <!-- families:end -->
@@ -132,6 +132,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   closes are asked nothing until it is time, one client reads the handshake for
   all, and a download goes on where it stopped
   ([below](#a-maintenance-of-the-server)).
+- **A server's line for its files** (§ 25, `line.hpp`): a download waits for its
+  turn when the server sends as many files as it can, the app shows its place
+  and may use a pass ([below](#waiting-ones-turn)).
 - **The consoles a package is made for** (§ 6.1, § 8.2, `consoles.hpp`): said
   before the download and read from the file after it, and the build of a
   homebrew for this console.
@@ -1536,6 +1539,41 @@ downloads) gives them one `ServerMaintenance` (`ClientConfig::maintenance`):
 one of them reads the handshake for all. After `sign_out()` or another token,
 the handshake is read again, since a server may let its administrators in.
 
+### Waiting one's turn
+
+A server that sends as many files as it can (§ 25) may have the others wait
+for their turn instead of slowing everyone down. It has a client wait only if
+that client says that it can: one with a `ServerLine` and a `PaceWatch`.
+
+```cpp
+lantern::ServerLine line;                                // one for all the clients of a server and a token
+config.line = &line;
+config.pace = &watch;
+
+bool queued(const lantern::QueuePlace& place) override   // of the PaceWatch, see below
+{
+    screen.waiting(place.position, place.wait);          // both optional; `wait`, in seconds, is an estimate
+    return true;                                         // false: Code::queued, and the place is given back
+}
+```
+
+The download then waits, however long (`longest_wait` does not count), asks
+where it stands when the server says to and never sooner, and goes on from
+the byte where it stopped once its turn has come. The event `turn`, on the
+stream or in a long poll, ends the wait at once. Of the clients that share a
+line, one asks for all. When the last of them gives up, the place is given
+back.
+
+`queue_place()` says where the device stands, for a screen that shows it
+outside of a download, `leave_queue()` leaves the line, and
+`use_queue_pass()` uses one of the passes the server gives
+(`QueuePlace::passes`) to go ahead of the others; `Code::conflict` when there
+is none left. A server without a line has them fail with
+`Category::unsupported`.
+
+Without a line in the config, nothing is said to the server, and the files of
+a full one come slowly. `read_range()` never waits.
+
 ## Mirrors and peers
 
 ```cpp
@@ -1634,8 +1672,8 @@ Peers are not among them: `download_from_peer()` stays the app's to call.
 pace (§ 6.7) as the bytes of each request begin. With it, a download also
 waits for a server that asks to come back later (`429`, or `503` with
 `Retry-After`: Annex B.2), the time it says or longer, `longest_wait` in all
-without a byte (ten minutes; a [maintenance](#a-maintenance-of-the-server)
-is another matter). Without it, or past that, the call fails with
+without a byte (ten minutes; a [maintenance](#a-maintenance-of-the-server) and
+[one's turn](#waiting-ones-turn) are another matter). Without it, or past that, the call fails with
 `status()` and `retry_after()`, since nobody could cancel the wait.
 
 ```cpp
@@ -1822,7 +1860,7 @@ An `Error` has:
   status implies (§ 12); draft 0.4's `key_required`, `signature_required`,
   `signature_invalid`, `signature_expired` and `signature_replayed`, and
   draft 0.5's `precondition_failed` (412) and draft 0.11's `maintenance`
-  (503) included;
+  and `queued` (503) included;
 - `detail()` and `title()`, for people, bounded and without control
   characters, and `retry_after()`.
 
@@ -1941,8 +1979,8 @@ if (done)
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
-- **The server's side of § 4.4**: `lantern::Server` has no maintenance; the
-  client acts on one.
+- **The server's side of § 4.4 and § 25**: `lantern::Server` has no maintenance
+  and no line for its files; the client acts on both.
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 45).
+specification's **draft 0.11** (C API version 46).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -750,6 +750,11 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 46 of the API only added to version 45: a server's line for its files (SPEC.md § 25): `LANTERN_CODE_QUEUED`,
+`LANTERN_EVENT_TURN` and `LANTERN_FAMILY_QUEUE`, beside the accessors of a place that version 45 brought. A client of
+the C API does not wait in the line yet, nor tells the server that it could: a full server sends it its files slowly,
+as before.
 
 Version 45 of the API only added to version 44: the accessors of what a handshake says of permits for when a server is
 away (SPEC.md § 27: `lantern_handshake_get_offline()`), of a waiting line (§ 25: `lantern_problem_get_queue()`) and of

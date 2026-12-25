@@ -17,6 +17,7 @@ using namespace std::chrono_literals;
 using lantern::test::Answer;
 using lantern::test::FakeTransport;
 using lantern::test::Patient;
+using lantern::test::raw_member;
 using lantern::test::Recorded;
 using lantern::test::spec_file;
 using lantern::test::TestMaintenance;
@@ -39,41 +40,6 @@ std::string_view text_of(const json::Value& value, std::string_view key)
 {
     const json::Value* found = value.find(key);
     return found == nullptr || !found->is_string() ? std::string_view {} : found->text();
-}
-
-// The text of the member `key` of the object that says `name`: the vectors as they are written.
-std::string raw(std::string_view name, std::string_view key)
-{
-    static const std::string text = spec_file("vectors/maintenance.json");
-    const std::string_view all    = text;
-    std::size_t at                = all.find("\"name\": \"" + std::string(name) + '"');
-    REQUIRE(at != std::string_view::npos);
-    const std::string member = '"' + std::string(key) + "\":";
-    at                       = all.find(member, at) + member.size();
-    int depth                = 0;
-    bool quoted              = false;
-    std::size_t end          = at;
-    for (;; ++end)
-    {
-        const char c = all[end];
-        if (quoted)
-        {
-            if (c == '\\')
-                ++end;
-            else if (c == '"')
-                quoted = false;
-            continue;
-        }
-        if (c == '"')
-            quoted = true;
-        else if (c == '{' || c == '[')
-            ++depth;
-        else if (depth == 0 && (c == ',' || c == '}'))
-            break;
-        else if (c == '}' || c == ']')
-            --depth;
-    }
-    return std::string(all.substr(at, end - at));
 }
 
 std::string handshake_of(const std::string& maintenance)
@@ -226,7 +192,7 @@ TEST_CASE("maintenance: what a client reads of one (L-4.4-14)")
     {
         const std::string name(text_of(v, "name"));
         CAPTURE(name);
-        const std::string written = raw(name, "maintenance");
+        const std::string written = raw_member("vectors/maintenance.json", name, "maintenance");
         const auto handshake      = read_handshake(handshake_of(written.find("null") < 3 ? "" : written));
         REQUIRE(handshake);
         REQUIRE(*handshake);

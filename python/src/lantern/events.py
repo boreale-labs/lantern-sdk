@@ -40,6 +40,7 @@ KNOWN_EVENTS = (
     "message",
     "maintenance",
     "pickup",
+    "turn",
     "shutdown",
 )
 #: An event's `data` (SPEC.md § 13), and a line of the stream, in bytes.

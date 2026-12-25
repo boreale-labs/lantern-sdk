@@ -3,7 +3,8 @@ the demo server built from the toolkit (tests/demo.py), served by Flask and
 by FastAPI, anonymously and with a token. The demo offers every family of
 the draft 0.11: it curates sections, pairs devices, checks signed requests,
 takes cheat sets written, keeps save backups (encrypted ones among them)
-and requests, cuts two versions of an update into chunks (§ 22, by each chunker), names a
+and requests, has a line for its files (§ 25), cuts two versions of an
+update into chunks (§ 22, by each chunker), names a
 mirror (§ 19.7), allows one page's origin (§ 2.5),
 answers the administration API (an account of the suite's
 own made, then deleted: --admin-writes), streams events, gives grants and
@@ -89,6 +90,11 @@ REQUIRED = [
     "files.whole",
     "files.ranges",
     "files.pace",
+    "queue.look",
+    "queue.file",
+    "queue.leave",
+    "queue.older",
+    "queue.cleanup",
     "files.unsatisfiable",
     "files.unknown",
     "changes.token",

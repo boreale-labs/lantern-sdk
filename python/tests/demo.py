@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import importlib.util
 import io
 import socket
 import sys
@@ -53,6 +54,7 @@ from lantern.models import (
     Port,
     PortEngine,
     PortOriginal,
+    QueuePlace,
     Rating,
     RequiredDataGroup,
     RequiredFile,
@@ -66,6 +68,8 @@ from lantern.server import (
     DELTAS_MIN,
     Account,
     LanternApp,
+    LineCaller,
+    LineFile,
     MemoryActivity,
     MemoryAppBackups,
     MemoryLibrary,
@@ -530,6 +534,43 @@ def demo_about() -> ServerAbout:
     )
 
 
+class DemoLine:
+    """The specification's own line (spec/server/line.py) behind LanternApp's `queue`: what an application writes.
+    `app` is set once the application is made."""
+
+    def __init__(self, slots: int | None = 1000, **options: Any) -> None:
+        path = Path(__file__).resolve().parents[2] / "spec" / "server" / "line.py"
+        spec = importlib.util.spec_from_file_location("lantern_spec_line", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module  # its dataclasses look for it there
+        spec.loader.exec_module(module)
+        self.app: LanternApp | None = None
+        self.line = module.Line(slots=slots, tell=self._tell, **options)
+        #: What each device asked, for the tests: (its key, the file's record).
+        self.asked: list[tuple[str, LineFile]] = []
+
+    def _tell(self, key: str, hold: int) -> None:
+        if self.app is not None:
+            self.app.turn_came(key, hold)
+
+    def place(self, caller: LineCaller, file: LineFile) -> QueuePlace | None:
+        self.asked.append((caller.key, file))
+        said = self.line.ask(caller.key, caller.user)
+        if said is None:
+            self.line.sent(caller.key)  # a real one waits for the answer's end
+        return QueuePlace.from_json(said) if said is not None else None
+
+    def look(self, caller: LineCaller) -> QueuePlace:
+        return QueuePlace.from_json(self.line.look(caller.key, caller.user))
+
+    def leave(self, caller: LineCaller) -> None:
+        self.line.leave(caller.key)
+
+    def use_pass(self, caller: LineCaller) -> QueuePlace | None:
+        return self.look(caller) if self.line.use_pass(caller.key, caller.user) else None
+
+
 def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> LanternApp:
     """The demo: its library, events (a heartbeat of 5 s, the shortest, for quick runs), grants with
     GRANT_SEED, and save backups, requests and sync held in memory."""
@@ -541,6 +582,7 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
     options.setdefault("saves", MemorySaveStore())
     options.setdefault("requests", MemoryRequests())
     options.setdefault("about", demo_about())
+    options.setdefault("queue", DemoLine())
     if options.get("accounts") is not None:
         options.setdefault("activity", MemoryActivity())
         options.setdefault("messages", MemoryMessages())
@@ -554,7 +596,7 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
         if "telemetry" not in options:
             options["telemetry"] = MemoryTelemetry()
             options.setdefault("telemetry_settings", TelemetrySettings(uses=USES))
-    return LanternApp(
+    app = LanternApp(
         library or build_library(),
         uid=UID,
         name="Demo shelf",
@@ -562,6 +604,9 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
         software=("lantern-protocol demo", "0.1"),
         **options,
     )
+    if isinstance(app.queue, DemoLine):
+        app.queue.app = app
+    return app
 
 
 def flask_app(lantern: LanternApp) -> Any:

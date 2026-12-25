@@ -84,6 +84,7 @@ from lantern._generated.models import (
     Pickups,
     PickupState,
     Problem,
+    QueuePlace,
     RatingCap,
     RequestCreate,
     Save,
@@ -112,6 +113,7 @@ from lantern._generated.models import (
 from lantern._version import __version__
 from lantern.client.auth import Pairing
 from lantern.client.coding import accepted
+from lantern.client.line import Line
 from lantern.client.transport import Credentials, Pipeline, Request, RequestSigner
 from lantern.digest import format_digest, sha256_hex
 from lantern.documents import schema_of
@@ -120,6 +122,7 @@ from lantern.errors import (
     InsecureTransport,
     LanternError,
     NewerSchema,
+    Queued,
     SignatureExpired,
     SignatureRefused,
     SignatureReplayed,
@@ -132,6 +135,7 @@ from lantern.grants import grant_key, read_grant
 from lantern.http import JSON, PLATFORM_HEADER, Headers, media_type, origin, plain_http_allowed
 from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
+from lantern.line import read_place
 from lantern.maintenance import RETRY, RETRY_LIMIT, event_wait, family_of, may_ask, read_maintenance
 from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
 from lantern.offline import KeptPermit, permit_problem, read_mirrors, read_permit, vouched_for
@@ -235,6 +239,10 @@ def _object(data: JSONValue) -> JSONObject:
     if not isinstance(data, dict):
         raise DocumentError("not an object")
     return data
+
+
+def _read_queue(data: JSONValue) -> QueuePlace | None:
+    return read_place(data)
 
 
 def _reject(data: JSONValue) -> None:
@@ -382,6 +390,8 @@ class ClientCore:
         self._maintenance_at = 0.0
         self._handshake_due: float | None = None
         self.clock: Callable[[], float] = time.monotonic
+        #: This device's place in the line for the server's files (SPEC.md § 25).
+        self.line = Line(lambda: self.clock())  # noqa: PLW0108 (the clock can be replaced)
 
     def note(self, what: str, headers: Headers) -> None:
         """Records a Deprecation (and its Sunset) where developers see it: `deprecations`, and the log
@@ -540,6 +550,32 @@ class ClientCore:
             return call.empty(status, headers)
         raise self.refusal(call.what, status, headers, body)
 
+    # The line for files (SPEC.md § 25).
+
+    def queue_place(self) -> Call[QueuePlace | None]:
+        return Call("GET", "/queue", _read_queue, "queue")
+
+    def queue_leave(self) -> Call[None]:
+        return Call("DELETE", "/queue", _reject, "queue", statuses=(), empty_statuses=(204,), empty=_none)
+
+    def queue_pass(self) -> Call[QueuePlace | None]:
+        return Call("PUT", "/queue/pass", _read_queue, "queue pass")
+
+    @staticmethod
+    def not_waited(place: QueuePlace) -> Queued:
+        """The error of a file whose app chose not to wait for its turn."""
+        problem = Problem(
+            schema=SCHEMA,
+            type="https://lantern.boreale.dev/errors/queued",
+            title="Waiting for its turn",
+            status=503,
+            code="queued",
+            queue=place,
+        )
+        error = Queued(503, problem)
+        error.left = True
+        return error
+
     # Maintenance (SPEC.md § 4.4).
 
     def server_time(self, headers: Headers) -> datetime:
@@ -557,10 +593,15 @@ class ClientCore:
         error = self.error(what, status, headers, body)
         if isinstance(error, InMaintenance):
             self.keep_maintenance(error.maintenance)
+        if isinstance(error, Queued):
+            self.line.said(error.place)
         return error
 
     def announced(self, event: ServerEvent) -> None:
-        """An event of the server's: `maintenance` has the handshake read again, after a wait of its own."""
+        """An event of the server's: `maintenance` has the handshake read again, after a wait of its own; `turn`, the
+        files that wait asked for now (SPEC.md § 25.2)."""
+        if event.event == "turn":
+            self.line.turn_came()
         if event.event == "maintenance":
             due = self.clock() + event_wait(event.data.get("spread"))
             self._handshake_due = due if self._handshake_due is None else min(due, self._handshake_due)

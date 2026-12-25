@@ -3,7 +3,7 @@
   "sdk": {
     "version": "0.5.0",
     "spec_draft": "0.11",
-    "c_api_version": 45,
+    "c_api_version": 46,
     "c_abi_version": 1,
     "release": "0.5.0",
     "repository": "https://github.com/boreale-labs/lantern-sdk",
@@ -914,7 +914,7 @@
       "family": "queue",
       "support": {
         "cpp": {
-          "client": "no",
+          "client": "yes",
           "server": "no"
         },
         "c": {
@@ -922,8 +922,8 @@
           "server": "no"
         },
         "python": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         },
         "typescript": {
           "client": "no",

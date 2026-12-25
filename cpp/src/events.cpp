@@ -14,8 +14,8 @@ namespace lantern
 namespace
 {
 
-constexpr std::array<std::string_view, 10> kind_names { "ready", "library", "request", "pairing", "save",
-    "sync", "shutdown", "message", "maintenance", "pickup" };
+constexpr std::array<std::string_view, 11> kind_names { "ready", "library", "request", "pairing", "save",
+    "sync", "shutdown", "message", "maintenance", "pickup", "turn" };
 constexpr std::array<std::uint8_t, 3> bom { 0xEFU, 0xBBU, 0xBFU };
 constexpr std::uint32_t max_retry_ms = 24U * 3600U * 1000U;
 
@@ -418,6 +418,21 @@ Read<MaintenanceEvent> read_maintenance_event(std::string_view data, const Decod
         out.active = active->boolean();
     if (const json::Value* spread = root.find("spread"); spread != nullptr && spread->is_number())
         out.spread = spread->to_u64();
+    return out;
+}
+
+Read<TurnEvent> read_turn_event(std::string_view data, const DecodeOptions& options)
+{
+    auto parsed = parse_event(data, options);
+    if (!parsed)
+        return std::unexpected(parsed.error());
+    if (!*parsed)
+        return std::optional<TurnEvent> {};
+    TurnEvent out(Allocator(options.memory));
+    if (const json::Value* hold = (*parsed)->root().find("hold"); hold != nullptr && hold->is_number())
+        out.hold = hold->to_u64();
+    if (out.hold && (*out.hold < 10 || *out.hold > 600))
+        out.hold.reset();
     return out;
 }
 
