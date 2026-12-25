@@ -17,6 +17,7 @@ constant LANTERN_CODE_FORBIDDEN: 8
 constant LANTERN_CODE_GONE: 12
 constant LANTERN_CODE_INTERNAL: 17
 constant LANTERN_CODE_KEY_REQUIRED: 2
+constant LANTERN_CODE_MAINTENANCE: 21
 constant LANTERN_CODE_NONE: 0
 constant LANTERN_CODE_NOT_FOUND: 10
 constant LANTERN_CODE_PRECONDITION_FAILED: 20
@@ -60,6 +61,7 @@ constant LANTERN_ERROR_TRANSPORT: -2
 constant LANTERN_ERROR_UNSUPPORTED: -8
 constant LANTERN_ERROR_USAGE: -9
 constant LANTERN_EVENT_LIBRARY: 1
+constant LANTERN_EVENT_MAINTENANCE: 8
 constant LANTERN_EVENT_MESSAGE: 7
 constant LANTERN_EVENT_PAIRING: 3
 constant LANTERN_EVENT_READY: 0
@@ -219,7 +221,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 42
+define LANTERN_C_API_VERSION: 44
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -727,6 +729,7 @@ function lantern_handshake_features_get_admin: bool lantern_handshake_features_g
 function lantern_handshake_features_get_app_backups: bool lantern_handshake_features_get_app_backups(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_changes: bool lantern_handshake_features_get_changes(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_cheats: bool lantern_handshake_features_get_cheats(const lantern_handshake_features*value, uint64_t*out)
+function lantern_handshake_features_get_companions: bool lantern_handshake_features_get_companions(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_deltas: bool lantern_handshake_features_get_deltas(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_encrypted_saves: bool lantern_handshake_features_get_encrypted_saves(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_events: bool lantern_handshake_features_get_events(const lantern_handshake_features*value, uint64_t*out)
@@ -735,9 +738,11 @@ function lantern_handshake_features_get_extra_count: size_t lantern_handshake_fe
 function lantern_handshake_features_get_homebrew: bool lantern_handshake_features_get_homebrew(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_library: bool lantern_handshake_features_get_library(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_messages: bool lantern_handshake_features_get_messages(const lantern_handshake_features*value, uint64_t*out)
+function lantern_handshake_features_get_offline: bool lantern_handshake_features_get_offline(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_pairing: bool lantern_handshake_features_get_pairing(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_peers: bool lantern_handshake_features_get_peers(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_pickups: bool lantern_handshake_features_get_pickups(const lantern_handshake_features*value, uint64_t*out)
+function lantern_handshake_features_get_queue: bool lantern_handshake_features_get_queue(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_requests: bool lantern_handshake_features_get_requests(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_saves: bool lantern_handshake_features_get_saves(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_sections: bool lantern_handshake_features_get_sections(const lantern_handshake_features*value, uint64_t*out)
@@ -756,6 +761,7 @@ function lantern_handshake_get_limits: const lantern_handshake_limits*lantern_ha
 function lantern_handshake_get_maintenance: const lantern_maintenance*lantern_handshake_get_maintenance(const lantern_handshake*value)
 function lantern_handshake_get_motd: lantern_str lantern_handshake_get_motd(const lantern_handshake*value)
 function lantern_handshake_get_name: lantern_str lantern_handshake_get_name(const lantern_handshake*value)
+function lantern_handshake_get_offline: const lantern_handshake_offline*lantern_handshake_get_offline(const lantern_handshake*value)
 function lantern_handshake_get_pages_at: lantern_str lantern_handshake_get_pages_at(const lantern_handshake*value, size_t index)
 function lantern_handshake_get_pages_count: size_t lantern_handshake_get_pages_count(const lantern_handshake*value)
 function lantern_handshake_get_peers: const lantern_handshake_peers*lantern_handshake_get_peers(const lantern_handshake*value)
@@ -800,6 +806,8 @@ function lantern_handshake_limits_get_telemetry_days: bool lantern_handshake_lim
 function lantern_handshake_limits_get_telemetry_history_days: bool lantern_handshake_limits_get_telemetry_history_days(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_telemetry_size: bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_wait: bool lantern_handshake_limits_get_wait(const lantern_handshake_limits*value, uint64_t*out)
+function lantern_handshake_offline_get_lifetime: bool lantern_handshake_offline_get_lifetime(const lantern_handshake_offline*value, uint64_t*out)
+function lantern_handshake_offline_get_peers: bool lantern_handshake_offline_get_peers(const lantern_handshake_offline*value, bool*out)
 function lantern_handshake_peers_get_grant_lifetime: bool lantern_handshake_peers_get_grant_lifetime(const lantern_handshake_peers*value, uint64_t*out)
 function lantern_handshake_peers_get_key: lantern_str lantern_handshake_peers_get_key(const lantern_handshake_peers*value)
 function lantern_handshake_software_get_name: lantern_str lantern_handshake_software_get_name(const lantern_handshake_software*value)
@@ -1198,9 +1206,17 @@ function lantern_problem_get_code: lantern_str lantern_problem_get_code(const la
 function lantern_problem_get_detail: lantern_str lantern_problem_get_detail(const lantern_problem*value)
 function lantern_problem_get_language: lantern_str lantern_problem_get_language(const lantern_problem*value)
 function lantern_problem_get_maintenance: const lantern_maintenance*lantern_problem_get_maintenance(const lantern_problem*value)
+function lantern_problem_get_queue: const lantern_problem_queue*lantern_problem_get_queue(const lantern_problem*value)
 function lantern_problem_get_status: bool lantern_problem_get_status(const lantern_problem*value, uint64_t*out)
 function lantern_problem_get_title: lantern_str lantern_problem_get_title(const lantern_problem*value)
 function lantern_problem_get_type: lantern_str lantern_problem_get_type(const lantern_problem*value)
+function lantern_problem_queue_get_keep: bool lantern_problem_queue_get_keep(const lantern_problem_queue*value, uint64_t*out)
+function lantern_problem_queue_get_passes: bool lantern_problem_queue_get_passes(const lantern_problem_queue*value, uint64_t*out)
+function lantern_problem_queue_get_position: bool lantern_problem_queue_get_position(const lantern_problem_queue*value, uint64_t*out)
+function lantern_problem_queue_get_priority: bool lantern_problem_queue_get_priority(const lantern_problem_queue*value, bool*out)
+function lantern_problem_queue_get_retry: bool lantern_problem_queue_get_retry(const lantern_problem_queue*value, uint64_t*out)
+function lantern_problem_queue_get_state: lantern_str lantern_problem_queue_get_state(const lantern_problem_queue*value)
+function lantern_problem_queue_get_wait: bool lantern_problem_queue_get_wait(const lantern_problem_queue*value, uint64_t*out)
 function lantern_program_console: lantern_str lantern_program_console(const uint8_t*head, size_t size)
 function lantern_random_create: lantern_status lantern_random_create(const lantern_random_callbacks*callbacks, const lantern_allocator*allocator, lantern_random**out, lantern_error*error)
 function lantern_random_create_system: lantern_status lantern_random_create_system(const lantern_allocator*allocator, lantern_random**out, lantern_error*error)
@@ -1823,6 +1839,7 @@ opaque lantern_handshake_account
 opaque lantern_handshake_auth
 opaque lantern_handshake_features
 opaque lantern_handshake_limits
+opaque lantern_handshake_offline
 opaque lantern_handshake_peers
 opaque lantern_handshake_software
 opaque lantern_handshake_static
@@ -1889,6 +1906,7 @@ opaque lantern_port_engine
 opaque lantern_port_original
 opaque lantern_port_original_title
 opaque lantern_problem
+opaque lantern_problem_queue
 opaque lantern_random
 opaque lantern_rating
 opaque lantern_rating_cap

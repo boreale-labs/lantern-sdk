@@ -6449,7 +6449,7 @@ final class OfflineWithdrawn {
   final String purpose;
   final String uid;
   final int iat;
-  final List<List<Object?>> keys;
+  final List<List<Object?>> keys_;
   final List<List<Object?>> files;
   final String signature;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
@@ -6460,7 +6460,7 @@ final class OfflineWithdrawn {
     required this.purpose,
     required this.uid,
     required this.iat,
-    required this.keys,
+    required this.keys_,
     required this.files,
     required this.signature,
     this.extra = const <String, Object?>{},
@@ -6475,7 +6475,7 @@ final class OfflineWithdrawn {
       purpose: req<String>(o, 'purpose', where, asString),
       uid: req<String>(o, 'uid', where, asString),
       iat: req<int>(o, 'iat', where, asInt),
-      keys: req<List<List<Object?>>>(o, 'keys', where, (v, w) => asList<List<Object?>>(v, w, (v, w) => asList<Object?>(v, w, asAny))),
+      keys_: req<List<List<Object?>>>(o, 'keys', where, (v, w) => asList<List<Object?>>(v, w, (v, w) => asList<Object?>(v, w, asAny))),
       files: req<List<List<Object?>>>(o, 'files', where, (v, w) => asList<List<Object?>>(v, w, (v, w) => asList<Object?>(v, w, asAny))),
       signature: req<String>(o, 'signature', where, asString),
       extra: extras(o, keys),
@@ -6493,7 +6493,7 @@ final class OfflineWithdrawn {
     out['uid'] = f2;
     final f3 = iat;
     out['iat'] = f3;
-    final f4 = keys;
+    final f4 = keys_;
     out['keys'] = [for (final e96 in f4) [for (final e95 in e96) e95]];
     final f5 = files;
     out['files'] = [for (final e98 in f5) [for (final e97 in e98) e97]];

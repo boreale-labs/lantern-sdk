@@ -181,6 +181,21 @@ Read<ChunkIndex> Client::chunk_index(const AppChunks& chunks, const DownloadTarg
     return read_chunk_index(response->body, &chunks, target.sha256, target.size, allocator_);
 }
 
+Read<ChunkIndex> Client::index_of(const AppChunks& chunks, const DownloadTarget& target)
+{
+    for (;;)
+    {
+        auto index = chunk_index(chunks, target);
+        if (index || index.error().code() != Code::maintenance)
+            return index;
+        const auto url = resolve_url(origin(), chunks.url, allocator_);
+        if (!url)
+            return std::unexpected(url.error());
+        if (auto over = wait_over(index.error(), family_at(*url, false), target.sha256); !over)
+            return std::unexpected(over.error());
+    }
+}
+
 Read<ChunkIndex> Client::chunk_index_of(const Digest& sha256, std::uint64_t size)
 {
     if (auto ok = ready(Family::deltas); !ok)
@@ -252,7 +267,8 @@ Result<void> Client::fetch_range(DeltaAssembler& assembler, const ByteRange& ran
     if (handler.error())
         return std::unexpected(*handler.error());
     if (handler.status() != 0 && !handler.success())
-        return std::unexpected(problem(handler.status(), handler.error_body(), handler.retry_after()));
+        return std::unexpected(
+            problem(handler.status(), handler.error_body(), handler.retry_after(), source.untrusted));
     if (!sent)
         return std::unexpected(sent.error());
     if (!handler.checked() && !handler.check_headers())
@@ -393,10 +409,19 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
         if (source.dead)
             continue;
         ++report.requests;
-        const auto done = fetch_range(assembler, asking, target, source);
+        auto done = fetch_range(assembler, asking, target, source);
         // The chunks verified before a failure are kept: the next source
         // reads from the first that is not
-        const auto rest = assembler.remaining(range);
+        auto rest = assembler.remaining(range);
+        while (rest && !done && !source.untrusted && done.error().code() == Code::maintenance)
+        {
+            // The server's, the last one: the same request again once it is over (§ 4.4)
+            if (auto over = wait_over(done.error(), family_at(source.url, true), target.sha256); !over)
+                return over;
+            asking = *rest;
+            done   = fetch_range(assembler, asking, target, source);
+            rest   = assembler.remaining(range);
+        }
         if (!rest)
             return {};
         // L-19.1-3: what failed is dropped
@@ -404,8 +429,8 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
         if (!done)
         {
             last = done.error();
-            if (source.ask && file != nullptr)
-                file->failed(*source.ask, done.error(), false, last_pace_);
+            if (const auto ask = source.ask; ask && file != nullptr)
+                file->failed(*ask, done.error(), false, last_pace_);
         }
         asking = *rest;
     }
@@ -529,7 +554,12 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
     for (const ByteRange& range : delta_ranges(*plan, options.gap, allocator_))
     {
         if (auto read = read_range(assembler, range, target, sources, report, options.sources); !read)
+        {
+            // The whole file would wait as well: what came is kept (§ 4.4)
+            if (read.error().code() == Code::maintenance)
+                return std::unexpected(read.error());
             return whole();
+        }
     }
     if (auto finished = assembler.finish(); !finished)
         return whole();
@@ -563,7 +593,9 @@ Result<DeltaReport> Client::download_with_seeds(const DownloadTarget& target, co
         }
     };
     const EndTransfer end { options.peer_trust };
-    const auto index = chunk_index(chunks, target);
+    const auto index = index_of(chunks, target);
+    if (!index && index.error().code() == Code::maintenance)
+        return std::unexpected(index.error());
     if (!index || !*index)
     {
         // No usable index: the file whole, as without this family

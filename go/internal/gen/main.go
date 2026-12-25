@@ -59,8 +59,8 @@ var names = map[string]string{
 	"account/totals":                          "AccountTotals",
 	"account-activity/items[]":                "ActivityItem",
 	"common#about/website":                    "Website",
-	"offline/files":                          "OfflineList", // OfflineFiles is the list's own document
-	"offline/mirrors[]":                      "OfflineMirror",
+	"offline/files":                           "OfflineList", // OfflineFiles is the list's own document
+	"offline/mirrors[]":                       "OfflineMirror",
 	"admin-message-recipients/items[]":        "MessageRecipient",
 	"admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 }

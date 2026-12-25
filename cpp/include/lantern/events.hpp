@@ -112,6 +112,7 @@ enum class EventKind : std::uint8_t
     sync,
     shutdown,
     message,
+    maintenance,
 };
 
 [[nodiscard]] std::optional<EventKind> event_kind(std::string_view name) noexcept;
@@ -239,6 +240,16 @@ struct ShutdownEvent
     explicit ShutdownEvent(const allocator_type& /*allocator*/ = {}) { }
 };
 
+// `maintenance`: one began, ended, or was planned otherwise (§ 4.4, § 18.2). The client then reads the
+// handshake again by itself, at a random moment of `spread` seconds: see Client::handshake_due().
+struct MaintenanceEvent
+{
+    using allocator_type = Allocator;
+    bool active          = false;
+    std::optional<std::uint64_t> spread; // 0 to 3600; read as 60 when it is not there or not of its form
+    explicit MaintenanceEvent(const allocator_type& /*allocator*/ = {}) { }
+};
+
 // Each reads an event's document with the `schema` rule: absent for a newer
 // one (an event the client then ignores, L-18.1-5).
 [[nodiscard]] Read<LibraryEvent> read_library_event(std::string_view data, const DecodeOptions& options = {});
@@ -248,6 +259,8 @@ struct ShutdownEvent
 [[nodiscard]] Read<SyncEvent> read_sync_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<ShutdownEvent> read_shutdown_event(
+    std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<MaintenanceEvent> read_maintenance_event(
     std::string_view data, const DecodeOptions& options = {});
 
 class EventHandler

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -126,6 +127,41 @@ class FakeTransport final : public Transport
         if (answer.cut_after != std::string::npos)
             return fail(Category::transport, "connection reset");
         return {};
+    }
+};
+
+// A maintenance whose clock the test moves.
+struct TestMaintenance final : ServerMaintenance
+{
+    Time at { std::chrono::hours(1000) };
+    [[nodiscard]] Time now() const noexcept override { return at; }
+};
+
+// Waits for the end of a maintenance, in no time.
+struct Patient final : PaceWatch
+{
+    explicit Patient(TestMaintenance& clock)
+        : maintenance_clock(&clock)
+    {
+    }
+    TestMaintenance* maintenance_clock;
+    std::chrono::milliseconds waited { 0 };
+    std::vector<std::string> said; // the server's words, each time the app was asked
+    std::function<void()> each = [] {}; // after each pause
+    bool waits                 = true;
+
+    void heard(const PaceHeard& /*said*/) override { }
+    bool pause(std::chrono::milliseconds time) override
+    {
+        waited += time;
+        maintenance_clock->at += time;
+        each();
+        return true;
+    }
+    bool maintenance(const Maintenance& now) override
+    {
+        said.emplace_back(now.text);
+        return waits;
     }
 };
 

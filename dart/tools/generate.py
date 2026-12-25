@@ -45,7 +45,7 @@ RESERVED = {
     "assert", "break", "case", "catch", "class", "const", "continue", "default", "do", "else", "enum", "extends",
     "false", "final", "finally", "for", "if", "in", "is", "new", "null", "rethrow", "return", "super", "switch",
     "this", "throw", "true", "try", "var", "void", "while", "with", "hashCode", "runtimeType", "toString",
-    "noSuchMethod", "toJson", "extra", "nulls",
+    "noSuchMethod", "toJson", "extra", "nulls", "keys",
 }  # fmt: skip
 
 ANY = "Object?"

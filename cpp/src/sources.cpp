@@ -230,13 +230,15 @@ const FileSources::Place* FileSources::find(std::string_view url) const
 void FileSources::granted(std::optional<Grant> grant, std::int64_t expires, std::int64_t now)
 {
     const std::scoped_lock lock(mutex_);
-    due_ = false;
+    due_      = false;
+    withheld_ = false;
     grant_.clear();
     Vector<Place> before(std::move(places_), allocator_);
     places_.clear();
     if (grant)
     {
         grant_    = grant->grant;
+        expires_  = expires;
         renew_at_ = expires - std::min(grant_renewal, (expires - now) / 4);
         for (const GrantSource& source :
             std::span(grant->sources).first(std::min(grant->sources.size(), sources_limit)))
@@ -263,9 +265,22 @@ void FileSources::granted(std::optional<Grant> grant, std::int64_t expires, std:
             places_.push_back(std::move(place));
 }
 
+// The server gives none while it is in maintenance: the one it gave is used for as long as it lasts, and
+// another is asked for before each request, which the client holds back until it is over (§ 4.4).
+void FileSources::withheld(std::int64_t now)
+{
+    const std::scoped_lock lock(mutex_);
+    withheld_ = true;
+    if (due_ || now >= expires_)
+        grant_.clear();
+    due_ = false;
+}
+
 bool FileSources::needs_grant(std::int64_t now) const
 {
     const std::scoped_lock lock(mutex_);
+    if (withheld_)
+        return true;
     return !grant_.empty() && (due_ || now >= renew_at_)
         && std::ranges::any_of(places_, [this](const Place& place) { return place.named && open(place); });
 }
@@ -356,6 +371,7 @@ FileSources::Ask FileSources::next()
             const auto left = passed.left ? std::chrono::milliseconds(0) : passed.later.left(now);
             if (left.count() == 0)
                 continue;
+            ask.passed    = ask.meanwhile ? std::min(ask.passed, left) : left;
             ask.meanwhile = true;
             ask.wait      = std::min(ask.wait, left);
         }
