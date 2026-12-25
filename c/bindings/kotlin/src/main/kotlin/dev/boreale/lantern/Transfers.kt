@@ -34,6 +34,24 @@ enum class BytesFrom { SERVER, MIRROR, PEER }
 data class PaceHeard(val file: String, val from: BytesFrom, val pace: Pace?, val waitMillis: Long)
 
 /**
+ * A server's maintenance (SPEC.md 4.4), planned or under way. What it says is empty,
+ * or null, when the server does not say it: `start` and `end` as RFC 3339 (`end` is
+ * no promise), `text` plain and for people, `open` the families that still answer,
+ * and in how many seconds to ask again.
+ */
+data class Maintenance(
+    val active: Boolean,
+    val start: String = "",
+    val end: String = "",
+    val text: String = "",
+    val open: List<String> = emptyList(),
+    val retrySeconds: Long? = null,
+)
+
+internal fun Fields.maintenance() =
+    Maintenance(flag(), text(), text(), text(), retrySeconds = longOrNull(), open = rest { text() })
+
+/**
  * Hears what slows the files that a client reads, on the thread that reads them. It
  * is a hint for people: show it only once the app saw for itself that it waits for
  * the network. What a function throws ends the download, and comes out of the call
@@ -51,6 +69,13 @@ fun interface PaceWatch {
         Thread.sleep(millis)
         return true
     }
+
+    /**
+     * The server is in maintenance and stopped a file: asked then, and each time it
+     * still is. True waits for its end, however long, and goes on from where the file
+     * stopped; false throws the error (its code is "maintenance").
+     */
+    fun maintenance(said: Maintenance): Boolean = false
 }
 
 /** What the JNI side calls. */
@@ -65,6 +90,9 @@ internal class PaceBox(private val watch: PaceWatch) {
 
     @JvmName("pause")
     internal fun pause(millis: Long): Boolean = watch.pause(millis)
+
+    @JvmName("maintenance")
+    internal fun maintenance(said: ArrayList<ByteArray>): Boolean = watch.maintenance(Fields(said).maintenance())
 }
 
 /** What slowed a download. */

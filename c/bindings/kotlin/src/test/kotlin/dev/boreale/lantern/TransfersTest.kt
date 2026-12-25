@@ -7,6 +7,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -22,6 +23,9 @@ private val measured = MeasuredDownload(
 private const val ENTRY =
     """{"schema":1,"platform":"switch","console":"Q7rT2mXv9KpLw4ZsB1nYcE","homebrew":"org.example.shelf","received":"2026-12-23T10:00:00Z","size":300,"device":"Living room Switch","device_id":"d_4kP9","uses":["view"],"sections":["transfers"],"refused":[],"stopped":[]}"""
 
+private const val CLOSED =
+    """{"active":true,"text":"The shelf moves to a larger disk 📚","end":"2027-01-01T00:00:00Z","retry":1,"open":["events","account"]}"""
+
 /** Hears, and lets the time pass until `most` milliseconds of a wait. */
 private class Watch(private val most: Long = Long.MAX_VALUE) : PaceWatch {
     val said = mutableListOf<PaceHeard>()
@@ -35,6 +39,14 @@ private class Watch(private val most: Long = Long.MAX_VALUE) : PaceWatch {
         assertTrue(millis in 1..200)
         waited += millis
         return waited < most && super.pause(millis)
+    }
+
+    val maintenances = mutableListOf<Maintenance>()
+    var waitsForItsEnd = true
+
+    override fun maintenance(said: Maintenance): Boolean {
+        maintenances += said
+        return waitsForItsEnd
     }
 }
 
@@ -99,6 +111,63 @@ class TransfersTest {
         }
         assertEquals(0, impatient.waited)
         server(60).client { client -> assertFailsWith<LanternException> { client.take(Kept()) } }
+    }
+
+    /** Closed once the file is asked for, and open again a second later. */
+    private fun closed(): ScriptedServer {
+        var begun = 0L
+        fun over() = begun != 0L && System.nanoTime() - begun > 900_000_000
+        fun hello(open: String) =
+            if (begun == 0L || over()) open else open.replaceFirst("{", "{\"maintenance\":$CLOSED,")
+        return ScriptedServer(::hello) {
+            when {
+                it.path != "/files/f_frost" -> refuse(404, "not_found")
+                over() -> HttpResponse(200, emptyArray(), frost)
+                else -> {
+                    if (begun == 0L) begun = System.nanoTime()
+                    HttpResponse(
+                        503, refuse(503, "maintenance").headers + arrayOf("Retry-After", "1"),
+                        """{"schema":1,"title":"No","status":503,"code":"maintenance","maintenance":$CLOSED}""".toByteArray(),
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun aMaintenanceIsWaitedForWhenTheAppSaysSo() {
+        val watch = Watch()
+        val sink = Kept()
+        closed().client(watch, longestWaitSeconds = 1) { client ->
+            assertNull(client.maintenance())
+            assertNull(client.handshakeDueMillis())
+            client.take(sink)
+            assertNull(client.maintenance())
+        }
+        assertContentEquals(frost, sink.bytes)
+        val said = watch.maintenances.first()
+        assertTrue(said.active)
+        assertEquals("The shelf moves to a larger disk 📚", said.text)
+        assertEquals("2027-01-01T00:00:00Z", said.end)
+        assertEquals("", said.start)
+        assertEquals(listOf("events", "account"), said.open)
+        assertEquals(1L, said.retrySeconds)
+        assertTrue(watch.waited >= 900, "${watch.waited}")
+    }
+
+    @Test
+    fun aMaintenanceIsAnErrorOtherwise() {
+        val watch = Watch().apply { waitsForItsEnd = false }
+        val server = closed()
+        server.client(watch) { client ->
+            repeat(2) {
+                assertEquals("maintenance", assertFailsWith<LanternException> { client.take(Kept()) }.code)
+            }
+            assertEquals(1, server.asked.size) // it is not asked again before it is time
+            assertEquals(client.maintenance(), watch.maintenances.first())
+            assertTrue(assertNotNull(client.handshakeDueMillis()) in 0..1000)
+        }
+        assertEquals(0, watch.waited)
     }
 
     @Test

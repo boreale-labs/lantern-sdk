@@ -181,7 +181,8 @@ LANTERN_API lantern_status lantern_client_create(
     settings.pace          = c.pace == nullptr ? nullptr : &c.pace->watch;
     if (c.longest_wait_s != 0)
         settings.longest_wait = std::chrono::seconds(c.longest_wait_s);
-    auto made = lantern::Client::create(*c.transport->impl, settings);
+    settings.maintenance = c.maintenance == nullptr ? nullptr : &c.maintenance->shared;
+    auto made            = lantern::Client::create(*c.transport->impl, settings);
     if (!made)
         return fail(error, made.error());
     *out = box_new<lantern_client>(resource.get(), resource.get(), std::move(*made));
@@ -205,6 +206,30 @@ LANTERN_API lantern_status lantern_client_handshake(
 LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client* client)
 {
     return client == nullptr ? nullptr : wrap(client->client.server());
+}
+
+LANTERN_API lantern_status lantern_client_maintenance(
+    const lantern_client* client, lantern_maintenance** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out      = nullptr;
+    auto said = client->client.maintenance();
+    ok(error);
+    if (!said)
+        return LANTERN_ABSENT;
+    *out = wrap_mutable(box_new<lantern::Maintenance>(client->resource.get(), std::move(*said)));
+    return LANTERN_OK;
+}
+
+LANTERN_API bool lantern_client_handshake_due(const lantern_client* client, uint64_t* milliseconds)
+{
+    if (client == nullptr)
+        return false;
+    const auto due = client->client.handshake_due();
+    if (due && milliseconds != nullptr)
+        *milliseconds = static_cast<std::uint64_t>(due->count());
+    return due.has_value();
 }
 
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family)

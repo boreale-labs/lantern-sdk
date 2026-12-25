@@ -1379,6 +1379,7 @@ LANTERN_API void lantern_grant_free(lantern_grant* value);
 LANTERN_API void lantern_sync_state_free(lantern_sync_state* value);
 LANTERN_API void lantern_sync_collection_free(lantern_sync_collection* value);
 LANTERN_API void lantern_wish_free(lantern_wish* value);
+LANTERN_API void lantern_maintenance_free(lantern_maintenance* value);
 
 #ifdef __cplusplus
 }

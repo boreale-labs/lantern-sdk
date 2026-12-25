@@ -26,6 +26,7 @@
 #include <lantern/encrypted_save.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/maintenance.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/nearby.hpp>
 #include <lantern/peer_trust.hpp>
@@ -142,6 +143,7 @@ class PaceCalls final : public lantern::PaceWatch
     }
     void heard(const lantern::PaceHeard& said) override;
     [[nodiscard]] bool pause(std::chrono::milliseconds time) override;
+    [[nodiscard]] bool maintenance(const lantern::Maintenance& said) override;
 
   private:
     const lantern_pace_callbacks* callbacks_;
@@ -349,6 +351,17 @@ struct lantern_client
     lantern_client(lantern_c::Resource* memory, lantern::Client&& made)
         : resource(memory)
         , client(std::move(made))
+    {
+    }
+};
+
+// What the clients of one server share of its maintenance (§ 4.4).
+struct lantern_server_maintenance
+{
+    lantern::ServerMaintenance shared;
+
+    explicit lantern_server_maintenance(lantern::Allocator allocator)
+        : shared(allocator)
     {
     }
 };

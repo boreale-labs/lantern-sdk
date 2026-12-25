@@ -57,6 +57,9 @@ def load_cpp_generator():
 # The sync values (gen_types.py's VALUES) given accessors here.
 C_VALUES = {"Wish"}
 
+# The parts of a document that a function of lantern.h gives alone, freed like one.
+C_GIVEN = ["Maintenance"]
+
 # What the C API already named otherwise: a name it has given never changes.
 C_NAMES = {"MessageBlock": "message_rich"}
 
@@ -124,7 +127,7 @@ class Model:
         order = gt.ordered(g)
         self.order = [name for name in order if name in reachable]
         self.roots = []
-        for _, _, name in [*self.documents, *((None, None, v) for v in self.values)]:
+        for name in [*(name for _, _, name in self.documents), *self.values, *C_GIVEN]:
             if name not in self.roots:
                 self.roots.append(name)
 

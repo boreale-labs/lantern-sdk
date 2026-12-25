@@ -29,6 +29,7 @@ typedef struct native_client
     lantern_pace_watch* lantern_pace;
     jmethodID pace_heard;
     jmethodID pace_pause;
+    jmethodID pace_maintenance;
     jthrowable pace_thrown;
     /* The pages of messages read since the first one, and the saves of the
      * last list: what is asked of one of them by its id needs the document */

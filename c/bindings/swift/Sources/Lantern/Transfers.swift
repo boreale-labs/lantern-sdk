@@ -49,6 +49,61 @@ public struct PaceHeard: Equatable {
     public let wait: TimeInterval?
 }
 
+/// A server's maintenance (SPEC.md 4.4), planned or under way; nil where the server does not say.
+public struct Maintenance: Equatable {
+    /// Under way; false: planned.
+    public let active: Bool
+    /// RFC 3339, as `end`, which is no promise.
+    public let start: String?
+    public let end: String?
+    /// Plain, for people.
+    public let text: String?
+    /// The families that still answer.
+    public let open: [String]
+    /// In how many seconds to ask again.
+    public let retry: TimeInterval?
+
+    init(_ said: OpaquePointer?) {
+        func words(_ text: lantern_str) -> String? {
+            text.data == nil || text.size == 0 ? nil : string(text)
+        }
+        var active = false
+        _ = lantern_maintenance_get_active(said, &active)
+        self.active = active
+        start = words(lantern_maintenance_get_start(said))
+        end = words(lantern_maintenance_get_end(said))
+        text = words(lantern_maintenance_get_text(said))
+        self.open = (0..<lantern_maintenance_get_open_count(said)).map {
+            string(lantern_maintenance_get_open_at(said, $0))
+        }
+        var seconds: UInt64 = 0
+        retry = lantern_maintenance_get_retry(said, &seconds) ? TimeInterval(seconds) : nil
+    }
+}
+
+extension Client {
+    /// The server's maintenance, as it last said; nil without one. While it is under way the calls it closes throw at
+    /// once, without asking the server: keep the library on the screen, and say it.
+    public func maintenance() throws -> Maintenance? {
+        var error = newError()
+        var said: OpaquePointer?
+        let status = lantern_client_maintenance(client, &said, &error)
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_maintenance_free(said) }
+        return Maintenance(said)
+    }
+
+    /// In how long an app that only shows the maintenance calls `handshake()` again, 0 when it is time; nil when
+    /// nothing asks for it.
+    public var handshakeDue: TimeInterval? {
+        var milliseconds: UInt64 = 0
+        return lantern_client_handshake_due(client, &milliseconds) ? TimeInterval(milliseconds) / 1000 : nil
+    }
+}
+
 /// Hears what slows the files that a client reads, on the thread that reads them. It is a hint for people: show it
 /// only once the app saw for itself that it waits for the network. Do not call the client from here.
 public protocol PaceWatch: AnyObject {
@@ -57,12 +112,20 @@ public protocol PaceWatch: AnyObject {
     /// Lets this time pass, a fifth of a second at most, in a wait that was asked for; false gives the download up.
     /// By default it sleeps: `FileSources.cancel()` ends the wait too.
     func pause(_ time: TimeInterval) -> Bool
+    /// The server is in maintenance and stopped a file: asked then, and each time it still is. True waits for its end,
+    /// however long, and goes on from where the file stopped; false, the default, throws the error (`code` is
+    /// "maintenance").
+    func maintenance(_ said: Maintenance) -> Bool
 }
 
 extension PaceWatch {
     public func pause(_ time: TimeInterval) -> Bool {
         Thread.sleep(forTimeInterval: time)
         return true
+    }
+
+    public func maintenance(_ said: Maintenance) -> Bool {
+        false
     }
 }
 
@@ -88,6 +151,9 @@ final class PaceBox {
         }
         callbacks.pause = { user, milliseconds in
             Unmanaged<PaceBox>.fromOpaque(user!).takeUnretainedValue().watch.pause(TimeInterval(milliseconds) / 1000)
+        }
+        callbacks.maintenance = { user, said in
+            Unmanaged<PaceBox>.fromOpaque(user!).takeUnretainedValue().watch.maintenance(Maintenance(said))
         }
         var error = newError()
         var made: OpaquePointer?

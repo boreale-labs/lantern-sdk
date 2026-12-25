@@ -6110,5 +6110,10 @@ LANTERN_API void lantern_wish_free(lantern_wish* value)
     unbox(as_mutable(value));
 }
 
+LANTERN_API void lantern_maintenance_free(lantern_maintenance* value)
+{
+    unbox(as_mutable(value));
+}
+
 } // extern "C"
 // NOLINTEND(readability-identifier-naming,misc-use-internal-linkage)

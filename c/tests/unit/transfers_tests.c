@@ -240,6 +240,11 @@ typedef struct shelf
     uint32_t longest; /* of one pause */
     uint64_t gives_up; /* once it waited this long; 0: never */
     bool released;
+    lantern_server_maintenance* shared; /* what its clients share; NULL: nothing */
+    bool waits; /* for the end of a maintenance */
+    int asked; /* whether it does */
+    char said[64];
+    uint64_t retry;
 } shelf;
 
 static const char frost[] = "the bytes of Frostline Tales";
@@ -261,6 +266,15 @@ static bool shelf_pause(void* user, uint32_t milliseconds)
     return s->gives_up == 0 || s->waited < s->gives_up;
 }
 
+static bool shelf_maintenance(void* user, const lantern_maintenance* said)
+{
+    shelf* s = user;
+    ++s->asked;
+    (void)snprintf(s->said, sizeof(s->said), "%s", lantern_maintenance_get_text(said).data);
+    (void)lantern_maintenance_get_retry(said, &s->retry);
+    return s->waits;
+}
+
 static void shelf_released(void* user)
 {
     ((shelf*)user)->released = true;
@@ -278,6 +292,7 @@ static bool shelf_open(shelf* s, bool watched, bool pauses, uint32_t longest_wai
     callbacks.heard                  = shelf_heard;
     callbacks.pause                  = pauses ? shelf_pause : NULL;
     callbacks.release                = shelf_released;
+    callbacks.maintenance            = shelf_maintenance;
     lantern_client_config config     = LANTERN_INIT(lantern_client_config);
     config.origin                    = ORIGIN;
     config.user_agent                = "LanternCTests/0.6";
@@ -392,6 +407,135 @@ static void a_wait_ends_with_its_user_or_its_time(void)
     lantern_pace_watch_free(NULL);
 }
 
+#define CLOSED                                                                                               \
+    "\"maintenance\":{\"active\":true,\"text\":\"The shelf moves to a larger disk.\",\"retry\":1,"           \
+    "\"open\":[\"events\"]}"
+#define OPEN_SHELF                                                                                           \
+    "{\"schema\":1,\"uid\":\"3f6c1a52-8d0e-4b7a-9c21-5e4d7a1b2c3d\",\"name\":\"Harbour shelf\","             \
+    "\"base\":\"/api/lantern\",\"versions\":[1],\"platforms\":[\"switch\"],"                                 \
+    "\"account\":{\"state\":\"active\",\"scopes\":[\"library\"],\"bound\":false},"                           \
+    "\"features\":{\"library\":1,\"titles\":1,\"changes\":1,\"events\":1},"                                  \
+    "\"auth\":{\"bearer_only\":true,\"skew\":300}"
+
+/* The handshake, then the file refused once: its maintenance is over when the handshake is read again */
+static void closed_for_a_second(shelf* s)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    fake_add(&s->server, "GET", "/.well-known/lantern", 200, OPEN_SHELF "}");
+    lantern_handshake* handshake = NULL;
+    CHECK_CALL(lantern_client_handshake(s->client, &handshake, &error), LANTERN_OK, &error);
+    lantern_handshake_free(handshake);
+    fake_route* route = fake_problem(&s->server, "GET", "/f_frost", 503,
+        "{\"schema\":1,\"title\":\"Maintenance\",\"status\":503,\"code\":\"maintenance\"," CLOSED "}");
+    route->times      = 1;
+    fake_header(route, "Retry-After", "1");
+}
+
+/* L-4.4-18 */
+static void a_maintenance_is_waited_for_when_the_app_says_so(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    shelf s;
+    /* The library sleeps, and longest_wait_s does not count */
+    if (shelf_open(&s, true, false, 1))
+    {
+        closed_for_a_second(&s);
+        s.waits = true;
+        CHECK_CALL(take(&s, &error), LANTERN_OK, &error);
+        CHECK(s.asked >= 1 && s.retry == 1);
+        CHECK(strcmp(s.said, "The shelf moves to a larger disk.") == 0);
+        CHECK(s.first.from == LANTERN_BYTES_FROM_SERVER && s.first.wait_ms > 0);
+        CHECK(s.last.wait_ms == 0);
+        CHECK(!lantern_client_handshake_due(s.client, NULL));
+    }
+    shelf_close(&s);
+    /* Its user cancels */
+    if (shelf_open(&s, true, true, 0))
+    {
+        closed_for_a_second(&s);
+        s.waits    = true;
+        s.gives_up = 400;
+        CHECK_STATUS(take(&s, &error), LANTERN_ERROR_USAGE);
+        CHECK(s.waited == 400);
+    }
+    shelf_close(&s);
+}
+
+/* L-4.4-16, L-4.4-17 */
+static void a_maintenance_is_an_error_otherwise(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    for (int watched = 0; watched < 2; ++watched)
+    {
+        shelf s;
+        if (shelf_open(&s, watched != 0, true, 0))
+        {
+            lantern_maintenance* said = NULL;
+            uint64_t due              = 7;
+            CHECK_STATUS(lantern_client_maintenance(s.client, &said, &error), LANTERN_ABSENT);
+            CHECK(said == NULL);
+            CHECK(!lantern_client_handshake_due(s.client, &due) && due == 7);
+            closed_for_a_second(&s);
+            const int before = s.server.requests;
+            for (int i = 0; i < 3; ++i)
+            {
+                CHECK(take(&s, &error) < 0);
+                CHECK(error.code == LANTERN_CODE_MAINTENANCE && error.retry_after == 1);
+            }
+            CHECK(s.server.requests == before + 1); /* it is not asked again before it is time */
+            CHECK(s.waited == 0 && s.asked == (watched != 0 ? 3 : 0));
+            CHECK_CALL(lantern_client_maintenance(s.client, &said, &error), LANTERN_OK, &error);
+            bool active = false;
+            CHECK(lantern_maintenance_get_active(said, &active) && active);
+            CHECK(strcmp(lantern_maintenance_get_text(said).data, "The shelf moves to a larger disk.") == 0);
+            CHECK(lantern_maintenance_get_open_count(said) == 1);
+            CHECK(lantern_client_handshake_due(s.client, &due) && due <= 1000);
+            lantern_maintenance_free(said);
+        }
+        shelf_close(&s);
+    }
+    lantern_maintenance* said = NULL;
+    CHECK_STATUS(lantern_client_maintenance(NULL, &said, &error), LANTERN_ERROR_USAGE);
+    CHECK(!lantern_client_handshake_due(NULL, NULL));
+    lantern_maintenance_free(NULL);
+}
+
+static void the_clients_of_a_server_share_its_maintenance(void)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    shelf s;
+    if (shelf_open(&s, true, true, 0))
+    {
+        CHECK_CALL(lantern_server_maintenance_create(&s.allocator, &s.shared, &error), LANTERN_OK, &error);
+        lantern_client* clients[2]   = { NULL, NULL };
+        lantern_client_config config = LANTERN_INIT(lantern_client_config);
+        config.origin                = ORIGIN;
+        config.user_agent            = "LanternCTests/0.6";
+        config.transport             = s.transport;
+        config.allocator             = &s.allocator;
+        config.maintenance           = s.shared;
+        for (size_t i = 0; i < 2; ++i)
+            CHECK_CALL(lantern_client_create(&config, &clients[i], &error), LANTERN_OK, &error);
+        fake_add(&s.server, "GET", "/.well-known/lantern", 200, OPEN_SHELF "," CLOSED "}");
+        lantern_handshake* handshake = NULL;
+        CHECK_CALL(lantern_client_handshake(clients[0], &handshake, &error), LANTERN_OK, &error);
+        lantern_handshake_free(handshake);
+        /* The other one read nothing, and knows */
+        lantern_maintenance* said = NULL;
+        CHECK_CALL(lantern_client_maintenance(clients[1], &said, &error), LANTERN_OK, &error);
+        lantern_maintenance_free(said);
+        CHECK(lantern_client_handshake_due(clients[1], NULL));
+        /* One that has its own does not */
+        CHECK_STATUS(lantern_client_maintenance(s.client, &said, &error), LANTERN_ABSENT);
+        lantern_client_free(clients[0]);
+        lantern_client_free(clients[1]);
+        lantern_server_maintenance_free(s.shared);
+    }
+    shelf_close(&s);
+    CHECK_STATUS(lantern_server_maintenance_create(NULL, NULL, &error), LANTERN_ERROR_USAGE);
+    lantern_server_maintenance_free(NULL);
+}
+
 const test_case transfers_tests[] = {
     { "transfers: what a client reads of Lantern-Pace, by the vectors", the_vectors_of_pace },
     { "transfers: the cause of a download, by the vectors", the_vectors_of_causes },
@@ -400,5 +544,10 @@ const test_case transfers_tests[] = {
     { "transfers: the section leaves for a user who agreed to it", it_leaves_for_a_user_who_agreed_to_it },
     { "client: a server that says later is waited for (Annex B.2)", a_server_that_says_later_is_waited_for },
     { "client: a wait ends with its user or its time", a_wait_ends_with_its_user_or_its_time },
+    { "client: a maintenance is waited for when the app says so (L-4.4-18)",
+        a_maintenance_is_waited_for_when_the_app_says_so },
+    { "client: a maintenance is an error otherwise (L-4.4-16)", a_maintenance_is_an_error_otherwise },
+    { "client: the clients of a server share its maintenance",
+        the_clients_of_a_server_share_its_maintenance },
 };
 const size_t transfers_test_count = COUNT(transfers_tests);
