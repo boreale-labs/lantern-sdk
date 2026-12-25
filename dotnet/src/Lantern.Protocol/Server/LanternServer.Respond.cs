@@ -152,7 +152,7 @@ public sealed partial class LanternServer
     }
 
     /// <summary>An answer with an error: the document, never a 2xx, no body for a HEAD.</summary>
-    private static ServerReply ProblemReply(ServerRequest request, ServerProblemException problem)
+    internal static ServerReply ProblemReply(ServerRequest request, ServerProblemException problem)
     {
         var body = Encoding.UTF8.GetBytes(problem.ToJson().ToJsonString(Plain));
         var headers = new Headers();

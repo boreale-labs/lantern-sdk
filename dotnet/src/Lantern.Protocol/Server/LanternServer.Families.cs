@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry", "queue",
+        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry", "queue", "offline",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -69,6 +69,7 @@ public sealed partial class LanternServer
         "sections" => _library.Offers(family) || Ranks,
         "events" => _hub is not null,
         "queue" => Queue is not null,
+        "offline" => !OfflineSettings.Off,
         "sync" => _gate is not null && _sync is not null,
         "peers" => _grantKey is not null,
         "admin" => _gate?.Auth.Admin is not null,
@@ -143,9 +144,10 @@ public sealed partial class LanternServer
         public bool HidesHomebrew(Homebrew entry) => HidesRated(entry.Ratings);
     }
 
-    private async Task<Hider> HiderAsync(Caller caller, CancellationToken ct)
+    private Task<Hider> HiderAsync(Caller caller, CancellationToken ct) => HiderAsync(caller.RatingCap, ct);
+
+    private async Task<Hider> HiderAsync(RatingCap? cap, CancellationToken ct)
     {
-        var cap = caller.RatingCap;
         var rated = new Dictionary<(string, string), IReadOnlyList<Rating>>();
         if (cap is not null && _library.Offers("titles"))
         {
@@ -248,6 +250,9 @@ public sealed partial class LanternServer
                 case "queue":
                     Add("queue", ["GET", "HEAD", "DELETE"], (r, c, _, t) => QueueAsync(r, c, t));
                     break;
+                case "offline":
+                    Add("offline", Read, (r, c, _, t) => OfflineAsync(r, c, t));
+                    break;
             }
 
             return routes;
@@ -258,6 +263,13 @@ public sealed partial class LanternServer
             var second = segments[1];
             switch (first)
             {
+                case "offline" when second == "withdrawn":
+                    Add("offline", Read, (r, c, _, t) => OfflineWithdrawnAsync(r, c, t));
+                    break;
+                case "offline" when second == "card":
+                    Add("offline", ["PUT"], (r, c, _, t) => OfflineCardAsync(r, c, t));
+                    Add("offline", ["DELETE"], (r, c, _, t) => OfflineCardDropAsync(r, c, t));
+                    break;
                 case "apps" when second == "missing":
                     Add("library", ["POST"], (r, c, _, t) => MissingAsync(r, c, t));
                     break;
@@ -340,6 +352,13 @@ public sealed partial class LanternServer
                 Add("messages", ["PUT"], (r, c, _, t) => MessageAnswerAsync(r, c, id, t));
             }
 
+            return routes;
+        }
+
+        if (n == 3 && first == "offline" && segments[1] == "files" && segments[2].Length > 0)
+        {
+            var root = segments[2];
+            Add("offline", Read, (r, c, _, t) => OfflineFilesAsync(r, c, root, t));
             return routes;
         }
 

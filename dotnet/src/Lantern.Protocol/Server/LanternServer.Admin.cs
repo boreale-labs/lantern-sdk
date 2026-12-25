@@ -297,6 +297,7 @@ public sealed partial class LanternServer
         await ForgetRequestsAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetSyncAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetMessagesAsync(name, cancellationToken).ConfigureAwait(false);
+        await ForgetOfflineAsync(name, cancellationToken).ConfigureAwait(false);
         if (_activity is { } activity)
         {
             await activity.ForgetAsync(name, cancellationToken).ConfigureAwait(false);

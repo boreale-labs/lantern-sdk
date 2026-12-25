@@ -273,6 +273,15 @@ public sealed partial class LanternClient
     /// <summary>An answer the client accepted.</summary>
     internal sealed record Reply(int Status, byte[] Body, Headers Headers);
 
+    // How long a server is waited for by what runs here, when others may stand in for it (L-27.6-1).
+    private readonly AsyncLocal<TimeSpan?> _hurry = new();
+
+    // Where what runs here has the time of the server's last answer noted, whatever that answer was (L-27.4-2).
+    private readonly AsyncLocal<System.Runtime.CompilerServices.StrongBox<double?>?> _dated = new();
+
+    /// <summary>The wait for an answer of the server.</summary>
+    private TimeSpan RequestTimeout => _hurry.Value is { } most && most < _options.Timeout ? most : _options.Timeout;
+
     private string NewNonce()
     {
         Span<byte> random = stackalloc byte[16];
@@ -442,10 +451,15 @@ public sealed partial class LanternClient
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var request = Prepare(call, url);
-            using var response = await Transport.SendAsync(request, call.Timeout ?? _options.Timeout, cancellationToken).ConfigureAwait(false);
+            using var response = await Transport.SendAsync(request, call.Timeout ?? RequestTimeout, cancellationToken).ConfigureAwait(false);
             lock (_gate)
             {
                 _lastSpki = response.Spki;
+            }
+
+            if (_dated.Value is { } dated && response.Headers["Date"] is { } date)
+            {
+                dated.Value = ParseHttpDate(date) ?? dated.Value;
             }
 
             var signed = request.Headers.Contains("Signature");

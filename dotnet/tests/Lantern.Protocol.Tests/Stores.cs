@@ -28,6 +28,7 @@ internal sealed class Stores : IDisposable
         Activity = inFile ? new SqliteActivity(_folder.File("activity.sqlite3")) : new MemoryActivity();
         Messages = inFile ? new SqliteMessages(_folder.File("messages.sqlite3")) : new MemoryMessages();
         Telemetry = inFile ? new SqliteTelemetry(_folder.File("telemetry.sqlite3")) : new MemoryTelemetry();
+        Offline = inFile ? new SqliteOffline(_folder.File("offline.sqlite3")) : new MemoryOffline();
         Requests = inFile ? new SqliteRequests(_folder.File("requests.sqlite3")) : new MemoryRequests();
         Sync = inFile ? new SqliteSync(_folder.File("sync.sqlite3"), clock: clock) : new MemorySyncStore(clock: clock);
         Events = inFile ? new SqliteEvents(_folder.File("events.sqlite3")) : new MemoryEvents();
@@ -49,6 +50,8 @@ internal sealed class Stores : IDisposable
     public IActivityStore Activity { get; }
 
     public IMessageStore Messages { get; }
+
+    public IOfflineStore Offline { get; }
 
     public ITelemetryStore Telemetry { get; }
 
@@ -72,7 +75,7 @@ internal sealed class Stores : IDisposable
 
     public void Dispose()
     {
-        foreach (var store in new object[] { Activity, Messages, Telemetry, Accounts, Requests, Sync, Events, Journal })
+        foreach (var store in new object[] { Activity, Messages, Telemetry, Accounts, Requests, Sync, Events, Journal, Offline })
         {
             (store as IDisposable)?.Dispose();
         }

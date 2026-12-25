@@ -162,9 +162,14 @@ public static partial class Signatures
     }
 
     /// <summary>The components a signature covers, in order (SPEC.md § 5.4).</summary>
-    public static IReadOnlyList<string> SignedComponents(bool withToken, bool withBody)
+    public static IReadOnlyList<string> SignedComponents(bool withToken, bool withBody) => SignedComponents([], withToken, withBody);
+
+    // As above, for a kind of request that also covers `named`, each a header's name in lower case and its value, after the
+    // address (a permit's, SPEC.md § 27.4).
+    internal static List<string> SignedComponents(IReadOnlyList<(string Name, string Value)> named, bool withToken, bool withBody)
     {
         var list = new List<string> { "@method", "@target-uri" };
+        list.AddRange(named.Select(n => n.Name));
         if (withToken)
         {
             list.Add("authorization");
@@ -187,9 +192,13 @@ public static partial class Signatures
     }
 
     /// <summary>The signature base (RFC 9421 § 2.5): one line per component, then the parameters, joined by <c>\n</c>.</summary>
-    public static string SignatureBase(string method, string uri, string? authorization, string? digest, string parameters)
+    public static string SignatureBase(string method, string uri, string? authorization, string? digest, string parameters) =>
+        SignatureBase(method, uri, [], authorization, digest, parameters);
+
+    internal static string SignatureBase(string method, string uri, IReadOnlyList<(string Name, string Value)> named, string? authorization, string? digest, string parameters)
     {
         var lines = new List<string> { "\"@method\": " + method, "\"@target-uri\": " + uri };
+        lines.AddRange(named.Select(n => "\"" + n.Name + "\": " + n.Value));
         if (authorization is not null)
         {
             lines.Add("\"authorization\": " + authorization);
@@ -389,9 +398,30 @@ public static partial class Signatures
         int skew = DefaultSkew,
         string? network = null)
     {
+        ArgumentNullException.ThrowIfNull(nonces);
+        var verified = VerifySignature(method, uri, [], headers, publicKey, withToken, withBody, now, skew);
+        return nonces.Take(verified.KeyId, verified.Nonce, now, network)
+            ? verified
+            : throw new SignatureRefusedException("signature_replayed", "This nonce was taken already: a new one for each request.");
+    }
+
+    /// <summary>
+    /// The checks of <see cref="VerifyRequest"/> but for the nonce, which is the caller's to take, for a request that also covers
+    /// <paramref name="named"/>: each a header's name in lower case and its value (a permit's, SPEC.md § 27.4).
+    /// </summary>
+    internal static VerifiedSignature VerifySignature(
+        string method,
+        string uri,
+        IReadOnlyList<(string Name, string Value)> named,
+        RequestHeaders headers,
+        ReadOnlySpan<byte> publicKey,
+        bool withToken,
+        bool withBody,
+        double now,
+        int skew)
+    {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(headers);
-        ArgumentNullException.ThrowIfNull(nonces);
         var rawInput = headers.SignatureInput;
         var rawValue = headers.Signature;
         if (string.IsNullOrEmpty(rawInput) || string.IsNullOrEmpty(rawValue))
@@ -417,7 +447,7 @@ public static partial class Signatures
         }
 
         var covered = m.Groups[1].Value.Split(' ').Select(c => c.Replace("\"", string.Empty, StringComparison.Ordinal)).ToList();
-        var wanted = SignedComponents(withToken, withBody);
+        var wanted = SignedComponents(named, withToken, withBody);
         if (string.Join(' ', covered) != string.Join(' ', wanted))
         {
             throw new SignatureRefusedException(
@@ -439,6 +469,7 @@ public static partial class Signatures
         var baseText = SignatureBase(
             method.ToUpperInvariant(),
             uri,
+            named,
             withToken ? headers.Authorization : null,
             withBody ? headers.ContentDigest : null,
             input[(Label.Length + 1)..]);
@@ -459,13 +490,7 @@ public static partial class Signatures
                 Text.Format($"created is {(long)off} s from this server's clock: take its Date, and sign within {skew} s."));
         }
 
-        var nonce = m.Groups[3].Value;
-        if (!nonces.Take(kid, nonce, now, network))
-        {
-            throw new SignatureRefusedException("signature_replayed", "This nonce was taken already: a new one for each request.");
-        }
-
-        return new VerifiedSignature(kid, created, nonce);
+        return new VerifiedSignature(kid, created, m.Groups[3].Value);
     }
 
     internal static bool NonceOk(string nonce) => NoncePattern().IsMatch(nonce);
@@ -705,7 +730,13 @@ public sealed class SigningKey
     /// <param name="created">The time, in Unix seconds.</param>
     /// <param name="nonce">The nonce (<see cref="Signatures.NewNonce"/>).</param>
     /// <exception cref="DocumentException">The nonce or the address is not one the protocol takes.</exception>
-    public SignedHeaders SignRequest(string method, string url, string? authorization, ReadOnlySpan<byte> body, long created, string nonce)
+    public SignedHeaders SignRequest(string method, string url, string? authorization, ReadOnlySpan<byte> body, long created, string nonce) =>
+        SignRequest(method, url, [], authorization, body, created, nonce);
+
+    // As above, for a kind of request that also covers `named`, each a header's name in lower case and its value, after the
+    // address (a permit's, SPEC.md § 27.4).
+    internal SignedHeaders SignRequest(
+        string method, string url, IReadOnlyList<(string Name, string Value)> named, string? authorization, ReadOnlySpan<byte> body, long created, string nonce)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(nonce);
@@ -716,8 +747,8 @@ public sealed class SigningKey
 
         var withBody = !body.IsEmpty;
         var digest = withBody ? Digests.FormatDigest(Digests.Sha256Hex(body)) : null;
-        var parameters = Signatures.SignatureParams(Signatures.SignedComponents(authorization is not null, withBody), created, nonce, KeyId);
-        var baseText = Signatures.SignatureBase(method.ToUpperInvariant(), Signatures.TargetUri(url), authorization, digest, parameters);
+        var parameters = Signatures.SignatureParams(Signatures.SignedComponents(named, authorization is not null, withBody), created, nonce, KeyId);
+        var baseText = Signatures.SignatureBase(method.ToUpperInvariant(), Signatures.TargetUri(url), named, authorization, digest, parameters);
         var signature = Sign(Encoding.UTF8.GetBytes(baseText));
         return new SignedHeaders(
             digest,

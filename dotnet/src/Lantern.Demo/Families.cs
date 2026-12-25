@@ -49,6 +49,7 @@ internal static class Families
                 Sync = new MemorySyncStore(),
                 Events = new EventOptions(),
                 Peers = new PeersOptions(),
+                Offline = new OfflineOptions { Store = new MemoryOffline() },
                 Queue = new DemoLine(1000),
             });
         var seed = new byte[32];
