@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
@@ -62,6 +63,7 @@ from lantern._generated.models import (
     PickupConsoles,
     PickupCreated,
     Pickups,
+    QueuePlace,
     RatingCap,
     Save,
     Saves,
@@ -108,6 +110,7 @@ from lantern.client.delta import (
     range_headers,
 )
 from lantern.client.download import Verifier
+from lantern.client.line import LOOK
 from lantern.client.reader import PATIENCE, SILENCE, FileReader, Later, MirrorMemory, Route, pace_of
 from lantern.client.shared import (
     SOURCE_FAILURES,
@@ -142,6 +145,7 @@ from lantern.errors import (
     IntegrityError,
     PinMismatch,
     ProblemError,
+    Queued,
     ServerError,
     SlowDown,
     TransportError,
@@ -150,6 +154,7 @@ from lantern.errors import (
 from lantern.events import ServerEvent
 from lantern.icon import icon_problem
 from lantern.limits import CHEAT_SET
+from lantern.line import CAN_WAIT, QUEUE_HEADER, RETRY, OnQueue
 from lantern.messages import SEEN_AT_ONCE, message_image_problem
 from lantern.peer_trust import MemoryPeerPins, PeerChooser, PeerPins, VettedPeer, vet_peers
 from lantern.pinning import ServerRecord, ServerStore
@@ -213,6 +218,7 @@ class LanternClient:
         on_pace: OnPace | None = None,
         patience: float = PATIENCE,
         on_maintenance: OnMaintenance | None = None,
+        on_queue: OnQueue | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         if token is not None and credentials is not None:
@@ -262,6 +268,11 @@ class LanternClient:
         #: its `retry` has passed: True waits, however long, and the file goes on from its last byte; False, or
         #: without one, raises InMaintenance, and the next call goes on from what is kept.
         self.on_maintenance = on_maintenance
+        #: Asked when a server that serves so many devices at a time has a file wait (SPEC.md § 25), and each time it
+        #: says anew where this one stands: True waits, however long, and the file begins or goes on by itself; False
+        #: gives the place back and raises Queued. Without one the server is not told that this client can wait: it
+        #: sends the bytes, slowly while others wait.
+        self.on_queue = on_queue
         self._asking = threading.Lock()
         self._pinned_transports: dict[str, Transport] = {}
         self._custom_peer_transport = peer_transport is not None
@@ -294,6 +305,7 @@ class LanternClient:
         self.core.pipeline.credentials = BearerToken(token) if token is not None else None
         self.core.pipeline.signer = DeviceSigner(key, self.core.now) if key is not None else None
         self.core.keep_maintenance(None)  # what goes on during one is told to each caller
+        self.core.line.said(None)
 
     @property
     def rating_cap(self) -> RatingCap | None:
@@ -383,6 +395,75 @@ class LanternClient:
             except (TransportError, UnexpectedResponse, ServerError, SlowDown):
                 pass
         raise error
+
+    # The line for files (SPEC.md § 25).
+
+    @property
+    def place(self) -> QueuePlace | None:
+        """Where this device stands in the line for the server's files, as the server last said; None when nothing makes
+        it wait. Show `position` and `wait`, a hint in seconds, when they are there (Annex B.24)."""
+        return self.core.line.place
+
+    def queue_place(self) -> QueuePlace | None:
+        """Asks where this device stands: `free`, `full` (a file asked now would wait, about `wait` seconds), `waiting`
+        or `turn`; None when the server says it in a way this library does not know. It takes no place, and keeps the
+        one there is (L-25.2-2). For a server that offers the family `queue`: NotFound otherwise."""
+        place = self._send(self.core.queue_place())
+        self.core.line.said(place)
+        return place
+
+    def leave_queue(self) -> None:
+        """Gives this device's place, or its turn, back: its downloads were cancelled, or came from elsewhere
+        (L-25.5-6)."""
+        self._send(self.core.queue_leave())
+        self.core.line.said(None)
+
+    def use_queue_pass(self) -> QueuePlace | None:
+        """Has this device's place go before the others, for one of the account's `passes`: only when its user just
+        asked for it, for this wait (L-25.5-8). Nothing is used when it has priority already; Conflict without a place,
+        or without a pass left."""
+        place = self._send(self.core.queue_pass())
+        self.core.line.said(place)
+        return place
+
+    def _queues(self, source: Source) -> bool:
+        """Whether a file asked of `source` waits in the server's line as `on_queue` says."""
+        return self.on_queue is not None and source.peer is None and self.core.file_family(source.url) is not None
+
+    def _file_headers(self, url: str, headers: dict[str, str]) -> dict[str, str]:
+        return headers | ({QUEUE_HEADER: CAN_WAIT} if self._queues(Source(url, None, {})) else {})
+
+    def _wait_turn(self, who: object, sha256: str, url: str) -> None:
+        """Before the bytes of a file are asked of the server: waits until this device may ask (L-25.5-2), however long,
+        `on_queue` told of each place it is given; Queued when it says to stop. One download asks for all (L-25.5-3):
+        `who`, until the answer came or `core.line.release(who)`."""
+        line, source, seen = self.core.line, Source(url, None, {}), -1
+        if self.on_queue is None or not self._queues(source):
+            return
+        with line.waits():
+            while (left := line.left(who)) is not None:
+                place = line.place
+                if place is not None and place.state == "waiting" and line.reads != seen:
+                    seen = line.reads
+                    if not self.on_queue(place):
+                        if line.alone():
+                            with contextlib.suppress(LanternError):
+                                self.leave_queue()
+                        raise self.core.not_waited(place)
+                if left > 0:
+                    self._heard(sha256, source, None, left)
+                    self.sleep(min(left, LOOK))  # the event `turn` may come meanwhile
+                    continue
+                if line.told():
+                    return
+                try:
+                    self.queue_place()
+                except (InMaintenance, PinMismatch):
+                    raise
+                except (TransportError, ServerError, SlowDown) as e:
+                    line.put_off(max(RETRY, getattr(e, "retry_after", None) or 0))
+                except (ProblemError, DocumentError, UnexpectedResponse):
+                    return  # it does not say: the file's own answer will
 
     def offers(self, family: str) -> bool:
         """Whether the server offers `family` (`library`, `homebrew`…) to this caller, in a schema this
@@ -706,7 +787,12 @@ class LanternClient:
             yield None
 
     def _goes_on(self, route: Route, source: Source, error: LanternError, platform: str | None) -> bool:
-        """Whether a file goes on after `error`: the server's maintenance, which was waited for."""
+        """Whether a file goes on after `error`: the server's maintenance, which was waited for, or its line, in which
+        the next range waits."""
+        if isinstance(error, Queued) and self._queues(source):
+            if error.left:
+                raise error
+            return True
         if source.peer is not None or not isinstance(error, InMaintenance):
             return False
         self._wait_over(route.file.sha256, source.url, error)
@@ -738,7 +824,7 @@ class LanternClient:
                     if progress is not None:
                         progress(reader.offset, file.size)
         except BaseException as e:
-            if isinstance(e, IntegrityError) or (index is None and not isinstance(e, InMaintenance)):
+            if isinstance(e, IntegrityError) or (index is None and not isinstance(e, InMaintenance | Queued)):
                 part.unlink(missing_ok=True)
             raise
         _files.commit_part(part, dest)
@@ -830,7 +916,7 @@ class LanternClient:
                     report=report,
                     named=sources,
                 )
-            except InMaintenance:  # what is there is a seed of the next call
+            except (InMaintenance, Queued):  # what is there is a seed of the next call
                 raise
             except (LanternError, ValueError, OSError) as e:
                 part.unlink(missing_ok=True)
@@ -921,35 +1007,43 @@ class LanternClient:
         (UnexpectedResponse for a source that answers otherwise, the whole file included), no more than the
         range (L-22.3-3). The server gets the client's credentials; a mirror or a peer, none, and is given up
         after 10 seconds of silence."""
-        url, timeout = source.url, self.timeout
-        if source.peer is None:
-            if not route.begun:
-                self._enter(self.core.file_family(url))
-            request = self.core.prepare("GET", self.core.url(url), headers=range_headers(start, end))
-            transport = self.transport
-        else:
-            request = range_request(self.core.user_agent, url, source.headers, start, end)
-            transport, timeout = self._side_transport(source.peer, source.pin), min(timeout, SILENCE)
-        span = Span(url, start, end)
-        with transport.send(request, timeout=timeout) as response:
-            if response.status >= 400:
-                said = self.core.refusal if source.peer is None else self.core.error
-                raise said(url, response.status, response.headers, _error_body(response))
-            route.begun = route.begun or source.peer is None
-            self._heard(file.sha256, source, pace_of(response.headers, server=source.peer is None))
-            check_range(
-                response.status,
-                response.headers,
-                start=start,
-                end=end,
-                size=file.size,
-                sha256=file.sha256,
-                what=url,
-            )
-            for chunk in response.iter_bytes():
-                span.add(chunk)
-                yield chunk
-            span.finish()
+        url, timeout, who = source.url, self.timeout, object()
+        try:
+            if source.peer is None:
+                if not route.begun:
+                    self._enter(self.core.file_family(url))
+                self._wait_turn(who, file.sha256, url)
+                request = self.core.prepare(
+                    "GET", self.core.url(url), headers=self._file_headers(url, range_headers(start, end))
+                )
+                transport = self.transport
+            else:
+                request = range_request(self.core.user_agent, url, source.headers, start, end)
+                transport, timeout = self._side_transport(source.peer, source.pin), min(timeout, SILENCE)
+            span = Span(url, start, end)
+            with transport.send(request, timeout=timeout) as response:
+                if response.status >= 400:
+                    said = self.core.refusal if source.peer is None else self.core.error
+                    raise said(url, response.status, response.headers, _error_body(response))
+                if source.peer is None:
+                    route.begun = True
+                    self.core.line.served(who)
+                self._heard(file.sha256, source, pace_of(response.headers, server=source.peer is None))
+                check_range(
+                    response.status,
+                    response.headers,
+                    start=start,
+                    end=end,
+                    size=file.size,
+                    sha256=file.sha256,
+                    what=url,
+                )
+                for chunk in response.iter_bytes():
+                    span.add(chunk)
+                    yield chunk
+                span.finish()
+        finally:
+            self.core.line.release(who)
 
     def _download_source(
         self,
@@ -2042,18 +2136,23 @@ class LanternClient:
         renamed to `dest` only once its size and SHA-256 are right. A file
         that is not raises IntegrityError, and its part is deleted; a cut
         connection raises TransportError and keeps the part for the next try."""
-        later = Later(self.patience)
+        later, who = Later(self.patience), object()
         while True:
             try:
                 self._enter(self.core.file_family(url))
-                return self._download(url, dest, sha256=sha256, size=size, resume=resume, progress=progress)
+                self._wait_turn(who, sha256, url)
+                return self._download(url, dest, sha256=sha256, size=size, resume=resume, progress=progress, who=who)
             except InMaintenance as e:
                 self._wait_over(sha256, url, e)
                 continue
             except ProblemError as e:
-                wait = later.holds(url, e, server=True)
+                if isinstance(e, Queued) and not e.left and self._queues(Source(url, None, {})):
+                    continue
+                wait = None if isinstance(e, Queued) and e.left else later.holds(url, e, server=True)
                 if wait is None:
                     raise
+            finally:
+                self.core.line.release(who)
             self._pause(sha256, Source(url, None, {}), later, wait)
 
     def _pause(self, sha256: str, source: Source, later: Later, seconds: float) -> None:
@@ -2069,7 +2168,15 @@ class LanternClient:
             self.on_pace(Heard(sha256, SOURCES[source.peer], pace, wait))
 
     def _download(
-        self, url: str, dest: str | Path, *, sha256: str, size: int, resume: bool, progress: Progress | None
+        self,
+        url: str,
+        dest: str | Path,
+        *,
+        sha256: str,
+        size: int,
+        resume: bool,
+        progress: Progress | None,
+        who: object,
     ) -> Path:
         verifier = Verifier(sha256, size, url)
         target = Path(dest)
@@ -2090,13 +2197,16 @@ class LanternClient:
                     continue
                 _files.commit_part(part, target)
                 return target
-            request = self.core.prepare("GET", self.core.url(url), headers=download_headers(offset))
+            request = self.core.prepare(
+                "GET", self.core.url(url), headers=self._file_headers(url, download_headers(offset))
+            )
             with self.transport.send(request, timeout=self.timeout) as response:
                 if response.status == 416 and offset:
                     part.unlink()
                     continue
                 if response.status not in (200, 206):
                     raise self.core.refusal(url, response.status, response.headers, _error_body(response))
+                self.core.line.served(who)
                 self._heard(sha256, Source(url, None, {}), pace_of(response.headers, server=True))
                 start = verifier.start(response.status, response.headers, offset)
                 if start == 0:

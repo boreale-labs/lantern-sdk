@@ -54,6 +54,7 @@ SCOPE_OF = {
     "app_backups": "app_backups",
     "telemetry": "account",
     "pickups": "pickups",
+    "queue": "library",
 }
 
 
@@ -103,6 +104,7 @@ CORS_HEADERS = (
     "Signature-Input",
     "Accept-Schema",
     "Lantern-Platform",
+    "Lantern-Queue",
     "Lantern-Save-Kind",
     "Lantern-Save-Slot",
     "Lantern-Game-Version",
@@ -187,6 +189,8 @@ ROUTES = (
     Route(("files", "{}"), ("GET", "HEAD"), "library", "file"),
     Route(("changes",), ("GET", "HEAD"), "changes", "changes"),  # with wait, a long poll: family events
     Route(("events",), ("GET",), "events", "events"),
+    Route(("queue",), ("GET", "HEAD", "DELETE"), "queue", "queue"),
+    Route(("queue", "pass"), ("PUT",), "queue", "queue_pass"),
     Route(("grants", "sha256", "{}"), ("GET", "HEAD"), "peers", "grant"),
     Route(("chunks", "sha256", "{}"), ("GET", "HEAD"), "deltas", "chunk_index"),
     Route(("sync",), ("GET", "HEAD"), "sync", "sync_overview"),

@@ -56,6 +56,7 @@ from lantern.server.library import (
     make_package,
     zip_manifest,
 )
+from lantern.server.line import FileLine, LineCaller, LineFile
 from lantern.server.maintenance import Maintenance, Planned
 from lantern.server.message_parts import MessageParts
 from lantern.server.messages import (
@@ -130,6 +131,7 @@ __all__ = [
     "Device",
     "DiscoveryResponder",
     "FileAppBackups",
+    "FileLine",
     "FileRef",
     "FileSaveStore",
     "Invitation",
@@ -138,6 +140,8 @@ __all__ = [
     "LeftPickups",
     "Library",
     "Limiter",
+    "LineCaller",
+    "LineFile",
     "Maintenance",
     "MediaSource",
     "MemoryAccounts",

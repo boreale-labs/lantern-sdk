@@ -284,6 +284,14 @@ SCENARIOS: dict[str, Scenario] = {
             awaited=True,
         ),
         Scenario(
+            "queue-hostile",
+            "A file answered 503 queued, whoever asks, whose place is wrong everywhere: a position of -1, a wait that "
+            "is a text, a retry of 0 (Retry-After: soon), a keep of a second, a priority `yes`, 100000 passes.",
+            "Read a place that waits 60 seconds, kept 120, and nothing more of it (L-25.5-5): ask for the file again "
+            "only after these 60 seconds, however often the app does (L-25.5-2), until its user gives up.",
+            awaited=True,
+        ),
+        Scenario(
             "pickups-hostile",
             "Games left for the console `d_me` (SPEC.md § 23), which accepts them after a question: beside a right one "
             "(`pk_right`), one without a title_id, one whose title_id is a path, one of the platform `web`, one in a "
@@ -802,6 +810,10 @@ class Handler(BaseHTTPRequestHandler):
                 "retry": 0,
             }
             self.problem(503, "maintenance", {"maintenance": said}, Retry_After="0")
+            return
+        if scenario == "queue-hostile":
+            place = {"state": "waiting", "position": -1, "wait": "6 minutes", "retry": 0, "keep": 1, "priority": "yes"}
+            self.problem(503, "queued", {"queue": {**place, "passes": 100000}}, Retry_After="soon")
             return
         digest = "sha-256=:" + base64.b64encode(hashlib.sha256(FILE).digest()).decode() + ":"
         data = FILE

@@ -26,10 +26,12 @@ from lantern._generated.models import (
     Section,
     SectionsSectionsPeriod,
 )
+from lantern.digest import sha256_hex
 from lantern.grants import LIFETIME_LIMIT, make_grant
 from lantern.homebrew import packages_of
 from lantern.http import Headers
 from lantern.limits import WORDS
+from lantern.line import QUEUE_HEADER, can_wait
 from lantern.links import PAGES
 from lantern.missing import missing
 from lantern.profiles import served
@@ -69,7 +71,7 @@ from lantern.server.app_common import (
 )
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
 from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, NewEvent, Recorded, once
-from lantern.server.files import file_response
+from lantern.server.files import FileRef, file_response
 from lantern.server.http import (
     BODY_LIMIT,
     ProblemError,
@@ -88,6 +90,7 @@ from lantern.server.http import (
     unauthorized,
 )
 from lantern.server.library import Account, Authenticate, CheatWriter, ChunkSource, Library, SectionSource
+from lantern.server.line import FileLine, LineCaller, LineFile, queued
 from lantern.server.maintenance import Maintenance
 from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
@@ -193,6 +196,7 @@ class AppBase:
         pickups: PickupStore | None = None,
         pickup_limits: PickupLimits | None = None,
         pages: Iterable[str] = (),
+        queue: FileLine | None = None,
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
@@ -293,6 +297,8 @@ class AppBase:
         self.pickups, self.pickup_limits, self.pickups_on = pickups, pickup_limits or PickupLimits(), True
         self._pickups_lock = threading.RLock()
         self.pages = tuple(p for p in PAGES if p in pages)
+        #: Who waits for the bytes of a file (SPEC.md § 25): None, nobody does. It may be set while the server runs.
+        self.queue = queue
         self._messages_lock = threading.RLock()
         self.message_parts = message_parts or MessageParts.none()
         if messages is not None and self.telemetry is None:  # nothing is shared any more (L-5.9-51)
@@ -709,6 +715,8 @@ class AppBase:
             return self.telemetry is not None and self.telemetry.offered()
         if family == "pickups":
             return self.pickups is not None and self.pickups_on and "library" in self.library.families
+        if family == "queue":
+            return self.queue is not None and "library" in self.library.families
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -1361,8 +1369,41 @@ class AppBase:
                 said = pace_header(self.pace, query, known=account.state != "anonymous")
                 if said is not None:
                     response.headers[PACE_HEADER] = said
+            if length and self._in_line(request, account, file, length):  # sent slowly (L-25.1-5)
+                response.headers.setdefault(PACE_HEADER, "busy")
             self._note_download(account, args[0])
         return response
+
+    # The line for files (SPEC.md § 25); its routes are in app_queue.
+
+    def _line_caller(self, request: ServerRequest, account: Account) -> LineCaller:
+        """Who the line knows a caller by: its device, else its token, else the address it calls from (§ 25.2)."""
+        if account.device is not None:
+            key = "d:" + account.device
+        else:
+            key = "h:" + sha256_hex(f"{self.uid} {self._stream_key(request)}".encode())[:32]
+        user = self.owner(account) if account.name is not None or account.device is not None else None
+        return LineCaller(key, user, request.remote, account)
+
+    def _in_line(self, request: ServerRequest, account: Account, file: FileRef, length: int) -> bool:
+        """Asks the application's line before a file is sent: raises `queued` when its device waits, and returns True
+        for one whose client did not say that it can (L-25.1-3). What is refused was, before (L-25.1-4)."""
+        if self.queue is None or not self._may(account, "queue"):
+            return False
+        waits = can_wait(request.header(QUEUE_HEADER))
+        try:
+            place = self.queue.place(
+                self._line_caller(request, account), LineFile(file.sha256, file.size, length, waits)
+            )
+            refusal = queued(place) if place is not None and place.state == "waiting" else None
+        except ProblemError:
+            raise
+        except Exception as e:  # noqa: BLE001 - the application's code: a line that fails never costs the file
+            self.on_error(e)
+            return False
+        if refusal is not None and waits:
+            raise refusal
+        return refusal is not None
 
     def changes_token(self) -> str:
         """The token of now (SPEC.md § 6.4): the journal's position, and the events' when there are."""
@@ -1464,6 +1505,8 @@ class AppBase:
         scopes and account, of its platform when it named one, within its rating cap."""
         if rec.event in ("ready", "shutdown", "maintenance"):
             return rec.data
+        if rec.event == "turn":  # one device's: _heard_by() knows whose
+            return None
         if rec.event == "message":
             return self._visible_message(account, rec)
         # The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6).
@@ -1496,6 +1539,16 @@ class AppBase:
         if capped and self.hides(account)(str(rec.platform), str(rec.title_id)):
             return None
         return {**rec.data, "user": rec.user} if admin_sees and rec.user is not None else rec.data
+
+    def _heard_by(
+        self, request: ServerRequest, account: Account, platform: str | None, rec: Recorded
+    ) -> JSONObject | None:
+        """visible(), for the device that listens: a turn is told to its own alone, and not whose it is (§ 18.2)."""
+        if rec.event != "turn":
+            return self.visible(account, platform, rec)
+        if "library" not in account.scopes or rec.data.get("key") != self._line_caller(request, account).key:
+            return None
+        return {k: v for k, v in rec.data.items() if k != "key"}
 
     def _visible_message(self, account: Account, rec: Recorded) -> JSONObject | None:
         """The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an
@@ -1556,7 +1609,7 @@ class AppBase:
             for e in hub.after(start):
                 if e.seq > examined:
                     break
-                data = self.visible(account, platform, e)
+                data = self._heard_by(request, account, platform, e)
                 if data is not None and e.event not in ("ready", "shutdown"):
                     found.append({"id": e.id, "event": e.event, "data": data})
             left = 0.0 if found or hub.stopping.is_set() else deadline - time.monotonic()
@@ -1627,7 +1680,7 @@ class AppBase:
             hub,
             start=start,
             ready_id=ready,
-            visible=lambda rec: self.visible(account, platform, rec),
+            visible=lambda rec: self._heard_by(request, account, platform, rec),
             alive=alive,
             release=lambda: hub.release_stream(key),
             shutdown_id=lambda: self._token_at(hub.seq),
