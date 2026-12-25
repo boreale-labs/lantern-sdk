@@ -33,6 +33,14 @@ private final class Watch: PaceWatch {
         Thread.sleep(forTimeInterval: time)
         return waited < most
     }
+
+    var maintenances: [Maintenance] = []
+    var waitsForItsEnd = true
+
+    func maintenance(_ said: Maintenance) -> Bool {
+        maintenances.append(said)
+        return waitsForItsEnd
+    }
 }
 
 /// As an app that only listens: its `pause` is the library's.
@@ -108,6 +116,56 @@ final class TransfersTests: XCTestCase {
         XCTAssertThrowsError(try take(try server(later: 60).client(pace: impatient, longestWait: 5)))
         XCTAssertEqual(impatient.waited, 0)
         XCTAssertThrowsError(try take(try server(later: 60).client()))
+    }
+
+    /// Closed once the file is asked for, and open again a second later: the handshake then says nothing of it.
+    private func closed() throws -> ScriptedServer {
+        let said = #"{"active":true,"text":"The shelf moves to a larger disk","end":"2027-01-01T00:00:00Z","retry":1,"open":["events","account"]}"#
+        // The specification's has one planned
+        let hello = try example("handshake.json").replacingOccurrences(
+            of: #""maintenance": \{[^}]*\},"#, with: "", options: .regularExpression)
+        var begun: Date?
+        return try ScriptedServer(hello: hello) { _ in
+            if let begun, Date().timeIntervalSince(begun) > 0.9 {
+                return HTTPResponse(status: 200, headers: [], body: frost)
+            }
+            begun = begun ?? Date()
+            let problem = #"{"schema":1,"title":"No","status":503,"code":"maintenance","maintenance":\#(said)}"#
+            return HTTPResponse(status: 503,
+                                headers: [("Content-Type", "application/problem+json"), ("Retry-After", "1")],
+                                body: Data(problem.utf8))
+        }
+    }
+
+    func testAMaintenanceIsWaitedForWhenTheAppSaysSo() throws {
+        let watch = Watch()
+        let client = try closed().client(pace: watch, longestWait: 1)
+        XCTAssertNil(try client.maintenance())
+        XCTAssertNil(client.handshakeDue)
+        XCTAssertEqual(try take(client), frost)
+        XCTAssertNil(try client.maintenance())
+        let said = try XCTUnwrap(watch.maintenances.first)
+        XCTAssertTrue(said.active)
+        XCTAssertEqual(said.text, "The shelf moves to a larger disk")
+        XCTAssertEqual(said.end, "2027-01-01T00:00:00Z")
+        XCTAssertNil(said.start)
+        XCTAssertEqual(said.open, ["events", "account"])
+        XCTAssertEqual(said.retry, 1)
+        XCTAssertGreaterThan(watch.waited, 0.9)
+    }
+
+    func testAMaintenanceIsAnErrorOtherwise() throws {
+        let watch = Watch()
+        watch.waitsForItsEnd = false
+        let server = try closed()
+        let client = try server.client(pace: watch)
+        for _ in 0..<2 {
+            XCTAssertThrowsError(try take(client)) { XCTAssertEqual(($0 as? LanternError)?.code, "maintenance") }
+        }
+        XCTAssertEqual(server.asked.count, 1) // it is not asked again before it is time
+        XCTAssertEqual(try client.maintenance(), watch.maintenances.first)
+        XCTAssertLessThanOrEqual(try XCTUnwrap(client.handshakeDue), 1)
+        XCTAssertEqual(watch.waited, 0)
     }
 
     func testADownloadHasACause() {

@@ -90,6 +90,11 @@ bool PaceCalls::pause(std::chrono::milliseconds time)
     return callbacks_->pause(callbacks_->user, static_cast<std::uint32_t>(time.count()));
 }
 
+bool PaceCalls::maintenance(const lantern::Maintenance& said)
+{
+    return callbacks_->maintenance != nullptr && callbacks_->maintenance(callbacks_->user, wrap(&said));
+}
+
 // NOLINTBEGIN(readability-identifier-naming,misc-use-internal-linkage)
 extern "C" {
 
@@ -111,6 +116,24 @@ LANTERN_API lantern_status lantern_pace_watch_create(const lantern_pace_callback
 LANTERN_API void lantern_pace_watch_free(lantern_pace_watch* watch)
 {
     unbox(watch);
+}
+
+LANTERN_API lantern_status lantern_server_maintenance_create(
+    const lantern_allocator* allocator, lantern_server_maintenance** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    *out = box_new<lantern_server_maintenance>(resource.get(), Allocator(resource.get()));
+    return ok(error);
+}
+
+LANTERN_API void lantern_server_maintenance_free(lantern_server_maintenance* maintenance)
+{
+    unbox(maintenance);
 }
 
 LANTERN_API const char* lantern_slow_cause_word(lantern_slow_cause cause)

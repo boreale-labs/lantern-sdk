@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 47
+#define LANTERN_C_API_VERSION 48
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -897,6 +897,14 @@ typedef struct lantern_pace_callbacks
      * a lantern_stop still ends the wait. */
     bool (*pause)(void* user, uint32_t milliseconds);
     void (*release)(void* user);
+    /* Since API 48. The server is in maintenance (§ 4.4) and stopped a file:
+     * asked then, and each time it still is once `retry` seconds passed. True
+     * waits for its end, however long (`longest_wait_s` does not count), and
+     * goes on from where the file stopped; false, or NULL, gives the error
+     * back, LANTERN_CODE_MAINTENANCE: what came is kept, and the next call
+     * goes on from it. The waits are heard and paused as the others. `said`
+     * lives until it returns. */
+    bool (*maintenance)(void* user, const lantern_maintenance* said);
 } lantern_pace_callbacks;
 /* One may serve several clients when its callbacks may be called from their
  * threads. */
@@ -904,6 +912,16 @@ typedef struct lantern_pace_watch lantern_pace_watch;
 LANTERN_API lantern_status lantern_pace_watch_create(const lantern_pace_callbacks* callbacks,
     const lantern_allocator* allocator, lantern_pace_watch** out, lantern_error* error);
 LANTERN_API void lantern_pace_watch_free(lantern_pace_watch* watch);
+
+/* Since API 48. The maintenance of one server (§ 4.4), as its clients last
+ * read it. A client has its own; give one to all the clients of a server and
+ * of a token (lantern_client_config.maintenance), and they wait together: one
+ * reads the handshake for the others. It may be used from several threads, and
+ * so must the allocator be; it must outlive its clients. */
+typedef struct lantern_server_maintenance lantern_server_maintenance;
+LANTERN_API lantern_status lantern_server_maintenance_create(
+    const lantern_allocator* allocator, lantern_server_maintenance** out, lantern_error* error);
+LANTERN_API void lantern_server_maintenance_free(lantern_server_maintenance* maintenance);
 
 /* -------------------------------------------------------------- The client */
 
@@ -959,6 +977,10 @@ typedef struct lantern_client_config
     /* Since API 40. The longest wait in all without a byte, in seconds, before
      * that failure; 0: 600. */
     uint32_t longest_wait_s;
+    /* Since API 48. What the clients of one server, with the same token, share
+     * of its maintenance; NULL: the client has its own. Borrowed, and must
+     * outlive the client. */
+    lantern_server_maintenance* maintenance;
 } lantern_client_config;
 
 LANTERN_API lantern_status lantern_client_create(
@@ -971,6 +993,19 @@ LANTERN_API lantern_status lantern_client_handshake(
     lantern_client* client, lantern_handshake** out, lantern_error* error);
 /* Borrowed; NULL before a handshake. */
 LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client* client);
+
+/* Since API 48. The server's maintenance (§ 4.4), planned or under way
+ * (`active`), as it last said, without the fields that could not be read;
+ * LANTERN_ABSENT and *out NULL without one. While it is under way the calls of
+ * the families it closes fail with LANTERN_CODE_MAINTENANCE without asking the
+ * server, until it is time to ask again. Freed with lantern_maintenance_free(). */
+LANTERN_API lantern_status lantern_client_maintenance(
+    const lantern_client* client, lantern_maintenance** out, lantern_error* error);
+/* Since API 48. In how many milliseconds the handshake is to be read again
+ * because of a maintenance: 0 when it is time; false when nothing asks for it.
+ * A call does it by itself; an app that only shows the maintenance calls
+ * lantern_client_handshake() then. */
+LANTERN_API bool lantern_client_handshake_due(const lantern_client* client, uint64_t* milliseconds);
 
 typedef int32_t lantern_family;
 enum

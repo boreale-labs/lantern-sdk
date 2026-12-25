@@ -1,6 +1,6 @@
 /*
  * The JNI side of Transfers.kt: the app's PaceWatch, called back on the thread
- * that downloads, and what the library says of a measured download.
+ * that downloads, a server's maintenance, and what the library says of a measured download.
  */
 #include "lantern_jni.h"
 
@@ -9,6 +9,10 @@ JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_downloadCounts(
 JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_downloadSlowedBy(
     JNIEnv* env, jobject self, jlong lasted, jlongArray spent);
 JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_slowCauseOf(JNIEnv* env, jobject self, jint word);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientMaintenance(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientHandshakeDue(
+    JNIEnv* env, jobject self, jlong handle);
 
 /* NULL once the app's watch threw, or on a thread that the JVM does not know */
 static JNIEnv* env_of(const native_client* native)
@@ -60,18 +64,89 @@ static bool pace_pause(void* user, uint32_t milliseconds)
     return pace_said(env, native) && go_on == JNI_TRUE;
 }
 
+/* As Fields.maintenance() reads it */
+static jobject maintenance_fields(JNIEnv* env, const lantern_maintenance* said)
+{
+    const field_list out = new_fields(env);
+    if (out.list == NULL)
+        return NULL;
+    bool active    = false;
+    uint64_t retry = 0;
+    (void)lantern_maintenance_get_active(said, &active);
+    add_flag(&out, active);
+    add_text(&out, lantern_maintenance_get_start(said));
+    add_text(&out, lantern_maintenance_get_end(said));
+    add_text(&out, lantern_maintenance_get_text(said));
+    if (lantern_maintenance_get_retry(said, &retry))
+        add_count(&out, retry);
+    else
+        add_chars(&out, "");
+    for (size_t i = 0; i < lantern_maintenance_get_open_count(said); ++i)
+        add_text(&out, lantern_maintenance_get_open_at(said, i));
+    return out.list;
+}
+
+static bool pace_maintenance(void* user, const lantern_maintenance* said)
+{
+    native_client* native = user;
+    JNIEnv* env           = env_of(native);
+    if (env == NULL)
+        return false;
+    jobject fields = maintenance_fields(env, said);
+    jboolean waits = JNI_FALSE;
+    if (!(*env)->ExceptionCheck(env))
+        waits = (*env)->CallBooleanMethod(env, native->pace, native->pace_maintenance, fields);
+    const bool went_well = pace_said(env, native);
+    if (fields != NULL)
+        (*env)->DeleteLocalRef(env, fields);
+    return went_well && waits == JNI_TRUE;
+}
+
 lantern_status make_pace_watch(JNIEnv* env, native_client* native, jobject pace, lantern_error* error)
 {
-    jclass type        = (*env)->GetObjectClass(env, pace);
-    native->pace       = (*env)->NewGlobalRef(env, pace);
-    native->pace_heard = (*env)->GetMethodID(env, type, "heard", "(Ljava/lang/String;IIIJJ)V");
-    native->pace_pause = (*env)->GetMethodID(env, type, "pause", "(J)Z");
+    jclass type              = (*env)->GetObjectClass(env, pace);
+    native->pace             = (*env)->NewGlobalRef(env, pace);
+    native->pace_heard       = (*env)->GetMethodID(env, type, "heard", "(Ljava/lang/String;IIIJJ)V");
+    native->pace_pause       = (*env)->GetMethodID(env, type, "pause", "(J)Z");
+    native->pace_maintenance = (*env)->GetMethodID(env, type, "maintenance", "(Ljava/util/ArrayList;)Z");
 
     lantern_pace_callbacks callbacks = LANTERN_INIT(lantern_pace_callbacks);
     callbacks.user                   = native;
     callbacks.heard                  = pace_heard;
     callbacks.pause                  = pace_pause;
+    callbacks.maintenance            = pace_maintenance;
     return lantern_pace_watch_create(&callbacks, NULL, &native->lantern_pace, error);
+}
+
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientMaintenance(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    const native_client* native = (const native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    lantern_maintenance* said   = NULL;
+    const lantern_status status = lantern_client_maintenance(native->client, &said, &error);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    jobject out = maintenance_fields(env, said);
+    lantern_maintenance_free(said);
+    return out;
+}
+
+/* -1: nothing asks for it */
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientHandshakeDue(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    const native_client* native = (const native_client*)(intptr_t)handle;
+    uint64_t due                = 0;
+    return lantern_client_handshake_due(native->client, &due) ? (jlong)due : -1;
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_downloadCounts(

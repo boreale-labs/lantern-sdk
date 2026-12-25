@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 47).
+specification's **draft 0.11** (C API version 48).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -402,6 +402,7 @@ where it is given a `lantern_error`.
 | `lantern_peer_trust` | The peers' pins, by peer uid, and the user's choice for a peer that is not known (§ 19.6); without one, every peer is refused |
 | `lantern_system_decider` | Told that the device's system is older than an app's `min_system` (§ 6.1), before its download |
 | `lantern_pace_watch` | What slows the files a client reads, and the waits a server asks for ([below](#what-slows-a-download)) |
+| `lantern_server_maintenance` | What the clients of one server and one token share of its maintenance (§ 4.4, [below](#a-maintenance-of-the-server)); without one, each client has its own |
 | `lantern_deprecation_log` | Each `Deprecation` a server sends (§ 3.4) |
 | `lantern_download_sink`, `lantern_upload_source` | Where a download goes, where an upload reads |
 | `lantern_data_probe` | What a port finds of its data on the device (§ 8.6) |
@@ -752,6 +753,11 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 48 of the API only added to version 47, for a server's maintenance (SPEC.md § 4.4,
+[below](#a-maintenance-of-the-server)): the callback `maintenance` of a `lantern_pace_watch`, which has a download wait
+for its end, `lantern_client_maintenance()` and `lantern_client_handshake_due()`, and `lantern_server_maintenance`,
+which the clients of one server share.
+
 Version 47 of the API only added to version 46: a file read, and given, while its server is away
 ([below](#while-the-server-is-away)): the permit a client keeps, `lantern_nearby_file`, `lantern_offline_holder`,
 `LANTERN_FAMILY_OFFLINE`, and members at the end of `lantern_request` (`witness`, `within_ms`), of
@@ -774,7 +780,7 @@ of that family's documents. The client's calls are the C++ library's alone for n
 Version 43 of the API only added to version 42: `LANTERN_CODE_MAINTENANCE` and `LANTERN_EVENT_MAINTENANCE`. The client
 now acts on a server's maintenance (SPEC.md § 4.4): the calls of the families it closes fail with that code at once,
 without asking the server, until `retry_after` seconds have passed; the next one then reads the handshake first. A
-download fails with it too, keeps what it has and goes on from there: the C API has no callback yet to have it wait.
+download fails with it too, keeps what it has and goes on from there.
 
 Version 42 of the API only added to version 41: the accessors of what a handshake says of the games left for a console
 (SPEC.md § 23) and of the pages a web site may link to (§ 24): `lantern_handshake_features_get_pickups()`, its three
@@ -1038,7 +1044,7 @@ config.pace = watch;                             /* borrowed: it outlives the cl
 
 It is a hint for people: show it only once the app saw for itself that it waits
 for the network, and not its own work or the storage. A `lantern_stop` ends a
-wait too.
+wait too. For a server in maintenance, see [below](#a-maintenance-of-the-server).
 
 An app that measures its downloads has the cause of each, for its own advice,
 and the section `transfers` of [telemetry](#telemetry), for a user who agreed
@@ -1063,6 +1069,52 @@ if (lantern_download_counts(&done))              /* 200 MB and 60 s at least */
 
 lantern_telemetry_draft_set_transfers(draft, this_week, kept, kept_count, &error);
 ```
+
+## A maintenance of the server
+
+Since version 48. A server in maintenance (§ 4.4) still answers, and closes some
+families for a while. It is no failure: keep the library on the screen, the
+token and the queue, and say what the server says.
+
+```c
+lantern_maintenance* said = NULL;
+if (lantern_client_maintenance(client, &said, &error) == LANTERN_OK)   /* LANTERN_ABSENT: none */
+{
+    bool active = false;                         /* under way, or only planned */
+    lantern_maintenance_get_active(said, &active);
+    banner(s, active, lantern_maintenance_get_text(said),    /* plain text */
+        lantern_maintenance_get_end(said));                  /* no promise */
+    lantern_maintenance_free(said);
+}
+uint64_t due = 0;                                /* an app that only shows it; and when its user tries again */
+if (lantern_client_handshake_due(client, &due) && due == 0)
+    read_the_handshake_again(client);
+```
+
+The client does the rest. A call of a closed family fails at once with
+`LANTERN_CODE_MAINTENANCE`, without asking the server, until `retry_after`
+seconds have passed; the next call then reads the handshake first by itself. The
+event `LANTERN_EVENT_MAINTENANCE` has it read again at a random moment of the
+time the server gives. What the server leaves open goes on.
+
+A download waits for the end when the app's watch says so, however long
+(`longest_wait_s` does not count), and goes on from the byte where it stopped:
+
+```c
+static bool maintenance(void* user, const lantern_maintenance* said)   /* `said` is borrowed */
+{
+    screen_maintenance(user, lantern_maintenance_get_text(said));
+    return true;                                 /* false: the error, and the next call goes on from there */
+}
+callbacks.maintenance = maintenance;             /* of the lantern_pace_watch, above */
+```
+
+An app with several clients of one server and one token (a list, a queue of
+downloads) gives them one `lantern_server_maintenance`
+(`lantern_client_config.maintenance`), made with
+`lantern_server_maintenance_create()` and freed after them: one of them reads
+the handshake for all. A `lantern_server` has no maintenance of its own to
+announce yet.
 
 ## The account, its messages and the console
 

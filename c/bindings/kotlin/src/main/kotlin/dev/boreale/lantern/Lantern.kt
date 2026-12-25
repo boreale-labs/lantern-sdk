@@ -124,6 +124,25 @@ class Client(
         return Server(fields[0], fields[1], fields[2])
     }
 
+    /**
+     * The server's maintenance (SPEC.md 4.4), planned or under way, as it last said;
+     * null without one. While it is under way the calls it closes throw at once,
+     * without asking the server: keep the library on the screen, and say it.
+     */
+    fun maintenance(): Maintenance? {
+        check(handle != 0L) { "closed" }
+        return Native.clientMaintenance(handle)?.let { Fields(it).maintenance() }
+    }
+
+    /**
+     * In how many milliseconds an app that only shows the maintenance calls
+     * handshake() again, 0 when it is time; null when nothing asks for it.
+     */
+    fun handshakeDueMillis(): Long? {
+        check(handle != 0L) { "closed" }
+        return Native.clientHandshakeDue(handle).takeIf { it >= 0 }
+    }
+
     /** GET /apps (SPEC.md 6.2): one page, after handshake(); null for a document of a newer schema. */
     fun apps(query: AppsQuery = AppsQuery()): AppsPage? {
         check(handle != 0L) { "closed" }
@@ -245,6 +264,8 @@ internal object Native {
         pace: PaceBox?, longestWaitSeconds: Int,
     ): Long
     external fun clientHandshake(handle: Long): Array<String>?
+    external fun clientMaintenance(handle: Long): ArrayList<ByteArray>?
+    external fun clientHandshakeDue(handle: Long): Long
     external fun clientApps(
         handle: Long, platform: String?, type: String?, titleId: String?, q: String?, sort: String?,
         pageSize: Int, cursor: String?, console: String?,
