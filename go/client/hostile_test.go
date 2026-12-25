@@ -138,8 +138,14 @@ func covers(names ...string) {
 
 func hostileClient(t *testing.T, scenario string) (*client.Client, *hostile) {
 	t.Helper()
+	return hostileClientOf(t, scenario, client.Options{})
+}
+
+func hostileClientOf(t *testing.T, scenario string, opts client.Options) (*client.Client, *hostile) {
+	t.Helper()
 	h := startHostile(t, scenario)
-	c, err := client.New(h.URL, client.Options{Token: h.Token, Platform: "switch"})
+	opts.Token, opts.Platform = h.Token, "switch"
+	c, err := client.New(h.URL, opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,6 +528,41 @@ func TestReferenceHostileLaterForEver(t *testing.T) {
 		}
 	}
 	if files != 1 {
+		t.Errorf("asked %d times for the file", files)
+	}
+}
+
+// A place in a line that is wrong everywhere is a wait of a minute, however often the app asks. L-25.5-2, L-25.5-5
+func TestReferenceHostileQueue(t *testing.T) {
+	covers("queue-hostile")
+	var told []*lantern.QueuePlace
+	c, h := hostileClientOf(t, "queue-hostile", client.Options{OnQueue: func(place *lantern.QueuePlace) bool {
+		told = append(told, place)
+		return len(told) < 3
+	}})
+	now := time.Unix(1000, 0)
+	c.ClockOfLineForTest(func() time.Time { return now })
+	c.SleepForTest(func(ctx context.Context, d time.Duration) error { now = now.Add(d); return ctx.Err() })
+	ctx := ctx30(t)
+	err := c.Download(ctx, firstApp(t, ctx, c), filepath.Join(t.TempDir(), "queue.nsp"), nil)
+	if !errors.Is(err, lantern.ErrQueued) || errors.Is(err, lantern.ErrServer) {
+		t.Fatalf("%v: %s", err, h.Expect)
+	}
+	if len(told) != 3 || now.Unix() != 1120 {
+		t.Errorf("told %d times in %d s", len(told), now.Unix()-1000)
+	}
+	for _, p := range told {
+		if p.State != "waiting" || *p.Retry != 60 || *p.Keep != 120 || *p.Priority || p.Position != nil || p.Wait != nil || p.Passes != nil {
+			t.Errorf("%+v", p)
+		}
+	}
+	files := 0
+	for _, r := range h.waitFor(t, 5) {
+		if strings.Contains(r.Path, "/files/") {
+			files++
+		}
+	}
+	if files != 3 {
 		t.Errorf("asked %d times for the file", files)
 	}
 }

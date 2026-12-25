@@ -97,7 +97,15 @@ type File struct {
 //
 // The headers are checked before a byte is given: the length, the Content-Range of a resumed
 // file, no Content-Encoding, and a Repr-Digest that is the app's SHA-256.
+//
+// It asks once and waits for nothing: neither a maintenance nor this device's turn (Options.OnQueue), which the server is
+// not told that it can wait for. Download does.
 func (c *Client) OpenFile(ctx context.Context, app *lantern.App, offset int64, prefix *lantern.Sha256) (*File, error) {
+	return c.openFile(ctx, app, offset, prefix, nil)
+}
+
+// openFile is OpenFile for the download who, which waits in the server's line; nil for one that cannot.
+func (c *Client) openFile(ctx context.Context, app *lantern.App, offset int64, prefix *lantern.Sha256, who *taker) (*File, error) {
 	if offset < 0 || offset > app.Size {
 		return nil, fmt.Errorf("lantern: offset %d is outside a file of %d bytes", offset, app.Size)
 	}
@@ -118,9 +126,15 @@ func (c *Client) OpenFile(ctx context.Context, app *lantern.App, offset int64, p
 	if offset > 0 {
 		h.Set("Range", "bytes="+strconv.FormatInt(offset, 10)+"-")
 	}
+	if who != nil {
+		c.sayWaits(h, app.File)
+	}
 	resp, err := c.stream(ctx, &call{method: http.MethodGet, rawURL: target, headers: h, what: "file"})
 	if err != nil {
 		return nil, err
+	}
+	if who != nil {
+		c.line.served(who)
 	}
 	f, err := c.newFile(resp, app.Size, app.SHA256, offset, prefix, true)
 	if err == nil {
@@ -246,6 +260,7 @@ func (f *File) Close() error { return f.body.Close() }
 // A server that asks to come back later (429, or 503 with Retry-After: Annex B.2) is waited for, Options.LongestWait at
 // most without a byte, and Options.OnPace hears it. One in maintenance (SPEC.md § 4.4) is waited for as
 // Options.OnMaintenance says; without it the error is lantern.ErrInMaintenance, and the next call resumes the copy.
+// So is this device's turn, on a server that has files wait (§ 25), as Options.OnQueue says (lantern.ErrQueued).
 func (c *Client) Download(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return err
@@ -257,15 +272,31 @@ func (c *Client) Download(ctx context.Context, app *lantern.App, path string, pr
 func (c *Client) downloadAll(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
 	var waits later
 	var held int64
+	who := new(taker)
 	for {
+		left := false
 		err := download(ctx, app.Size, app.SHA256, path, progress, func(offset int64, prefix *lantern.Sha256) (*File, error) {
-			return c.OpenFile(ctx, app, offset, prefix)
+			defer c.line.release(who)
+			if err := c.enter(ctx, c.fileFamily(app.File), notWaited); err != nil {
+				return nil, err
+			}
+			var err error
+			if left, err = c.waitTurn(ctx, who, app.SHA256, app.File); err != nil {
+				return nil, err
+			}
+			return c.openFile(ctx, app, offset, prefix, who)
 		})
 		if err == nil {
 			return nil
 		}
 		if st, serr := os.Stat(path + ".part"); serr == nil && st.Size() > held { // bytes came since
 			waits, held = later{}, st.Size()
+		}
+		if errors.Is(err, lantern.ErrQueued) && c.queues(app.File) {
+			if left {
+				return err
+			}
+			continue
 		}
 		if said := inMaintenance(err); said != nil {
 			if err := c.waitOver(ctx, app.SHA256, app.File, said); err != nil {

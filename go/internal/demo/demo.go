@@ -424,10 +424,14 @@ func About() *server.ServerAbout {
 // Serve gives opts what the demo offers beyond the library: the events (a line on a stream every 5 seconds at least, which
 // keeps a conformance run short), grants for peers, what the server says of itself and, with accounts, the sync data,
 // the activity, the messages, the apps' own backups and the telemetry, of which it makes every use, kept in memory.
+// Its line for files has room for everyone, unless opts has another one.
 func Serve(opts *server.Options, withAccounts bool) {
 	opts.Events = &server.EventOptions{Heartbeat: 5, Wait: 30}
 	opts.GrantKey = GrantKey()
 	opts.About = About()
+	if opts.Queue == nil {
+		opts.Queue = NewLine(1000, 0, nil)
+	}
 	if withAccounts {
 		opts.Sync = server.NewMemorySync(0)
 		opts.Activity, opts.Messages = server.NewMemoryActivity(), server.NewMemoryMessages()

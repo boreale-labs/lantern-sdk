@@ -42,6 +42,7 @@ var required = []string{
 	"apps.etag", "apps.search", "apps.empty", "apps.format", "apps.consoles", "platforms.filter", "platforms.query", "platforms.unknown",
 	"platforms.bad-name", "missing.no-platform", "missing.installed", "missing.up-to-date", "missing.base",
 	"missing.malformed", "missing.formats", "missing.satisfies", "missing.arrays", "missing.includes", "files.whole", "files.pace",
+	"queue.look", "queue.file", "queue.leave", "queue.older", "queue.cleanup",
 	"files.ranges", "files.unsatisfiable", "files.unknown", "files.if-range", "compression.etag", "compression.files",
 	"caching.not-modified", "cors.preflight", "cors.max-age", "cors.responses", "cors.other-origin", "cors.credentials",
 	"changes.token", "changes.bad-token", "titles.known", "titles.unknown", "titles.bulk", "titles.bulk-limit",
@@ -304,6 +305,9 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 	s, err := server.New(lib, opts)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if line, ok := opts.Queue.(*demo.Line); ok {
+		line.Tell = s.TurnCame
 	}
 	mux := http.NewServeMux()
 	for _, p := range s.Patterns() {

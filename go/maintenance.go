@@ -122,7 +122,7 @@ var routeFamilies = func() map[string]string {
 		"app-backups": "app_backups",
 	}
 	for _, own := range []string{"changes", "events", "sync", "titles", "homebrew", "sections", "cheats", "saves", "telemetry",
-		"requests", "account", "messages", "pickups", "pairing", "admin"} {
+		"requests", "account", "messages", "pickups", "queue", "pairing", "admin"} {
 		all[own] = own
 	}
 	return all

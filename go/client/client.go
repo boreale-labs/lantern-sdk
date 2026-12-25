@@ -97,6 +97,11 @@ type Options struct {
 	// file stopped; false, or a client without one, gives lantern.ErrInMaintenance, and the next call goes on from what
 	// is kept.
 	OnMaintenance func(*lantern.Maintenance) bool
+	// OnQueue is asked when a server that serves so many devices at a time has a file wait (SPEC.md § 25), and each time it
+	// says anew where this one stands: true waits, however long (OnPace hears the time before it is asked again), and the
+	// file begins or goes on by itself; false gives the place back and gives lantern.ErrQueued. Without one the server is
+	// not told that this client can wait: it sends the bytes, slowly while others wait.
+	OnQueue func(*lantern.QueuePlace) bool
 }
 
 // Deprecation is a route or schema a server said is going away (SPEC.md § 3.4).
@@ -128,10 +133,13 @@ type Client struct {
 	asking       chan struct{} // held by the call that asks whether a maintenance is over: one after the other
 	// onMaintenance is whether to wait for the end of one that stops a file; nil means no.
 	onMaintenance func(*lantern.Maintenance) bool
-	userAgent     string
-	platform      string
-	language      string
-	timeout       time.Duration
+	line          line // this device's place in the line for the server's files
+	// onQueue is whether to wait for its turn; nil means that the server is not told that it can.
+	onQueue   func(*lantern.QueuePlace) bool
+	userAgent string
+	platform  string
+	language  string
+	timeout   time.Duration
 
 	mu          sync.Mutex
 	base        string
@@ -209,6 +217,7 @@ func New(rawURL string, opts Options) (*Client, error) {
 	c.memory, c.pace = opts.MirrorMemory, usualPace
 	c.onPace, c.longestWait, c.sleep = opts.OnPace, opts.LongestWait, sleep
 	c.onMaintenance, c.asking, c.waiting.clock = opts.OnMaintenance, make(chan struct{}, 1), time.Now
+	c.onQueue, c.line.clock = opts.OnQueue, time.Now
 	if c.longestWait == 0 {
 		c.longestWait = longestWait
 	}
@@ -274,6 +283,7 @@ func spki(cert *x509.Certificate) string {
 // token); "" removes both.
 func (c *Client) SetToken(token string, key *lantern.SigningKey) {
 	c.waiting.keep(nil) // what goes on during a maintenance is told to each caller
+	c.line.said(nil)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.token, c.key = token, key

@@ -174,6 +174,8 @@ func (s *Server) offered(family string) bool {
 		return s.events != nil
 	case "peers":
 		return s.grantKey != nil
+	case "queue":
+		return s.Queue() != nil
 	case "sync", "sync.write":
 		return s.sync != nil
 	case "deltas":
@@ -307,7 +309,7 @@ var scopeOf = map[string]string{
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
 	"messages.image": "messages", "admin.messages": "admin", "admin.messages.image": "admin", "telemetry": "account",
-	"app_backups": "app_backups",
+	"app_backups": "app_backups", "queue": "library",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

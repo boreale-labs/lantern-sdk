@@ -930,8 +930,8 @@
           "server": "yes"
         },
         "go": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         },
         "rust": {
           "client": "no",
