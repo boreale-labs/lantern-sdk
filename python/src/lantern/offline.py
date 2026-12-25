@@ -427,15 +427,16 @@ class Holder:
 
     def _learn(self, answer: Asked) -> None:
         status, doc, date = answer
+        said = int(date) if date is not None and 0 <= date < _TIME_LIMIT else 0
         with self._lock:
+            self._time = max(self._time, said)  # of any answer (L-27.4-2)
             if status == 200:
                 new = read_withdrawn(doc, self.uid, self.key)
                 self._refused = new is None  # it no longer signs with the key this holder knows
                 if new is not None:
                     if self._withdrawn is None or new.iat >= self._withdrawn.iat:  # never an older one (L-27.4-6)
                         self._withdrawn, self._document = new, doc
-                    said = int(date) if date is not None and 0 <= date < _TIME_LIMIT else 0
-                    self._time = max(self._time, said, new.iat)
+                    self._time = max(self._time, new.iat)
             elif status is not None and status < 500 and status not in (408, 429):
                 self._refused = True
 
@@ -522,7 +523,9 @@ class Holder:
             return "permit"
         if self.account is not None and permit.account != self.account:
             return "account"
-        if headers.get(HEADERS[2]) != (self.spki or "none") and parts.netloc.lower() not in self.hosts:
+        # "none" says nothing of a certificate: enough in clear alone, on this device
+        presented = self.spki or ("none" if parts.scheme != "https" else None)
+        if (presented is None or headers.get(HEADERS[2]) != presented) and parts.netloc.lower() not in self.hosts:
             return "holder"  # made for another holder, which sent it on (L-27.4-11)
         proof = read_proof(headers.get(HEADERS[1]))
         if proof is None or not proof_leads(sha256, proof[0], permit.count, proof[1], permit.root):
