@@ -4340,7 +4340,7 @@ public sealed class Maintenance
             End = Read.Lenient(data, "end", where, Read.String),
             Text = Read.Lenient(data, "text", where, Read.String),
             Open = Read.Lenient(data, "open", where, Read.List(Read.String)),
-            Retry = Read.Lenient(data, "retry", where, Read.Long),
+            Retry = Read.LenientValue(data, "retry", where, Read.Long),
             Extra = Read.Extras(data, Keys),
         };
     }
