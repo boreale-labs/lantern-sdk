@@ -102,7 +102,13 @@ func (c *Client) UpdateCurrentDevice(ctx context.Context, device string, app *la
 // (L-5.8-9). Erase the ServerRecord too: the store is the app's own.
 func (c *Client) SignOut(ctx context.Context) bool {
 	defer c.SetToken("", nil)
-	err := c.noContent(ctx, &call{method: http.MethodDelete, path: "/account/devices/current", what: "sign-out"})
+	var err error
+	if _, held := c.waiting.holds("account"); held { // the user asks: the server is looked at again before it is given up
+		_, err = c.Handshake(ctx)
+	}
+	if err == nil {
+		err = c.noContent(ctx, &call{method: http.MethodDelete, path: "/account/devices/current", what: "sign-out"})
+	}
 	// A 401 says that the token was dead already; one about the signature (a wrong clock) says nothing of it.
 	return err == nil || errors.Is(err, lantern.ErrUnauthorized) && !errors.Is(err, lantern.ErrSignatureRefused)
 }

@@ -60,6 +60,9 @@ type later struct {
 // asksForLater is the answer of a server or a mirror that asks to come back later, a 429 or a 503 with Retry-After:
 // a wait, and not a failure. nil for any other error.
 func asksForLater(err error) *lantern.ProblemError {
+	if errors.Is(err, lantern.ErrInMaintenance) {
+		return nil // the end of a maintenance is waited for as the application says, however long (SPEC.md § 4.4)
+	}
 	var said *lantern.ProblemError
 	var status *sourceStatusError
 	if errors.As(err, &status) {

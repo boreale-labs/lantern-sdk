@@ -204,6 +204,11 @@ func (s *Server) account(r *http.Request) (*caller, *Problem) {
 	if s.accounts == nil {
 		return nil, unauthorized("Unknown, revoked or expired token.", true)
 	}
+	if planned := s.maintenance.Planned(); planned != nil && planned.AccountsUnread {
+		if said := s.maintenance.document(); said != nil && said.Active { // never 401: nobody can say what the token is worth (L-4.4-5)
+			return nil, maintenanceProblem(&lantern.Maintenance{Active: true, Retry: said.Retry}, "")
+		}
+	}
 	device, err := s.accounts.DeviceOf(r.Context(), value)
 	if err != nil {
 		return nil, s.fail(r, err)

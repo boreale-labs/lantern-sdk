@@ -92,6 +92,11 @@ type Options struct {
 	// (429, or 503 with Retry-After: Annex B.2): ten minutes when 0, not at all when negative. Past it the server's
 	// error is given at once, with its RetryAfter; ctx ends a wait before.
 	LongestWait time.Duration
+	// OnMaintenance is asked when a maintenance of the server (SPEC.md § 4.4) stops a file, and each time it is still
+	// there once its Retry is over: true waits for it, however long (OnPace hears the time left), and goes on where the
+	// file stopped; false, or a client without one, gives lantern.ErrInMaintenance, and the next call goes on from what
+	// is kept.
+	OnMaintenance func(*lantern.Maintenance) bool
 }
 
 // Deprecation is a route or schema a server said is going away (SPEC.md § 3.4).
@@ -119,10 +124,14 @@ type Client struct {
 	onPace       func(Heard)
 	longestWait  time.Duration
 	sleep        func(context.Context, time.Duration) error
-	userAgent    string
-	platform     string
-	language     string
-	timeout      time.Duration
+	waiting      waiting       // what the server said of its maintenance, and when to ask again
+	asking       chan struct{} // held by the call that asks whether a maintenance is over: one after the other
+	// onMaintenance is whether to wait for the end of one that stops a file; nil means no.
+	onMaintenance func(*lantern.Maintenance) bool
+	userAgent     string
+	platform      string
+	language      string
+	timeout       time.Duration
 
 	mu          sync.Mutex
 	base        string
@@ -199,6 +208,7 @@ func New(rawURL string, opts Options) (*Client, error) {
 	c.system, c.systemDecide = opts.System, opts.SystemDecide
 	c.memory, c.pace = opts.MirrorMemory, usualPace
 	c.onPace, c.longestWait, c.sleep = opts.OnPace, opts.LongestWait, sleep
+	c.onMaintenance, c.asking, c.waiting.clock = opts.OnMaintenance, make(chan struct{}, 1), time.Now
 	if c.longestWait == 0 {
 		c.longestWait = longestWait
 	}
@@ -263,6 +273,7 @@ func spki(cert *x509.Certificate) string {
 // SetToken sets the token, and the device key its requests are signed with (nil for a bearer-only
 // token); "" removes both.
 func (c *Client) SetToken(token string, key *lantern.SigningKey) {
+	c.waiting.keep(nil) // what goes on during a maintenance is told to each caller
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.token, c.key = token, key
@@ -327,6 +338,7 @@ type call struct {
 	body      any
 	wellKnown bool
 	rawURL    string
+	file      bool // rawURL is of the library's files, even one that is not below the base
 	anonymous bool
 	signer    *lantern.SigningKey
 	headers   http.Header
@@ -473,6 +485,11 @@ func (c *Client) send(ctx context.Context, k *call, limit int64) (*response, err
 			}
 		}
 	}
+	if !k.wellKnown {
+		if err := c.enter(ctx, c.familyOf(k), notWaited); err != nil {
+			return nil, err
+		}
+	}
 	for attempt := 0; ; attempt++ {
 		req, err := c.build(ctx, k)
 		if err != nil {
@@ -485,7 +502,7 @@ func (c *Client) send(ctx context.Context, k *call, limit int64) (*response, err
 		if resp.status < 400 {
 			return resp, nil
 		}
-		perr := lantern.NewProblemError(resp.status, resp.body, flat(resp.header))
+		perr := c.refusal(resp.status, resp.body, resp.header)
 		if attempt == 0 && req.Header.Get("Signature") != "" && c.resign(perr, resp.header) {
 			continue
 		}
@@ -697,5 +714,10 @@ func (c *Client) Handshake(ctx context.Context) (*lantern.Handshake, error) {
 	c.hello = hello
 	c.mu.Unlock()
 	c.observeClock(resp.header, hello)
+	now, err := http.ParseTime(resp.header.Get("Date"))
+	if err != nil {
+		now = c.now()
+	}
+	c.waiting.keep(lantern.ReadMaintenance(hello.Maintenance, now))
 	return hello, nil
 }

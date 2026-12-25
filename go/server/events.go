@@ -93,7 +93,7 @@ type ChangeSource interface {
 	OnChange(listen func(position int64, changes []LibraryChange))
 }
 
-// eventScopes are the scopes each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go to every stream.
+// eventScopes are the scopes each event asks for (SPEC.md § 18.2); `ready`, `maintenance` and `shutdown` go to every stream.
 var eventScopes = map[string]string{
 	"library": "library", "request": "requests", "save": "saves", "pairing": "admin", "sync": "sync.read",
 	"message": "messages",
@@ -346,7 +346,7 @@ func (s *Server) wakeStreams() {
 // canSee is an event's data for this caller, or false when it may not see it (SPEC.md § 18.2): of its scopes and its
 // account, of its platform when it named one, within its rating cap. hide tells what its cap hides.
 func canSee(c *caller, platform string, hide func(platform, titleID string) bool, rec *StoredEvent) (map[string]any, bool) {
-	if rec.Event == "ready" || rec.Event == "shutdown" {
+	if rec.Event == "ready" || rec.Event == "shutdown" || rec.Event == "maintenance" {
 		return rec.Data, true
 	}
 	admin := slices.Contains(c.scopes, "admin")
@@ -538,7 +538,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 	defer ends.Stop()
 	alive := func() bool {
 		now, p := s.account(r)
-		return p == nil && now.state != "frozen"
+		// a maintenance that keeps the accounts from being read refuses nobody
+		return p == nil && now.state != "frozen" || p != nil && p.Maintenance != nil
 	}
 	for {
 		woken := h.wait() // before the events are read, so that none falls between
@@ -552,6 +553,8 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 		if !alive() {
 			return nil
 		}
+		s.maintenance.Follow()
+		over := s.closes(c, "events") // asked first: what announced it is among the events read next
 		var out []byte
 		kept, err := h.after(r.Context(), last)
 		if err != nil {
@@ -577,6 +580,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 				}
 			}
 			timer.Reset(beat)
+		}
+		if over {
+			return nil
 		}
 		select {
 		case <-r.Context().Done():

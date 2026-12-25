@@ -167,6 +167,9 @@ type route struct {
 	due     bool            // a source refused the grant
 	renewAt time.Time
 
+	unanswered bool // a maintenance kept the server from giving a grant: it is asked again once it is over
+	begun      bool // the server began to send the file: it goes on for as long as it answers, maintenance or not
+
 	first []string // the sources measured, their loads, and those still to measure
 	loads []string
 	trial []string
@@ -201,8 +204,19 @@ func (r *route) close() {
 // renew asks the server for a grant, whose sources then count (L-19.7-12). None when it gives none: what asks for one
 // is passed by.
 func (r *route) renew(ctx context.Context) {
-	r.due, r.grant, r.renewAt = false, nil, time.Time{}
+	before := r.grant
+	r.due, r.grant, r.renewAt, r.unanswered = false, nil, time.Time{}, false
 	g, err := r.c.Grant(ctx, r.app.SHA256)
+	if errors.Is(err, lantern.ErrInMaintenance) {
+		// The server gives no other grant: a mirror goes on for as long as this one lasts.
+		r.unanswered = true
+		if before != nil {
+			if payload := lantern.GrantContents(before.Grant); payload != nil && r.c.now().Before(time.Unix(payload.Exp, 0)) {
+				r.grant, r.renewAt = before, time.Unix(payload.Exp, 0)
+			}
+		}
+		return
+	}
 	if err != nil || g.Size != r.app.Size || len(g.Grant) > lantern.GrantLimit {
 		return
 	}
@@ -285,8 +299,15 @@ func (r *route) fromTheServer() *origin {
 		if err != nil {
 			return nil, err
 		}
+		if !r.begun {
+			if err := r.c.enter(ctx, r.c.fileFamily(target), notWaited); err != nil {
+				return nil, err
+			}
+		}
 		h := http.Header{"Accept-Encoding": {"identity"}, "Range": {byteRange(start, end)}}
-		return r.c.stream(ctx, &call{method: http.MethodGet, rawURL: target, headers: h, what: "file"})
+		resp, err := r.c.stream(ctx, &call{method: http.MethodGet, rawURL: target, headers: h, what: "file"})
+		r.begun = r.begun || err == nil
+		return resp, err
 	}}
 }
 
@@ -418,8 +439,19 @@ func (r *route) mayChange() bool {
 // failed says what comes after an origin that failed (L-19.7-9 to L-19.7-11): one that asks to come back later is
 // passed by until then, the server too, which is waited for; any other gives nothing more of this file, and nothing
 // of any other for an hour when it gave other bytes than the server's; a 403 first asks for another grant, once. It
-// gives err back when the server was the one: nothing comes after it.
-func (r *route) failed(o *origin, err error) error {
+// gives err back when the server was the one: nothing comes after it. A maintenance of the server's is waited for as
+// Options.OnMaintenance says.
+func (r *route) failed(ctx context.Context, o *origin, err error) error {
+	if said := inMaintenance(err); o.server() && said != nil {
+		if err := r.c.waitOver(ctx, r.app.SHA256, o.url, said); err != nil {
+			return err
+		}
+		r.begun = false
+		if r.unanswered {
+			r.renew(ctx)
+		}
+		return nil
+	}
 	if r.holds(o, err) {
 		return nil
 	}
