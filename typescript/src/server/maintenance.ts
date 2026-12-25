@@ -67,6 +67,7 @@ export class Maintenance {
   readonly #clock: () => number;
   #planned: PlannedMaintenance | undefined;
   #told = "";
+  #state: boolean | undefined; // the one last told
   #spread = 60;
   readonly #listeners: MaintenanceListener[] = [];
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -157,6 +158,7 @@ export class Maintenance {
     const now = state === undefined ? "" : JSON.stringify([this.#planned, state]);
     if (now === this.#told) return;
     this.#told = now;
+    this.#state = state;
     for (const told of this.#listeners) {
       try {
         told(state === true, this.#spread);
@@ -171,7 +173,9 @@ export class Maintenance {
     clearTimeout(this.#timer);
     if (this.#planned === undefined || this.#listeners.length === 0) return;
     const now = this.#clock();
-    const due = now < this.#planned.start ? this.#planned.start : endOf(this.#planned);
+    const state = underWay(this.#planned, now);
+    // What came since the listeners were told is told at once
+    const due = state !== this.#state ? now : state ? endOf(this.#planned) : this.#planned.start;
     this.#timer = setTimeout(
       () => {
         this.follow();

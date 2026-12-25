@@ -380,10 +380,15 @@ final class ServerMaintenance {
     _timer = null;
     final now = _clock();
     final (planned, state) = _at(now);
-    if (planned == null || _listeners.isEmpty) {
+    final untold = state != _told.$2; // it came since the listeners were told
+    if ((planned == null && !untold) || _listeners.isEmpty) {
       return;
     }
-    final next = state == _State.active ? planned._ends : planned.start!;
+    final next = planned == null || untold
+        ? now
+        : state == _State.active
+        ? planned._ends
+        : planned.start!;
     final left = next.difference(now);
     const least = Duration(milliseconds: 10);
     _timer = Timer(

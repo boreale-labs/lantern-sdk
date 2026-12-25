@@ -286,12 +286,17 @@ func (m *Maintenance) watch() {
 	}
 	now := m.now()
 	planned, state := m.at(now)
-	if planned == nil || len(m.listeners) == 0 {
+	due := now
+	switch {
+	case len(m.listeners) == 0:
 		return
-	}
-	due := planned.Start
-	if state == maintenanceActive {
+	case state != m.told[1]: // it came since the listeners were told
+	case planned == nil:
+		return
+	case state == maintenanceActive:
 		due = planned.ends()
+	default:
+		due = planned.Start
 	}
 	m.timer = time.AfterFunc(min(max(due.Sub(now), 10*time.Millisecond), longestLook), func() {
 		m.Follow()

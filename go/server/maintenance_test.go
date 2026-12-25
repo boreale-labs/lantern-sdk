@@ -450,14 +450,45 @@ func TestMaintenanceBeginsAndEndsWithNobodyAsking(t *testing.T) {
 	told := make(chan at, 10)
 	m.Listen(func(active bool, _ time.Duration) { told <- at{active, time.Now()} })
 	start := time.Now().Add(200 * time.Millisecond)
-	if _, err := m.Plan(server.PlannedMaintenance{Start: start, End: start.Add(200 * time.Millisecond)}); err != nil {
+	end := start.Add(2 * time.Second) // long enough that a slow machine does not sleep through it
+	if _, err := m.Plan(server.PlannedMaintenance{Start: start, End: end}); err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []at{{false, time.Time{}}, {true, start}, {false, start.Add(200 * time.Millisecond)}} {
+	for i, want := range []at{{false, time.Time{}}, {true, start}, {false, end}} {
 		select {
 		case got := <-told:
 			if got.active != want.active || got.when.Before(want.when) {
 				t.Errorf("%d: %+v, not %+v", i, got, want)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("nothing is told")
+		}
+	}
+}
+
+func TestMaintenanceWhatComesWhileTheOthersAreToldIsToldToo(t *testing.T) {
+	var now atomic.Pointer[time.Time]
+	first := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	start, end := first.Add(time.Minute), first.Add(time.Hour)
+	now.Store(&first)
+	m := server.NewMaintenance(func() time.Time { return *now.Load() })
+	told := make(chan bool, 10)
+	m.Listen(func(active bool, _ time.Duration) {
+		if active { // it begins, then ends, before the next look
+			now.Store(&end)
+		} else {
+			now.Store(&start)
+		}
+		told <- active
+	})
+	if _, err := m.Plan(server.PlannedMaintenance{Start: start, End: end}); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []bool{false, true, false} {
+		select {
+		case got := <-told:
+			if got != want {
+				t.Errorf("%d: %v, not %v", i, got, want)
 			}
 		case <-time.After(10 * time.Second):
 			t.Fatal("nothing is told")
