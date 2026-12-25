@@ -22,6 +22,7 @@
     }
     light(language);
     if (!remember) return;
+    window.borealeCount?.('sdk', language);
     try { localStorage.setItem(KEY, language); } catch (e) { /* kept for this page only */ }
     const url = new URL(location.href);
     url.searchParams.set('lang', language);

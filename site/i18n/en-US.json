@@ -34,7 +34,7 @@
   "serve_native": "In {name}, a server is a longer program. Start from the demo server: it is complete, and tested at every change.",
   "serve_native_link": "Open the {name} demo server",
   "sdk_try_title": "Or watch it run right here",
-  "sdk_try_text": "A TypeScript client and the server it reads are both in this page. The four calls below are the library's own, and nothing leaves your browser.",
+  "sdk_try_text": "A TypeScript client and the server it reads are both in this page. The four calls below are the library's own, and what they exchange stays in your browser.",
   "hard_title": "The hard parts are already written",
   "hard_download_t": "Downloads you can trust",
   "hard_download": "A download resumes where it stopped, and the file takes its final name only once its SHA-256 matches.",

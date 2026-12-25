@@ -34,7 +34,7 @@
   "serve_native": "In {name} un server è un programma più lungo. Parti dal server demo: è completo e viene provato a ogni modifica.",
   "serve_native_link": "Apri il server demo in {name}",
   "sdk_try_title": "O guardalo girare proprio qui",
-  "sdk_try_text": "Un client TypeScript e il server che legge sono entrambi in questa pagina. Le quattro chiamate qui sotto sono quelle dell'SDK, e nulla esce dal tuo browser.",
+  "sdk_try_text": "Un client TypeScript e il server che legge sono entrambi in questa pagina. Le quattro chiamate qui sotto sono quelle dell'SDK, e ciò che si scambiano resta nel tuo browser.",
   "hard_title": "Il difficile è già scritto",
   "hard_download_t": "Download di cui fidarsi",
   "hard_download": "Un download riprende da dove si era fermato, e il file prende il nome definitivo solo quando il suo SHA-256 corrisponde.",

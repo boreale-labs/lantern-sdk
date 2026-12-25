@@ -34,7 +34,7 @@
   "serve_native": "In {name} is een server een langer programma. Begin bij de demoserver: die is compleet en wordt bij elke wijziging getest.",
   "serve_native_link": "Demoserver in {name} openen",
   "sdk_try_title": "Of zie het hier meteen draaien",
-  "sdk_try_text": "Een TypeScript-client en de server die hij leest zitten allebei in deze pagina. De vier aanroepen hieronder zijn die van de SDK, en niets verlaat je browser.",
+  "sdk_try_text": "Een TypeScript-client en de server die hij leest zitten allebei in deze pagina. De vier aanroepen hieronder zijn die van de SDK, en wat ze uitwisselen blijft in je browser.",
   "hard_title": "Het lastige is al geschreven",
   "hard_download_t": "Downloads die kloppen",
   "hard_download": "Een download gaat verder waar hij stopte, en het bestand krijgt zijn definitieve naam pas als de SHA-256 klopt.",
