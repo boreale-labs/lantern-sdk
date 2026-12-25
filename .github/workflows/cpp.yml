@@ -278,7 +278,7 @@ jobs:
   tidy:
     name: clang-tidy (${{ matrix.stdlib }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
