@@ -32,15 +32,12 @@ jobs:
     permissions:
       contents: read
       pages: read   # asked by the reusable workflow (the site's address)
-    uses: boreale-labs/boreale-site/.github/workflows/site.yml@c589c244b172a0ee092d356b2b019bd4e5235a4a # main after #73
+    uses: boreale-labs/boreale-site/.github/workflows/site.yml@6833518db0c2b29abb66587cfc077b9b11d47bfe # main after #75
     with:
       build: python3 tools/build_site.py build
       # Their links, catalogs and Content-Security-Policy.
       check: python3 tools/check_site.py build
       browsers: '["chromium", "firefox", "webkit"]'
-      # Each path has its own page (boreale-site#71): 8 to 10 minutes and more in the three browsers.
-      layout_timeout_minutes: 20
-      timeout_minutes: 30
       pages_artifact: ${{ github.event_name != 'pull_request' }}
 
   deploy:
