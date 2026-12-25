@@ -26,8 +26,8 @@
         say(T.failed);
         return;
       }
-      // Umami counts that a block was copied, never what it held (the privacy text on boreale.dev)
-      try { if (window.umami && typeof window.umami.track === 'function') window.umami.track('copy'); } catch (e) { /* counting never breaks the page */ }
+      // Counted: that a block was copied, and the part of the page it is in, never what it held.
+      window.borealeCount?.('copy', button.closest('[id]')?.id);
       button.dataset.done = ''; label.textContent = T.copied;
       clearTimeout(back);
       back = setTimeout(() => { delete button.dataset.done; label.textContent = copy; }, 1600);

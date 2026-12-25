@@ -34,7 +34,7 @@
   "serve_native": "用 {name} 寫伺服器，程式會比較長。可以從示範伺服器著手：它是完整的，每次變更都會測試。",
   "serve_native_link": "開啟 {name} 示範伺服器",
   "sdk_try_title": "或者就在這裡看它執行",
-  "sdk_try_text": "TypeScript 用戶端和它讀取的伺服器都在這個頁面裡。下面四個呼叫就是 SDK 本身的呼叫，沒有任何資料離開你的瀏覽器。",
+  "sdk_try_text": "TypeScript 用戶端和它讀取的伺服器都在這個頁面裡。下面四個呼叫就是 SDK 本身的呼叫，它們交換的資料都留在你的瀏覽器裡。",
   "hard_title": "困難的部分已經寫好了",
   "hard_download_t": "可靠的下載",
   "hard_download": "下載會從中斷處繼續，只有 SHA-256 相符，檔案才會取得正式名稱。",

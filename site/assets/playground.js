@@ -54,8 +54,10 @@
       const steps = await (await load()).run();
       steps.forEach((step, i) => show(step, outs[i]));
       ran = true; state.textContent = '';
+      window.borealeCount?.('run', 'playground');
     } catch (e) {
       state.textContent = T.error;
+      window.borealeCount?.('run', 'playground failed');
     }
     button.removeAttribute('aria-disabled'); button.textContent = ran ? T.again : run;
   });
