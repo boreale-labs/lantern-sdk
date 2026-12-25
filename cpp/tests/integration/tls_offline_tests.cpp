@@ -202,10 +202,11 @@ TEST_CASE("tls offline: a console gives the file on its server's card, and only 
     }
     Console console;
     console.kept->mirrors.clear();
+    const std::string host = env("LANTERN_TEST_CONSOLE_HOST");
     const std::string port = env("LANTERN_TEST_CONSOLE_PORT");
     const std::string uid  = env("LANTERN_TEST_CONSOLE_UID");
     PeerEndpoint found;
-    found.host      = env("LANTERN_TEST_CONSOLE_HOST");
+    found.host      = host;
     found.port      = static_cast<std::uint16_t>(std::stoi(port));
     found.tls       = true;
     found.uid       = uid;
