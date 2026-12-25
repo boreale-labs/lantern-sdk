@@ -191,6 +191,7 @@ void main() {
   late double later;
   late Pace? Function(PaceQuery query) said;
   late String address;
+  late ServerMaintenance maintenance;
 
   Client newClient(
     String url, {
@@ -248,7 +249,11 @@ void main() {
         },
       ),
     );
-    addTearDown(running.stop);
+    maintenance = running.server.maintenance;
+    addTearDown(() {
+      maintenance.stop();
+      return running.stop();
+    });
     client = newClient(address = running.url);
     transport = IoSourceTransport();
     addTearDown(() => transport.close(force: true));
@@ -440,6 +445,70 @@ void main() {
     expect(named.any((s) => none.banned(s.url)), isFalse);
   });
 
+  // What an interrupted call left without an index is taken, and read again when
+  // it was not the file's
+  for (final (what, starts, again) in const [
+    ("the file's", piece + 99, false),
+    ("another file's", 3 * piece, true),
+    ('too long', 0, true),
+  ]) {
+    test('what is left without an index is taken: $what', () async {
+      final good = await mirror('good');
+      final sink = MemorySink();
+      await sink.append(switch (what) {
+        "the file's" => file.sublist(0, piece + 99),
+        'too long' => [...file, ...file],
+        _ => file.sublist(0, 3 * piece)..[0] ^= 1,
+      });
+      await client.downloadVia(
+        app.file,
+        const [],
+        Expected(sha256: app.sha256, size: app.size),
+        sink,
+        sources(),
+      );
+      expect(sink.committed, isTrue);
+      expect(sink.bytes, file);
+      expect(good.ranges.first, startsWith('bytes=$starts-'));
+      expect(good.ranges.any((r) => r.startsWith('bytes=0-')), again);
+      expect(way.reads, 0);
+    });
+  }
+
+  // L-4.4-18: a maintenance of the server leaves its mirrors, and what they gave
+  test('they go on in a maintenance', () async {
+    final good = await mirror('good');
+    maintenance.plan(const PlannedMaintenance(open: ['peers']));
+    expect(
+      await download(),
+      Source.named,
+    ); // without the index, which is closed
+    expect(way.reads, 0);
+    expect(good.seen.length, greaterThanOrEqualTo(2));
+
+    named.clear();
+    await mirror('gone later');
+    client = newClient(address);
+    final sink = MemorySink();
+    await expectLater(
+      client.downloadAppVia(app, sink, sources()),
+      throwsA(
+        isA<ProblemException>().having(
+          (e) => e.kind,
+          'kind',
+          ProblemKind.inMaintenance,
+        ),
+      ),
+    );
+    final kept = sink.bytes;
+    expect(kept, isNotEmpty);
+    expect(kept, file.sublist(0, kept.length));
+    maintenance.stop();
+    await client.handshake();
+    await client.downloadAppVia(app, sink, sources());
+    expect(sink.bytes, file);
+  });
+
   test('what was checked is not read again', () async {
     final folder = await Directory.systemTemp.createTemp('lantern-route-');
     addTearDown(() => folder.delete(recursive: true));
@@ -582,8 +651,9 @@ void main() {
     expect(good.ranges, ['bytes=${6 * piece}-${8 * piece - 1}']);
     expect(way.reads, 0);
     // Nothing in the seeds: the whole file, from the same places
+    final again = MemorySink();
     expect(
-      await client.downloadAppWithSeeds(app, sink, [
+      await client.downloadAppWithSeeds(app, again, [
         Uint8List(5),
       ], sources: sources()),
       isNull,

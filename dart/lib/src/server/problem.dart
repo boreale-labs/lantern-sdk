@@ -7,6 +7,7 @@ library;
 
 import '../documents.dart' show schema;
 import '../generated/models.dart' as models;
+import '../maintenance.dart' show maintenanceRetry;
 
 const String _problemType = 'https://lantern.boreale.dev/errors/';
 
@@ -48,12 +49,24 @@ final class ServerProblem implements Exception {
   /// What to tell people.
   final String detail;
 
+  /// The language [detail] is in; [problemLanguage] by default.
+  final String language;
+
+  /// The server's maintenance, for the code `maintenance` (SPEC.md § 4.4).
+  final models.Maintenance? maintenance;
+
   /// The headers the answer carries (`Retry-After`, `Allow`…).
   final List<(String, String)> headers;
 
   /// An error answer.
-  ServerProblem(this.status, this.code, this.detail, {this.title})
-    : headers = <(String, String)>[];
+  ServerProblem(
+    this.status,
+    this.code,
+    this.detail, {
+    this.title,
+    this.language = problemLanguage,
+    this.maintenance,
+  }) : headers = <(String, String)>[];
 
   /// 404 `not_found`.
   factory ServerProblem.notFound(String detail) =>
@@ -69,6 +82,24 @@ final class ServerProblem implements Exception {
     if (retryAfter > 0) {
       problem.headers.add(('Retry-After', '$retryAfter'));
     }
+    return problem;
+  }
+
+  /// 503 `maintenance` (SPEC.md § 4.4), with what the server says of it, whose
+  /// text is in [language].
+  factory ServerProblem.inMaintenance(
+    models.Maintenance said, [
+    String? language,
+  ]) {
+    final problem = ServerProblem(
+      503,
+      'maintenance',
+      said.text ?? 'This server is in maintenance; try again later.',
+      title: 'Maintenance',
+      language: language ?? problemLanguage,
+      maintenance: said,
+    );
+    problem.headers.add(('Retry-After', '${said.retry ?? maintenanceRetry}'));
     return problem;
   }
 
@@ -121,7 +152,8 @@ final class ServerProblem implements Exception {
     status: status,
     detail: detail.isEmpty ? null : detail,
     code: code,
-    language: problemLanguage,
+    language: language,
+    maintenance: maintenance,
   );
 
   @override

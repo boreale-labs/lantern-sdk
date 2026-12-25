@@ -356,6 +356,46 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     `ProblemException` is thrown, with its `retryAfter`, for your app to say when
     to try again.
   - Without `onPace`, nobody could stop that wait: the error is thrown at once.
+- **A maintenance of the server** (SPEC.md § 4.4): it still answers, and closes
+  some families for a while. Its error is `ProblemKind.inMaintenance`, neither a
+  failure nor a refused token: keep the catalogue, the token and the files.
+
+  ```dart
+  try {
+    page = await client.apps();
+  } on ProblemException catch (said) {
+    if (said.kind != ProblemKind.inMaintenance) rethrow;
+    screen.pause(said.maintenance!, said.retryAfter!);
+  }
+  if (client.maintenance case final now?) {
+    // planned or under way, as the server last said
+    screen.banner(now.text, now.active, now.end); // plain text; `end` is no promise
+  }
+  ```
+
+  - What is closed is not asked for: after a first refusal the calls of those
+    families throw at once, and those of the families in `open` go on.
+  - Once `retry` seconds have passed, the next call reads the handshake first,
+    once for all that waits. An app that shows the maintenance does it by itself:
+    `handshakeDue` says when. The event `maintenance`, on the stream or in a long
+    poll, sets it at random over the time the server gives, so that a thousand
+    consoles do not come back together. A stream that a maintenance closes waits
+    for its end.
+  - A user who presses "try again" is never held back: call `handshake`.
+  - A file keeps what arrived of it. With `ClientOptions.onMaintenance`,
+    downloads wait for the end and go on where they stopped, however long it
+    takes (`patience` does not count here); without it they throw, and the next
+    call resumes. A mirror's `503` is never the server's maintenance, and mirrors
+    go on with the grants already given.
+
+  ```dart
+  final client = Client(url, transport, ClientOptions(
+    onMaintenance: (now) {
+      screen.pause(now); // each time it is still there; onPace hears the time left
+      return !cancelled;
+    },
+  ));
+  ```
 - **Mirrors that ask for a grant** (SPEC.md § 19.7): a server may name, in the
   answer to a file's grant, mirrors that serve it to whoever holds the grant.
   With `Sources.sourceTransport`, `downloadAppVia` tries those first; the server
@@ -711,6 +751,43 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   back later all the same, throw a `ServerProblem(429, 'slow_down', 'Later.')`
   with a `Retry-After` in its `headers`. A function that throws anything else is
   told to `onError`, and costs no file.
+- **A maintenance** (SPEC.md § 4.4), with `LanternServer.maintenance`:
+
+  ```dart
+  server.maintenance.plan(PlannedMaintenance(
+    start: DateTime.now().add(const Duration(hours: 1)), // now without it
+    end: DateTime.now().add(const Duration(hours: 3)), // without it, a day at most
+    texts: {
+      'en': 'The shelf moves to a larger disk.',
+      'fr': 'Les jeux changent de disque.',
+    },
+    open: ['events', 'saves'], // what goes on; `peers` leaves the grants, so the mirrors
+    spread: const Duration(minutes: 15), // over how long the consoles come back
+  ));
+  server.maintenance.stop(); // over, or called off
+  ```
+
+  Planned, it is announced and closes nothing yet. Then the handshake says it, the
+  streams of events hear of it, and what is closed answers `503` with the code
+  `maintenance` and a `Retry-After` drawn for each answer. It begins and ends by
+  itself, and:
+  - the owner is never locked out: everything goes on for the scope `admin`
+    (`admin: false` changes it), and `plan` and `stop` are calls of your program,
+    which needs no token;
+  - the files begun before it go on for `grace` (15 minutes; `Duration.zero` for
+    none);
+  - `accounts: false` says that the accounts cannot be read, while they are
+    restored: a token gets `503`, never a `401` that would have the consoles
+    forget it. Nobody is known as an administrator then;
+  - a restart forgets it, unless you keep it: `planned?.toJson()` gives what to
+    write (`null` once it is over), and `plan(PlannedMaintenance.fromJson(…))`
+    takes it back at the next start, with the end it had.
+
+  Each process, and each isolate, that serves has a `ServerMaintenance` of its own
+  (`ServerOptions.maintenance` takes one you made): plan it in every one, with the
+  same `start`. An application that adds routes, or serves the files itself, asks
+  `LanternServer.checkOpen` before it answers, or `checkOpen` of `shelf.dart` in a
+  handler: `null`, or the answer to give.
 - **Behind a reverse proxy.** The limits of pairing, of event streams and of
   remembered signatures count by address, and behind a proxy every client has
   the proxy's. Name it, and they count a client by its `X-Forwarded-For`

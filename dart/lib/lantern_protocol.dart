@@ -34,11 +34,12 @@ export 'src/icon.dart' hide pictureProblem;
 export 'src/json.dart' show JsonObject;
 export 'src/limits.dart'
     show clip, ijsonProblem, jsonDepth, loadJson, printable, utf8Length;
+export 'src/maintenance.dart';
 export 'src/messages.dart';
 export 'src/missing.dart';
 export 'src/pairing.dart';
 export 'src/peers.dart';
-export 'src/problem.dart';
+export 'src/problem.dart' hide maintenanceError;
 export 'src/ratings.dart';
 export 'src/release.dart';
 export 'src/signatures.dart';

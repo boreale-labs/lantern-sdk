@@ -131,7 +131,7 @@ ServerReply _problemReply(ServerRequest request, ServerProblem problem) {
     headers.set(name, value);
   }
   headers.set('Content-Type', 'application/problem+json');
-  headers.set('Content-Language', problemLanguage);
+  headers.set('Content-Language', problem.language);
   headers.set('Content-Length', '${body.length}');
   return ServerReply(
     problem.status,

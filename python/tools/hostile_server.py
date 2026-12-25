@@ -281,7 +281,6 @@ SCENARIOS: dict[str, Scenario] = {
             "end that is past, a text of 3000 bytes, an open of 33 families, library among them.",
             "Read it as a maintenance without an end, a text or anything open, for 600 seconds (L-4.4-14): keep the "
             "token, and ask for the file only once, however often the app does (L-4.4-16): one logged request.",
-            awaited=True,
         ),
         Scenario(
             "pickups-hostile",

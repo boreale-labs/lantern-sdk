@@ -102,8 +102,8 @@ final class EventAudience {
   const EventAudience({this.scope, this.user, this.platform, this.titleId});
 }
 
-/// The scope each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go
-/// to every stream.
+/// The scope each event asks for (SPEC.md § 18.2); `ready`,
+/// `maintenance` and `shutdown` go to every stream.
 const Map<String, String> eventScopes = <String, String>{
   'library': 'library',
   'request': 'requests',

@@ -12,8 +12,10 @@ library;
 import 'dart:typed_data';
 
 import 'error.dart';
-import 'generated/models.dart' show Problem, errorCodes;
+import 'generated/models.dart' show Maintenance, Problem, errorCodes;
+import 'http.dart' show parseHttpDate;
 import 'limits.dart';
+import 'maintenance.dart';
 import 'transfers.dart' show Pace;
 
 const int _detailLimit = 512;
@@ -69,8 +71,14 @@ enum ProblemKind {
   /// 500, or another 5xx.
   serverError,
 
-  /// 503: scanning or maintenance; `retry_after` says when to come back.
+  /// 503: scanning; `retry_after` says when to come back.
   unavailable,
+
+  /// 503 `maintenance` (SPEC.md § 4.4): what was asked waits for the end of the
+  /// server's [ProblemException.maintenance]. It is no failure, and not shown as
+  /// one: keep the token, the pinned key, the queue and the library kept
+  /// (L-4.4-15).
+  inMaintenance,
 
   /// Any other status.
   other;
@@ -106,6 +114,11 @@ final class ProblemException extends LanternException {
   /// `Lantern-Pace`, when the server said what slows it (SPEC.md § 6.7).
   final Pace? pace;
 
+  /// The server's maintenance, always there for [ProblemKind.inMaintenance], as
+  /// [retryAfter] is: in how many seconds the client asks again. A client that
+  /// knows of a maintenance throws it without asking the server (L-4.4-16).
+  final Maintenance? maintenance;
+
   /// An error answer.
   const ProblemException({
     required this.status,
@@ -115,6 +128,7 @@ final class ProblemException extends LanternException {
     this.detail,
     this.retryAfter,
     this.pace,
+    this.maintenance,
   });
 
   @override
@@ -156,14 +170,34 @@ ProblemKind _kindOf(int status, String? code) => switch ((status, code)) {
   _ => ProblemKind.other,
 };
 
+String? _detailOf(Problem? problem) {
+  final text = problem?.detail ?? problem?.title;
+  return text == null || text.isEmpty ? null : printable(text, _detailLimit);
+}
+
+/// The error of the maintenance [said], one under way as `readMaintenance` gave
+/// it.
+ProblemException maintenanceError(Problem problem, Maintenance said) =>
+    ProblemException(
+      status: 503,
+      kind: ProblemKind.inMaintenance,
+      problem: problem,
+      code: 'maintenance',
+      detail: _detailOf(problem),
+      retryAfter: said.retry,
+      maintenance: said,
+    );
+
 /// The error for an answer: its kind by status, its problem document when the
 /// body is one (an unreadable body still gives the status). [retryAfter] is
-/// the value of the `Retry-After` header, [pace] that of `Lantern-Pace`.
+/// the value of the `Retry-After` header, [pace] that of `Lantern-Pace`, [date]
+/// that of `Date`, which the `end` of a maintenance is read by.
 ProblemException problemError(
   int status,
   List<int> body, [
   String? retryAfter,
   String? pace,
+  String? date,
 ]) {
   Problem? problem;
   try {
@@ -178,13 +212,28 @@ ProblemException problemError(
   }
   final rawCode = problem?.code;
   final code = rawCode != null && errorCodes.contains(rawCode) ? rawCode : null;
-  final text = problem?.detail ?? problem?.title;
+  if (status == 503 && problem != null && code == 'maintenance') {
+    final now =
+        (date == null ? null : parseHttpDate(date)) ??
+        DateTime.now().millisecondsSinceEpoch / 1000;
+    final said = readMaintenance(problem.maintenance, now);
+    return maintenanceError(
+      problem,
+      said != null && said.active
+          ? said
+          // The code alone: one under way, and Retry-After
+          : readMaintenance(
+              Maintenance(active: true, retry: _seconds(retryAfter)),
+              now,
+            )!,
+    );
+  }
   return ProblemException(
     status: status,
     kind: _kindOf(status, rawCode),
     problem: problem,
     code: code,
-    detail: text == null || text.isEmpty ? null : printable(text, _detailLimit),
+    detail: _detailOf(problem),
     retryAfter: _seconds(retryAfter),
     pace: Pace.parse(pace),
   );

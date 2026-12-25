@@ -183,6 +183,39 @@ void main() {
       expect(seen.last.path, '/api/lantern/v1/files/f_frost');
     });
 
+    // L-4.4-14, L-4.4-15
+    test('maintenance-hostile: it is one, and nothing is forgotten', () async {
+      final h = await scenario('maintenance-hostile');
+      final (client, _) = await clientOf(h);
+      final app = (await client.apps()).items.first;
+      for (var i = 0; i < 3; i++) {
+        await expectLater(
+          client.downloadApp(app, MemorySink()),
+          throwsA(
+            isA<ProblemException>()
+                .having((e) => e.kind, 'kind', ProblemKind.inMaintenance)
+                .having(
+                  (e) => e.retryAfter,
+                  'retryAfter',
+                  inInclusiveRange(598, 600),
+                )
+                .having((e) => e.maintenance!.active, 'active', isTrue)
+                .having((e) => e.maintenance!.end, 'end', isNull)
+                .having((e) => e.maintenance!.text, 'text', isNull)
+                .having((e) => e.maintenance!.open, 'open', isEmpty),
+          ),
+          reason: h.expect,
+        );
+      }
+      // The user asks: it says nothing of a maintenance, so that calls go on
+      await client.handshake();
+      expect((await client.apps()).items.first.id, app.id);
+      final seen = await h.waitFor(5);
+      expect(seen.where((r) => r.path.contains('/files/')), hasLength(1));
+      expect(seen.where((r) => r.path.endsWith('/apps')), hasLength(2));
+      expect(seen.every((r) => r.authorization != null), isTrue);
+    });
+
     test('later-for-ever: the app is told, and nobody waits', () async {
       final h = await scenario('later-for-ever');
       for (final onPace in [null, (Heard _) => fail('the client waits')]) {

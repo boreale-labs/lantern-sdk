@@ -74,6 +74,7 @@ extension ClientAccount on Client {
       final call = _Call(what, '')
         ..url = url
         ..headers.add(('Accept', type));
+      await _enter(_familyAt(url));
       final response = await transport.send(
         await _prepare(call, url, anonymous: anonymous),
         timeout: _options.timeout,
@@ -174,6 +175,9 @@ extension ClientAccount on Client {
   /// token and key too: the store is the application's own.
   Future<bool> signOut() async {
     try {
+      if (_waiting.holds('account') != null) {
+        await handshake(); // the user asks: the server is looked at again
+      }
       await _adminDelete('sign-out', '/account/devices/current');
       return true;
     } on LanternException catch (error) {
