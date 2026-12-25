@@ -22,7 +22,7 @@
       "lantern.server.aspnetcore": {
         "type": "Project",
         "dependencies": {
-          "Lantern.Protocol": "[1.0.0, )"
+          "Lantern.Protocol": "[0.5.0, )"
         }
       }
     }
