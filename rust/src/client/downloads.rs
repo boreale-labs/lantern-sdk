@@ -4,8 +4,12 @@ use crate::icon::{ICON_LIMIT, icon_problem};
 use crate::system::DeviceSystem;
 use crate::transport::read_body;
 
+use super::maintenance::in_maintenance;
 use super::pace::{Later, pace_of};
-use super::{Call, Client, DownloadSink, Error, Expected, Result, Source, Transport, run_download};
+use super::{
+    Call, Client, DownloadSink, ERROR_BODY, Error, Expected, Result, Source, Transport, on_origin,
+    run_download,
+};
 
 /// An image a document of the server points to.
 pub(super) struct Picture<'a> {
@@ -27,6 +31,9 @@ impl<T: Transport> Client<T> {
     /// A server that asks to come back later (`429`, or `503` with
     /// `Retry-After`) is waited for when the client has a
     /// [`PaceWatch`](super::PaceWatch), which hears it and may stop it.
+    ///
+    /// A server in maintenance (SPEC.md § 4.4) is waited for too, for as long as
+    /// [`PaceWatch::maintenance`](super::PaceWatch::maintenance) says.
     ///
     /// # Errors
     ///
@@ -54,6 +61,10 @@ impl<T: Transport> Client<T> {
                 later = Later::default();
                 held = now;
             }
+            if in_maintenance(&error).is_some() && self.file_family(url).is_some() {
+                self.wait_over(expected.sha256, url, error)?;
+                continue;
+            }
             // Its waits are waited for here, whatever the time.
             let Some(wait) = later.asked(&error, 0.0, self.patience(), self.jitter()) else {
                 return Err(error);
@@ -71,8 +82,10 @@ impl<T: Transport> Client<T> {
         resume: bool,
     ) -> Result<()> {
         let target = self.on_origin_or_absolute(url)?;
+        self.enter(self.file_family(url), None)?;
         let timeout = self.options.timeout;
-        run_download(
+        let own = on_origin(&target, &self.server);
+        let done = run_download(
             url,
             sink,
             expected,
@@ -95,7 +108,13 @@ impl<T: Transport> Client<T> {
                 Ok(response)
             },
             &Self::error,
-        )
+        );
+        if let Err(error) = &done
+            && own
+        {
+            self.heed(error);
+        }
+        done
     }
 
     /// An app's file, checked against its `sha256` and `size` (SPEC.md § 6.1,
@@ -151,9 +170,7 @@ impl<T: Transport> Client<T> {
     ///
     /// Any error of the handshake, when it was not read yet.
     pub fn server_icon(&mut self) -> Result<Option<Vec<u8>>> {
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         let Some(icon) = self
             .hello
             .as_ref()
@@ -185,10 +202,13 @@ impl<T: Transport> Client<T> {
         let mut call = Call::get(picture.what, "");
         call.anonymous = picture.anonymous;
         call.headers.push(("Accept", picture.media_type.to_owned()));
+        self.enter(self.family(&url), None).ok()?;
         let request = self.prepare(&call, &url).ok()?;
         let mut response = self.transport.send(&request, self.options.timeout).ok()?;
         self.last_spki.clone_from(&response.spki);
         if response.status != 200 {
+            let body = read_body(&mut response.body, ERROR_BODY, picture.what).unwrap_or_default();
+            self.refusal(picture.what, response.status, &response.headers, &body);
             return None;
         }
         read_body(&mut response.body, size, picture.what).ok()

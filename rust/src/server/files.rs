@@ -64,6 +64,27 @@ pub(crate) fn parse_range(header: &str, size: u64) -> Asked {
     Asked::Bytes(first, end.min(size - 1))
 }
 
+/// What `request` asks of `file`: a range, unless it is of another version of it.
+fn asked_of(request: &Request, file: &File) -> Asked {
+    let if_range = request.headers.get("If-Range").map_or("", str::trim);
+    match request.headers.get("Range") {
+        Some(asked) if if_range.is_empty() || if_range == file.etag() => {
+            parse_range(asked, file.size)
+        }
+        _ => Asked::Ignored,
+    }
+}
+
+/// How many bytes of `file` the answer to `request` holds; `None` for a range outside it.
+pub(super) fn length_of(request: &Request, file: &File) -> Option<u64> {
+    match asked_of(request, file) {
+        Asked::Unsatisfiable => None,
+        _ if request.method != "GET" => Some(0),
+        Asked::Bytes(first, last) => Some(last - first + 1),
+        Asked::Ignored => Some(file.size),
+    }
+}
+
 impl Server {
     /// Answers a GET or a HEAD of a file as SPEC.md § 6.6 wants it.
     pub(crate) fn serve_file(&self, request: &Request, file: &File) -> Result<Reply, Problem> {
@@ -83,31 +104,26 @@ impl Server {
         headers.set("Repr-Digest", digest);
         let mut status = 200;
         let (mut first, mut last) = (0, file.size.saturating_sub(1));
-        if let Some(asked) = request.headers.get("Range") {
-            let if_range = request.headers.get("If-Range").map_or("", str::trim);
-            if if_range.is_empty() || if_range == file.etag() {
-                match parse_range(asked, file.size) {
-                    Asked::Ignored => {}
-                    Asked::Unsatisfiable => {
-                        let mut problem = Problem::new(
-                            416,
-                            "bad_request",
-                            &format!("The file is {} bytes.", file.size),
-                        );
-                        problem
-                            .headers
-                            .push(("Content-Range".to_owned(), format!("bytes */{}", file.size)));
-                        return Err(problem);
-                    }
-                    Asked::Bytes(a, b) => {
-                        status = 206;
-                        (first, last) = (a, b);
-                        headers.set(
-                            "Content-Range",
-                            format!("bytes {first}-{last}/{}", file.size),
-                        );
-                    }
-                }
+        match asked_of(request, file) {
+            Asked::Ignored => {}
+            Asked::Unsatisfiable => {
+                let mut problem = Problem::new(
+                    416,
+                    "bad_request",
+                    &format!("The file is {} bytes.", file.size),
+                );
+                problem
+                    .headers
+                    .push(("Content-Range".to_owned(), format!("bytes */{}", file.size)));
+                return Err(problem);
+            }
+            Asked::Bytes(a, b) => {
+                status = 206;
+                (first, last) = (a, b);
+                headers.set(
+                    "Content-Range",
+                    format!("bytes {first}-{last}/{}", file.size),
+                );
             }
         }
         let length = if file.size > 0 { last - first + 1 } else { 0 };
