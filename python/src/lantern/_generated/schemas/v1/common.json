@@ -5159,6 +5159,82 @@
           }
         }
       ]
+    },
+    "companion": {
+      "description": "Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it. It says nothing of who paired there.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "urls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "description": "An https origin: a host in lower case, a port if need be, and nothing after.",
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^https://([a-z0-9][a-z0-9.-]{0,252}|\\[[0-9a-f:]{2,45}\\])(:[1-9][0-9]{0,4})?$"
+          }
+        },
+        "spki": {
+          "$ref": "common.json#/$defs/sha256"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "urls"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "code"
+            ]
+          },
+          {
+            "required": [
+              "token"
+            ]
+          },
+          {
+            "required": [
+              "invitation"
+            ]
+          },
+          {
+            "required": [
+              "paired"
+            ]
+          }
+        ]
+      }
+    },
+    "invited_scopes": {
+      "description": "What an invitation to a companion opens (SPEC.md § 26.2): never admin.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "common.json#/$defs/scope"
+          },
+          {
+            "not": {
+              "const": "admin"
+            }
+          }
+        ]
+      }
     }
   }
 }

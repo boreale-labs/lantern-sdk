@@ -49,7 +49,11 @@ _LOG = logging.getLogger("lantern")
 
 
 class SlowSource(TransportError):
-    """A mirror or a peer that sends too slowly to go on with (Annex B.19)."""
+    """A mirror or a peer that sends too slowly to go on with (Annex B.19): `rate`, in bytes per second."""
+
+    def __init__(self, message: str, rate: float = 0.0) -> None:
+        super().__init__(message)
+        self.rate = rate
 
 
 def origin_of(url: str) -> str:
@@ -127,6 +131,10 @@ class Later:
     def left(self, url: str) -> float:
         """The seconds before `url` may be asked again."""
         return max(0.0, self._until.get(url, 0.0) - self.clock()) if url in self._until else 0.0
+
+    def waited(self, url: str) -> float:
+        """The seconds it asked for since its last bytes."""
+        return self._waited.get(url, 0.0)
 
     def pace(self, url: str) -> Pace | None:
         return self._pace.get(url)
@@ -273,6 +281,14 @@ class Route:
         if self._trial and self._trial[0] == source.url:
             self._tried()
 
+    def leaves(self, source: Source, rate: float) -> bool:
+        """Whether this source, slow, may be left for another; `rate`: what it gives now, in bytes per second."""
+        return source.peer is not None
+
+    def longest(self, source: Source) -> int:
+        """The most to ask of a mirror or a peer in one request."""
+        return RANGE
+
     def may_change(self) -> bool:
         """Whether a source may be left for being slow: once a minute at most (L-19.7-22)."""
         return self.memory.clock() - self._changed >= CHANGE_SECONDS
@@ -332,7 +348,7 @@ class FileReader:
         self._mark = self._waited = 0.0
         self._window = (0, 0.0)
         self._best = 0.0
-        self._slow = False
+        self._slow, self._rate = False, 0.0
         if self.pieces is not None and file.size >= MEASURE_FROM:
             route.measure()  # without an index, nothing would tell which of two sources lied
 
@@ -374,7 +390,7 @@ class FileReader:
         trial = self.route.trial()
         source = trial or self.route.current()
         rest = source.peer is None and not self.route.waiting()
-        limit = MEASURE if trial is not None else self.file.size if rest else RANGE
+        limit = MEASURE if trial is not None else self.file.size if rest else self.route.longest(source)
         end = min(self.offset + limit, self.file.size)
         self._collector = None
         if self.pieces is not None:
@@ -398,7 +414,7 @@ class FileReader:
         given (L-22.5-4), and for more bytes than asked (L-19.1-3); SlowSource for a source to leave."""
         assert self._ask is not None
         if self._slow:
-            raise SlowSource(f"{self._ask.source.url}: too slow")
+            raise SlowSource(f"{self._ask.source.url}: too slow", self._rate)
         self._pace(len(data))
         self._got += len(data)
         if self._got > self._ask.end - self._ask.start + 1:
@@ -426,7 +442,8 @@ class FileReader:
             self._window = got, since
             return
         rate, self._window = got / since, (0, 0.0)
-        if self._ask.source.peer is not None:
+        if self.route.leaves(self._ask.source, rate):
+            self._rate = rate
             self._slow = rate < SLOWEST or (rate < self._best / 2 and self.route.may_change())
         self._best = max(self._best, rate)
 

@@ -232,6 +232,23 @@ inline lantern_maintenance* wrap_mutable(lantern::Maintenance* value) noexcept
     return reinterpret_cast<lantern_maintenance*>(value);
 }
 
+inline const lantern::HandshakeOffline* as(const lantern_handshake_offline* value) noexcept
+{
+    return reinterpret_cast<const lantern::HandshakeOffline*>(value);
+}
+inline lantern::HandshakeOffline* as_mutable(lantern_handshake_offline* value) noexcept
+{
+    return reinterpret_cast<lantern::HandshakeOffline*>(value);
+}
+inline const lantern_handshake_offline* wrap(const lantern::HandshakeOffline* value) noexcept
+{
+    return reinterpret_cast<const lantern_handshake_offline*>(value);
+}
+inline lantern_handshake_offline* wrap_mutable(lantern::HandshakeOffline* value) noexcept
+{
+    return reinterpret_cast<lantern_handshake_offline*>(value);
+}
+
 inline const lantern::Handshake* as(const lantern_handshake* value) noexcept
 {
     return reinterpret_cast<const lantern::Handshake*>(value);

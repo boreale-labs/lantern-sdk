@@ -202,10 +202,10 @@ class AdminRoutes(AppBase):
     def delete_account(self, name: str) -> None:
         """Deletes an account and what is kept for it (SPEC.md § 5.7): its devices, invitations, pairings not yet
         collected, save backups, its apps' backups (whatever their mode), telemetry, requests, pickups, activity,
-        messages, sync data and events. Its tokens end at once, the rest goes when the requests under way have ended,
-        which this waits for, and its streams end at their next wake. For a server's own pages; the administration API's
-        DELETE does the same after its checks. AccountError 404 for an unknown account, 409 for one the store will
-        not delete."""
+        messages, sync data and events; its permits are withdrawn (§ 27.3). Its tokens end at once, the rest goes when
+        the requests under way have ended, which this waits for, and its streams end at their next wake. For a server's
+        own pages; the administration API's DELETE does the same after its checks. AccountError 404 for an unknown
+        account, 409 for one the store will not delete."""
         assert self.accounts is not None
         self.accounts.delete_user(name)
         self._underway.settle()  # a request that had read its token may still write for it
@@ -227,6 +227,8 @@ class AdminRoutes(AppBase):
         if self.pickups is not None:
             with self._pickups_lock:
                 self.pickups.forget(name)
+        if self.permits is not None:
+            self.permits.forget(name)
         if self.activity is not None:
             self.activity.forget(name)
         if self.messages is not None:

@@ -2275,6 +2275,116 @@ class ChunkIndexChunker:
 
 
 @dataclass(kw_only=True, slots=True)
+class CompanionInvitation:
+    """POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.
+
+    From companion-invitation.
+    """
+
+    schema: int
+    uid: str
+    code: str
+    scopes: list[str]
+    rating_cap: RatingCap | None = None
+    expires: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "code", "scopes", "rating_cap", "expires"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "CompanionInvitation") -> CompanionInvitation:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            uid=_m.req(o, "uid", where, _m.as_str),
+            code=_m.req(o, "code", where, _m.as_str),
+            scopes=_m.req(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            rating_cap=_m.opt(o, "rating_cap", where, RatingCap.from_json),
+            expires=_m.req(o, "expires", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["uid"] = self.uid
+        out["code"] = self.code
+        out["scopes"] = _m.json_list(self.scopes)
+        if self.rating_cap is not None:
+            out["rating_cap"] = self.rating_cap.to_json()
+        out["expires"] = self.expires
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Companions:
+    """GET <base>/v1/companions (SPEC.md § 26.1).
+
+    From companions.
+    """
+
+    schema: int
+    items: list[Companion]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Companions") -> Companions:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, Companion.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Companion:
+    """Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+
+    From common.json#/$defs/companion.
+    """
+
+    uid: str
+    name: str
+    urls: list[str]
+    spki: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"uid", "name", "urls", "spki"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Companion") -> Companion:
+        o = _m.obj(data, where)
+        return cls(
+            uid=_m.req(o, "uid", where, _m.as_str),
+            name=_m.req(o, "name", where, _m.as_str),
+            urls=_m.req(o, "urls", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            spki=_m.opt(o, "spki", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["uid"] = self.uid
+        out["name"] = self.name
+        out["urls"] = _m.json_list(self.urls)
+        if self.spki is not None:
+            out["spki"] = self.spki
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class Discovery:
     """A server's answer, unicast, to a discovery request on UDP 47115 (SPEC.md § 4.1).
 
@@ -2512,9 +2622,10 @@ class Handshake:
     telemetry: HandshakeTelemetry | None = None
     maintenance: Maintenance | None = None
     pages: list[str] | None = None
+    offline: HandshakeOffline | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages", "offline"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Handshake") -> Handshake:
@@ -2539,6 +2650,7 @@ class Handshake:
             telemetry=_m.opt(o, "telemetry", where, HandshakeTelemetry.from_json),
             maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
             pages=_m.opt(o, "pages", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            offline=_m.opt(o, "offline", where, HandshakeOffline.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2574,6 +2686,8 @@ class Handshake:
             out["maintenance"] = self.maintenance.to_json()
         if self.pages is not None:
             out["pages"] = _m.json_list(self.pages)
+        if self.offline is not None:
+            out["offline"] = self.offline.to_json()
         out.update(self.extra)
         return out
 
@@ -3072,6 +3186,37 @@ class Maintenance:
             out["open"] = _m.json_list(self.open)
         if self.retry is not None:
             out["retry"] = self.retry
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class HandshakeOffline:
+    """Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.
+
+    From handshake/offline.
+    """
+
+    lifetime: int
+    peers: bool | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"lifetime", "peers"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "HandshakeOffline") -> HandshakeOffline:
+        o = _m.obj(data, where)
+        return cls(
+            lifetime=_m.req(o, "lifetime", where, _m.as_int),
+            peers=_m.opt(o, "peers", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["lifetime"] = self.lifetime
+        if self.peers is not None:
+            out["peers"] = self.peers
         out.update(self.extra)
         return out
 
@@ -4269,6 +4414,249 @@ class InstalledApp:
         out: JSONObject = {}
         out["app_id"] = self.app_id
         out["version_code"] = self.version_code
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Offline:
+    """GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.
+
+    From offline.
+    """
+
+    schema: int
+    permit: str
+    expires: str
+    files: OfflineList
+    mirrors: list[OfflineMirror] | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "permit", "expires", "files", "mirrors"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Offline") -> Offline:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            permit=_m.req(o, "permit", where, _m.as_str),
+            expires=_m.req(o, "expires", where, _m.as_str),
+            files=_m.req(o, "files", where, OfflineList.from_json),
+            mirrors=_m.opt(o, "mirrors", where, lambda v, w: _m.as_list(v, w, OfflineMirror.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["permit"] = self.permit
+        out["expires"] = self.expires
+        out["files"] = self.files.to_json()
+        if self.mirrors is not None:
+            out["mirrors"] = _m.json_list(x.to_json() for x in self.mirrors)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class OfflineList:
+    """The list of files that the permit stands for (SPEC.md § 27.2).
+
+    From offline/files.
+    """
+
+    url: str
+    count: int
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"url", "count"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "OfflineList") -> OfflineList:
+        o = _m.obj(data, where)
+        return cls(
+            url=_m.req(o, "url", where, _m.as_str),
+            count=_m.req(o, "count", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["url"] = self.url
+        out["count"] = self.count
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class OfflineMirror:
+    """OfflineMirror..
+
+    From offline/mirrors[].
+    """
+
+    url: str
+    spki: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"url", "spki"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "OfflineMirror") -> OfflineMirror:
+        o = _m.obj(data, where)
+        return cls(
+            url=_m.req(o, "url", where, _m.as_str),
+            spki=_m.opt(o, "spki", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["url"] = self.url
+        if self.spki is not None:
+            out["spki"] = self.spki
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class OfflineCard:
+    """PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.
+
+    From offline-card.
+    """
+
+    schema: int
+    card: str
+    expires: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "card", "expires"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "OfflineCard") -> OfflineCard:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            card=_m.req(o, "card", where, _m.as_str),
+            expires=_m.opt(o, "expires", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["card"] = self.card
+        if self.expires is not None:
+            out["expires"] = self.expires
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class OfflineCardRequest:
+    """PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.
+
+    From offline-card-request.
+    """
+
+    schema: int
+    peer: str
+    spki: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "peer", "spki"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "OfflineCardRequest") -> OfflineCardRequest:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            peer=_m.req(o, "peer", where, _m.as_str),
+            spki=_m.req(o, "spki", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["peer"] = self.peer
+        out["spki"] = self.spki
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class OfflineFiles:
+    """GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.
+
+    From offline-files.
+    """
+
+    schema: int
+    files: list[str]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "files"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "OfflineFiles") -> OfflineFiles:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            files=_m.req(o, "files", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["files"] = _m.json_list(self.files)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class OfflineWithdrawn:
+    """GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.
+
+    From offline-withdrawn.
+    """
+
+    schema: int
+    purpose: str
+    uid: str
+    iat: int
+    keys: list[list[JSONValue]]
+    files: list[list[JSONValue]]
+    signature: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "purpose", "uid", "iat", "keys", "files", "signature"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "OfflineWithdrawn") -> OfflineWithdrawn:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            purpose=_m.req(o, "purpose", where, _m.as_str),
+            uid=_m.req(o, "uid", where, _m.as_str),
+            iat=_m.req(o, "iat", where, _m.as_int),
+            keys=_m.req(o, "keys", where, lambda v, w: _m.as_list(v, w, lambda v, w: _m.as_list(v, w, _m.as_any))),
+            files=_m.req(o, "files", where, lambda v, w: _m.as_list(v, w, lambda v, w: _m.as_list(v, w, _m.as_any))),
+            signature=_m.req(o, "signature", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["purpose"] = self.purpose
+        out["uid"] = self.uid
+        out["iat"] = self.iat
+        out["keys"] = _m.json_list(_m.json_list(x) for x in self.keys)
+        out["files"] = _m.json_list(_m.json_list(x) for x in self.files)
+        out["signature"] = self.signature
         out.update(self.extra)
         return out
 
@@ -6407,6 +6795,8 @@ DOCUMENTS: dict[str, type[Any]] = {
     "cheat-write": CheatWrite,
     "cheats": CheatSets,
     "chunk-index": ChunkIndex,
+    "companion-invitation": CompanionInvitation,
+    "companions": Companions,
     "discovery": Discovery,
     "discovery-peer": DiscoveryPeer,
     "discovery-request": DiscoveryRequest,
@@ -6425,6 +6815,11 @@ DOCUMENTS: dict[str, type[Any]] = {
     "message-read": MessageRead,
     "messages": Messages,
     "missing-request": MissingRequest,
+    "offline": Offline,
+    "offline-card": OfflineCard,
+    "offline-card-request": OfflineCardRequest,
+    "offline-files": OfflineFiles,
+    "offline-withdrawn": OfflineWithdrawn,
     "pairing-code": PairingCode,
     "pairing-request": PairingRequest,
     "pairing-token": PairingToken,
@@ -6500,6 +6895,9 @@ __all__ = [
     "ChunkIndexChunker",
     "ChunksRef",
     "ClientApp",
+    "Companion",
+    "CompanionInvitation",
+    "Companions",
     "DOCUMENTS",
     "DeviceKey",
     "Discovery",
@@ -6515,6 +6913,7 @@ __all__ = [
     "GrantSource",
     "Handshake",
     "HandshakeAuth",
+    "HandshakeOffline",
     "HandshakePeers",
     "HandshakeStatic",
     "HandshakeTelemetry",
@@ -6545,6 +6944,13 @@ __all__ = [
     "MinSystem",
     "Mirror",
     "MissingRequest",
+    "Offline",
+    "OfflineCard",
+    "OfflineCardRequest",
+    "OfflineFiles",
+    "OfflineList",
+    "OfflineMirror",
+    "OfflineWithdrawn",
     "Package",
     "PairingCode",
     "PairingRequest",

@@ -31,6 +31,7 @@ typedef struct lantern_website lantern_website;
 typedef struct lantern_about lantern_about;
 typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
 typedef struct lantern_maintenance lantern_maintenance;
+typedef struct lantern_handshake_offline lantern_handshake_offline;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -183,6 +184,8 @@ LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handsh
 LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_pickups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_queue(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_companions(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_offline(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
 LANTERN_API bool lantern_handshake_features_get_extra_at(const lantern_handshake_features* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -266,6 +269,10 @@ LANTERN_API size_t lantern_maintenance_get_open_count(const lantern_maintenance*
 LANTERN_API lantern_str lantern_maintenance_get_open_at(const lantern_maintenance* value, size_t index);
 LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value, uint64_t* out);
 
+/* HandshakeOffline: Permits, for when the server is away. */
+LANTERN_API bool lantern_handshake_offline_get_lifetime(const lantern_handshake_offline* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_offline_get_peers(const lantern_handshake_offline* value, bool* out);
+
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_name(const lantern_handshake* value);
@@ -288,6 +295,7 @@ LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(c
 LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const lantern_handshake* value);
 LANTERN_API size_t lantern_handshake_get_pages_count(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* value, size_t index);
+LANTERN_API const lantern_handshake_offline* lantern_handshake_get_offline(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);

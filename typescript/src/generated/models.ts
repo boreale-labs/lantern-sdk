@@ -1308,6 +1308,69 @@ export function readChunkIndexChunker(value: unknown, where = "ChunkIndexChunker
 }
 
 /**
+ * POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.
+ *
+ * From companion-invitation.
+ */
+export interface CompanionInvitation {
+  schema: number;
+  uid: string;
+  code: string;
+  scopes: string[];
+  rating_cap?: RatingCap;
+  expires: string;
+}
+
+export function readCompanionInvitation(value: unknown, where = "CompanionInvitation"): CompanionInvitation {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "uid", where, m.str);
+  m.req(o, "code", where, m.str);
+  m.req(o, "scopes", where, m.list(m.str));
+  m.opt(o, "rating_cap", where, readRatingCap);
+  m.req(o, "expires", where, m.str);
+  return o as unknown as CompanionInvitation;
+}
+
+/**
+ * GET <base>/v1/companions (SPEC.md § 26.1).
+ *
+ * From companions.
+ */
+export interface Companions {
+  schema: number;
+  items: Companion[];
+}
+
+export function readCompanions(value: unknown, where = "Companions"): Companions {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readCompanion));
+  return o as unknown as Companions;
+}
+
+/**
+ * Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+ *
+ * From common.json#/$defs/companion.
+ */
+export interface Companion {
+  uid: string;
+  name: string;
+  urls: string[];
+  spki?: string;
+}
+
+export function readCompanion(value: unknown, where = "Companion"): Companion {
+  const o = m.obj(value, where);
+  m.req(o, "uid", where, m.str);
+  m.req(o, "name", where, m.str);
+  m.req(o, "urls", where, m.list(m.str));
+  m.opt(o, "spki", where, m.str);
+  return o as unknown as Companion;
+}
+
+/**
  * A server's answer, unicast, to a discovery request on UDP 47115 (SPEC.md § 4.1).
  *
  * From discovery.
@@ -1455,6 +1518,7 @@ export interface Handshake {
   telemetry?: HandshakeTelemetry;
   maintenance?: Maintenance;
   pages?: string[];
+  offline?: HandshakeOffline;
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -1478,6 +1542,7 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.opt(o, "telemetry", where, readHandshakeTelemetry);
   m.lenient(o, "maintenance", where, readMaintenance);
   m.opt(o, "pages", where, m.list(m.str));
+  m.opt(o, "offline", where, readHandshakeOffline);
   return o as unknown as Handshake;
 }
 
@@ -1748,6 +1813,23 @@ export function readMaintenance(value: unknown, where = "Maintenance"): Maintena
   m.lenient(o, "open", where, m.list(m.str));
   m.lenient(o, "retry", where, m.int);
   return o as unknown as Maintenance;
+}
+
+/**
+ * Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.
+ *
+ * From handshake/offline.
+ */
+export interface HandshakeOffline {
+  lifetime: number;
+  peers?: boolean;
+}
+
+export function readHandshakeOffline(value: unknown, where = "HandshakeOffline"): HandshakeOffline {
+  const o = m.obj(value, where);
+  m.req(o, "lifetime", where, m.int);
+  m.opt(o, "peers", where, m.bool);
+  return o as unknown as HandshakeOffline;
 }
 
 /**
@@ -2404,6 +2486,145 @@ export function readInstalledApp(value: unknown, where = "InstalledApp"): Instal
   m.req(o, "app_id", where, m.str);
   m.req(o, "version_code", where, m.int);
   return o as unknown as InstalledApp;
+}
+
+/**
+ * GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.
+ *
+ * From offline.
+ */
+export interface Offline {
+  schema: number;
+  permit: string;
+  expires: string;
+  files: OfflineList;
+  mirrors?: OfflineMirror[];
+}
+
+export function readOffline(value: unknown, where = "Offline"): Offline {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "permit", where, m.str);
+  m.req(o, "expires", where, m.str);
+  m.req(o, "files", where, readOfflineList);
+  m.opt(o, "mirrors", where, m.list(readOfflineMirror));
+  return o as unknown as Offline;
+}
+
+/**
+ * The list of files that the permit stands for (SPEC.md § 27.2).
+ *
+ * From offline/files.
+ */
+export interface OfflineList {
+  url: string;
+  count: number;
+}
+
+export function readOfflineList(value: unknown, where = "OfflineList"): OfflineList {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.req(o, "count", where, m.int);
+  return o as unknown as OfflineList;
+}
+
+/**
+ * OfflineMirror.
+ *
+ * From offline/mirrors[].
+ */
+export interface OfflineMirror {
+  url: string;
+  spki?: string;
+}
+
+export function readOfflineMirror(value: unknown, where = "OfflineMirror"): OfflineMirror {
+  const o = m.obj(value, where);
+  m.req(o, "url", where, m.str);
+  m.opt(o, "spki", where, m.str);
+  return o as unknown as OfflineMirror;
+}
+
+/**
+ * PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.
+ *
+ * From offline-card.
+ */
+export interface OfflineCard {
+  schema: number;
+  card: string;
+  expires?: string;
+}
+
+export function readOfflineCard(value: unknown, where = "OfflineCard"): OfflineCard {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "card", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  return o as unknown as OfflineCard;
+}
+
+/**
+ * PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.
+ *
+ * From offline-card-request.
+ */
+export interface OfflineCardRequest {
+  schema: number;
+  peer: string;
+  spki: string;
+}
+
+export function readOfflineCardRequest(value: unknown, where = "OfflineCardRequest"): OfflineCardRequest {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "peer", where, m.str);
+  m.req(o, "spki", where, m.str);
+  return o as unknown as OfflineCardRequest;
+}
+
+/**
+ * GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.
+ *
+ * From offline-files.
+ */
+export interface OfflineFiles {
+  schema: number;
+  files: string[];
+}
+
+export function readOfflineFiles(value: unknown, where = "OfflineFiles"): OfflineFiles {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "files", where, m.list(m.str));
+  return o as unknown as OfflineFiles;
+}
+
+/**
+ * GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.
+ *
+ * From offline-withdrawn.
+ */
+export interface OfflineWithdrawn {
+  schema: number;
+  purpose: string;
+  uid: string;
+  iat: number;
+  keys: unknown[][];
+  files: unknown[][];
+  signature: string;
+}
+
+export function readOfflineWithdrawn(value: unknown, where = "OfflineWithdrawn"): OfflineWithdrawn {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "purpose", where, m.str);
+  m.req(o, "uid", where, m.str);
+  m.req(o, "iat", where, m.int);
+  m.req(o, "keys", where, m.list(m.list(m.any)));
+  m.req(o, "files", where, m.list(m.list(m.any)));
+  m.req(o, "signature", where, m.str);
+  return o as unknown as OfflineWithdrawn;
 }
 
 /**
@@ -3610,6 +3831,8 @@ export interface Documents {
   "cheat-write": CheatWrite;
   "cheats": CheatSets;
   "chunk-index": ChunkIndex;
+  "companion-invitation": CompanionInvitation;
+  "companions": Companions;
   "discovery": Discovery;
   "discovery-peer": DiscoveryPeer;
   "discovery-request": DiscoveryRequest;
@@ -3628,6 +3851,11 @@ export interface Documents {
   "message-read": MessageRead;
   "messages": Messages;
   "missing-request": MissingRequest;
+  "offline": Offline;
+  "offline-card": OfflineCard;
+  "offline-card-request": OfflineCardRequest;
+  "offline-files": OfflineFiles;
+  "offline-withdrawn": OfflineWithdrawn;
   "pairing-code": PairingCode;
   "pairing-request": PairingRequest;
   "pairing-token": PairingToken;
@@ -3689,6 +3917,8 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "cheat-write": readCheatWrite,
   "cheats": readCheatSets,
   "chunk-index": readChunkIndex,
+  "companion-invitation": readCompanionInvitation,
+  "companions": readCompanions,
   "discovery": readDiscovery,
   "discovery-peer": readDiscoveryPeer,
   "discovery-request": readDiscoveryRequest,
@@ -3707,6 +3937,11 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "message-read": readMessageRead,
   "messages": readMessages,
   "missing-request": readMissingRequest,
+  "offline": readOffline,
+  "offline-card": readOfflineCard,
+  "offline-card-request": readOfflineCardRequest,
+  "offline-files": readOfflineFiles,
+  "offline-withdrawn": readOfflineWithdrawn,
   "pairing-code": readPairingCode,
   "pairing-request": readPairingRequest,
   "pairing-token": readPairingToken,

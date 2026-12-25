@@ -94,6 +94,7 @@ from lantern.server.line import FileLine, LineCaller, LineFile, queued
 from lantern.server.maintenance import Maintenance
 from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
+from lantern.server.offline import MirrorNamer, OfflineSettings, OfflineStore, Permits
 from lantern.server.pace import PaceQuery, Pacer, pace_header
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
@@ -197,6 +198,10 @@ class AppBase:
         pickup_limits: PickupLimits | None = None,
         pages: Iterable[str] = (),
         queue: FileLine | None = None,
+        offline: OfflineStore | None = None,
+        offline_settings: OfflineSettings | None = None,
+        offline_mirrors: MirrorNamer | None = None,
+        offline_away: Callable[[], Collection[str] | None] | None = None,
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
@@ -299,6 +304,16 @@ class AppBase:
         self.pages = tuple(p for p in PAGES if p in pages)
         #: Who waits for the bytes of a file (SPEC.md § 25): None, nobody does. It may be set while the server runs.
         self.queue = queue
+        if offline is not None and (accounts is None or grant_seed is None):
+            raise ValueError("a permit is a device's, signed by the grant key: give accounts and grant_seed (§ 27)")
+        #: Permits, for when the server is away (SPEC.md § 27): what its owner chose, which may change while it runs.
+        self.offline_settings = offline_settings or OfflineSettings()
+        self.offline_mirrors, self.offline_away = offline_mirrors, offline_away
+        self.permits = (
+            Permits(offline, self.offline_settings, uid=uid, seed=grant_seed)
+            if offline is not None and grant_seed is not None
+            else None
+        )
         self._messages_lock = threading.RLock()
         self.message_parts = message_parts or MessageParts.none()
         if messages is not None and self.telemetry is None:  # nothing is shared any more (L-5.9-51)
@@ -717,6 +732,8 @@ class AppBase:
             return self.pickups is not None and self.pickups_on and "library" in self.library.families
         if family == "queue":
             return self.queue is not None and "library" in self.library.families
+        if family == "offline":
+            return self.permits is not None and self.offline_settings.on and self.offered("peers")
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -766,6 +783,8 @@ class AppBase:
             raise ProblemError(403, "forbidden", f"This account lacks the scope {SCOPE_OF[family]}.")
         if family == "pickups" and "library" not in account.scopes:  # a game to leave is one it reads (§ 23)
             raise ProblemError(403, "forbidden", "This account lacks the scope library.")
+        if family == "offline" and (not account.bound or account.device is None):  # L-27-1, L-27.1-2
+            raise ProblemError(403, "forbidden", "A permit is for a device whose token is bound to its key.")
 
     def features(self, account: Account) -> dict[str, int]:
         out = {}
@@ -866,6 +885,8 @@ class AppBase:
         if features["pickups"]:
             limits.update(self.pickup_limits.document())
         doc["limits"] = limits
+        if features["offline"]:
+            doc["offline"] = {"lifetime": self.offline_settings.lifetime, "peers": self.offline_settings.peers}
         if self.pages:  # the same for every caller (L-4.2-18)
             doc["pages"] = [*self.pages]
         return doc

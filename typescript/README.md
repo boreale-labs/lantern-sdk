@@ -75,6 +75,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `telemetry`       | ✓      | ✓      |
 | `pickups`         | –      | –      |
 | `queue`           | –      | –      |
+| `companions`      | –      | –      |
+| `offline`         | –      | –      |
 <!-- families:end -->
 
 ## Installing

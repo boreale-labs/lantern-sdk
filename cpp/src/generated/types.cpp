@@ -233,6 +233,16 @@ bool bind(BindContext& c, HandshakeFeatures& out)
             if (!c.once(seen, 21, "HandshakeFeatures.queue") || !c.u64(out.queue, 0U, UINT64_MAX, "HandshakeFeatures.queue"))
                 return false;
         }
+        else if (key == "companions")
+        {
+            if (!c.once(seen, 22, "HandshakeFeatures.companions") || !c.u64(out.companions, 0U, UINT64_MAX, "HandshakeFeatures.companions"))
+                return false;
+        }
+        else if (key == "offline")
+        {
+            if (!c.once(seen, 23, "HandshakeFeatures.offline") || !c.u64(out.offline, 0U, UINT64_MAX, "HandshakeFeatures.offline"))
+                return false;
+        }
         else if (!c.keep_member(out.extra, key, "HandshakeFeatures"))
             return false;
     }
@@ -697,6 +707,34 @@ bool bind(BindContext& c, Maintenance& out)
     return true;
 }
 
+bool bind(BindContext& c, HandshakeOffline& out)
+{
+    if (!c.begin_object("HandshakeOffline"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "lifetime")
+        {
+            if (!c.once(seen, 0, "HandshakeOffline.lifetime") || !c.u64(out.lifetime, 3600U, 2592000U, "HandshakeOffline.lifetime"))
+                return false;
+        }
+        else if (key == "peers")
+        {
+            if (!c.once(seen, 1, "HandshakeOffline.peers") || !c.boolean(out.peers, "HandshakeOffline.peers"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "HandshakeOffline.lifetime", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Handshake& out)
 {
     if (!c.begin_object("Handshake"))
@@ -793,6 +831,11 @@ bool bind(BindContext& c, Handshake& out)
         else if (key == "pages")
         {
             if (!c.once(seen, 17, "Handshake.pages") || !c.strings(out.pages, 16, 4096, "Handshake.pages"))
+                return false;
+        }
+        else if (key == "offline")
+        {
+            if (!c.once(seen, 18, "Handshake.offline") || !(out.offline.emplace(c.allocator()), bind(c, *out.offline)))
                 return false;
         }
         else if (!c.skip())

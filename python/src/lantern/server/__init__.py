@@ -9,7 +9,8 @@ SqliteActivity) what each account's devices did, and with a MessageStore (Memory
 messages between the accounts and the administrators, and with an AppBackupStore (MemoryAppBackups,
 FileAppBackups) the apps' own backups, which it cannot read, and with a TelemetryStore (MemoryTelemetry,
 SqliteTelemetry) what their consoles say of themselves once their user agreed, and with a PickupStore (MemoryPickups,
-SqlitePickups) the games left for a console. The pieces it is made of
+SqlitePickups) the games left for a console, and with an OfflineStore (SqliteOffline, MemoryOffline) what it signed for
+when it is away. The pieces it is made of
 (problem+json, cursors, files with ranges and digests, the platform filter,
 the handshake, the pairing desk, LAN discovery) are usable on their own.
 Flask and FastAPI adapters are in lantern.server.flask and
@@ -68,6 +69,14 @@ from lantern.server.messages import (
     StoredMessage,
     Subject,
     Target,
+)
+from lantern.server.offline import (
+    MemoryOffline,
+    MirrorNamer,
+    MirrorQuery,
+    OfflineSettings,
+    OfflineStore,
+    SqliteOffline,
 )
 from lantern.server.pace import Pace, PaceQuery, Pacer
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
@@ -149,6 +158,7 @@ __all__ = [
     "MemoryAppBackups",
     "MemoryLibrary",
     "MemoryMessages",
+    "MemoryOffline",
     "MemoryPickups",
     "MemoryRequests",
     "MemorySaveStore",
@@ -156,6 +166,10 @@ __all__ = [
     "MessageLimits",
     "MessageParts",
     "MessageStore",
+    "MirrorNamer",
+    "MirrorQuery",
+    "OfflineSettings",
+    "OfflineStore",
     "Pace",
     "PaceQuery",
     "Pacer",
@@ -189,6 +203,7 @@ __all__ = [
     "SqliteEventHub",
     "SqliteJournal",
     "SqliteMessages",
+    "SqliteOffline",
     "SqlitePickups",
     "SqliteRequests",
     "SqliteSync",

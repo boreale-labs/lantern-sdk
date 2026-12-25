@@ -169,6 +169,8 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> telemetry;
     std::optional<std::uint64_t> pickups;
     std::optional<std::uint64_t> queue;
+    std::optional<std::uint64_t> companions;
+    std::optional<std::uint64_t> offline;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -199,6 +201,8 @@ struct HandshakeFeatures
           telemetry(other.telemetry),
           pickups(other.pickups),
           queue(other.queue),
+          companions(other.companions),
+          offline(other.offline),
           extra(other.extra, allocator)
     {
     }
@@ -225,6 +229,8 @@ struct HandshakeFeatures
           telemetry(other.telemetry),
           pickups(other.pickups),
           queue(other.queue),
+          companions(other.companions),
+          offline(other.offline),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -618,6 +624,28 @@ struct Maintenance
     ~Maintenance()                          = default;
 };
 
+// Permits, for when the server is away.
+struct HandshakeOffline
+{
+    using allocator_type = Allocator;
+
+    std::uint64_t lifetime = 0;
+    std::optional<bool> peers;
+
+    HandshakeOffline() : HandshakeOffline(allocator_type{}) {}
+    explicit HandshakeOffline(const allocator_type& /*allocator*/) {}
+    HandshakeOffline(const HandshakeOffline& other, const allocator_type& /*allocator*/)
+        : lifetime(other.lifetime),
+          peers(other.peers)
+    {
+    }
+    HandshakeOffline(const HandshakeOffline&)            = default;
+    HandshakeOffline(HandshakeOffline&&) noexcept        = default;
+    HandshakeOffline& operator=(const HandshakeOffline&) = default;
+    HandshakeOffline& operator=(HandshakeOffline&&)      = default;
+    ~HandshakeOffline()                          = default;
+};
+
 // GET /.well-known/lantern and GET <base>/v1/.
 struct Handshake
 {
@@ -641,6 +669,7 @@ struct Handshake
     std::optional<HandshakeTelemetry> telemetry;
     std::optional<Maintenance> maintenance;
     Vector<String> pages;
+    std::optional<HandshakeOffline> offline;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -674,7 +703,8 @@ struct Handshake
           about(with_allocator(other.about, allocator)),
           telemetry(with_allocator(other.telemetry, allocator)),
           maintenance(with_allocator(other.maintenance, allocator)),
-          pages(other.pages, allocator)
+          pages(other.pages, allocator),
+          offline(with_allocator(other.offline, allocator))
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -695,7 +725,8 @@ struct Handshake
           about(with_allocator(std::move(other.about), allocator)),
           telemetry(with_allocator(std::move(other.telemetry), allocator)),
           maintenance(with_allocator(std::move(other.maintenance), allocator)),
-          pages(std::move(other.pages), allocator)
+          pages(std::move(other.pages), allocator),
+          offline(with_allocator(std::move(other.offline), allocator))
     {
     }
     Handshake(const Handshake&)            = default;
@@ -6219,6 +6250,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, About& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeTelemetry& out);
 [[nodiscard]] bool bind(BindContext& c, Maintenance& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeOffline& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);

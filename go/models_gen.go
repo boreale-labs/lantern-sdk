@@ -1085,6 +1085,60 @@ func (m *ChunkIndexChunker) UnmarshalJSON(data []byte) error { return model.Deco
 // MarshalJSON writes ChunkIndexChunker with the fields it kept.
 func (m ChunkIndexChunker) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// CompanionInvitation is POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.
+//
+// From companion-invitation.
+type CompanionInvitation struct {
+	Schema    int64      `json:"schema" lantern:"required"`
+	UID       string     `json:"uid" lantern:"required"`
+	Code      string     `json:"code" lantern:"required"`
+	Scopes    []string   `json:"scopes" lantern:"required"`
+	RatingCap *RatingCap `json:"rating_cap"`
+	Expires   string     `json:"expires" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads CompanionInvitation, keeping the fields it does not know.
+func (m *CompanionInvitation) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes CompanionInvitation with the fields it kept.
+func (m CompanionInvitation) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Companions is GET <base>/v1/companions (SPEC.md § 26.1).
+//
+// From companions.
+type Companions struct {
+	Schema int64       `json:"schema" lantern:"required"`
+	Items  []Companion `json:"items" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Companions, keeping the fields it does not know.
+func (m *Companions) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Companions with the fields it kept.
+func (m Companions) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Companion is another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+//
+// From common.json#/$defs/companion.
+type Companion struct {
+	UID  string   `json:"uid" lantern:"required"`
+	Name string   `json:"name" lantern:"required"`
+	Urls []string `json:"urls" lantern:"required"`
+	SPKI *string  `json:"spki"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Companion, keeping the fields it does not know.
+func (m *Companion) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Companion with the fields it kept.
+func (m Companion) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // Discovery is A server's answer, unicast, to a discovery request on UDP 47115 (SPEC.md § 4.1).
 //
 // From discovery.
@@ -1207,6 +1261,7 @@ type Handshake struct {
 	Telemetry   *HandshakeTelemetry `json:"telemetry"`
 	Maintenance *Maintenance        `json:"maintenance" lantern:"tolerant"`
 	Pages       []string            `json:"pages"`
+	Offline     *HandshakeOffline   `json:"offline"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1433,6 +1488,22 @@ func (m *Maintenance) UnmarshalJSON(data []byte) error { return model.Decode(dat
 
 // MarshalJSON writes Maintenance with the fields it kept.
 func (m Maintenance) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// HandshakeOffline is permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.
+//
+// From handshake/offline.
+type HandshakeOffline struct {
+	Lifetime int64 `json:"lifetime" lantern:"required"`
+	Peers    *bool `json:"peers"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads HandshakeOffline, keeping the fields it does not know.
+func (m *HandshakeOffline) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes HandshakeOffline with the fields it kept.
+func (m HandshakeOffline) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Homebrew is A homebrew (SPEC.md § 8.1).
 //
@@ -2009,6 +2080,128 @@ func (m *InstalledApp) UnmarshalJSON(data []byte) error { return model.Decode(da
 
 // MarshalJSON writes InstalledApp with the fields it kept.
 func (m InstalledApp) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Offline is GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.
+//
+// From offline.
+type Offline struct {
+	Schema  int64           `json:"schema" lantern:"required"`
+	Permit  string          `json:"permit" lantern:"required"`
+	Expires string          `json:"expires" lantern:"required"`
+	Files   OfflineList     `json:"files" lantern:"required"`
+	Mirrors []OfflineMirror `json:"mirrors"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Offline, keeping the fields it does not know.
+func (m *Offline) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Offline with the fields it kept.
+func (m Offline) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineList is the list of files that the permit stands for (SPEC.md § 27.2).
+//
+// From offline/files.
+type OfflineList struct {
+	URL   string `json:"url" lantern:"required"`
+	Count int64  `json:"count" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineList, keeping the fields it does not know.
+func (m *OfflineList) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineList with the fields it kept.
+func (m OfflineList) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineMirror is offlineMirror.
+//
+// From offline/mirrors[].
+type OfflineMirror struct {
+	URL  string  `json:"url" lantern:"required"`
+	SPKI *string `json:"spki"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineMirror, keeping the fields it does not know.
+func (m *OfflineMirror) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineMirror with the fields it kept.
+func (m OfflineMirror) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineCard is PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.
+//
+// From offline-card.
+type OfflineCard struct {
+	Schema  int64   `json:"schema" lantern:"required"`
+	Card    string  `json:"card" lantern:"required"`
+	Expires *string `json:"expires"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineCard, keeping the fields it does not know.
+func (m *OfflineCard) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineCard with the fields it kept.
+func (m OfflineCard) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineCardRequest is PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.
+//
+// From offline-card-request.
+type OfflineCardRequest struct {
+	Schema int64  `json:"schema" lantern:"required"`
+	Peer   string `json:"peer" lantern:"required"`
+	SPKI   string `json:"spki" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineCardRequest, keeping the fields it does not know.
+func (m *OfflineCardRequest) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineCardRequest with the fields it kept.
+func (m OfflineCardRequest) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineFiles is GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.
+//
+// From offline-files.
+type OfflineFiles struct {
+	Schema int64    `json:"schema" lantern:"required"`
+	Files  []string `json:"files" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineFiles, keeping the fields it does not know.
+func (m *OfflineFiles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineFiles with the fields it kept.
+func (m OfflineFiles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineWithdrawn is GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.
+//
+// From offline-withdrawn.
+type OfflineWithdrawn struct {
+	Schema    int64   `json:"schema" lantern:"required"`
+	Purpose   string  `json:"purpose" lantern:"required"`
+	UID       string  `json:"uid" lantern:"required"`
+	Iat       int64   `json:"iat" lantern:"required"`
+	Keys      [][]any `json:"keys" lantern:"required"`
+	Files     [][]any `json:"files" lantern:"required"`
+	Signature string  `json:"signature" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineWithdrawn, keeping the fields it does not know.
+func (m *OfflineWithdrawn) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineWithdrawn with the fields it kept.
+func (m OfflineWithdrawn) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // PairingCode is the answer to a pairing request (SPEC.md § 5.2).
 //
@@ -3060,6 +3253,8 @@ var DocumentNames = []string{
 	"cheat-write",
 	"cheats",
 	"chunk-index",
+	"companion-invitation",
+	"companions",
 	"discovery",
 	"discovery-peer",
 	"discovery-request",
@@ -3078,6 +3273,11 @@ var DocumentNames = []string{
 	"message-read",
 	"messages",
 	"missing-request",
+	"offline",
+	"offline-card",
+	"offline-card-request",
+	"offline-files",
+	"offline-withdrawn",
 	"pairing-code",
 	"pairing-request",
 	"pairing-token",
@@ -3166,6 +3366,10 @@ func NewDocument(name string) any {
 		return new(CheatSets)
 	case "chunk-index":
 		return new(ChunkIndex)
+	case "companion-invitation":
+		return new(CompanionInvitation)
+	case "companions":
+		return new(Companions)
 	case "discovery":
 		return new(Discovery)
 	case "discovery-peer":
@@ -3202,6 +3406,16 @@ func NewDocument(name string) any {
 		return new(Messages)
 	case "missing-request":
 		return new(MissingRequest)
+	case "offline":
+		return new(Offline)
+	case "offline-card":
+		return new(OfflineCard)
+	case "offline-card-request":
+		return new(OfflineCardRequest)
+	case "offline-files":
+		return new(OfflineFiles)
+	case "offline-withdrawn":
+		return new(OfflineWithdrawn)
 	case "pairing-code":
 		return new(PairingCode)
 	case "pairing-request":

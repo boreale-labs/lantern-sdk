@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 45
+#define LANTERN_C_API_VERSION 46
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -165,7 +165,7 @@ enum
     LANTERN_CODE_PRECONDITION_FAILED = 20,
     /* 503: the server is in maintenance (§ 4.4), ask again after retry_after seconds; since API 43 */
     LANTERN_CODE_MAINTENANCE = 21,
-    /* 503: the file waits for its turn (§ 25), ask again after retry_after seconds; since API 45 */
+    /* 503: the file waits for its turn (§ 25), ask again after retry_after seconds; since API 46 */
     LANTERN_CODE_QUEUED = 22
 };
 /* The code's name as § 12 writes it ("account_frozen"); "" for none. */
@@ -982,7 +982,7 @@ enum
     LANTERN_FAMILY_TELEMETRY = 19,
     /* Since API 44 */
     LANTERN_FAMILY_PICKUPS = 20,
-    /* Since API 45 */
+    /* Since API 46 */
     LANTERN_FAMILY_QUEUE = 21
 };
 /* The schema the server writes for a family, 0 when it does not offer it
@@ -1901,7 +1901,7 @@ enum
     LANTERN_EVENT_MESSAGE     = 7, /* since API 27 */
     LANTERN_EVENT_MAINTENANCE = 8, /* since API 43 */
     LANTERN_EVENT_PICKUP      = 9, /* since API 44: read the games left for this console again (§ 23) */
-    LANTERN_EVENT_TURN        = 10 /* since API 45 */
+    LANTERN_EVENT_TURN        = 10 /* since API 46 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);

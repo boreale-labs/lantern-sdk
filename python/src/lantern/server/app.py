@@ -16,7 +16,7 @@ on the device (with their store, once the server's owner turns them on, § 9.5);
 what the consoles say of themselves once their user agreed (telemetry, with its
 store and the uses its owner makes of it, § 5.10); games left for a console (with
 their store, § 23); the line of those who wait for a file (with the
-application's own, § 25);
+application's own, § 25); permits, for when the server is away (with their store, § 27);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -43,6 +43,7 @@ from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
 from lantern.server.app_messages import MessageRoutes
+from lantern.server.app_offline import OfflineRoutes
 from lantern.server.app_pickups import PickupRoutes
 from lantern.server.app_queue import QueueRoutes
 from lantern.server.app_requests import RequestRoutes
@@ -66,6 +67,7 @@ class LanternApp(
     TelemetryRoutes,
     PickupRoutes,
     QueueRoutes,
+    OfflineRoutes,
     AdminRoutes,
     AppBase,
 ):
@@ -152,6 +154,16 @@ class LanternApp(
       console of the same account, which comes for it and has the last word. `pickups_on` turns the family off and on
       while the server runs; what is kept stays. This server's own pages leave games with `leave_pickups()`, and read
       `pickup_consoles()` and `pickups_of()`.
+    - `offline`: an OfflineStore (SqliteOffline; MemoryOffline for tests), which offers permits (SPEC.md § 27) to the
+      devices whose token is bound to a key: with one, a mirror or a console nearby goes on giving them the games they
+      could read while this server is away. It needs `accounts` and `grant_seed`. `offline_settings`, an
+      OfflineSettings, may be changed while the server runs: `on`, `lifetime` (7 days; the longest that a right taken
+      back can last at a holder cut off from the server: say so where the owner sets it, L-27.7-1) and `peers`,
+      whether consoles give files too, off by default. `offline_mirrors` names the mirrors that take permits, for the
+      caller a MirrorQuery describes. What a device may no longer read is withdrawn at the family's next request,
+      whatever took it away. `offline_away` gives the SHA-256 of the files that are away for a moment, on a disk that
+      was unplugged, which are not withdrawn, or None while the library is not whole, as during a scan: the family
+      then answers 503, rather than withdraw what is only not found yet.
     - `pages`: the pages a web site may link to (SPEC.md § 24) that this server has at its origin's root, "title" and
       "share", for the handshake: they are its own site's, and lantern.links reads their addresses.
     - `maintenance`: what the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case: see

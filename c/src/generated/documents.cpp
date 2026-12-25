@@ -292,6 +292,24 @@ LANTERN_API bool lantern_handshake_features_get_queue(const lantern_handshake_fe
     return true;
 }
 
+LANTERN_API bool lantern_handshake_features_get_companions(const lantern_handshake_features* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->companions)
+        return false;
+    *out = *v->companions;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_features_get_offline(const lantern_handshake_features* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->offline)
+        return false;
+    *out = *v->offline;
+    return true;
+}
+
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value)
 {
     const auto* v = as(value);
@@ -805,6 +823,24 @@ LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value,
     return true;
 }
 
+LANTERN_API bool lantern_handshake_offline_get_lifetime(const lantern_handshake_offline* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->lifetime;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_offline_get_peers(const lantern_handshake_offline* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->peers)
+        return false;
+    *out = *v->peers;
+    return true;
+}
+
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value)
 {
     const auto* v = as(value);
@@ -938,6 +974,12 @@ LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* 
     if (v == nullptr || index >= v->pages.size())
         return empty_str();
     return view(v->pages[index]);
+}
+
+LANTERN_API const lantern_handshake_offline* lantern_handshake_get_offline(const lantern_handshake* value)
+{
+    const auto* v = as(value);
+    return v && v->offline ? wrap(&*v->offline) : nullptr;
 }
 
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value)

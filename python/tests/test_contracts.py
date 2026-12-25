@@ -15,12 +15,14 @@ from lantern.server import (
     MemoryActivity,
     MemoryAppBackups,
     MemoryMessages,
+    MemoryOffline,
     MemoryPickups,
     MemoryRequests,
     MemoryTelemetry,
     SqliteActivity,
     SqliteJournal,
     SqliteMessages,
+    SqliteOffline,
     SqlitePickups,
     SqliteSync,
     SqliteTelemetry,
@@ -35,6 +37,7 @@ from lantern.server.contracts import (
     CHANGELOG_CONTRACT,
     INDEX_CONTRACT,
     MESSAGES_CONTRACT,
+    OFFLINE_CONTRACT,
     PICKUPS_CONTRACT,
     REQUESTS_CONTRACT,
     SYNC_CONTRACT,
@@ -44,6 +47,7 @@ from lantern.server.contracts import (
 from lantern.server.file_index import IndexStore, SqliteIndex
 from lantern.server.library import ChangeLog, MemoryJournal
 from lantern.server.messages import MessageStore
+from lantern.server.offline import OfflineStore
 from lantern.server.pickups import PickupStore
 from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sync import MemorySync, SyncStore
@@ -168,6 +172,16 @@ def test_pickups(check: Callable[[PickupStore], None], kind: str, tmp_path: Path
         check(MemoryPickups())
     else:
         with SqlitePickups(tmp_path / "pickups.db") as store:
+            check(store)
+
+
+@pytest.mark.parametrize("check", OFFLINE_CONTRACT, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("kind", ["memory", "sqlite"])
+def test_offline(check: Callable[[OfflineStore], None], kind: str, tmp_path: Path) -> None:
+    if kind == "memory":
+        check(MemoryOffline())
+    else:
+        with SqliteOffline(tmp_path / "offline.db") as store:
             check(store)
 
 
