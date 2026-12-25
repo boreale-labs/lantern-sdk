@@ -62,18 +62,28 @@ final class HolderState {
   /// That list, as it was signed.
   final Map<String, Object?>? withdrawn;
 
+  /// The card its server gave a console that shares (L-27.5-10).
+  final String? card;
+
   /// What a holder knows; nothing at first.
-  const HolderState({this.time = 0, this.refused = false, this.withdrawn});
+  const HolderState({
+    this.time = 0,
+    this.refused = false,
+    this.withdrawn,
+    this.card,
+  });
 
   /// What [toJson] gave; a holder reads the list's signature again.
   factory HolderState.fromJson(Object? document) {
     final said = document is Map<Object?, Object?>
         ? document
         : const <Object?, Object?>{};
+    final card = said['card'];
     return HolderState(
       time: offlineCount(said['time']) ?? 0,
       refused: said['refused'] == true,
       withdrawn: _object(said['withdrawn']),
+      card: card is String ? card : null,
     );
   }
 
@@ -82,6 +92,7 @@ final class HolderState {
     'time': time,
     'refused': refused,
     'withdrawn': withdrawn,
+    'card': ?card,
   };
 }
 
@@ -242,6 +253,7 @@ final class Holder {
         time: max(kept.time, list?.iat ?? 0),
         refused: kept.refused,
         withdrawn: list == null ? null : kept.withdrawn,
+        card: kept.card,
       ),
       list,
     );
@@ -250,6 +262,23 @@ final class Holder {
   /// What outlives a restart (L-27.4-7), with the server's `uid` and key, which
   /// are its owner's to keep.
   HolderState get state => _kept;
+
+  /// The card that its server gave a console that shares, by which clients know
+  /// it (§ 27.5), for `GET <origin>/v1/offline/cards/{uid}`, after a restart too
+  /// (L-27.5-10); `null` without one: 404.
+  ///
+  /// Set what `client.shareCard` gave, each day, and `null` once that server
+  /// refuses one. [HolderOptions.save] has it with the next question, a minute
+  /// later at most, and [state] at once. The `uid` and the certificate that it
+  /// names are the console's to keep.
+  String? get card => _kept.card;
+
+  set card(String? card) => _kept = HolderState(
+    time: _kept.time,
+    refused: _kept.refused,
+    withdrawn: _kept.withdrawn,
+    card: card,
+  );
 
   /// The time it goes by, in Unix seconds, which the `Date` of its answers gives
   /// (L-27.4-3): its clock, never before the last time its server gave
@@ -497,7 +526,12 @@ final class Holder {
         status != 429) {
       refused = true;
     }
-    _kept = HolderState(time: time, refused: refused, withdrawn: document);
+    _kept = HolderState(
+      time: time,
+      refused: refused,
+      withdrawn: document,
+      card: _kept.card,
+    );
   }
 
   // The list to go by, and the time; null when this holder may not serve.

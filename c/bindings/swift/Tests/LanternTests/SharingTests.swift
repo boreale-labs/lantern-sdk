@@ -221,7 +221,7 @@ final class SharingTests: XCTestCase {
         XCTAssertEqual(try phone.ask(sharing).status, 403)
     }
 
-    /// L-27.4-7
+    /// L-27.4-7, L-27.5-10
     func testItGoesOnAfterARestartWhileTheServerIsAway() throws {
         let phone = try Phone()
         XCTAssertTrue(try phone.sharing().follow())

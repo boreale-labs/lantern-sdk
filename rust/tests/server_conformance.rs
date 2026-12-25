@@ -24,17 +24,18 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::ConnectInfo;
 use common::demo;
 use common::line::Line;
-use common::peer::{Peer, announce};
+use common::peer::{Peer, UID as PEER_UID, announce};
 use lantern_protocol::bytes::to_base64;
 use lantern_protocol::client::{Client, ClientOptions, Entropy};
 use lantern_protocol::error::Error;
 use lantern_protocol::generated::models::GrantSource;
+use lantern_protocol::offline::WithdrawnAnswer;
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::mdns::Responder;
 use lantern_protocol::server::rankings::period_of;
@@ -47,7 +48,7 @@ use lantern_protocol::server::{
     SqliteMessages, SqliteOffline, SqliteRequests, SqliteSync, SqliteTelemetry,
 };
 use lantern_protocol::server::{
-    AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, Holder,
+    AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, Holder, HolderAsk,
     HolderOptions, MemoryAccounts, MemoryAppBackups, MemoryOffline, MemoryRequests, MemorySaves,
     MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, OfflineOptions, Options,
     PeersOptions, PlannedMaintenance, Request, SaveOptions, Server, TelemetrySettings,
@@ -274,6 +275,9 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "offline.withdrawn",
     "offline.card",
     "offline.holder",
+    "offline.restart",
+    "offline.restart-withdrawn",
+    "offline.restart-card",
     "features.offline",
     "peer.refused",
     "peer.serves",
@@ -405,22 +409,64 @@ impl Transport for Direct {
 }
 
 /// Serves a peer of the demo's files, over plain HTTP on loopback, that asks
-/// `server` what was withdrawn as the device of `token`: its port.
-fn serve_peer(server: &Arc<Server>, port: u16, token: &str, key: DeviceKey) -> u16 {
+/// `server` what was withdrawn as the device of `token`: its port, and the one
+/// that has it started again from what it kept, for `--peer-restart`: `POST /up`,
+/// or `/down` without its server.
+fn serve_peer(server: &Arc<Server>, port: u16, token: &str, key: DeviceKey) -> (u16, u16) {
     let library = demo::library_with(Arc::new(Counter), true).unwrap();
     let shown = *grant_key().public_key();
-    let mut peer = Peer::new(&library, [(demo::UID.to_owned(), to_base64(&shown))].into());
     let options = ClientOptions::new(Arc::new(Counter));
     let address = format!("http://127.0.0.1:{port}");
     let mut client = Client::new(&address, Direct(Arc::clone(server)), options).unwrap();
     client.set_token(Some(token), Some(key)).unwrap();
-    let client = std::sync::Mutex::new(client);
-    let ask = Arc::new(move || client.lock().unwrap().ask_withdrawn());
-    peer.holder = Some(Holder::new(HolderOptions::new(demo::UID, &shown, ask)).unwrap());
-    let peer = Arc::new(peer);
+    let card = client.share_card(PEER_UID, &"ab".repeat(32)).unwrap();
+    let client = Mutex::new(client);
+    let ask: HolderAsk = Arc::new(move || client.lock().unwrap().ask_withdrawn());
+    // The file a console keeps: nothing else goes through a restart
+    let kept: Arc<Mutex<Option<String>>> = Arc::default();
+    let start = move |ask: HolderAsk| {
+        let mut options = HolderOptions::new(demo::UID, &shown, ask);
+        let state = kept.lock().unwrap().clone();
+        options.kept = state.map(|s| serde_json::from_str(&s).unwrap());
+        let keeps = Arc::clone(&kept);
+        options.save = Some(Arc::new(move |state| {
+            *keeps.lock().unwrap() = Some(serde_json::to_string(state).unwrap());
+            Ok(())
+        }));
+        let holder = Holder::new(options).unwrap();
+        let keys = [(demo::UID.to_owned(), to_base64(&shown))].into();
+        let mut peer = Peer::new(&library, keys);
+        *peer.card.lock().unwrap() = holder.card();
+        peer.holder = Some(holder);
+        peer
+    };
+    let peer = start(Arc::clone(&ask));
+    let holder = peer.holder.as_ref().unwrap();
+    holder.set_card(Some(card));
+    assert!(holder.follow());
+    *peer.card.lock().unwrap() = holder.card();
+    let running = Arc::new(Mutex::new(Arc::new(peer)));
+    let console = Arc::clone(&running);
+    let again = Arc::new(move |server: &str| {
+        let ask = match server {
+            "/up" => Arc::clone(&ask),
+            _ => Arc::new(WithdrawnAnswer::default),
+        };
+        let peer = start(ask);
+        assert!(peer.holder.as_ref().unwrap().follow());
+        *console.lock().unwrap() = Arc::new(peer);
+    });
+    let restart = move |request: axum::extract::Request| {
+        let again = Arc::clone(&again);
+        async move {
+            let started = move || again(request.uri().path());
+            tokio::task::spawn_blocking(started).await.unwrap();
+            axum::http::StatusCode::NO_CONTENT
+        }
+    };
     let answer = move |ConnectInfo(from): ConnectInfo<std::net::SocketAddr>,
                        request: axum::extract::Request| {
-        let peer = Arc::clone(&peer);
+        let peer = Arc::clone(&running.lock().unwrap());
         async move {
             let mut headers = Headers::new();
             for (name, value) in request.headers() {
@@ -446,7 +492,10 @@ fn serve_peer(server: &Arc<Server>, port: u16, token: &str, key: DeviceKey) -> u
             response.body(body).unwrap()
         }
     };
-    serve_app(axum::Router::new().fallback(answer))
+    (
+        serve_app(axum::Router::new().fallback(answer)),
+        serve_app(axum::Router::new().fallback(restart)),
+    )
 }
 
 /// Runs the suite with `args` and gives what it reports, without a failure.
@@ -550,7 +599,7 @@ impl Kept {
         let sync = SqliteSync::open(self.0.join("sync.sqlite3")).unwrap();
         options.sync = Some(Arc::new(sync));
         let offline = SqliteOffline::open(self.0.join("offline.sqlite3")).unwrap();
-        options.offline = Some(OfflineOptions::new(Arc::new(offline)));
+        options.offline.as_mut().unwrap().store = Arc::new(offline);
         let events = SqliteEvents::open(self.0.join("events.sqlite3")).unwrap();
         options.events.as_mut().unwrap().store = Some(Arc::new(events));
     }
@@ -674,7 +723,9 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
-    options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
+    let mut offline = OfflineOptions::new(Arc::new(MemoryOffline::new()));
+    offline.settings.peers = true;
+    options.offline = Some(offline);
     let kept = Kept::new();
     kept.others(&mut options);
     options.activity = Some(kept.activity());
@@ -748,7 +799,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
         let _ = responder.serve(&socket, Some(&["127.0.0.1".parse().unwrap()]));
     });
 
-    let peer = serve_peer(&server, port, &token, key);
+    let (peer, restarts) = serve_peer(&server, port, &token, key);
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let announced = socket.local_addr().unwrap().port();
     std::thread::spawn(move || announce(&socket, peer));
@@ -757,6 +808,8 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
         "--peer",
         &format!("http://127.0.0.1:{peer}{}", demo::BASE),
         "--peer-offline",
+        "--peer-restart",
+        &format!("http://127.0.0.1:{restarts}"),
         "--peer-discover-port",
         &announced.to_string(),
         "--admin-writes",

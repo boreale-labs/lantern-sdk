@@ -22,6 +22,7 @@ import json
 import re
 import socket
 import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -43,11 +44,12 @@ from demo import (
     serve,
 )
 from lantern import chunks, ed25519, static
+from lantern._base import JSONObject
 from lantern.client import LanternClient
 from lantern.homebrew import packages_of
 from lantern.models import GrantSource, Title
-from lantern.offline import Asked, Holder
-from lantern.peer import Peer
+from lantern.offline import Holder
+from lantern.peer import OfflineLink, Peer
 from lantern.server import Pace
 from lantern.server.discovery import DiscoveryResponder
 from lantern.server.files import FileRef
@@ -55,6 +57,7 @@ from lantern.server.http import content_coding
 from lantern.server.library import MemoryLibrary
 from lantern.server.sources import SourceQuery
 from lantern.spki import spki_sha256
+from lantern.uid import new_uid
 
 pytestmark = pytest.mark.conformance
 
@@ -262,6 +265,9 @@ WITH_TOKEN = [
     "offline.withdrawn",
     "offline.card",
     "offline.holder",
+    "offline.restart",
+    "offline.restart-withdrawn",
+    "offline.restart-card",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
 LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas +offline"  # noqa: E501
@@ -284,7 +290,7 @@ def free_udp() -> int:
         return port
 
 
-def demo_peer(lib: object, **options: Any) -> Peer:
+def demo_peer(lib: object, port: int = 0, **options: Any) -> Peer:
     """A peer of the toolkit that holds every app and homebrew package of the demo's library; or a mirror."""
     files: dict[str, FileRef] = {}
     for a in lib.apps():  # type: ignore[attr-defined]
@@ -292,7 +298,60 @@ def demo_peer(lib: object, **options: Any) -> Peer:
     for e in lib.homebrew(()):  # type: ignore[attr-defined]
         for p in packages_of(e):
             files[p.sha256] = lib.file(p.file.rsplit("/", 1)[1])  # type: ignore[attr-defined]
-    return Peer(("127.0.0.1", 0), files, {UID: ed25519.public_key(GRANT_SEED)}, name="Noor's console", **options)
+    return Peer(("127.0.0.1", port), files, {UID: ed25519.public_key(GRANT_SEED)}, name="Noor's console", **options)
+
+
+class Console:
+    """A peer that holds permits too (§ 27.4), and asks the server at `url` what was withdrawn. `restarts` is the
+    address that has it started again from what it kept: POST /up, or /down without its server (--peer-restart;
+    L-27.4-7, L-27.5-10)."""
+
+    def __init__(self, lib: object, url: str) -> None:
+        self.lib, self.uid = lib, new_uid()
+        self.kept: str | None = None  # the file it keeps: nothing else goes through a restart
+        self.client = LanternClient(url, token=DEMO_TOKEN, key=DEMO_KEY)
+        self.gone = LanternClient("http://127.0.0.1:1/", token=DEMO_TOKEN, key=DEMO_KEY)
+        self.peer = self.start(self.client)
+        console = self
+
+        class Restarts(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                console.stop()
+                client = console.client if self.path == "/up" else console.gone
+                console.peer = console.start(client, console.peer.port)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Restarts)
+        self.restarts = f"http://127.0.0.1:{self.http.server_address[1]}"
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def start(self, client: LanternClient, port: int = 0) -> Peer:
+        kept = json.loads(self.kept) if self.kept is not None else {}
+        link = OfflineLink(client, peer=self.uid, spki="ab" * 32, card=kept.get("card"))
+
+        def save(known: JSONObject) -> None:
+            self.kept = json.dumps({**known, "card": link.card()})
+
+        holder = Holder(UID, ed25519.public_key(GRANT_SEED), link.ask, kept=kept, save=save)
+        assert holder.follow()
+        peer = demo_peer(self.lib, port, uid=self.uid, holder=holder, card=link.card)
+        threading.Thread(target=peer.serve_forever, daemon=True).start()
+        return peer
+
+    def stop(self) -> None:
+        self.peer.shutdown()
+        self.peer.server_close()
+
+    def close(self) -> None:
+        self.http.shutdown()
+        self.http.server_close()
+        self.stop()
+        self.client.close()
+        self.gone.close()
 
 
 @pytest.mark.parametrize("framework", ["flask", "fastapi"])
@@ -322,24 +381,15 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
         sources=sources,
         pace=lambda _: Pace("limited", "account", 3600),  # told without `on` to a caller who has no account
     )
-    asking: list[LanternClient] = []
-
-    # The peer holds permits too (§ 27.4), and asks the server what was withdrawn.
-    def ask() -> Asked:
-        return asking[0].ask_withdrawn()
-
-    holder = Holder(UID, ed25519.public_key(GRANT_SEED), ask)
-    peer = demo_peer(lib, holder=holder)
-    threading.Thread(target=peer.serve_forever, daemon=True).start()
-    peer_port = free_udp()
-    peer_sock = peer.discovery(peer_port, "127.0.0.1")
     try:
         with serve(framework, app) as url:
             server_port = free_udp()
             responder = DiscoveryResponder(
                 app, int(url.rstrip("/").rsplit(":", 1)[1]), port=server_port, host="127.0.0.1"
             ).start()
-            asking.append(LanternClient(url, token=DEMO_TOKEN, key=DEMO_KEY))
+            console = Console(lib, url)
+            peer_port = free_udp()
+            peer_sock = console.peer.discovery(peer_port, "127.0.0.1")
             args = [url, "--discover", "127.0.0.1", "--discover-port", str(server_port), "--origin", DEMO_ORIGIN]
             if token:
                 args += [
@@ -350,8 +400,10 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
                     "--admin-writes",
                     "--fetch-mirrors",
                     "--peer",
-                    f"http://127.0.0.1:{peer.port}/lantern",
+                    f"http://127.0.0.1:{console.peer.port}/lantern",
                     "--peer-offline",
+                    "--peer-restart",
+                    console.restarts,
                     "--peer-discover-port",
                     str(peer_port),
                 ]
@@ -359,13 +411,11 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
                 code = run.main(args, out=out)
             finally:
                 responder.stop()
-                asking[0].close()
+                peer_sock.close()
+                console.close()
     finally:
-        peer_sock.close()
         mirror.shutdown()
         mirror.server_close()
-        peer.shutdown()
-        peer.server_close()
     report = out.getvalue()
     status = {m.group(2): m.group(1) for m in re.finditer(r"^(PASS|FAIL|WARN|SKIP)\s+§ \S+\s+(\S+)", report, re.M)}
     failed = [line for line in report.splitlines() if line.startswith("FAIL")]

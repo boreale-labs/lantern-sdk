@@ -16,3 +16,12 @@ lantern_warnings(lantern_demo_server)
 if (LANTERN_NO_EXCEPTIONS)
     lantern_no_exceptions(lantern_demo_server)
 endif ()
+
+# A console that shares the same files, which the conformance run starts again
+# while its server is away
+add_executable(lantern_demo_peer demo_peer.cpp)
+target_link_libraries(lantern_demo_peer PRIVATE Lantern::lantern Lantern::posix_http)
+lantern_warnings(lantern_demo_peer)
+if (LANTERN_NO_EXCEPTIONS)
+    lantern_no_exceptions(lantern_demo_peer)
+endif ()

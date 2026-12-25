@@ -55,6 +55,8 @@ type HolderState struct {
 	Refused bool `json:"refused"`
 	// Withdrawn is that list, as it was signed; null without one.
 	Withdrawn json.RawMessage `json:"withdrawn"`
+	// Card is the one its server gave a console that shares (L-27.5-10); "" without one.
+	Card string `json:"card,omitempty"`
 }
 
 // HolderOptions are what a Holder goes by.
@@ -168,6 +170,22 @@ func (h *Holder) Keep() HolderState {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.state
+}
+
+// SetCard takes the card that its server gave a console that shares, by which clients know it (§ 27.5): what
+// client.Client.ShareCard returned, each day; "" once that server refuses one. Save has it with the next question, a
+// minute later at most, and Keep at once. The uid and the certificate that it names are the console's to keep.
+func (h *Holder) SetCard(card string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.state.Card = card
+}
+
+// Card is that card, for GET <origin>/v1/offline/cards/{uid}, after a restart too (L-27.5-10); "" without one: 404.
+func (h *Holder) Card() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.state.Card
 }
 
 // Now is the time it goes by, which the Date of its answers gives (L-27.4-3): its clock, never before the last time its

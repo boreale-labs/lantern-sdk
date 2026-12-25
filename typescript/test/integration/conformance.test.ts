@@ -13,6 +13,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -24,13 +25,14 @@ import { promisify } from "node:util";
 import * as ed25519 from "../../src/ed25519.ts";
 import { bytes, peers } from "../../src/index.ts";
 import { NodeLanternClient, SqliteTelemetryStore } from "../../src/node/index.ts";
-import { Holder } from "../../src/offline.ts";
+import { Holder, type HolderState } from "../../src/offline.ts";
 import {
   DiscoveryResponder,
   fetchHandler,
   type LanternApp,
   listen,
   type MemoryLibrary,
+  OfflineLink,
   PeerServer,
   periodOf,
   type SourceQuery,
@@ -261,17 +263,24 @@ const WITH_TOKEN = [
   "offline.withdrawn",
   "offline.card",
   "offline.holder",
+  "offline.restart",
+  "offline.restart-withdrawn",
+  "offline.restart-card",
   ...["events", "peers", "sync", "app_backups", "telemetry", "offline"].map((f) => `features.${f}`),
 ];
 /** The levels the demo reaches with its token (SPEC.md § 17). */
 const LEVELS =
   "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
 
-/** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4) and its permits. */
+/**
+ * A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4) and its
+ * permits. `restarts` has it started again from what it kept: POST /up, or /down without its server (--peer-restart;
+ * L-27.4-7, L-27.5-10).
+ */
 async function demoPeer(
   app: LanternApp,
   server: string,
-): Promise<{ url: string; mirror: string; discoveryPort: number; close(): Promise<void> }> {
+): Promise<{ url: string; restarts: string; mirror: string; discoveryPort: number; close(): Promise<void> }> {
   const lib = app.library as MemoryLibrary;
   const files = new Map<string, { path: string; size: number }>();
   for (const a of lib.apps()) {
@@ -283,23 +292,54 @@ async function demoPeer(
   }
   const key = (await ed25519.fromSeed(GRANT_SEED)).publicKey;
   // It holds permits too (§ 27.4), and asks the server what was withdrawn: offline.holder
-  const client = new NodeLanternClient(server, { token: DEMO_TOKEN, key: await DeviceKey.fromSeed(DEMO_SEED) });
-  const holder = new Holder({ uid: UID, key, ask: () => client.askWithdrawn() });
-  const peer = new PeerServer({ files, keys: { [UID]: key }, holder });
-  const served = await peer.listen();
+  const device = { token: DEMO_TOKEN, key: await DeviceKey.fromSeed(DEMO_SEED) };
+  const client = new NodeLanternClient(server, device);
+  const gone = new NodeLanternClient("http://127.0.0.1:1/", device);
+  const uid = randomUUID();
+  let kept: string | undefined; // the file a console keeps: nothing else goes through a restart
+  const start = async (asked: NodeLanternClient, port: number) => {
+    const state = kept === undefined ? undefined : (JSON.parse(kept) as HolderState & { card?: string });
+    const link = new OfflineLink(asked, { peer: uid, spki: "ab".repeat(32), card: state?.card });
+    const holder = new Holder({
+      uid: UID,
+      key,
+      ask: () => link.ask(),
+      kept: state,
+      save: (known) => {
+        kept = JSON.stringify({ ...known, card: link.card });
+      },
+    });
+    const peer = new PeerServer({ files, keys: { [UID]: key }, uid, holder, card: () => link.card });
+    assert.ok(await holder.follow());
+    return { peer, served: await peer.listen({ port }) };
+  };
+  const { peer, served: first } = await start(client, 0);
+  let served = first;
+  const restarts = http.createServer((req, res) => {
+    void (async () => {
+      await served.close();
+      served = (await start(req.url === "/up" ? client : gone, first.port)).served;
+      res.writeHead(204).end();
+    })().catch((e: unknown) => res.writeHead(500).end(String(e)));
+  });
+  await new Promise<void>((resolve) => restarts.listen(0, "127.0.0.1", resolve));
   // The same files on a mirror the demo names in its grants (§ 19.7): peers.sources, peers.sources-fetch
   const mirror = await new PeerServer({ files, keys: { [UID]: key }, mirror: true }).listen();
   // It answers discovery datagrams that ask for peers (§ 19.5), on a port of its own: peer.discovery
   const datagrams = await peer.discovery(0, "127.0.0.1");
   return {
-    url: served.url,
+    url: first.url,
+    restarts: `http://127.0.0.1:${(restarts.address() as AddressInfo).port}`,
     mirror: mirror.url,
     discoveryPort: datagrams.port,
     close: async () => {
       datagrams.close();
       await mirror.close();
+      restarts.close();
+      restarts.closeAllConnections();
       await served.close();
       await client.close();
+      await gone.close();
     },
   };
 }
@@ -429,6 +469,8 @@ for (const adapter of ["node:http", "fetchHandler"]) {
                   String(responder?.port),
                   "--peer-discover-port",
                   String(peer.discoveryPort),
+                  "--peer-restart",
+                  peer.restarts,
                 ]
               : [],
           );

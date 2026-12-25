@@ -614,7 +614,7 @@ TEST_CASE("offline: a holder asks once a minute, and never blocks two (L-27.4-5)
     CHECK(shelf.home.asked == 5);
 }
 
-TEST_CASE("offline: what a holder kept counts for the same server alone (L-27.4-7)")
+TEST_CASE("offline: what a holder kept counts for the same server alone (L-27.4-7, L-27.5-10)")
 {
     Shelf shelf;
     CHECK(shelf.make().follow());

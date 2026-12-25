@@ -168,6 +168,9 @@ const List<String> offline = [
   'offline.withdrawn',
   'offline.card',
   'offline.holder',
+  'offline.restart',
+  'offline.restart-withdrawn',
+  'offline.restart-card',
   'features.offline',
   'peer.refused',
   'peer.serves',
@@ -335,7 +338,10 @@ void main() {
         peers: await _mirrored(library),
         pace: _limited,
         queue: DemoLine(1000),
-        offline: OfflineOptions(store: MemoryOffline()),
+        offline: OfflineOptions(
+          store: MemoryOffline(),
+          settings: const OfflineSettings(peers: true),
+        ),
       );
       addTearDown(running.stop);
       final key = await SigningKey.fromSeed(
@@ -363,15 +369,39 @@ void main() {
       // A console that shares the same files, and asks what was withdrawn
       final grants = await SigningKey.fromSeed(grantSeed);
       final peer = await ConsolePeer.of(library, grants);
-      peer.holder = await Holder.open(
-        HolderOptions(
-          uid: demoUid,
-          key: grants.publicKey,
-          ask: console.askWithdrawn,
-        ),
-      );
+      String? kept; // the file it keeps: nothing else goes through a restart
+      Future<Holder> open(Future<WithdrawnAnswer> Function() ask) =>
+          Holder.open(
+            HolderOptions(
+              uid: demoUid,
+              key: grants.publicKey,
+              ask: ask,
+              kept: kept == null
+                  ? null
+                  : HolderState.fromJson(jsonDecode(kept!)),
+              save: (state) => kept = jsonEncode(state.toJson()),
+            ),
+          );
+      await console.handshake(); // now that it is paired
+      final first = await open(console.askWithdrawn);
+      first.card = await console.shareCard(consoleUid, 'ab' * 32);
+      expect(await first.follow(), isTrue);
+      peer.holder = first;
       final shared = await peer.listen();
       addTearDown(() => shared.close(force: true));
+      final restarts = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => restarts.close(force: true));
+      restarts.listen((request) async {
+        final again = await open(
+          request.uri.path == '/up'
+              ? console.askWithdrawn
+              : () async => const WithdrawnAnswer(),
+        );
+        await again.follow();
+        peer.holder = again;
+        request.response.statusCode = HttpStatus.noContent;
+        await request.response.close();
+      });
       final announced = await ConsolePeer.announce(shared.port);
       addTearDown(announced.close);
       final responder = await DiscoveryResponder.start(
@@ -400,6 +430,8 @@ void main() {
         '--peer',
         'http://127.0.0.1:${shared.port}$demoBase',
         '--peer-offline',
+        '--peer-restart',
+        'http://127.0.0.1:${restarts.port}',
         '--discover',
         '127.0.0.1',
         '--discover-port',

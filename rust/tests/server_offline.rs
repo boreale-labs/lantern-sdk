@@ -1017,6 +1017,47 @@ fn how_a_holder_asks_its_server() {
 }
 
 #[test]
+// L-27.5-10
+fn a_holder_keeps_its_card() {
+    let v = Vectors::read();
+    let said = answer(&v.list("requests")[0]["withdrawn"], None);
+    let said = Arc::new(Mutex::new(said));
+    let kept: Arc<Mutex<Option<String>>> = Arc::default();
+    let start = || {
+        let answers = Arc::clone(&said);
+        let ask: HolderAsk = Arc::new(move || answers.lock().unwrap().clone());
+        let mut options = v.options(&json!({}), ask);
+        let state = kept.lock().unwrap().clone();
+        options.kept = state.map(|s| serde_json::from_str::<HolderState>(&s).unwrap());
+        let keeps = Arc::clone(&kept);
+        options.save = Some(Arc::new(move |state| {
+            *keeps.lock().unwrap() = Some(serde_json::to_string(state).unwrap());
+            Ok(())
+        }));
+        Holder::new(options).unwrap()
+    };
+    let mut holder = start();
+    assert!(holder.follow());
+    assert_eq!(holder.card(), None);
+    assert!(!kept.lock().unwrap().as_ref().unwrap().contains("card"));
+    holder = start();
+    holder.set_card(Some("a.card".to_owned()));
+    assert_eq!(holder.keep().card.as_deref(), Some("a.card"));
+    assert!(holder.follow());
+    *said.lock().unwrap() = WithdrawnAnswer::default();
+    // Started again twice, its server away
+    for _ in 0..2 {
+        holder = start();
+        assert_eq!(holder.card().as_deref(), Some("a.card"));
+        assert!(holder.follow());
+    }
+    holder = start();
+    holder.set_card(None);
+    assert!(holder.follow());
+    assert_eq!(start().card(), None);
+}
+
+#[test]
 // L-27.4-3, L-27.4-8, L-27.4-9
 fn every_refusal_is_the_same() {
     let v = Vectors::read();

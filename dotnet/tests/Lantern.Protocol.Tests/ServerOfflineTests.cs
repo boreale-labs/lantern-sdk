@@ -727,6 +727,42 @@ public sealed class ServerOfflineTests
         }
     }
 
+    // L-27.5-10
+    [Fact]
+    public async Task AHolderKeepsItsCard()
+    {
+        var (said, kept) = (new WithdrawnAnswer(200, _v.GetProperty("requests")[0].GetProperty("withdrawn")), (string?)null);
+        Holder Start() => new(OptionsOf(Json("{}"), () => said) with
+        {
+            Kept = kept is null ? null : HolderState.FromJson(Json(kept)),
+            Save = state =>
+            {
+                kept = state.ToJson().ToJsonString();
+                return Task.CompletedTask;
+            },
+        });
+        var holder = Start();
+        Assert.True(await holder.FollowAsync());
+        Assert.Null(holder.Card);
+        Assert.DoesNotContain("card", kept, StringComparison.Ordinal);
+        holder = Start();
+        holder.Card = "a.card";
+        Assert.Equal("a.card", holder.State.Card);
+        Assert.True(await holder.FollowAsync());
+        said = new WithdrawnAnswer();
+        for (var i = 0; i < 2; i++) // started again twice, its server away
+        {
+            holder = Start();
+            Assert.Equal("a.card", holder.Card);
+            Assert.True(await holder.FollowAsync());
+        }
+
+        holder = Start();
+        holder.Card = null;
+        await holder.FollowAsync();
+        Assert.Null(Start().Card);
+    }
+
     // L-27.4-3, L-27.4-8, L-27.4-9
     [Fact]
     public async Task EveryRefusalIsTheSame()

@@ -751,10 +751,12 @@ mux.HandleFunc("GET /lantern/v1/blobs/sha256/{sha}", func(w http.ResponseWriter,
 ```
 
 - `Account` has a console give to the devices of its own account alone. It needs HTTPS and its server's card
-  (`c.ShareCard(ctx, peerUID, spki)`, asked each day, given at `/v1/offline/cards/{uid}`); it stops when its server refuses
+  (`c.ShareCard(ctx, peerUID, spki)`, asked each day; hand it to `holder.SetCard`, and give `holder.Card()` at
+  `/v1/offline/cards/{uid}`); it stops when its server refuses
   one, or says in its handshake that consoles give no more (L-27.5-9), and says so with `c.DropCard(ctx)`.
-- `Save` hears what the holder must keep, and `Kept` gives it back, so that it starts again while its server is away and
-  never takes an older list.
+- `Save` hears what the holder must keep, and `Kept` gives it back, so that it starts again while its server is away,
+  never takes an older list and still gives its card (L-27.4-7, L-27.5-10). The server's `uid` and grant key, and the
+  console's own `uid` and certificate, are yours to keep too.
 - A mirror behind a proxy of the same device that holds the certificate listens on loopback, with `Hosts:
   []string{"north.example.org"}`.
 

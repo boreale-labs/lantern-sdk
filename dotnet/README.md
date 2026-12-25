@@ -670,7 +670,8 @@ _ = holder.WatchAsync(stopping); // asks each minute what was withdrawn
 var reply = await holder.RefuseAsync(request, sha) ?? Give(sha, holder.Date); // this Date, for a client whose clock is wrong
 ```
 
-- A console that shares needs HTTPS and its server's card (`ShareCardAsync`, asked each day, given at `/v1/offline/cards/{uid}`). It stops when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9), and says so with `DropCardAsync`.
+- A console that shares needs HTTPS and its server's card (`ShareCardAsync`, asked each day: set `holder.Card`, and give it at `/v1/offline/cards/{uid}`). It stops when its server refuses one, or says in its handshake that consoles give no more (L-27.5-9), and says so with `DropCardAsync`.
+- `Save` hears what the holder must keep, and `Kept` gives it back: started again while its server is away, it serves as before, never takes an older list and still gives its card (L-27.4-7, L-27.5-10). The server's `uid` and grant key, and the console's own `uid` and certificate, are yours to keep too.
 - A mirror behind a proxy of the same device that holds the certificate listens on loopback, with its name in `HolderOptions.Hosts`.
 
 ### Behind a reverse proxy

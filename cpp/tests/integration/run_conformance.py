@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Runs the specification's conformance suite against the C++ demo server.
 
-    python3 run_conformance.py --demo lantern_demo_server --suite spec/conformance/run.py [--origin ORIGIN]
+    python3 run_conformance.py --demo lantern_demo_server --suite spec/conformance/run.py [--peer lantern_demo_peer]
+        [--origin ORIGIN]
 
 The suite runs nine times, each against a demo server of its own (the
 pairing and invitation checks leave their address rate limited for a while):
@@ -24,6 +25,10 @@ pairing and invitation checks leave their address rate limited for a while):
   accounts, their messages, their telemetry, the requests and the sync data of the first are there, and the checks still pass);
 - twice against a demo in maintenance, closed to its administrators too (`--maintenance`, § 4.4), anonymously and with the
   token: the suite then checks what the maintenance says and closes, and leaves the closed families out.
+
+With `--peer`, the second run has a console that shares the demo's files (examples/demo_peer.cpp) answer on the
+server's grants and permits, and starts it again from its file, its server within reach then away (--peer-restart):
+it serves as before, refuses a device revoked since, and gives its card (L-27.4-7, L-27.5-10).
 
 Each run starts the demo (examples/demo_server.cpp, on a free loopback port,
 which the demo prints as its URL), runs `run.py URL --origin ORIGIN`, and stops
@@ -170,10 +175,14 @@ DELTAS = ["features.deltas", "deltas.index", "deltas.cut", "deltas.route", "delt
 # wait and by one that cannot, a place given back. The demo's line has room for everyone.
 QUEUE = ["features.queue", "queue.look", "queue.file", "queue.leave", "queue.older", "queue.cleanup"]
 # What the server signs for when it is away (§ 27), for a token bound to a key: the permit and the list of its files,
-# what was withdrawn, a console's card. The holder (§ 27.4) is a console's program, not a server's: its check needs
-# --peer-offline and is left out.
+# what was withdrawn, a console's card. The holder (§ 27.4) is a console's program, not a server's: SHARING, with --peer.
 OFFLINE = [
     "features.offline", "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card",
+]
+# A console that shares, on a grant and on a permit, then started again without its server.
+SHARING = [
+    "peer.refused", "peer.serves", "peer.rate",
+    "offline.holder", "offline.restart", "offline.restart-withdrawn", "offline.restart-card",
 ]
 # Pairing (§ 5.2, § 5.4) is offered to every caller, anonymous included.
 PAIRING = [
@@ -279,6 +288,42 @@ class MirrorHandler(BaseHTTPRequestHandler):
         pass
 
 
+class Console(ThreadingHTTPServer):
+    """The console that shares, at `peer`, and what has it started again for --peer-restart: a POST to `url`/up, or to
+    `url`/down, for which its server's address is one that nobody answers."""
+
+    daemon_threads = True
+
+    def __init__(self, program, server, state):
+        super().__init__(("127.0.0.1", 0), ConsoleHandler)
+        self.program, self.server, self.state, self.running = program, server, state, None
+        self.url = f"http://127.0.0.1:{self.server_port}"
+        self.peer = self.start("/up")
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def start(self, path):
+        port = str(urlsplit(self.peer).port) if self.running else "0"
+        self.stop()
+        self.running = subprocess.Popen([self.program, self.server if path == "/up" else "http://127.0.0.1:1", port, self.state],
+                                        stdout=subprocess.PIPE, text=True)
+        return self.running.stdout.readline().strip()
+
+    def stop(self):
+        if self.running:
+            self.running.kill()  # as a console that is turned off: it has no time to write anything
+            self.running.wait(timeout=10)
+            self.running.stdout.close()
+
+
+class ConsoleHandler(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.send_response(204 if self.server.start(self.path) == self.server.peer else 500)
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
 def suite_module(args):
     folder = os.path.dirname(os.path.abspath(args.suite))
     if folder not in sys.path:
@@ -305,6 +350,7 @@ def play(args, url, seed):
 
 
 def run_once(args, key_file, name, flags, token, levels_needed, required):
+    console = None
     suite_module(args)  # its folder is on the path from now on
     mirror = Mirror() if "--source" in flags else None
     flags = [flag.replace("{state}", args.state) for flag in flags]
@@ -323,10 +369,18 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
         command = [sys.executable, args.suite, url, "--origin", args.origin, "--fetch-mirrors"]
         if token:
             command += ["--token", TOKEN, "--key", key_file, "--admin-writes"]
+        if args.peer and name == "token":
+            console = Console(args.peer, url.rstrip("/"), args.state + ".console")
+            required = required + SHARING
+            command += ["--peer", console.peer, "--peer-offline", "--peer-restart", console.url]
         if any(importlib.util.find_spec(m) is None for m in ("jsonschema", "referencing")):
             command.append("--no-schemas")
         run = subprocess.run(command, capture_output=True, text=True, check=False)
     finally:
+        if console:
+            console.shutdown()
+            console.server_close()
+            console.stop()
         demo.terminate()
         demo.wait(timeout=10)
         if mirror:
@@ -370,6 +424,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--demo", required=True, help="the demo server's executable")
     parser.add_argument("--suite", required=True, help="spec/conformance/run.py")
+    parser.add_argument("--peer", help="the executable of a console that shares the demo's files")
     parser.add_argument("--compressed", action="store_true",
                         help="the demo was built with libzstd or libbrotli: it must offer zstd or br")
     parser.add_argument("--origin", default=ORIGIN, help="the origin the demo allows (CORS)")

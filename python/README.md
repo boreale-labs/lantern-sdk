@@ -1683,7 +1683,9 @@ python -m lantern.peer --folder /media/games --server https://shelf.example.org/
   north.example.org`.
 
 In a program: `Peer(..., holder=Holder(uid, key, link.ask), card=link.card, indexes=...)`, with an `OfflineLink` over a
-`LanternClient`. `Holder.watch(stop)` asks in the background. One refusal, `403 forbidden`, answers every permit that
+`LanternClient`. `Holder.watch(stop)` asks in the background. To start again while the server is away, `Holder(...,
+save=, kept=)` keeps what it learnt; keep `link.card()` with it, for `OfflineLink(..., card=)`, without which no client
+sends it a permit (L-27.5-10), and the server's `uid` and key, the peer's `uid` and its certificate. One refusal, `403 forbidden`, answers every permit that
 is stolen, altered, expired, withdrawn, signed for another holder or used twice, and never says which.
 
 ### The generator of static libraries

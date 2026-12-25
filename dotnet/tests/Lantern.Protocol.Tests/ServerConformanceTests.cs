@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Lantern.Demo;
 using Lantern.Server;
@@ -52,7 +53,8 @@ public sealed partial class ServerConformanceTests
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
         "messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views",
         "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.erase",
-        "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder", "features.offline",
+        "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder",
+        "offline.restart", "offline.restart-withdrawn", "offline.restart-card", "features.offline",
         "peer.refused", "peer.serves", "peer.rate", "peer.discovery",
     ];
 
@@ -149,14 +151,47 @@ public sealed partial class ServerConformanceTests
     /// <summary>A console that shares the library's files over plain HTTP on loopback, and asks as <paramref name="asker"/> what was withdrawn.</summary>
     private static async Task<WebApplication> ConsoleAsync(LanternLibrary library, SigningKey grants, LanternClient asker)
     {
-        var peer = await ConsolePeer.OfAsync(library, grants);
-        peer.Holder = new Holder(new HolderOptions { Uid = DemoLibrary.Uid, Key = grants.PublicKey, Ask = asker.AskWithdrawnAsync });
+        string? kept = null; // the file a console keeps: nothing else goes through a restart
+        async Task<ConsolePeer> StartAsync(Func<CancellationToken, Task<WithdrawnAnswer>> ask)
+        {
+            var console = await ConsolePeer.OfAsync(library, grants);
+            console.Holder = new Holder(new HolderOptions
+            {
+                Uid = DemoLibrary.Uid,
+                Key = grants.PublicKey,
+                Ask = ask,
+                Kept = kept is null ? null : HolderState.FromJson(JsonDocument.Parse(kept).RootElement),
+                Save = state =>
+                {
+                    kept = state.ToJson().ToJsonString();
+                    return Task.CompletedTask;
+                },
+            });
+            console.Card = console.Holder.Card;
+            return console;
+        }
+
+        static Task<WithdrawnAnswer> AwayAsync(CancellationToken stop) => Task.FromResult(new WithdrawnAnswer());
+
+        await asker.HandshakeAsync(); // now that it is paired
+        var peer = await StartAsync(asker.AskWithdrawnAsync);
+        peer.Card = peer.Holder!.Card = await asker.ShareCardAsync(ConsolePeer.Uid, string.Concat(Enumerable.Repeat("ab", 32)));
+        Assert.True(await peer.Holder.FollowAsync());
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
         var app = builder.Build();
         app.Run(async http =>
         {
+            if (http.Request.Path.Value!.StartsWith("/restart/", StringComparison.Ordinal))
+            {
+                var again = await StartAsync(http.Request.Path == "/restart/up" ? asker.AskWithdrawnAsync : AwayAsync);
+                await again.Holder!.FollowAsync();
+                peer = again;
+                http.Response.StatusCode = StatusCodes.Status204NoContent;
+                return;
+            }
+
             var headers = new Headers();
             foreach (var (name, value) in http.Request.Headers)
             {
@@ -277,7 +312,7 @@ public sealed partial class ServerConformanceTests
             About = DemoAbout.About,
             Events = new EventOptions { Store = stores.Events },
             Peers = new PeersOptions { Seed = seed },
-            Offline = new OfflineOptions { Store = stores.Offline },
+            Offline = new OfflineOptions { Store = stores.Offline, Settings = new OfflineSettings { Peers = true } },
             Pace = Limited,
         }, DemoLibrary.Create(journal: stores.Journal));
         var key = SigningKey.FromSeed([.. Enumerable.Range(0, 32).Select(i => (byte)(7 * i + 1))]);
@@ -303,6 +338,7 @@ public sealed partial class ServerConformanceTests
             [
                 served.Url, "--origin", DemoLibrary.Origin, "--admin-writes", "--token", token.Token, "--key", keyFile,
                 "--peer", consoles.GetLeftPart(UriPartial.Authority) + DemoLibrary.Base, "--peer-offline",
+                "--peer-restart", consoles.GetLeftPart(UriPartial.Authority) + "/restart",
                 "--discover", "127.0.0.1", "--discover-port", responder.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 "--peer-discover-port", ((IPEndPoint)socket.Client.LocalEndPoint!).Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
             ]);

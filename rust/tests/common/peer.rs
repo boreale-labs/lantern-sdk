@@ -22,6 +22,9 @@ pub const RATE: usize = 30;
 /// The requests of one second, by address.
 type Second = (Option<Instant>, HashMap<Option<IpAddr>, usize>);
 
+/// The `uid` a [`Peer`] announces.
+pub const UID: &str = "6b0e2f7a-4c1d-4e5b-9a38-7d2c5f1e0b94";
+
 pub struct Peer {
     /// The bytes it has, by SHA-256, and the chunk indexes.
     pub files: HashMap<String, Vec<u8>>,
@@ -206,7 +209,7 @@ impl Peer {
 /// that listens on `port` in plain HTTP.
 pub fn announce(socket: &UdpSocket, port: u16) {
     let said = json!({
-        "schema": 1, "lantern": "peer", "uid": "6b0e2f7a-4c1d-4e5b-9a38-7d2c5f1e0b94", "name": "Attic",
+        "schema": 1, "lantern": "peer", "uid": UID, "name": "Attic",
         "port": port, "tls": false, "base": demo::BASE, "slots": 2, "servers": [demo::UID],
     })
     .to_string();
