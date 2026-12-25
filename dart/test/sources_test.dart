@@ -248,7 +248,7 @@ void main() {
 
     final (first, slow) = slowly();
     expect((first.url, slow), (url(0), true));
-    reader.route.failed(first, const TransportException('slow'), slow: true);
+    reader.route.failed(first, const TransportException('slow'), slow: 50000);
     final (second, again) = slowly();
     expect((second.url, again), (url(1), false));
     // One that gives next to nothing is left at any time.

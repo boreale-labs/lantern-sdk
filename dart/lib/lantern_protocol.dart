@@ -37,13 +37,21 @@ export 'src/limits.dart'
 export 'src/maintenance.dart';
 export 'src/messages.dart';
 export 'src/missing.dart';
+export 'src/offline.dart'
+    hide
+        isPermitAccount,
+        offlineCount,
+        permitComponents,
+        placeOf,
+        readOfflineMirrors,
+        usableOfflineMirror;
 export 'src/pairing.dart';
 export 'src/peers.dart';
 export 'src/problem.dart' hide maintenanceError, queuedError;
 export 'src/queue.dart' hide readQueued;
 export 'src/ratings.dart';
 export 'src/release.dart';
-export 'src/signatures.dart';
+export 'src/signatures.dart' hide verifySignature;
 export 'src/sources.dart' hide readGrantSources;
 export 'src/spki.dart';
 export 'src/static_library.dart';

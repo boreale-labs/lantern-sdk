@@ -132,6 +132,7 @@ extension _Families on LanternServer {
     'sync' => _gate != null && _sync != null,
     'peers' => _grantKey != null,
     'queue' => queue != null,
+    'offline' => !offlineSettings.off,
     'cheats.write' =>
       _gate != null && _lib.offers('cheats') && _lib.writesCheats,
     'saves' => _gate != null && _saves != null,
@@ -164,8 +165,9 @@ extension _Families on LanternServer {
       ? _accountLibrary
       : _scopeOfFamily(family);
 
-  Future<_Hider> _hider(Caller caller) async {
-    final cap = caller.ratingCap;
+  Future<_Hider> _hider(Caller caller) => _hiderOf(caller.ratingCap);
+
+  Future<_Hider> _hiderOf(RatingCap? cap) async {
     final rated = <(String, String), List<Rating>>{};
     if (cap != null && _lib.offers('titles')) {
       for (final t in await _lib.titles(const [])) {
@@ -263,6 +265,7 @@ extension _Families on LanternServer {
             'DELETE',
           ], (r, c, s) => _queueRoute(r, c)),
         ],
+        'offline' => [route('offline', _read, (r, c, s) => _offline(r, c))],
         _ => const [],
       };
     }
@@ -298,6 +301,13 @@ extension _Families on LanternServer {
         'saves' => [
           route('saves', ['POST'], (r, c, s) => _savePost(r, c, second)),
         ],
+        'offline' when second == 'withdrawn' => [
+          route('offline', _read, (r, c, s) => _offlineWithdrawn(r, c)),
+        ],
+        'offline' when second == 'card' => [
+          route('offline', ['PUT'], (r, c, s) => _offlineCard(r, c)),
+          route('offline', ['DELETE'], (r, c, s) => _offlineCardDrop(r, c)),
+        ],
         'queue' when second == 'pass' => [
           route('queue', ['PUT'], (r, c, s) => _queuePass(r, c)),
         ],
@@ -315,6 +325,13 @@ extension _Families on LanternServer {
         ],
         _ => const [],
       };
+    }
+    if (n == 3 &&
+        first == 'offline' &&
+        segments[1] == 'files' &&
+        segments[2].isNotEmpty) {
+      final root = segments[2];
+      return [route('offline', _read, (r, c, s) => _offlineFiles(r, c, root))];
     }
     if (n == 3 && segments[1] == 'sha256' && segments[2].isNotEmpty) {
       final sha = segments[2];

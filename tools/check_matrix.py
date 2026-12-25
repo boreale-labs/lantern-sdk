@@ -162,6 +162,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "messages": ["messages", "sendMessage", "markMessagesRead", "removeMessage", "adminMessages", "sendAdminMessage"],
         "telemetry": ["planTelemetry", "sendTelemetry", "telemetry", "telemetryEntry", "stopTelemetry", "stopAllTelemetry"],
         "queue": ["queuePlace", "useQueuePass", "leaveQueue"],
+        "offline": ["permit", "askWithdrawn", "shareCard", "dropCard", "downloadWithoutServer", "readWithoutServer"],
     },
     # The C# client grows by slice (plans/lantern/sdk-dotnet.md of the workbench): a family appears with its calls.
     "C#": {

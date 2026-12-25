@@ -40,9 +40,10 @@ final class _KeepFailure implements Exception {
   const _KeepFailure(this.error, this.stack);
 }
 
-/// A source gave its bytes too slowly.
+/// A source gave its bytes too slowly: [rate] of them per second.
 final class _TooSlow implements Exception {
-  const _TooSlow();
+  final double rate;
+  const _TooSlow(this.rate);
 }
 
 /// One file being read by a route: who was trusted on the way.
@@ -93,13 +94,20 @@ final class _Reading {
         rethrow;
       } on _KeepFailure catch (failure) {
         Error.throwWithStackTrace(failure.error, failure.stack);
-      } on _TooSlow {
+      } on _TooSlow catch (slow) {
         route.failed(
           ask.place,
           TransportException('${ask.place.url}: too slow'),
-          slow: true,
+          slow: slow.rate,
         );
       } on Exception catch (error) {
+        if (ask.place.via == Via.server &&
+            route.nearby != null &&
+            Nearby.takesOver(error)) {
+          route.failed(ask.place, error);
+          _begun = false;
+          continue;
+        }
         if (ask.place.via == Via.server &&
             error is ProblemException &&
             _inMaintenance(error)) {
@@ -141,7 +149,12 @@ final class _Reading {
     }
     try {
       // Each range: a turn may end between two
-      await client._waitTurn(_who, expected.sha256, url);
+      await client._waitTurn(
+        _who,
+        expected.sha256,
+        url,
+        others: route.nearby != null,
+      );
       final response = await client._openRange(
         url,
         expected,
@@ -167,9 +180,12 @@ final class _Reading {
   Future<void> _readAsk(FileReader reader, Ask ask, ChunkWriter keep) async {
     final place = ask.place;
     final server = place.via == Via.server;
-    final timeout = server ? client._options.timeout : _silence;
+    final timeout = server ? client._requestTimeout : _silence;
     var began = reader.now;
     final response = server ? await _askServer(ask) : await _askSource(ask);
+    if (route.nearby != null) {
+      began = reader.now; // what meeting a holder took says nothing of its pace
+    }
     client._begins(expected.sha256, _sourceOf(place), response);
     final body = StreamIterator<List<int>>(response.body);
     try {
@@ -190,7 +206,7 @@ final class _Reading {
         final part = body.current;
         final data = part is Uint8List ? part : Uint8List.fromList(part);
         if (reader.came(ask, data.length, reader.now - began)) {
-          throw const _TooSlow();
+          throw _TooSlow(reader.slowRate ?? 0);
         }
         for (var at = 0; at < data.length;) {
           final (kept, next) = reader.take(ask, data, at);
@@ -223,6 +239,17 @@ final class _Reading {
   /// language (L-19.1-2, L-19.7-7).
   Future<Response> _askSource(Ask ask) async {
     final place = ask.place;
+    if (route.nearby case final nearby?) {
+      final response = await client._askHolder(
+        nearby,
+        nearby.holderAt(place.url),
+        place.url,
+        expected.sha256,
+        sources,
+        range: 'bytes=${ask.start}-${ask.end}',
+      );
+      return _checked(ask, response);
+    }
     final headers = Headers()
       ..set('User-Agent', client._options.userAgent)
       ..set('Accept-Encoding', 'identity')
@@ -259,25 +286,16 @@ final class _Reading {
       case Via.server:
         throw unreachable;
     }
+    if (response.status != 200 && response.status != 206) {
+      _drop(response);
+      throw _sourceError(place.url, response.status, response.headers);
+    }
+    return _checked(ask, response);
+  }
+
+  Response _checked(Ask ask, Response response) {
     try {
-      if (response.status == 429 || response.status == 503) {
-        // A wait when it says so (Annex B.2)
-        throw Client._error(
-          place.url,
-          response.status,
-          response.headers,
-          const <int>[],
-        );
-      }
-      if (response.status != 200 && response.status != 206) {
-        throw _sourceFailure(
-          place.url,
-          response.status,
-          response.headers,
-          const <int>[],
-        );
-      }
-      _checkRange(place.url, response, expected, ask.start, ask.end);
+      _checkRange(ask.place.url, response, expected, ask.start, ask.end);
     } on LanternException {
       _drop(response);
       rethrow;
@@ -285,6 +303,13 @@ final class _Reading {
     return response;
   }
 }
+
+/// The error of a source's answer that has no file: a wait when it says so
+/// (Annex B.2).
+LanternException _sourceError(String what, int status, Headers headers) =>
+    status == 429 || status == 503
+    ? Client._error(what, status, headers, const <int>[])
+    : _sourceFailure(what, status, headers, const <int>[]);
 
 /// Ends an answer whose body is not wanted, without reading it.
 void _drop(Response response) =>
@@ -423,7 +448,28 @@ extension ClientRoutes on Client {
       }
     }
     final reading = _reading(url, mirrors, expected, sources, (grant, false));
-    final reader = FileReader(expected, index, reading.route, reading.tuning);
+    try {
+      return await _save(reading, index, sink);
+    } on IntegrityException {
+      // The index does not agree with its document: the whole file (L-22.3-4)
+      await sink.reset();
+      await _download(url, sink, expected);
+      return Source.server;
+    }
+  }
+
+  /// Saves the file of [reading] into [sink], from what is there already.
+  Future<Source> _save(
+    _Reading reading,
+    ChunkList? index,
+    DownloadSink sink,
+  ) async {
+    final reader = FileReader(
+      reading.expected,
+      index,
+      reading.route,
+      reading.tuning,
+    );
     await reader.resume(sink);
     try {
       var from = await reading.read(reader, sink.append);
@@ -434,10 +480,8 @@ extension ClientRoutes on Client {
       await sink.commit();
       return from;
     } on IntegrityException {
-      // The index does not agree with its document: the whole file (L-22.3-4)
       await sink.reset();
-      await _download(url, sink, expected);
-      return Source.server;
+      rethrow;
     } on Object catch (error) {
       if (!reader.byChunks && !_inMaintenance(error) && !_isQueued(error)) {
         await sink.reset();

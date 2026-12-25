@@ -27,6 +27,7 @@ Future<(String, String)?> certificate(Directory dir, String name) async {
   final made = await openssl([
     'req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
     '-nodes', '-days', '2', '-subj', '/CN=peer.example.org', //
+    '-addext', 'subjectAltName=IP:127.0.0.1',
     '-keyout', key, '-out', cert,
   ]);
   return made.exitCode == 0 ? (cert, key) : null;
@@ -37,6 +38,7 @@ void main() {
   late HttpServer server;
   late String url;
   late String spki;
+  late String cert;
   late String other;
   var ready = false;
 
@@ -58,6 +60,7 @@ void main() {
     });
     url = 'https://127.0.0.1:${server.port}/lantern';
     spki = spkiSha256Pem(File(a.$1).readAsStringSync());
+    cert = a.$1;
     other = spkiSha256Pem(File(b.$1).readAsStringSync());
     ready = true;
   });
@@ -108,6 +111,43 @@ void main() {
     );
     expect(answer.status, 200);
     expect(utf8.decode(await readBody(answer.body, 100, 'body')), 'hello');
+  });
+
+  // L-27.6-8: a mirror without a key of the server's is signed for by the one it
+  // shows, which a `HEAD` gives
+  test('a mirror that a CA vouches for shows its key', () async {
+    if (!ready) {
+      markTestSkipped('openssl is not here');
+      return;
+    }
+    final transport = IoSourceTransport(ca: [File(cert).readAsBytesSync()]);
+    addTearDown(() => transport.close(force: true));
+    final answer = await transport.send(
+      Request(method: 'HEAD', url: '$url/x', headers: Headers()),
+      timeout: const Duration(seconds: 5),
+    );
+    expect((answer.status, answer.spki), (200, spki));
+  });
+
+  test('a server that never answers is given up in time', () async {
+    final hole = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    hole.listen((_) {}); // its handshake never ends
+    addTearDown(hole.close);
+    final transport = IoTransport();
+    addTearDown(() => transport.close(force: true));
+    final clock = Stopwatch()..start();
+    await expectLater(
+      transport.send(
+        Request(
+          method: 'GET',
+          url: 'https://127.0.0.1:${hole.port}/x',
+          headers: Headers(),
+        ),
+        timeout: const Duration(milliseconds: 300),
+      ),
+      throwsA(isA<TransportException>()),
+    );
+    expect(clock.elapsed, lessThan(const Duration(seconds: 10)));
   });
 
   test('an address that does not speak TLS gives no key', () async {

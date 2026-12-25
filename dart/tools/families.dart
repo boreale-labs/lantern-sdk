@@ -98,6 +98,7 @@ Future<void> main() async {
       events: const EventOptions(),
       sync: MemorySyncStore(entropy: entropy),
       peers: const PeersOptions(),
+      offline: OfflineOptions(store: MemoryOffline()),
       entropy: entropy,
     ),
   );

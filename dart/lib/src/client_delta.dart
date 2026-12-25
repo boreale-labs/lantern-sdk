@@ -90,7 +90,7 @@ extension ClientDeltas on Client {
         if (_queues(target)) (queueHeader, queueCanWait),
       ]);
     final request = await _prepare(call, target);
-    final response = await transport.send(request, timeout: _options.timeout);
+    final response = await transport.send(request, timeout: _requestTimeout);
     _lastSpki = response.spki;
     if (response.status >= 300) {
       Uint8List body;

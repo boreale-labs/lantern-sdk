@@ -26,6 +26,7 @@ export 'src/server/events.dart'
         HubEvent,
         MemoryEvents,
         eventScopes;
+export 'src/server/holder.dart' hide awakeAndAsleep;
 export 'src/server/library.dart';
 export 'src/server/maintenance.dart' show PlannedMaintenance, ServerMaintenance;
 export 'src/server/message.dart';
@@ -41,6 +42,7 @@ export 'src/server/messages.dart'
         Subject,
         Target,
         UnknownImageException;
+export 'src/server/offline_store.dart';
 export 'src/server/problem.dart';
 export 'src/server/proxies.dart' show TrustedProxies;
 export 'src/server/queue.dart';

@@ -126,7 +126,16 @@ final class IoTransport implements Transport {
     final HttpClientResponse answer;
     HttpClientRequest? sent;
     try {
-      sent = await _http.openUrl(request.method, uri);
+      // A server that takes no connection is not there: it is known in the same
+      // time, and a connection that comes later carries nothing
+      final opening = _http.openUrl(request.method, uri);
+      sent = await opening.timeout(
+        timeout,
+        onTimeout: () {
+          opening.then((late) => late.abort()).ignore();
+          throw TimeoutException(null);
+        },
+      );
       sent
         ..followRedirects = false
         ..maxRedirects = 0
@@ -261,7 +270,13 @@ final class IoPeerTransport implements PeerTransport {
       );
     }
     // One client for the request, over the key allowed and no other
-    final one = IoTransport(verify: false, pin: pin, timeout: _timeout);
+    final one = IoTransport._made(
+      false,
+      pin,
+      const [],
+      _timeout,
+      IoSourceTransport._direct,
+    );
     try {
       return await one.send(request, timeout: timeout);
     } finally {

@@ -97,6 +97,7 @@ Future<void> main(List<String> arguments) async {
       sync: auth == null ? null : MemorySyncStore(),
       events: const EventOptions(),
       peers: const PeersOptions(),
+      offline: auth == null ? null : OfflineOptions(store: MemoryOffline()),
       queue: line,
     ),
   );

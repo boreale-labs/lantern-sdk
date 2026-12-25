@@ -56,6 +56,7 @@ void main() {
     final activity = SqliteActivity.open('${folder.path}/activity');
     final messages = SqliteMessages.open('${folder.path}/messages');
     final telemetry = SqliteTelemetry.open('${folder.path}/telemetry');
+    final offline = SqliteOffline.open('${folder.path}/offline');
     final running = await start(
       pairs: true,
       backups: true,
@@ -71,6 +72,7 @@ void main() {
       activity: activity,
       messages: messages,
       telemetry: telemetry,
+      offline: OfflineOptions(store: offline),
     );
     Future<void> stop() async {
       await running.stop();
@@ -81,6 +83,7 @@ void main() {
       activity.close();
       messages.close();
       telemetry.close();
+      offline.close();
     }
 
     addTearDown(stop);
@@ -241,6 +244,11 @@ void main() {
         'telemetry.uses',
         'telemetry.history',
         'telemetry.end',
+        'offline.handshake',
+        'offline.permit',
+        'offline.files',
+        'offline.withdrawn',
+        'offline.card',
         'account.view',
         'account.devices',
         'admin.devices',
