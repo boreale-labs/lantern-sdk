@@ -218,6 +218,81 @@ bool is_telemetry_route(Route::Kind kind) noexcept
         || kind == Route::Kind::telemetry_choice;
 }
 
+// The family a maintenance closes a route with (§ 4.4); empty for a file, which its own route looks at.
+std::string_view family_of(Route::Kind kind, bool long_poll) noexcept
+{
+    switch (kind)
+    {
+        case Route::Kind::apps:
+        case Route::Kind::missing:
+            return "library";
+        case Route::Kind::changes:
+            return long_poll ? "events" : "changes";
+        case Route::Kind::events:
+            return "events";
+        case Route::Kind::titles:
+        case Route::Kind::title_changes:
+        case Route::Kind::title:
+        case Route::Kind::media:
+            return "titles";
+        case Route::Kind::sections:
+            return "sections";
+        case Route::Kind::homebrew_list:
+        case Route::Kind::homebrew_updates:
+        case Route::Kind::homebrew:
+            return "homebrew";
+        case Route::Kind::cheats:
+        case Route::Kind::cheat:
+            return "cheats";
+        case Route::Kind::saves:
+        case Route::Kind::save_post:
+        case Route::Kind::upload_open:
+        case Route::Kind::save:
+        case Route::Kind::upload:
+            return "saves";
+        case Route::Kind::requests:
+        case Route::Kind::request:
+            return "requests";
+        case Route::Kind::admin:
+        case Route::Kind::admin_message_image:
+        case Route::Kind::admin_message_recipients:
+            return "admin";
+        case Route::Kind::sync_all:
+        case Route::Kind::sync_collection:
+            return "sync";
+        case Route::Kind::grant:
+            return "peers";
+        case Route::Kind::chunks:
+            return "deltas";
+        case Route::Kind::account:
+        case Route::Kind::account_part:
+        case Route::Kind::account_current:
+            return "account";
+        case Route::Kind::messages:
+        case Route::Kind::messages_read:
+        case Route::Kind::message:
+        case Route::Kind::message_answer:
+        case Route::Kind::message_image:
+            return "messages";
+        case Route::Kind::app_backups:
+        case Route::Kind::app_backups_of:
+        case Route::Kind::app_backup:
+            return "app_backups";
+        case Route::Kind::telemetry:
+        case Route::Kind::telemetry_one:
+        case Route::Kind::telemetry_choice:
+            return "telemetry";
+        case Route::Kind::pairing_start:
+        case Route::Kind::pairing_poll:
+            return "pairing";
+        case Route::Kind::file:
+        case Route::Kind::icon:
+        case Route::Kind::none:
+            break;
+    }
+    return {};
+}
+
 bool takes(std::string_view allowed, std::string_view method) noexcept
 {
     while (!allowed.empty())
@@ -391,6 +466,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
     }
     if (!takes(allowed, request.method))
         return std::unexpected(detail::method_not_allowed(state, allowed));
+    // The events are for whoever may read one kind of them (§ 18.2)
+    const bool long_poll = chosen.kind == Route::Kind::changes && state.events && request.param("wait");
     if (!pairing)
     {
         // Whoever reaches the server may ask to pair; the library asks for its scope (§ 5.1), the
@@ -424,8 +501,6 @@ Answer route(const ServerState& state, const ServerRequest& request)
         const bool own = (chosen.kind == Route::Kind::account && !sets_views)
             || chosen.kind == Route::Kind::account_current;
         const bool signs_out = chosen.kind == Route::Kind::account_current && request.method == "DELETE";
-        // The events are for whoever may read one kind of them (§ 18.2)
-        const bool long_poll = chosen.kind == Route::Kind::changes && state.events && request.param("wait");
         if (chosen.kind == Route::Kind::events || long_poll)
         {
             if (auto refused = detail::check_events(state, *caller))
@@ -433,15 +508,23 @@ Answer route(const ServerState& state, const ServerRequest& request)
         }
         else if (own)
         {
-            if (signs_out && caller->state == detail::Caller::State::frozen)
-                return detail::account_route(state, request, *caller, chosen.name);
-            if (auto refused = detail::check_account(state, *caller))
+            const bool leaves = signs_out && caller->state == detail::Caller::State::frozen;
+            if (auto refused = leaves ? std::nullopt : detail::check_account(state, *caller))
                 return std::unexpected(std::move(*refused));
         }
         else if (auto refused = detail::check_scope(state, *caller, scope))
         {
             return std::unexpected(std::move(*refused));
         }
+    }
+    // What a maintenance closes, once the caller is known to have it (L-4.4-4). A request held and asked
+    // again was let in, and hears the event that says why it is over.
+    if (const auto family = family_of(chosen.kind, long_poll); !family.empty() && !request.resumed)
+    {
+        // Pairing is for whoever reaches the server
+        const detail::Caller nobody(state.allocator);
+        if (auto closed = detail::check_maintenance(state, request, pairing ? nobody : *caller, family))
+            return std::unexpected(std::move(*closed));
     }
     // A body the adapter left unread (too large to buffer) is for the backups, the images and the telemetry
     // sent alone
@@ -766,6 +849,8 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         state->grant_lifetime = options.grant_lifetime;
         state->sources        = options.sources;
     }
+    state->maintenance_observer = options.maintenance_observer;
+
     state->pace   = options.pace;
     state->deltas = options.deltas;
     state->admin  = options.accounts != nullptr && options.admin && options.accounts->administers();
@@ -822,6 +907,8 @@ Result<void> Server::set_app_backups_mode(AppBackupsMode mode) const
 ServerResponse Server::handle(const ServerRequest& request) const
 {
     const ServerState& state = *state_;
+    // What it tells is told before any answer says it (L-4.4-13)
+    detail::follow_maintenance(state);
     detail::settle_if_pending(state);
     Answer answer = request.method == "OPTIONS" && detail::is_cors_route(state, request.path)
         ? detail::preflight(state, request)

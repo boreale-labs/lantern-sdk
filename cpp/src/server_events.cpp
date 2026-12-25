@@ -142,6 +142,8 @@ std::optional<String> shown(const ServerState& state, const Caller& caller, cons
 {
     if (record.event == "message")
         return shown_message(state, caller, audience, record);
+    if (record.event == "maintenance") // every stream's, like `ready` and `shutdown` (L-4.4-13)
+        return String(record.data, state.allocator);
     // The event `request` also goes to the scope admin, whoever's request it is (§ 11)
     const bool admin_sees = record.event == "request" && audience.admin;
     if (!audience.holds(record.scope) && !admin_sees)
@@ -278,25 +280,6 @@ bool take_slot(const ServerState& state, std::string_view key, bool force = fals
     return true;
 }
 
-// The key of a caller's slots: a token (a hash of its header) or an address (§ 18.4).
-String slot_key(const ServerState& state, const ServerRequest& request)
-{
-    String slot(state.allocator);
-    const std::string_view authorization = request.header("Authorization").value_or(std::string_view {});
-    if (authorization.empty())
-    {
-        slot.assign("a:");
-        slot.append(detail::limiter_key(request.remote, state.allocator));
-    }
-    else
-    {
-        const auto hex = to_hex(Sha256::of(authorization));
-        slot.assign("t:");
-        slot.append(hex.data(), hex.size());
-    }
-    return slot;
-}
-
 void release_slot(const ServerState& state, std::string_view key)
 {
     detail::EventHub& hub = state.hub;
@@ -364,6 +347,9 @@ class StreamBody final : public EventStream
             return false;
         // The library changed: the requests it fills are settled, and their events come in this step
         detail::settle_if_pending(*state_);
+        // Asked first: what announces a maintenance is then told, and is among the events of this step
+        const bool closed = detail::maintenance_closes(*state_, caller_, "events");
+        detail::follow_maintenance(*state_);
         const std::size_t before = out.size();
         const bool first         = !started_;
         if (first)
@@ -407,6 +393,12 @@ class StreamBody final : public EventStream
         }
         if (out.size() != before)
             beat_ = now_ms;
+        else if (closed)
+        {
+            // It said why, and the client comes back when the maintenance is over
+            over_ = true;
+            return false;
+        }
         // `heartbeat` is the longest silence promised (L-18.1-6): the comment leaves a fifth sooner, which
         // leaves the adapter, a slow machine and the network the time to carry it
         else if (now_ms >= beat_ && now_ms - beat_ >= std::uint64_t { state_->heartbeat } * 800)
@@ -434,6 +426,9 @@ class StreamBody final : public EventStream
         ServerRequest again;
         again.headers = std::span<const Header>(&header, 1);
         auto now      = detail::identify(*state_, again);
+        // A maintenance that keeps the accounts from being read refuses nobody
+        if (!now && now.error().maintenance)
+            return true;
         if (!now || now->state != Caller::State::active)
             return false;
         caller_   = std::move(*now);
@@ -481,6 +476,24 @@ bool all_digits(std::string_view text) noexcept
 
 namespace detail
 {
+
+String slot_key(const ServerState& state, const ServerRequest& request)
+{
+    String slot(state.allocator);
+    const std::string_view authorization = request.header("Authorization").value_or(std::string_view {});
+    if (authorization.empty())
+    {
+        slot.assign("a:");
+        slot.append(limiter_key(request.remote, state.allocator));
+    }
+    else
+    {
+        const auto hex = to_hex(Sha256::of(authorization));
+        slot.assign("t:");
+        slot.append(hex.data(), hex.size());
+    }
+    return slot;
+}
 
 // An event as a line of the event log (persist.hpp): one JSON document.
 String event_line(const EventRecord& record, const Allocator& allocator)
@@ -1175,6 +1188,8 @@ Answer long_poll_route(const ServerState& state, const ServerRequest& request, c
         held.status  = 200;
         held.hold_ms = static_cast<std::uint32_t>(
             std::min<std::uint64_t>(limit - request.waited_ms, std::numeric_limits<std::uint32_t>::max()));
+        // Asked again when a maintenance begins or ends, whose event it then hears (L-4.4-13)
+        held.hold_ms   = std::min(held.hold_ms, next_maintenance_ms(state).value_or(held.hold_ms));
         held.hold_mark = mark;
         held.keep      = lease;
         return held;

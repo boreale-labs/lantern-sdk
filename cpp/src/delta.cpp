@@ -377,8 +377,8 @@ class BufferHandler final : public ResponseHandler
 
 } // namespace
 
-Result<std::size_t> Client::read_range(
-    const DownloadTarget& target, const ByteRange& range, std::span<std::byte> out)
+Result<std::size_t> Client::read_range(const DownloadTarget& target, const ByteRange& range,
+    std::span<std::byte> out, const std::atomic<bool>* stop)
 {
     if (range.first > range.last || range.last >= target.size)
         return fail(Category::usage, "a range outside the file");
@@ -389,13 +389,33 @@ Result<std::size_t> Client::read_range(
         return std::unexpected(url.error());
     const std::string text = "bytes=" + std::to_string(range.first) + '-' + std::to_string(range.last);
     std::array<Header, 1> extra { Header { "Range", std::string_view(text) } };
-    BufferHandler handler(range, target.size, out, max_error_body_, allocator_);
     Call call;
-    call.method     = Method::get;
-    call.url        = *url;
-    call.accept     = "*/*";
-    call.extra      = std::span(extra.data(), extra.size());
-    call.file       = &target.sha256;
+    call.method = Method::get;
+    call.url    = *url;
+    call.accept = "*/*";
+    call.extra  = std::span(extra.data(), extra.size());
+    call.file   = &target.sha256;
+    // Only the bytes of an app or of a homebrew wait in the server's line (L-25.1-1)
+    const bool turns = queues() && family_at(*url, true) == "library";
+    const Asker asker(line_);
+    call.asker = turns ? &asker : nullptr;
+    for (;;)
+    {
+        if (turns)
+        {
+            if (const auto turn = wait_turn(asker, target.sha256, stop); !turn)
+                return std::unexpected(turn.error());
+        }
+        auto got = read_range_once(call, target, range, out);
+        if (got || !turns || got.error().code() != Code::queued)
+            return got;
+    }
+}
+
+Result<std::size_t> Client::read_range_once(
+    const Call& call, const DownloadTarget& target, const ByteRange& range, std::span<std::byte> out)
+{
+    BufferHandler handler(range, target.size, out, max_error_body_, allocator_);
     const auto sent = exchange(call, handler);
     if (handler.error())
         return std::unexpected(*handler.error());

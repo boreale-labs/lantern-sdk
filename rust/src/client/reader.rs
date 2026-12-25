@@ -24,6 +24,7 @@ use crate::sources::{
 use crate::transfers::Pace;
 
 use super::Source;
+use super::nearby::Near;
 use super::pace::Later;
 
 /// A source slower than this, in bytes per second, is left.
@@ -42,6 +43,8 @@ pub(super) struct Reading {
     pub measure_from: u64,
     /// The seconds after which a silent source is left, and over which its rate is judged.
     pub silence: f64,
+    /// A source slower than this, in bytes per second, is left.
+    pub slowest: f64,
 }
 
 impl Default for Reading {
@@ -51,6 +54,7 @@ impl Default for Reading {
             measure: 4 << 20,
             measure_from: 100_000_000,
             silence: 10.0,
+            slowest: SLOWEST,
         }
     }
 }
@@ -64,6 +68,8 @@ pub(super) enum Via {
     Peer(usize),
     /// A public mirror of the file.
     Mirror,
+    /// A holder of a permit, by its rank (SPEC.md § 27.4): a mirror, or a console.
+    Holder { rank: usize, console: bool },
     /// The server.
     Server,
 }
@@ -72,8 +78,8 @@ impl Via {
     /// What the caller is told it is.
     pub fn source(&self) -> Source {
         match self {
-            Self::Named(_) => Source::Named,
-            Self::Peer(_) => Source::Peer,
+            Self::Named(_) | Self::Holder { console: false, .. } => Source::Named,
+            Self::Peer(_) | Self::Holder { console: true, .. } => Source::Peer,
             Self::Mirror => Source::Mirror,
             Self::Server => Source::Server,
         }
@@ -96,7 +102,10 @@ impl Place {
 
 /// Where one file is read, one place after another.
 pub(super) struct Route<'a> {
-    memory: &'a MirrorMemory,
+    pub memory: &'a MirrorMemory,
+    /// Who else gives the file, one that is read while its server may be away
+    /// (§ 27.6); `None` for any other.
+    pub near: Option<Near<'a>>,
     /// The file on its server.
     server: String,
     /// The peers and the public mirrors, tried after the grant's sources.
@@ -109,7 +118,7 @@ pub(super) struct Route<'a> {
     pub unanswered: bool,
     /// The server began to send the file: it goes on for as long as it answers, maintenance or not.
     pub begun: bool,
-    left: HashSet<String>,
+    pub left: HashSet<String>,
     /// Those that answered `403` once: a second one is final.
     refused: HashSet<String>,
     current: Option<String>,
@@ -125,6 +134,7 @@ impl<'a> Route<'a> {
     pub fn new(server: String, others: Vec<Place>, memory: &'a MirrorMemory) -> Self {
         Self {
             memory,
+            near: None,
             server,
             others,
             sources: Vec::new(),
@@ -217,7 +227,18 @@ impl<'a> Route<'a> {
     /// The place to ask: the same while it serves, else the next one, and the
     /// server when none is left. One that asked to come back later is passed by
     /// until then; when all did, the first that may be asked again.
-    fn current(&mut self) -> Place {
+    pub fn current(&mut self) -> Place {
+        let server = Place {
+            url: self.server.clone(),
+            via: Via::Server,
+        };
+        if let Some(near) = &mut self.near {
+            let (later, now) = (&self.later, self.memory.now());
+            let wait = |url: &str| later.get(url).map_or(0.0, |later| later.left(now));
+            return near
+                .current(&self.left, self.memory, wait)
+                .unwrap_or(server);
+        }
         let mut places = self.places();
         let same = |p: &Place| Some(&p.url) == self.current.as_ref();
         let free = |p: &Place| self.left(&p.url) <= 0.0;
@@ -230,10 +251,6 @@ impl<'a> Route<'a> {
             self.current = Some(place.url.clone());
             return place;
         }
-        let server = Place {
-            url: self.server.clone(),
-            via: Via::Server,
-        };
         places.into_iter().fold(server, |first, place| {
             if self.left(&place.url) < self.left(&first.url) {
                 place
@@ -259,6 +276,16 @@ impl<'a> Route<'a> {
         }
         let place = self.current();
         let left = self.left(&place.url);
+        if place.via != Via::Server
+            && let Some(near) = &self.near
+        {
+            // Never past the time to try the server again
+            let until = near.server_in(self.memory.now());
+            if until < left {
+                let said = self.later.get(&place.url).and_then(|later| later.pace);
+                return Some((place.via.source(), said, until));
+            }
+        }
         let later = self.later.get_mut(&place.url).filter(|_| left > 0.0)?;
         later.over();
         Some((place.via.source(), later.pace, left))
@@ -364,13 +391,20 @@ impl<'a> Route<'a> {
     ///
     /// # Errors
     ///
-    /// `error` again when the server was the place: nothing comes after it.
-    pub fn failed(&mut self, place: &Place, error: Error, slow: bool) -> Result<()> {
+    /// `error` again when the server was the place: nothing comes after it. The
+    /// server's, when no holder of a permit is left either.
+    pub fn failed(&mut self, place: &Place, error: Error, slow: Option<f64>) -> Result<()> {
         if place.via == Via::Server {
             return Err(error);
         }
+        if let (Via::Holder { rank, .. }, Some(near)) = (&place.via, &mut self.near)
+            && near.slowed(*rank, slow, &self.left, self.memory)
+        {
+            self.changed = Some(self.memory.now());
+            return Ok(());
+        }
         if matches!(error, Error::Integrity(_)) {
-            if matches!(place.via, Via::Named(_)) {
+            if matches!(place.via, Via::Named(_) | Via::Holder { .. }) {
                 self.memory.lied(&place.url);
             }
         } else {
@@ -385,12 +419,15 @@ impl<'a> Route<'a> {
                 self.due = true;
                 return Ok(());
             }
-            if slow {
+            if slow.is_some() {
                 self.changed = Some(self.memory.now());
             }
         }
         self.left.insert(place.url.clone());
-        Ok(())
+        match &self.near {
+            Some(near) => near.nobody(&self.left, self.memory),
+            None => Ok(()),
+        }
     }
 }
 
@@ -434,7 +471,8 @@ pub(super) struct FileReader<'a> {
     waited: f64,
     window: (u64, f64),
     best: f64,
-    slow: bool,
+    /// The rate at which the source was found too slow.
+    slow: Option<f64>,
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -470,7 +508,7 @@ impl<'a> FileReader<'a> {
             waited: 0.0,
             window: (0, 0.0),
             best: 0.0,
-            slow: false,
+            slow: None,
         }
     }
 
@@ -564,6 +602,8 @@ impl<'a> FileReader<'a> {
             self.reading.measure
         } else if place.via == Via::Server && !self.route.waiting() {
             self.expected.size
+        } else if self.route.near.is_some() {
+            Near::longest(self.route.memory.rate(&place.url), &self.reading)
         } else {
             self.reading.range
         };
@@ -579,7 +619,7 @@ impl<'a> FileReader<'a> {
         self.got = 0;
         self.waited = 0.0;
         self.window = (0, 0.0);
-        self.slow = false;
+        self.slow = None;
         self.best = self.route.memory.rate(&place.url).unwrap_or(0.0);
         Ask {
             place,
@@ -589,15 +629,15 @@ impl<'a> FileReader<'a> {
     }
 
     /// Counts `length` bytes of the range asked, that came after `waited`
-    /// seconds: whether the source was already too slow to go on with
-    /// (Annex B.19), and these bytes are not to be read.
+    /// seconds: the rate of the source when it was already too slow to go on
+    /// with (Annex B.19), and these bytes are not to be read.
     ///
     /// # Errors
     ///
     /// [`Error::Integrity`] for more bytes than asked (L-19.1-3).
-    pub fn came(&mut self, ask: &Ask, length: usize, waited: f64) -> Result<bool> {
-        if self.slow {
-            return Ok(true);
+    pub fn came(&mut self, ask: &Ask, length: usize, waited: f64) -> Result<Option<f64>> {
+        if self.slow.is_some() {
+            return Ok(self.slow);
         }
         let length = length as u64;
         self.got += length;
@@ -611,15 +651,17 @@ impl<'a> FileReader<'a> {
         let (bytes, seconds) = (self.window.0 + length, self.window.1 + waited);
         if seconds < self.reading.silence {
             self.window = (bytes, seconds);
-            return Ok(false);
+            return Ok(None);
         }
         let rate = rate_of(bytes, seconds);
         self.window = (0, 0.0);
         if ask.place.via != Via::Server {
-            self.slow = rate < SLOWEST || (rate < self.best / 2.0 && self.route.may_change());
+            let slow =
+                rate < self.reading.slowest || (rate < self.best / 2.0 && self.route.may_change());
+            self.slow = (slow && self.route.leaves(rate)).then_some(rate);
         }
         self.best = self.best.max(rate);
-        Ok(false)
+        Ok(None)
     }
 
     /// What may be kept of `data`, once it is checked: a whole chunk with an
@@ -705,7 +747,7 @@ impl<'a> FileReader<'a> {
             } else {
                 Error::Transport(error.to_string())
             };
-            self.route.failed(place, why, false)?;
+            self.route.failed(place, why, None)?;
         }
         self.check = Check::Whole(Sha256::new(), 0);
         Ok(false)
@@ -731,6 +773,7 @@ mod tests {
         measure: SIZE,
         measure_from: SIZE,
         silence: 10.0,
+        slowest: SLOWEST,
     };
 
     /// A memory whose clock is in milliseconds.
@@ -775,7 +818,7 @@ mod tests {
         let body = &data[usize::try_from(ask.start).unwrap()..=usize::try_from(ask.end).unwrap()];
         #[allow(clippy::cast_precision_loss)]
         let seconds = body.len() as f64 / rate;
-        assert!(!reader.came(&ask, body.len(), seconds).unwrap());
+        assert_eq!(reader.came(&ask, body.len(), seconds).unwrap(), None);
         let mut rest = body;
         while !rest.is_empty() {
             reader.take(&ask, &mut rest).unwrap();
@@ -844,7 +887,7 @@ mod tests {
         let mut reader = FileReader::new(expected, Some(&index), route, READING);
         let ask = reader.next();
         let lost = Error::Transport("lost".to_owned());
-        reader.route.failed(&ask.place, lost, false).unwrap();
+        reader.route.failed(&ask.place, lost, None).unwrap();
         assert_eq!(serve(&mut reader, &data, 1e6), (url(1), 0, SIZE - 1));
         assert_eq!(reader.next().place.url, url(1));
     }
@@ -888,20 +931,20 @@ mod tests {
             let ask = reader.next();
             let slow = (0..3).any(|_| {
                 now.fetch_add(6_000, Ordering::SeqCst);
-                reader.came(&ask, 300_000, 6.0).unwrap()
+                reader.came(&ask, 300_000, 6.0).unwrap().is_some()
             });
             (ask.place, slow)
         };
         let (first, slow) = slowly(&mut reader);
         assert!(slow && first.url == url(0));
         let why = Error::Transport("slow".to_owned());
-        reader.route.failed(&first, why, true).unwrap();
+        reader.route.failed(&first, why, Some(50_000.0)).unwrap();
         let (second, slow) = slowly(&mut reader);
         assert!(!slow && second.url == url(1), "still within the minute");
         // One that gives next to nothing is left at any time.
         let ask = reader.next();
-        assert!(!reader.came(&ask, 10, 11.0).unwrap());
-        assert!(reader.came(&ask, 10, 0.1).unwrap());
+        assert_eq!(reader.came(&ask, 10, 11.0).unwrap(), None);
+        assert!(reader.came(&ask, 10, 0.1).unwrap().is_some());
     }
 
     #[test]

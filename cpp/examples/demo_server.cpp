@@ -6,6 +6,7 @@
 //                         [--rankings-accounts N] [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
 //                         [--source URL] [--fixed-chunks] [--pace HEADER]
+//                         [--maintenance]
 //     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
 //
 // It serves the library (Lantern Core: the handshake, the apps, what a
@@ -35,8 +36,9 @@
 // accounts are made the first time only. `--source URL` names in each grant a mirror that serves the files to
 // its holder at URL/<sha256> (§ 19.7); `--fixed-chunks` cuts the indexes by lantern-fixed-1 (§ 22.4).
 // `--pace "limited;on=account;for=60"` says it with each file, as a server that slows them would (§ 6.7; this
-// one does not). Plain HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a
-// free one.
+// one does not). `--maintenance` starts it in maintenance for an hour, closed to its administrators too
+// (§ 4.4). Plain HTTP on 127.0.0.1; it prints its URL and serves until it is stopped. No port, or 0: a free
+// one.
 //
 // It announces itself (announce.hpp) when asked: `--discovery-port N` answers the datagram of § 4.1 on UDP N
 // (47115 is the protocol's), `--dnssd-port N` answers DNS-SD questions on UDP N, on loopback, advertising
@@ -128,6 +130,7 @@ int main(int argc, char** argv)
     long discovery_port   = -1;
     long dnssd_port       = -1;
     bool mdns             = false;
+    bool maintenance      = false;
     auto app_backups_mode = lantern::AppBackupsMode::open;
     // Every use this server makes of telemetry
     lantern::TelemetryUses telemetry_uses { lantern::TelemetryUse::view, lantern::TelemetryUse::statistics,
@@ -169,6 +172,11 @@ int main(int argc, char** argv)
         if (flag == "--source" && i + 1 < argc)
         {
             sources.url = argv[++i];
+            continue;
+        }
+        if (flag == "--maintenance")
+        {
+            maintenance = true;
             continue;
         }
         if (flag == "--fixed-chunks")
@@ -242,7 +250,7 @@ int main(int argc, char** argv)
                 "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
                 "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR] "
                 "[--discovery-port N] [--dnssd-port N] [--mdns] [--source URL] [--fixed-chunks] "
-                "[--pace HEADER]\n");
+                "[--pace HEADER] [--maintenance]\n");
             return 2;
         }
         port = static_cast<unsigned>(n);
@@ -403,6 +411,15 @@ int main(int argc, char** argv)
     auto server             = lantern::Server::create(library, options, random, clock);
     if (!server)
         return report(server.error());
+    if (maintenance)
+    {
+        lantern::PlannedMaintenance plan;
+        plan.end   = clock.unix_seconds() + 3600;
+        plan.text  = "The shelf moves to a larger disk.";
+        plan.admin = false;
+        if (auto planned = server->plan_maintenance(plan); !planned)
+            return report(planned.error());
+    }
 
     lantern::posix::ListenOptions listen;
     listen.port = static_cast<std::uint16_t>(port);

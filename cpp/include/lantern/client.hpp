@@ -801,9 +801,12 @@ class Client
     // is there and its SHA-256 is the target's. A transport error leaves
     // `state` at what was received: call again to resume. A digest or size
     // that does not match is Category::integrity: the sink holds nothing to
-    // install, and `state` is reset.
-    [[nodiscard]] Result<void> download(
-        const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // install, and `state` is reset. With ClientConfig::line, and `pace`, it
+    // waits for its turn first (§ 25); `stop`, set by another thread, ends
+    // that wait and keeps the place: the app closes, and goes on later.
+    // PaceWatch::queued() or pause() gives the place back.
+    [[nodiscard]] Result<void> download(const DownloadTarget& target, DownloadState& state,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
 
     // § 6.6: reads `range` of `target`'s file (a signed Range request) into
     // `out`, which must hold range.length() bytes; the number of bytes
@@ -811,8 +814,9 @@ class Client
     // SHA-256 is the caller's to check if it reads the file whole, or it
     // checks what it reads by its own means (an installer that verifies each
     // piece it parses). The range must lie inside the file: `target.size`.
-    [[nodiscard]] Result<std::size_t> read_range(
-        const DownloadTarget& target, const ByteRange& range, std::span<std::byte> out);
+    // It waits for its turn as download() does; any other wait is the caller's.
+    [[nodiscard]] Result<std::size_t> read_range(const DownloadTarget& target, const ByteRange& range,
+        std::span<std::byte> out, const std::atomic<bool>* stop = nullptr);
 
     // § 22.1: the chunk index `chunks` points to (an app's or a package's),
     // read within 8 MiB and checked as L-22.3-1 asks against `chunks` and
@@ -893,8 +897,8 @@ class Client
     [[nodiscard]] Result<void> use_key(const DeviceKey& key);
     [[nodiscard]] Result<void> sync_ready(std::string_view collection, bool writing) const;
     [[nodiscard]] Result<void> sync_generation_seen(std::string_view generation);
-    [[nodiscard]] Result<void> transfer(
-        const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    [[nodiscard]] Result<void> transfer(const Call& base, const DownloadTarget& target, DownloadState& state,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
     [[nodiscard]] Result<void> transfer_once(
         const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
     // Waits as `said` asks, the watch told of it; false once the app gives up.
@@ -903,7 +907,8 @@ class Client
     [[nodiscard]] std::string_view family_at(std::string_view url, bool file) const;
     [[nodiscard]] Error in_maintenance() const;
     [[nodiscard]] Result<void> enter(std::string_view family, std::optional<std::uint64_t> seen = {});
-    void another_caller() noexcept;
+    // `device`: whether the server takes this client for another one than before.
+    void another_caller(bool device) noexcept;
     void maintenance_seen(const std::optional<Maintenance>& said);
     [[nodiscard]] std::uint32_t maintenance_refused(
         const std::optional<Maintenance>& said, std::uint32_t retry_after);
@@ -927,6 +932,8 @@ class Client
     [[nodiscard]] Result<KeptPermit> permit_once(const GrantKey& server, const HandshakeOffline& said,
         const KeptPermit* kept, std::string_view platform);
     [[nodiscard]] Read<ChunkIndex> index_of(const AppChunks& chunks, const DownloadTarget& target);
+    [[nodiscard]] Result<std::size_t> read_range_once(
+        const Call& call, const DownloadTarget& target, const ByteRange& range, std::span<std::byte> out);
     struct RangeSource;
     class RangeHandler;
     [[nodiscard]] Result<void> fetch_range(DeltaAssembler& assembler, const ByteRange& range,

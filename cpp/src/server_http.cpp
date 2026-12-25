@@ -398,7 +398,9 @@ String problem_document(const ServerState& state, const ProblemError& error)
         w.string(error.detail);
     }
     w.key("language");
-    w.string(language);
+    w.string(error.language.empty() ? language : std::string_view(error.language));
+    if (error.maintenance)
+        write_maintenance(w, *error.maintenance);
     w.end_object();
     return out;
 }
@@ -429,7 +431,8 @@ ServerResponse problem_response(
     for (const auto& [name, value] : error.headers.entries())
         response.headers.set(name, value);
     response.headers.set("Content-Type", "application/problem+json");
-    response.headers.set("Content-Language", language);
+    response.headers.set(
+        "Content-Language", error.language.empty() ? language : std::string_view(error.language));
     set_length(response.headers, body.size());
     if (request.method != "HEAD")
         response.body = std::move(body);

@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"crypto/x509"
 	"net/http"
 	"time"
 )
@@ -43,3 +44,11 @@ func (c *Client) ClockOfLineForTest(now func() time.Time) { c.line.clock = now }
 
 // ClockOfMaintenanceForTest replaces the clock that times a maintenance of the server.
 func (c *Client) ClockOfMaintenanceForTest(now func() time.Time) { c.waiting.clock = now }
+
+// SlowestForTest replaces the bytes per second under which a source is slow.
+func (c *Client) SlowestForTest(rate float64) { c.pace.slowest = rate }
+
+// TrustForTest has the CA store of mirrors be roots.
+func (c *Client) TrustForTest(roots *x509.CertPool) {
+	c.mirror.Transport.(*http.Transport).TLSClientConfig.RootCAs = roots
+}

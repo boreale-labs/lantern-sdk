@@ -5,12 +5,14 @@ package server_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,6 +24,7 @@ import (
 	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
+	"github.com/boreale-labs/lantern-sdk/go/client"
 	"github.com/boreale-labs/lantern-sdk/go/internal/demo"
 	"github.com/boreale-labs/lantern-sdk/go/internal/testutil"
 	"github.com/boreale-labs/lantern-sdk/go/server"
@@ -30,7 +33,7 @@ import (
 
 // LEVELS are the conformance levels the demo server reaches (SPEC.md § 17), to a caller with a token that may read
 // cheat sets: tools/site_data.py reads them from here for the site. Anonymously, it reaches ANONYMOUS_LEVELS.
-const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas"
+const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline"
 
 const anonymousLevels = "Lantern Core +titles +homebrew +peers +deltas"
 
@@ -111,6 +114,34 @@ var pairingChecks = []string{
 	"signatures.accept-signature",
 }
 
+// offlineChecks are the checks of the permits (SPEC.md § 27), and peerChecks those of the demo's peer, which takes them.
+var offlineChecks = []string{"offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder", "features.offline"}
+var peerChecks = []string{"peer.refused", "peer.serves", "peer.rate", "peer.discovery"}
+
+// demoPeer is a peer of the demo's files, over plain HTTP on loopback, that asks the server at address what was withdrawn.
+func demoPeer(t *testing.T, lib *server.MemoryLibrary, address string, creds demo.Credentials) *url.URL {
+	t.Helper()
+	c, err := client.New(address, client.Options{Token: creds.Token, Key: creds.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := demo.NewPeer(lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := demo.GrantKey().Public().(ed25519.PublicKey)
+	if peer.Holder, err = server.NewHolder(server.HolderOptions{UID: demo.UID, Key: key, Ask: c.AskWithdrawn}); err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(peer)
+	t.Cleanup(ts.Close)
+	at, err := url.Parse(ts.URL + demo.Base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
 // The chunk indexes by lantern-fixed-1 (SPEC.md § 22.4).
 func TestConformanceOfFixedChunks(t *testing.T) {
 	runSuiteAfter(t, server.Options{CORSOrigins: []string{demo.Origin}}, false, anonymousLevels, required, nil,
@@ -120,13 +151,13 @@ func TestConformanceOfFixedChunks(t *testing.T) {
 // A private server: the library for a device whose token is bound to its key only, and pairing for everyone. The
 // suite calls with the token and signs every request with the key, and asks for codes without either.
 func TestConformancePrivate(t *testing.T) {
-	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks), []string{"--admin-writes"})
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks, offlineChecks, peerChecks), []string{"--admin-writes"})
 }
 
 // A public server that pairs too: the library for everyone, pairing for what lies beyond.
 func TestConformancePublicPairing(t *testing.T) {
 	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, Public: true, CheatWrites: true}, true,
-		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks), nil)
+		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks, offlineChecks, peerChecks), nil)
 }
 
 // A server that makes other uses of telemetry, or none any more: what the run of every level does not reach.
@@ -288,6 +319,7 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 		opts.AppBackups, opts.AppBackupsMode = backups, mode
 	}
 	args := []string{suite, "--fetch-mirrors"}
+	var paired *demo.Credentials
 	if withAccounts {
 		accounts, creds, err := demo.Accounts()
 		if err != nil {
@@ -300,7 +332,7 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 		if err := os.WriteFile(keyFile, []byte(creds.Key.SeedBase64()), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		args = append(args, "--token", creds.Token, "--key", keyFile)
+		args, paired = append(args, "--token", creds.Token, "--key", keyFile), &creds
 	}
 	s, err := server.New(lib, opts)
 	if err != nil {
@@ -335,6 +367,12 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 	args = append(args, ts.URL+"/", "--origin", demo.Origin,
 		"--discover", "127.0.0.1", "--discover-port", strconv.Itoa(discoveryPort),
 		"--dns-sd", "127.0.0.1:"+strconv.Itoa(dnssdPort))
+	if paired != nil {
+		peer := demoPeer(t, lib, ts.URL, *paired)
+		peerPort, _ := strconv.Atoi(peer.Port())
+		announced := udp(func(c net.PacketConn) { demo.Announce(c, peerPort) })
+		args = append(args, "--peer", peer.String(), "--peer-offline", "--peer-discover-port", strconv.Itoa(announced))
+	}
 	args = append(args, extra...)
 	cmd := exec.Command(python, args...)
 	var out bytes.Buffer

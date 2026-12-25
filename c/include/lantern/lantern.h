@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 49
+#define LANTERN_C_API_VERSION 50
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -5757,6 +5757,14 @@ typedef struct lantern_server_options
      * and the same `secret` at each start. NULL: in memory alone. Borrowed: it
      * outlives the server. */
     lantern_event_log* event_log;
+    /* Since API 50. Told of a maintenance of the server (§ 4.4,
+     * lantern_server_plan_maintenance()) that is planned, changed, begun, ended
+     * or called off, before any answer says so: whether it is under way, and over
+     * how many seconds the consoles come back. NULL: the streams of events alone
+     * are told. From any thread that asks the server something, one at a time; it
+     * must call no function of this server but lantern_server_event_mark(). */
+    void (*maintenance_told)(void* user, bool active, uint32_t spread);
+    void* maintenance_user;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -5822,6 +5830,73 @@ LANTERN_API bool lantern_server_response_file(const lantern_server_response* res
  * 0 at its end). A reader's failure is its status (STORAGE by default). */
 LANTERN_API lantern_status lantern_server_response_read_file(lantern_server_response* response,
     uint64_t position, uint8_t* out, size_t size, size_t* read, lantern_error* error);
+/* Since API 50, down to lantern_server_check_open(). A maintenance as the
+ * server's owner plans it (§ 4.4). LANTERN_INIT() gives one that starts now, for
+ * a day at most, with the events open. Copied by the call it is given to. */
+typedef struct lantern_planned_maintenance
+{
+    size_t struct_size;
+    int64_t start; /* when it begins, in Unix seconds (0: now) */
+    /* When the server expects to be back, in Unix seconds; 0 when nobody knows:
+     * it then ends `longest` after its start. */
+    int64_t end;
+    /* A few words for the server's people, 512 bytes at most, in the options'
+     * `language`; or, when `texts` holds some, one per language. */
+    const char* text;
+    const lantern_localized_text* texts;
+    size_t text_count;
+    /* The families that go on, words of the handshake's `features` ("peers"
+     * leaves the grants, and so the mirrors). NULL: "events"; not NULL with a
+     * count of 0: none. */
+    const char* const* open;
+    size_t open_count;
+    /* How long after the start the files begun before it still go on, in seconds
+     * (0: 900); `no_grace`: not at all. */
+    uint32_t grace;
+    bool no_grace;
+    /* The time over which the consoles come back, 60 to 3600 seconds (0: 60): a
+     * minute suits a few consoles, 15 minutes a thousand. */
+    uint32_t spread;
+    /* How long it lasts without an `end`, in seconds (0: a day). */
+    uint32_t longest;
+    /* True: it closes to the scope `admin` too. By default everything goes on for
+     * it, so that the owner looks before the others come back. */
+    bool closed_to_admin;
+    /* True: the accounts cannot be read (they are being restored). A token is
+     * then answered 503, never 401, on the handshake too, and nobody is known to
+     * be an administrator (L-4.4-5). */
+    bool accounts_unread;
+} lantern_planned_maintenance;
+/* Plans a maintenance, or changes the one there is. The handshake says it; while
+ * it lasts, the routes of the families it closes answer 503 `maintenance` with
+ * when to come back, and the files begun before go on for a while. `*start` (may
+ * be NULL) gets when it begins: keep it with the plan, and plan it again when the
+ * server starts, for a restart neither to end a maintenance nor to make it longer
+ * (L-4.4-11). Each process of a server has its own: plan it in every one, with
+ * the same `start`. USAGE, and nothing changes, for what § 4.4 does not allow. */
+LANTERN_API lantern_status lantern_server_plan_maintenance(const lantern_server* server,
+    const lantern_planned_maintenance* plan, int64_t* start, lantern_error* error);
+/* Says that it is over, or called off. One ends by itself too. */
+LANTERN_API void lantern_server_stop_maintenance(const lantern_server* server);
+/* Whether a maintenance is planned or under way; `*active` says which, `*start`
+ * when it begins and `*end` when the server expects to be back (0: nobody
+ * knows). Each may be NULL. False without one, or once it is over. */
+LANTERN_API bool lantern_server_planned_maintenance(
+    const lantern_server* server, bool* active, int64_t* start, int64_t* end);
+/* Tells the streams and `maintenance_told` what began or ended since. The server
+ * does it at each request, at each step of a stream and while a long poll waits;
+ * it has no timer: an app whose `maintenance_told` must hear of the time with
+ * nobody there calls this from one of its own. */
+LANTERN_API void lantern_server_follow_maintenance(const lantern_server* server);
+/* For the routes an app adds beside the server's: whether a maintenance closes
+ * `family` (a word of the handshake's `features`) to who sent `request`. `*out`
+ * is NULL when the route may answer, or else the answer to send in its place: the
+ * 503, or the 401 of a token the server does not know. Ask it once the caller was
+ * checked. `file` (empty: none) names a file about to be sent, and `length` how
+ * many bytes of it: one begun before the maintenance goes on for a while. */
+LANTERN_API lantern_status lantern_server_check_open(const lantern_server* server,
+    const lantern_server_request* request, lantern_str family, lantern_str file, uint64_t length,
+    lantern_server_response** out, lantern_error* error);
 /* Since API 18. Events (§ 18), for a server made with the option `events`.
  * The server stops on purpose (L-18.2-2): every stream gives `shutdown` and
  * ends, and the held long polls answer at once; later streams begin with

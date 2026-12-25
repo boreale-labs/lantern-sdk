@@ -423,7 +423,8 @@ func About() *server.ServerAbout {
 
 // Serve gives opts what the demo offers beyond the library: the events (a line on a stream every 5 seconds at least, which
 // keeps a conformance run short), grants for peers, what the server says of itself and, with accounts, the sync data,
-// the activity, the messages, the apps' own backups and the telemetry, of which it makes every use, kept in memory.
+// the activity, the messages, the apps' own backups, the telemetry, of which it makes every use, and the permits for when
+// it is away, kept in memory.
 // Its line for files has room for everyone, unless opts has another one.
 func Serve(opts *server.Options, withAccounts bool) {
 	opts.Events = &server.EventOptions{Heartbeat: 5, Wait: 30}
@@ -438,6 +439,7 @@ func Serve(opts *server.Options, withAccounts bool) {
 		opts.MessageParts = server.AllMessageParts()
 		opts.AppBackups, opts.AppBackupsMode = server.NewMemoryAppBackups(), server.AppBackupsOpen
 		opts.Telemetry, opts.TelemetrySettings = server.NewMemoryTelemetry(), server.TelemetrySettings{Uses: lantern.TelemetryUses}
+		opts.Offline, opts.OfflineSettings = server.NewMemoryOfflineStore(), server.OfflineSettings{Peers: true}
 	}
 }
 

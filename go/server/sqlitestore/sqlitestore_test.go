@@ -147,6 +147,13 @@ var stores = map[string]func(path string) error{
 		}
 		return store.Close()
 	},
+	"offline": func(path string) error {
+		store, err := sqlitestore.OpenOffline(path)
+		if err != nil {
+			return err
+		}
+		return store.Close()
+	},
 	"events": func(path string) error {
 		store, err := sqlitestore.OpenEvents(path)
 		if err != nil {
@@ -512,6 +519,7 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		"rich-messages":   {fillRichMessages, checkRichMessages, "2026-11-07T11:32:00Z"},
 		"message-targets": {fillMessageTargets, checkMessageTargets, "m_2"},
 		"telemetry":       {fillTelemetry, checkTelemetry, notes.Homebrew},
+		"offline":         {fillOffline, checkOffline, `"t2"`},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()
@@ -625,7 +633,11 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		return out
 	}
 	for what, open := range stores {
-		source, err := os.ReadFile(filepath.Join(repository(), "python", "src", "lantern", "server", "sqlite_"+what+".py"))
+		file := "sqlite_" + what + ".py"
+		if what == "offline" {
+			file = "offline.py"
+		}
+		source, err := os.ReadFile(filepath.Join(repository(), "python", "src", "lantern", "server", file))
 		if err != nil {
 			t.Skip("the Python library is not there:", err)
 		}

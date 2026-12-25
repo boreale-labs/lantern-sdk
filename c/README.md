@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 49).
+specification's **draft 0.11** (C API version 50).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -648,7 +648,7 @@ The two functions answer `LANTERN_ABSENT` when nothing waits under that code.
 accounts of the C++ demo (mira, noor and a console's token), kept in files with `--state DIR`;  ctest's `c_conformance`
 starts it and runs the specification's conformance suite against it
 (`tests/conformance/run_conformance.py`): the checks of Lantern Core must
-pass, anonymously, with accounts, with a token on a private server, and after a restart. Every check
+pass, anonymously, with accounts, with a token on a private server, after a restart, and in a maintenance. Every check
 of what it serves passes, the journal's included.
 
 ## Draft 0.5
@@ -753,6 +753,11 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 50 of the API only added to version 49, for the maintenance of a `lantern_server` (SPEC.md § 4.4,
+[below](#a-maintenance-of-the-server)): `lantern_planned_maintenance`, `lantern_server_plan_maintenance()`,
+`lantern_server_stop_maintenance()`, `lantern_server_planned_maintenance()`, `lantern_server_follow_maintenance()`,
+`lantern_server_check_open()`, and `maintenance_told` in the server's options.
 
 Version 49 of the API only added to version 48, for a server's line for its files (SPEC.md § 25,
 [below](#waiting-ones-turn)): `lantern_server_line` and `lantern_client_config.line`, the callback `queued` of a
@@ -1120,8 +1125,49 @@ An app with several clients of one server and one token (a list, a queue of
 downloads) gives them one `lantern_server_maintenance`
 (`lantern_client_config.maintenance`), made with
 `lantern_server_maintenance_create()` and freed after them: one of them reads
-the handshake for all. A `lantern_server` has no maintenance of its own to
-announce yet.
+the handshake for all.
+
+Since version 50, a `lantern_server` plans its own:
+
+```c
+const lantern_localized_text texts[] = {
+    { "en", "The shelf moves to a larger disk." }, { "fr", "Les jeux changent de disque." } };
+const char* const open[] = { "events", "saves" };        /* the families that go on */
+lantern_planned_maintenance plan = LANTERN_INIT(lantern_planned_maintenance);
+plan.start      = time(NULL) + 3600;                     /* 0: now; planned, it is announced and closes nothing yet */
+plan.end        = time(NULL) + 3 * 3600;                 /* 0: it ends by itself after `longest` (a day) */
+plan.texts      = texts;
+plan.text_count = 2;
+plan.open       = open;                                  /* NULL: the events only */
+plan.open_count = 2;
+plan.spread     = 15 * 60;                               /* over how long the consoles come back */
+int64_t start   = 0;                                     /* when it begins, to keep with the rest */
+if (lantern_server_plan_maintenance(server, &plan, &start, &error) != LANTERN_OK)
+    return fail(&error);
+lantern_server_stop_maintenance(server);                 /* over, or called off */
+```
+
+The handshake says it, the streams of events hear of it, and what is closed
+answers `503` with the code `maintenance` and a `Retry-After` drawn for each
+answer. It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin`
+  (`closed_to_admin` changes it), and the calls above need no token;
+- **the files begun before it go on** for `grace` seconds (0: 15 minutes;
+  `no_grace` for none);
+- **`accounts_unread`** says that the accounts cannot be read, while they are
+  restored: a token gets `503`, never a `401` that would have the consoles
+  forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**: write what you planned, with
+  the start you were given, and plan it again at the next start.
+
+`lantern_server_planned_maintenance()` says where it is, and
+`lantern_server_options.maintenance_told` hears of each change. It moves on
+with the requests, the streams and the long polls: a server that nobody asks
+anything may call `lantern_server_follow_maintenance()` from a timer. Each
+process has its own: plan it in every one, with the same `start`. A host that
+adds routes, or serves the files itself, calls `lantern_server_check_open()`
+and sends the answer it gives, if any.
 
 ## Waiting one's turn
 
