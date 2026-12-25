@@ -92,7 +92,7 @@ public sealed class SqliteStoreTests
         Seq = 1,
     };
 
-    public static TheoryData<string> Kinds => ["accounts", "activity", "events", "journal", "messages", "requests", "sync", "telemetry"];
+    public static TheoryData<string> Kinds => ["accounts", "activity", "events", "journal", "messages", "offline", "requests", "sync", "telemetry"];
 
     /// <summary>The schema of a kind of file.</summary>
     private static long SchemaOf(string kind) => kind == "accounts" ? 2 : 1;
@@ -100,7 +100,7 @@ public sealed class SqliteStoreTests
     /// <summary>The same, and what came to a file later.</summary>
     public static TheoryData<string> Contents =>
     [
-        "accounts", "activity", "events", "journal", "messages", "rich-messages", "message-targets", "requests", "sync", "telemetry",
+        "accounts", "activity", "events", "journal", "messages", "rich-messages", "message-targets", "offline", "requests", "sync", "telemetry",
     ];
 
     private static void Open(string kind, string path)
@@ -112,6 +112,7 @@ public sealed class SqliteStoreTests
             "events" => new SqliteEvents(path),
             "journal" => new SqliteJournal(path),
             "messages" => new SqliteMessages(path),
+            "offline" => new SqliteOffline(path),
             "requests" => new SqliteRequests(path),
             "sync" => new SqliteSync(path),
             _ => new SqliteTelemetry(path),
@@ -127,6 +128,7 @@ public sealed class SqliteStoreTests
         "messages" => FillMessagesAsync(path),
         "rich-messages" => FillRichMessagesAsync(path),
         "message-targets" => FillMessageTargetsAsync(path),
+        "offline" => FillOfflineAsync(path),
         "requests" => FillRequestsAsync(path),
         "sync" => FillSyncAsync(path),
         _ => FillTelemetryAsync(path),
@@ -141,6 +143,7 @@ public sealed class SqliteStoreTests
         "messages" => CheckMessagesAsync(path),
         "rich-messages" => CheckRichMessagesAsync(path),
         "message-targets" => CheckMessageTargetsAsync(path),
+        "offline" => CheckOfflineAsync(path),
         "requests" => CheckRequestsAsync(path),
         "sync" => CheckSyncAsync(path),
         _ => CheckTelemetryAsync(path),
@@ -216,6 +219,42 @@ public sealed class SqliteStoreTests
     {
         using var store = new SqliteRequests(path);
         Assert.Equal(Asked, await store.RequestsAsync(null));
+    }
+
+    private static string Times(string two) => string.Concat(Enumerable.Repeat(two, 32));
+
+    private static readonly StoredPermit[] Signed =
+    [
+        new(1, "t1", "switch", Times("aa"), 100, 200, Times("bb")),
+        new(2, "t2", null, Times("cc"), 110, 210, Times("dd")),
+    ];
+
+    private static readonly StoredCard Vouched = new("0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23", "t1", 300);
+
+    private static async Task FillOfflineAsync(string path)
+    {
+        using var store = new SqliteOffline(path);
+        await store.ChangeAsync(state =>
+        {
+            state.Add(Signed[0], [Times("11"), Times("22")]);
+            state.Add(Signed[1], []);
+            state.Withdraw(new Withdrawn(150, new Dictionary<string, long> { [Times("ee")] = 200 }, new Dictionary<string, long> { [Times("11")] = 210 }));
+            state.KeepCard(Vouched);
+        });
+    }
+
+    private static async Task CheckOfflineAsync(string path)
+    {
+        using var store = new SqliteOffline(path);
+        await store.ChangeAsync(state =>
+        {
+            Assert.Equal(Signed, state.Permits());
+            Assert.Equal([Times("11"), Times("22")], state.Files(Times("bb")));
+            Assert.Empty(state.Files(Times("dd")));
+            var gone = state.Withdrawn();
+            Assert.Equal((150, 200, 210), (gone.Iat, gone.Keys[Times("ee")], gone.Files[Times("11")]));
+            Assert.Equal([Vouched], state.Cards());
+        });
     }
 
     private const string Wished = "2026-11-07T11:00:00.000Z";
@@ -611,7 +650,7 @@ public sealed class SqliteStoreTests
 
             // What each side draws for itself
             return Regex.Replace(await RunAsync(info), """
-                "(token_hash|generation)": "[^"]*"|"id": "d_[^"]*"
+                "(token_hash|generation)": "[^"]*"|"id": "d_[^"]*"|"account": "a_[^"]*"
                 """, "\"drawn\"");
         }
 
@@ -630,6 +669,7 @@ public sealed class SqliteStoreTests
                 "rich-messages" => "choices",
                 "sync" => Wished,
                 "telemetry" => Notes.Key.Homebrew,
+                "offline" => Vouched.Peer,
                 _ => "_2",
             },
             expected,
@@ -760,7 +800,7 @@ public sealed class SqliteStoreTests
     public void TheLayoutIsThatOfThePythonStores(string kind)
     {
         const string Layout = "SELECT name || ': ' || sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name";
-        var source = File.ReadAllText(Path.Combine(Repository(), "python", "src", "lantern", "server", "sqlite_" + kind + ".py"))
+        var source = File.ReadAllText(Path.Combine(Repository(), "python", "src", "lantern", "server", kind == "offline" ? "offline.py" : "sqlite_" + kind + ".py"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains(FormattableString.Invariant($"\nSCHEMA = {SchemaOf(kind)}\n"), source, StringComparison.Ordinal);
         string Tables(string name)

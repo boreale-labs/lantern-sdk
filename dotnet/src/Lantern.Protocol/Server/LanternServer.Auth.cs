@@ -144,6 +144,7 @@ public sealed partial class LanternServer
         {
             Name = account.Name,
             Bound = key is not null,
+            Key = record.Key,
             RatingCap = Ratings.StricterCap(record.RatingCap, account.RatingCap),
             DeviceId = record.Id,
             Device = record.Device,

@@ -38,6 +38,8 @@ jobs:
       # Their links, catalogs and Content-Security-Policy.
       check: python3 tools/check_site.py build
       browsers: '["chromium", "firefox", "webkit"]'
+      # Four to nine minutes with three browsers, by the runner
+      layout_timeout_minutes: 20
       pages_artifact: ${{ github.event_name != 'pull_request' }}
 
   deploy:

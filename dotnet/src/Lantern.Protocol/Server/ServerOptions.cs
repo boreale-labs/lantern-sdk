@@ -144,6 +144,14 @@ public sealed record ServerOptions
     public PeersOptions? Peers { get; init; }
 
     /// <summary>
+    /// What the server signs for when it is away, which offers <c>offline</c> (SPEC.md § 27) to paired devices whose token is
+    /// bound to a key. It needs <see cref="Auth"/>, and <see cref="Peers"/>, whose grant key signs: keep its
+    /// <see cref="PeersOptions.Seed"/>, or a restart voids every permit. <see cref="LanternServer.OfflineSettings"/> changes the
+    /// settings while the server runs.
+    /// </summary>
+    public OfflineOptions? Offline { get; init; }
+
+    /// <summary>
     /// What the server says of the files it sends slower than it could (<c>Lantern-Pace</c>, SPEC.md § 6.7); <c>null</c> says
     /// nothing. It says, and slows nothing: holding the bytes back is the application's. Whose limit it is goes to a caller with
     /// a token alone (L-6.7-3); a function that fails is told to <see cref="OnError"/> and costs no file.

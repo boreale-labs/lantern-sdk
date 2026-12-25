@@ -20,8 +20,9 @@ namespace Lantern;
 /// certificate's dates, names and chain are not looked at: no one vouches for them (L-19.6-2); the protocol is TLS 1.2
 /// or newer.
 /// </remarks>
-public sealed class PinningPeerTransport : ITransport, IDisposable
+public sealed class PinningPeerTransport : ITransport, IPeerKeys, IDisposable
 {
+    private readonly ConcurrentDictionary<string, Lazy<HttpTransport>> _vouched = new(StringComparer.Ordinal);
     private readonly IReadOnlyList<Peer> _peers;
     private readonly IPeerPinStore _store;
     private readonly PeerPrompt? _prompt;
@@ -145,6 +146,30 @@ public sealed class PinningPeerTransport : ITransport, IDisposable
     }
 
     /// <inheritdoc />
+    public async Task<string> KeyAsync(Peer peer, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(peer);
+        return !_peers.Contains(peer) || !Uri.TryCreate(peer.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+            ? throw new TransportException(Text.Clip(peer.Url, 100) + ": not the address of a peer over HTTPS")
+            : await PresentedAsync(uri.DnsSafeHost, uri.Port, timeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public Task<TransportResponse> SendAsync(TransportRequest request, string spki, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(spki);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!Uri.TryCreate(request.Url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || PeerAt(_peers, uri) is null)
+        {
+            throw new TransportException(Text.Clip(request.Url, 100) + ": not the address of a peer over HTTPS");
+        }
+
+        return _vouched.GetOrAdd(spki, key => new Lazy<HttpTransport>(() => new HttpTransport(verify: false, pin: key, handler: new HttpClientHandler { UseProxy = false })))
+            .Value.SendAsync(request, timeout, cancellationToken);
+    }
+
+    /// <inheritdoc />
     /// <remarks>A peer's key is never pinned this way: <see cref="PeerPinning"/> decides, and the user chooses.</remarks>
     public void PinSeen(string spki)
     {
@@ -156,6 +181,11 @@ public sealed class PinningPeerTransport : ITransport, IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
         {
             return;
+        }
+
+        foreach (var vouched in _vouched.Values.Where(v => v.IsValueCreated))
+        {
+            vouched.Value.Dispose();
         }
 
         foreach (var lazy in _decided.Values)

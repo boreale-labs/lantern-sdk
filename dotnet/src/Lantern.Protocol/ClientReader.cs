@@ -67,8 +67,8 @@ public sealed partial class LanternClient
         /// <summary>The bytes it sent.</summary>
         internal long Got { get; private set; }
 
-        /// <summary>Whether it is to be left.</summary>
-        internal bool Slow { get; private set; }
+        /// <summary>The rate at which it is to be left; <c>null</c> while it serves well enough.</summary>
+        internal double? Slow { get; private set; }
 
         /// <summary>Counts <paramref name="bytes"/> that came after a wait.</summary>
         internal void Count(int bytes, TimeSpan waited)
@@ -84,7 +84,7 @@ public sealed partial class LanternClient
 
             var rate = _windowGot / _windowWaited.TotalSeconds;
             (_windowGot, _windowWaited) = (0, TimeSpan.Zero);
-            Slow = !origin.IsServer && (rate < route.Pace.Slowest || (rate < _best / 2 && route.MayChange));
+            Slow = !origin.IsServer && (rate < route.Pace.Slowest || (rate < _best / 2 && route.MayChange)) && route.Nearby?.Leaves(rate, route.Left) != false ? rate : null;
             _best = Math.Max(_best, rate);
         }
 
@@ -124,6 +124,10 @@ public sealed partial class LanternClient
             {
                 _response = await origin.Open(start, end, cancellationToken).ConfigureAwait(false);
                 CheckRange(Text.Clip(origin.Url, 100), _response, start, end, route.Expected);
+                if (route.Nearby is not null)
+                {
+                    since = time.GetTimestamp(); // what meeting a holder took says nothing of its pace
+                }
             }
 
             var size = chunks is null ? Block : _chunk < chunks.Count ? chunks[_chunk].Size : 0;
@@ -135,9 +139,9 @@ public sealed partial class LanternClient
             var n = 0;
             while (_watch.Got < _asked)
             {
-                if (_watch.Slow)
+                if (_watch.Slow is { } rate)
                 {
-                    throw new SlowSourceException();
+                    throw new SlowSourceException(rate);
                 }
 
                 var room = _held.AsMemory(n, (int)Math.Min(size - n, _asked - _watch.Got));
@@ -294,7 +298,9 @@ public sealed partial class LanternClient
             if (origin is null)
             {
                 origin = _route.Current();
-                limit = origin.IsServer && !_route.Waiting ? _route.Expected.Size : _route.Pace.Range;
+                limit = origin.IsServer && !_route.Waiting ? _route.Expected.Size
+                    : _route.Nearby is null ? _route.Pace.Range
+                    : Nearby.Longest(_route.Memory.Rate(origin.Url), _route.Pace);
             }
 
             var start = _hash.Size;
@@ -321,6 +327,7 @@ public sealed partial class LanternClient
         /// <exception cref="LanternException">The server's own answer, when it is the one that failed.</exception>
         internal async Task<FilePart?> NextAsync(CancellationToken cancellationToken)
         {
+            _route.Hurry();
             while (true)
             {
                 if (_range is null)
@@ -443,6 +450,11 @@ public sealed partial class LanternClient
         }
 #pragma warning restore CA1031
 
+        return await SaveAsync(route, index, sink, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<Source> SaveAsync(Route route, ChunkList? index, IDownloadSink sink, CancellationToken cancellationToken)
+    {
         using var reader = new FileReader(route, index);
         try
         {
