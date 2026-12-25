@@ -44,8 +44,7 @@ export interface MessageRun {
 
 /** A block of `rich`, of a kind this library knows: what plainRich() gives a text for. */
 export type RichBlock =
-  | { kind: "heading" | "paragraph"; runs: MessageRun[] }
-  | { kind: "list"; items: { runs: MessageRun[] }[] };
+  { kind: "heading" | "paragraph"; runs: MessageRun[] } | { kind: "list"; items: { runs: MessageRun[] }[] };
 
 /** A button, of a kind this library knows. The server adds `name`, and `chosen`: the account's own answer. */
 export type MessageButton =
