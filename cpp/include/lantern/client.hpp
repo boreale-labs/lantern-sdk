@@ -801,9 +801,12 @@ class Client
     // is there and its SHA-256 is the target's. A transport error leaves
     // `state` at what was received: call again to resume. A digest or size
     // that does not match is Category::integrity: the sink holds nothing to
-    // install, and `state` is reset.
-    [[nodiscard]] Result<void> download(
-        const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // install, and `state` is reset. With ClientConfig::line, and `pace`, it
+    // waits for its turn first (§ 25); `stop`, set by another thread, ends
+    // that wait and keeps the place: the app closes, and goes on later.
+    // PaceWatch::queued() or pause() gives the place back.
+    [[nodiscard]] Result<void> download(const DownloadTarget& target, DownloadState& state,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
 
     // § 6.6: reads `range` of `target`'s file (a signed Range request) into
     // `out`, which must hold range.length() bytes; the number of bytes
@@ -811,10 +814,7 @@ class Client
     // SHA-256 is the caller's to check if it reads the file whole, or it
     // checks what it reads by its own means (an installer that verifies each
     // piece it parses). The range must lie inside the file: `target.size`.
-    // With ClientConfig::line, and `pace`, it waits for its turn first (§ 25),
-    // however long; any other wait is the caller's. `stop`, set by another
-    // thread, ends that wait and keeps the place: the app closes, and goes on
-    // later. PaceWatch::queued() or pause() gives the place back.
+    // It waits for its turn as download() does; any other wait is the caller's.
     [[nodiscard]] Result<std::size_t> read_range(const DownloadTarget& target, const ByteRange& range,
         std::span<std::byte> out, const std::atomic<bool>* stop = nullptr);
 
@@ -897,8 +897,8 @@ class Client
     [[nodiscard]] Result<void> use_key(const DeviceKey& key);
     [[nodiscard]] Result<void> sync_ready(std::string_view collection, bool writing) const;
     [[nodiscard]] Result<void> sync_generation_seen(std::string_view generation);
-    [[nodiscard]] Result<void> transfer(
-        const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    [[nodiscard]] Result<void> transfer(const Call& base, const DownloadTarget& target, DownloadState& state,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
     [[nodiscard]] Result<void> transfer_once(
         const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
     // Waits as `said` asks, the watch told of it; false once the app gives up.

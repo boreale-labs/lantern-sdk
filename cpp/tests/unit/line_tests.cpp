@@ -336,6 +336,27 @@ TEST_CASE("client: a file given up gives its place back (L-25.5-6)")
     CHECK_FALSE(s.line.place());
 }
 
+TEST_CASE("client: a file stopped by another thread keeps its place")
+{
+    Shelf s;
+    s.full();
+    MemorySink sink(2000);
+    DownloadState state;
+    std::atomic<bool> stop { false };
+    s.watch.each = [&] { stop = s.watch.waited >= 5s; };
+    SUBCASE("told so between two pauses") { }
+    SUBCASE("or by the end of one")
+    {
+        s.watch.goes_on = false;
+        s.watch.each    = [&] { stop = true; };
+    }
+    const auto stopped = s.client->download(s.target, state, sink, &stop);
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().category() == Category::usage);
+    CHECK(s.transport.requests.back().method == "GET");
+    CHECK(s.line.place());
+}
+
 TEST_CASE("client: without a line the server is not told, and the bytes come slowly (L-25.1-5)")
 {
     Shelf s(false);
