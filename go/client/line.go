@@ -182,8 +182,8 @@ func (c *Client) sayWaits(h http.Header, address string) {
 
 // waitTurn comes before the bytes of the file at address are asked of the server: it waits until this device may ask
 // (L-25.5-2), however long, Options.OnQueue told of each place it is given. left: that said to stop, and the error is
-// lantern.ErrQueued. One download asks for all (L-25.5-3): who, until the answer came or line.release.
-func (c *Client) waitTurn(ctx context.Context, who *taker, sha, address string) (left bool, err error) {
+// lantern.ErrQueued. away: others may give the file, and a server that does not answer is not waited for. One download asks for all (L-25.5-3): who, until the answer came or line.release.
+func (c *Client) waitTurn(ctx context.Context, who *taker, sha, address string, away bool) (left bool, err error) {
 	if !c.queues(address) {
 		return false, nil
 	}
@@ -223,6 +223,9 @@ func (c *Client) waitTurn(ctx context.Context, who *taker, sha, address string) 
 			case errors.Is(err, lantern.ErrInMaintenance), errors.Is(err, lantern.ErrPinMismatch):
 				return false, err
 			case errors.Is(err, lantern.ErrTransport), errors.Is(err, lantern.ErrServer), errors.Is(err, lantern.ErrSlowDown):
+				if away && !errors.Is(err, lantern.ErrSlowDown) {
+					return false, err
+				}
 				after := lantern.QueueRetry
 				var said *lantern.ProblemError
 				if errors.As(err, &said) {

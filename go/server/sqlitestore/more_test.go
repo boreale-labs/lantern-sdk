@@ -251,7 +251,7 @@ func checkSaves(t *testing.T, folder string) {
 }
 
 // drawn are the fields that each run draws at random.
-var drawn = []string{"id", "token_hash", "generation"}
+var drawn = []string{"id", "token_hash", "generation", "account"}
 
 // withoutDrawn is a JSON document without the fields drawn at random; the requests' ids, r1 and r2, are not.
 func withoutDrawn(t *testing.T, text string) string {

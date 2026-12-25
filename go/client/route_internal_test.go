@@ -29,7 +29,7 @@ func TestASlowSourceIsChangedOnceAMinute(t *testing.T) {
 		for range 3 { // 50 KB/s: above the floor, under half of what it gave
 			now = now.Add(6 * time.Second)
 			w.count(300_000, 6*time.Second)
-			if w.slow {
+			if w.slow != nil {
 				return true
 			}
 		}

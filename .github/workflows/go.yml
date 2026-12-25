@@ -245,7 +245,7 @@ jobs:
             python ../spec/conformance/run.py http://127.0.0.1:8091/ --origin https://app.example.org \
               --token "$(cat "$RUNNER_TEMP/token")" --key "$RUNNER_TEMP/key" --admin-writes | tee "$RUNNER_TEMP/demo-$mode.txt"
             kill "$pid"; wait "$pid" || true
-            grep -q '^Levels reached .*: Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas$' "$RUNNER_TEMP/demo-$mode.txt"
+            grep -q '^Levels reached .*: Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline$' "$RUNNER_TEMP/demo-$mode.txt"
             grep -q '^PASS .*signatures.replayed' "$RUNNER_TEMP/demo-$mode.txt"
           done
       - name: The demo server over TLS (a self-signed certificate, its approval page showing the key's fingerprint) answers the suite, pinned by the SHA-256 of its key
@@ -267,7 +267,7 @@ jobs:
           python ../spec/conformance/run.py https://127.0.0.1:8092/ --origin https://app.example.org \
             --token "$(cat "$RUNNER_TEMP/token")" --key "$RUNNER_TEMP/key" --admin-writes --pin "$pin" | tee "$RUNNER_TEMP/demo-tls.txt"
           kill "$pid"; wait "$pid" || true
-          grep -q '^Levels reached .*: Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas$' "$RUNNER_TEMP/demo-tls.txt"
+          grep -q '^Levels reached .*: Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline$' "$RUNNER_TEMP/demo-tls.txt"
 
   cross:
     name: it compiles for the platforms servers run on

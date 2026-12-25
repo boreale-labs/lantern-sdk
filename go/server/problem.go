@@ -117,6 +117,10 @@ func methodNotAllowed(allowed []string) *Problem {
 
 // writeProblem answers a request with an error: the document, never a 2xx, no body for a HEAD.
 func (s *Server) writeProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
+	answerProblem(w, r, p)
+}
+
+func answerProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 	body, err := json.Marshal(p.Document())
 	if err != nil {
 		body = []byte(`{"schema":1,"status":500,"code":"internal"}`)
