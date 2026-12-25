@@ -147,7 +147,8 @@ struct Shelf
         if (the_file)
         {
             const std::string* range = r.header("Range");
-            const std::size_t from   = range == nullptr ? 0 : std::stoull(range->substr(6));
+            const std::size_t from
+                = range == nullptr ? 0 : static_cast<std::size_t>(std::stoull(range->substr(6)));
             a.headers.clear();
             if (range != nullptr)
             {
@@ -248,6 +249,7 @@ TEST_CASE("maintenance: the family of a route")
     CHECK(family_of_route("grants/sha256/ab", "") == "peers");
     CHECK(family_of_route("chunks/sha256/ab", "") == "deltas");
     CHECK(family_of_route("app-backups", "") == "app_backups");
+    CHECK(family_of_route("pickups/k_1", "") == "pickups");
     CHECK(family_of_route("changes", "since=c1") == "changes");
     CHECK(family_of_route("changes", "since=c1&wait=60") == "events");
     CHECK(family_of_route("icon", "").empty());

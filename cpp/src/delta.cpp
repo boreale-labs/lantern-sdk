@@ -454,8 +454,8 @@ Result<void> Client::read_range(DeltaAssembler& assembler, const ByteRange& rang
         if (!done)
         {
             last = done.error();
-            if (source.ask && file != nullptr)
-                file->failed(*source.ask, done.error(), false, last_pace_);
+            if (const auto ask = source.ask; ask && file != nullptr)
+                file->failed(*ask, done.error(), false, last_pace_);
         }
         asking = *rest;
     }
