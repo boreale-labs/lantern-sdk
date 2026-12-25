@@ -14,8 +14,8 @@ namespace lantern
 namespace
 {
 
-constexpr std::array<std::string_view, 8> kind_names { "ready", "library", "request", "pairing", "save",
-    "sync", "shutdown", "message" };
+constexpr std::array<std::string_view, 9> kind_names { "ready", "library", "request", "pairing", "save",
+    "sync", "shutdown", "message", "maintenance" };
 constexpr std::array<std::uint8_t, 3> bom { 0xEFU, 0xBBU, 0xBFU };
 constexpr std::uint32_t max_retry_ms = 24U * 3600U * 1000U;
 
@@ -382,6 +382,23 @@ Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions
         || (unread != nullptr && !out.unread) || (out.id.empty() && !out.unread))
         return std::unexpected(bad_event("a message event without its id nor its count (SPEC.md 18.2)"));
     return std::optional<MessageEvent>(std::move(out));
+}
+
+Read<MaintenanceEvent> read_maintenance_event(std::string_view data, const DecodeOptions& options)
+{
+    auto parsed = parse_event(data, options);
+    if (!parsed)
+        return std::unexpected(parsed.error());
+    if (!*parsed)
+        return std::optional<MaintenanceEvent> {};
+    const json::Value& root = (*parsed)->root();
+    MaintenanceEvent out(Allocator(options.memory));
+    if (const json::Value* active = root.find("active");
+        active != nullptr && active->kind() == json::Kind::boolean)
+        out.active = active->boolean();
+    if (const json::Value* spread = root.find("spread"); spread != nullptr && spread->is_number())
+        out.spread = spread->to_u64();
+    return out;
 }
 
 Read<ShutdownEvent> read_shutdown_event(std::string_view data, const DecodeOptions& options)

@@ -619,16 +619,18 @@ struct Sources
     Sources(const Sources&)            = delete;
     Sources& operator=(const Sources&) = delete;
 
-    Sources()
+    explicit Sources(PaceWatch* watch = nullptr, ServerMaintenance* maintenance = nullptr)
         : update(make_update())
         , index_body(update.index)
     {
         update.target.url = update.target_url;
         ClientConfig config;
-        config.origin     = "https://shelf.example.org";
-        config.user_agent = "LanternTests/0.7";
-        config.platform   = "switch";
-        auto made         = Client::create(transport, config);
+        config.origin      = "https://shelf.example.org";
+        config.user_agent  = "LanternTests/0.7";
+        config.platform    = "switch";
+        config.pace        = watch;
+        config.maintenance = maintenance;
+        auto made          = Client::create(transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
         transport.respond = [this](const Recorded& r) { return answer(r); };
@@ -831,6 +833,51 @@ TEST_CASE("client: a file put together from a seed and two ranges")
     CHECK(same.bytes == s.update.new_file);
     CHECK(nothing->from_ranges == 0);
     CHECK(s.transport.requests.size() == 1);
+}
+
+TEST_CASE("client: a maintenance stops a differential download, which then goes on (4.4)")
+{
+    lantern::test::TestMaintenance maintenance;
+    lantern::test::Patient watch(maintenance);
+    Sources s(&watch, &maintenance);
+    const std::array<Seed, 1> seeds { Seed(s.update.old_file) };
+    bool active         = false;
+    s.transport.respond = [&](const Recorded& r)
+    {
+        // It begins with the second range
+        active
+            = active || (s.server_ranges == 1 && r.header("Range") != nullptr && watch.waited.count() == 0);
+        if (!active || r.url.ends_with("/.well-known/lantern"))
+            return s.answer(r);
+        Answer a;
+        a.status = 503;
+        a.body = R"({"schema":1,"status":503,"code":"maintenance","maintenance":{"active":true,"retry":60}})";
+        return a;
+    };
+    watch.each = [&] { active = false; };
+    Collect sink;
+    SUBCASE("waited for")
+    {
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, s.options());
+        REQUIRE(report);
+        CHECK_FALSE(report->whole_file);
+        CHECK(sink.bytes == s.update.new_file);
+        CHECK(sink.restarts == 0);
+        CHECK(s.server_ranges == 2);
+        CHECK(watch.waited == std::chrono::minutes(1));
+    }
+    SUBCASE("or not: what came is kept, not thrown away to read the file whole")
+    {
+        watch.waits = false;
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, s.options());
+        REQUIRE_FALSE(report);
+        CHECK(report.error().code() == Code::maintenance);
+        CHECK(sink.restarts == 0);
+        CHECK_FALSE(sink.bytes.empty());
+        CHECK(s.server_wholes == 0);
+    }
 }
 
 TEST_CASE("client: a verified prefix kept by the app is one more seed (Annex B.4)")

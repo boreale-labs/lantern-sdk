@@ -181,7 +181,7 @@ lantern_string* give_string(Resource* resource, std::string_view value)
 
 // The C API's codes, by their value: fixed, appended to, whatever order
 // the C++ library's enum takes (precondition_failed came in the middle of it)
-constexpr std::array<std::string_view, 21> code_names { {
+constexpr std::array<std::string_view, 22> code_names { {
     "",
     "bad_request",
     "key_required",
@@ -203,6 +203,7 @@ constexpr std::array<std::string_view, 21> code_names { {
     "unavailable",
     "unknown",
     "precondition_failed",
+    "maintenance",
 } };
 
 lantern_code code_of(lantern::Code code) noexcept

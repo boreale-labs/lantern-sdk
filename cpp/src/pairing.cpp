@@ -141,9 +141,24 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
         poll_signer->set_clock_offset(clock_offset_);
         call.poll_signer = &*poll_signer;
     }
+    // § 4.4: a server in maintenance gives nobody a token, and refuses nobody
+    const auto later = [&pairing](const Error& error) -> Result<PollState>
+    {
+        if (error.code() != Code::maintenance)
+            return std::unexpected(error);
+        if (!pairing.usual_wait)
+            pairing.usual_wait = pairing.wait;
+        pairing.wait = std::max(*pairing.usual_wait, error.retry_after());
+        return PollState::waiting;
+    };
     const auto response = fetch(call);
     if (!response)
-        return std::unexpected(response.error());
+        return later(response.error());
+    if (pairing.usual_wait && response->status != 503)
+    {
+        pairing.wait = *pairing.usual_wait;
+        pairing.usual_wait.reset();
+    }
     if (response->status == 202)
         return PollState::waiting;
     if (response->status == 429)
@@ -155,7 +170,7 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
         return PollState::waiting;
     }
     if (response->status != 200)
-        return std::unexpected(problem(*response));
+        return later(problem(*response));
     if (!detail::json_media_type(response->content_type))
         return fail(Category::invalid_response, "a token that is not application/json");
     const auto read = read_pairing_token(response->body, decode_);

@@ -207,6 +207,7 @@ class FileSources
     struct Trial;
 
     void granted(std::optional<Grant> grant, std::int64_t expires, std::int64_t now);
+    void withheld(std::int64_t now);
     [[nodiscard]] bool needs_grant(std::int64_t now) const;
     void measure();
     [[nodiscard]] Ask next();
@@ -236,8 +237,10 @@ class FileSources
     mutable std::mutex mutex_;
     std::mutex renewing_; // held while a new grant is asked for
     String grant_;
+    std::int64_t expires_  = 0;
     std::int64_t renew_at_ = 0;
     bool due_              = false;
+    bool withheld_         = false;
     Vector<Place> places_;
     Vector<Trial> trials_;
     String current_;

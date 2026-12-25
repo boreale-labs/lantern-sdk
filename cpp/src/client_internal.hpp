@@ -112,6 +112,7 @@ struct Client::Response
     String upload_length;
     String chunk_size;
     String content_encoding;
+    bool untrusted = false; // a mirror's or a peer's
 
     explicit Response(Allocator allocator)
         : body(allocator)
