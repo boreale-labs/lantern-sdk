@@ -71,7 +71,7 @@ struct RouteFamily
 };
 
 // The first segment of a route, and its family.
-constexpr std::array<RouteFamily, 21> route_families { {
+constexpr std::array<RouteFamily, 22> route_families { {
     { "apps", "library" },
     { "files", "library" },
     { "grants", "peers" },
@@ -91,6 +91,7 @@ constexpr std::array<RouteFamily, 21> route_families { {
     { "requests", "requests" },
     { "account", "account" },
     { "messages", "messages" },
+    { "pickups", "pickups" },
     { "pairing", "pairing" },
     { "admin", "admin" },
 } };

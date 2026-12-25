@@ -332,6 +332,21 @@ TEST_CASE("pickups client: nothing is asked of a server that does not offer them
     CHECK(setup.transport.requests.empty());
 }
 
+// § 4.4: a maintenance closes them as any other family
+TEST_CASE("pickups client: nothing is asked while a maintenance closes them")
+{
+    Setup setup;
+    setup.status       = 503;
+    setup.answer       = R"({"schema": 1, "title": "Maintenance", "status": 503, "code": "maintenance",)"
+                         R"( "maintenance": {"active": true, "retry": 600, "open": ["library"]}})";
+    const auto refused = setup.client->pickups();
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().code() == Code::maintenance);
+    setup.transport.requests.clear();
+    CHECK(setup.client->say_pickup("pk_81", "seen").error().code() == Code::maintenance);
+    CHECK(setup.transport.requests.empty());
+}
+
 // L-23.3-7
 TEST_CASE("pickups: those that name no game this library can read are left out")
 {

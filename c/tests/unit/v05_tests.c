@@ -205,7 +205,8 @@ static void event_documents(void)
     lantern_shutdown_event_free(d);
     CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_SHUTDOWN), "shutdown") == 0);
     CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_MAINTENANCE), "maintenance") == 0);
-    CHECK(strcmp(lantern_event_kind_name(9), "") == 0);
+    CHECK(strcmp(lantern_event_kind_name(LANTERN_EVENT_PICKUP), "pickup") == 0);
+    CHECK(strcmp(lantern_event_kind_name(10), "") == 0);
     CHECK(strcmp(lantern_event_kind_name(99), "") == 0);
 }
 
