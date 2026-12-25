@@ -156,6 +156,17 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		}
 		w.Header().Set("Content-Language", language)
 	}
+	wanted := languagesOf(r)
+	if hello.Language != nil {
+		wanted = []string{*hello.Language}
+	}
+	if said, language := s.maintenanceFor(c, wanted); said != nil {
+		hello.Maintenance = said
+		if language != "" {
+			hello.Language = &language
+			w.Header().Set("Content-Language", language)
+		}
+	}
 	if s.about != nil {
 		hello.About = s.about.Document(s.iconURL(), deref(hello.Language))
 	}
@@ -434,6 +445,15 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) *Problem {
 	file, err := s.lib.File(r.Context(), id)
 	if err != nil {
 		return s.fail(r, err)
+	}
+	if status, first, last := rangeOf(r, file); status != http.StatusRequestedRangeNotSatisfiable {
+		about := &sending{file: id}
+		if r.Method == http.MethodGet {
+			about.length = last - first + 1
+		}
+		if p := s.checkOpen(r, callerOf(r), "library", about); p != nil {
+			return p
+		}
 	}
 	if r.Method == http.MethodGet {
 		if p := s.sayPace(w, r, file); p != nil {

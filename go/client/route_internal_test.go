@@ -38,7 +38,7 @@ func TestASlowSourceIsChangedOnceAMinute(t *testing.T) {
 	if !slowly() {
 		t.Fatal("not found slow")
 	}
-	if err := r.failed(r.current(), errSlow); err != nil || r.current().url != address(1) {
+	if err := r.failed(t.Context(), r.current(), errSlow); err != nil || r.current().url != address(1) {
 		t.Fatalf("%v, then %s", err, r.current().url)
 	}
 	if slowly() {

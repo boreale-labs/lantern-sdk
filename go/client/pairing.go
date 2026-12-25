@@ -177,6 +177,11 @@ func (c *Client) WaitForPairing(ctx context.Context, p *Pairing, store lantern.S
 			interval = max(interval+5*time.Second, time.Duration(perr.RetryAfter)*time.Second)
 			token, err = nil, nil
 		}
+		wait := interval
+		if said := inMaintenance(err); said != nil { // the code lives on, if the server is back before it expires
+			wait = max(interval, time.Duration(said.RetryAfter)*time.Second)
+			err = nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -195,12 +200,8 @@ func (c *Client) WaitForPairing(ctx context.Context, p *Pairing, store lantern.S
 			}
 			return record, nil
 		}
-		timer := time.NewTimer(interval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		if err := c.sleep(ctx, wait); err != nil {
+			return nil, err
 		}
 	}
 }

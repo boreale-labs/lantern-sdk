@@ -20,7 +20,7 @@ const (
 )
 
 // EventTypes are the events of this version (SPEC.md § 18.2); a reader ignores the others.
-var EventTypes = []string{"ready", "library", "request", "pairing", "save", "sync", "message", "shutdown"}
+var EventTypes = []string{"ready", "library", "request", "pairing", "save", "sync", "message", "maintenance", "shutdown"}
 
 // SSEBlock is what a stream gave between two empty lines: an event's fields, or retry alone.
 // A field that was not given is its zero value, and Has… says whether it was.

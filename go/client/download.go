@@ -54,7 +54,7 @@ func (c *Client) stream(ctx context.Context, k *call) (*http.Response, error) {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBody))
 		resp.Body.Close()
 		cancel()
-		perr := lantern.NewProblemError(resp.StatusCode, body, flat(resp.Header))
+		perr := c.refusal(resp.StatusCode, body, resp.Header)
 		if attempt == 0 && req.Header.Get("Signature") != "" && c.resign(perr, resp.Header) {
 			continue
 		}
@@ -109,6 +109,9 @@ func (c *Client) OpenFile(ctx context.Context, app *lantern.App, offset int64, p
 	}
 	target, err := c.onOrigin(app.File, "an app's file")
 	if err != nil {
+		return nil, err
+	}
+	if err := c.enter(ctx, c.fileFamily(app.File), notWaited); err != nil {
 		return nil, err
 	}
 	h := http.Header{"Accept-Encoding": {"identity"}}
@@ -241,7 +244,8 @@ func (f *File) Close() error { return f.body.Close() }
 // lantern.ErrSystemTooOld when the app is not downloaded.
 //
 // A server that asks to come back later (429, or 503 with Retry-After: Annex B.2) is waited for, Options.LongestWait at
-// most without a byte, and Options.OnPace hears it.
+// most without a byte, and Options.OnPace hears it. One in maintenance (SPEC.md § 4.4) is waited for as
+// Options.OnMaintenance says; without it the error is lantern.ErrInMaintenance, and the next call resumes the copy.
 func (c *Client) Download(ctx context.Context, app *lantern.App, path string, progress func(done, total int64)) error {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return err
@@ -262,6 +266,12 @@ func (c *Client) downloadAll(ctx context.Context, app *lantern.App, path string,
 		}
 		if st, serr := os.Stat(path + ".part"); serr == nil && st.Size() > held { // bytes came since
 			waits, held = later{}, st.Size()
+		}
+		if said := inMaintenance(err); said != nil {
+			if err := c.waitOver(ctx, app.SHA256, app.File, said); err != nil {
+				return err
+			}
+			continue
 		}
 		wait, ok := waits.asked(err, time.Time{}, c.longestWait)
 		if !ok {

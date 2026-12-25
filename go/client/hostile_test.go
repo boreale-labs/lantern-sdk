@@ -526,6 +526,46 @@ func TestReferenceHostileLaterForEver(t *testing.T) {
 	}
 }
 
+// A maintenance that is wrong everywhere is one, and nothing is forgotten. L-4.4-14, L-4.4-15
+func TestReferenceHostileMaintenance(t *testing.T) {
+	covers("maintenance-hostile")
+	c, h := hostileClient(t, "maintenance-hostile")
+	ctx := ctx30(t)
+	app := firstApp(t, ctx, c)
+	path := filepath.Join(t.TempDir(), "maintenance.nsp")
+	for range 3 {
+		_, err := c.DownloadVia(ctx, app, path, client.Sources{SkipNamed: true}, nil)
+		var p *lantern.ProblemError
+		if !errors.As(err, &p) || !errors.Is(err, lantern.ErrInMaintenance) || p.RetryAfter < 598 || p.RetryAfter > 600 {
+			t.Fatalf("%v: %s", err, h.Expect)
+		}
+		if m := p.Maintenance; !m.Active || m.End != nil || m.Text != nil || len(m.Open) != 0 {
+			t.Errorf("%+v", m)
+		}
+	}
+	if _, err := c.Handshake(ctx); err != nil { // the user asks: it says nothing of a maintenance, so that calls go on
+		t.Fatal(err)
+	}
+	if again := firstApp(t, ctx, c); again.ID != app.ID {
+		t.Errorf("%+v", again)
+	}
+	files, apps := 0, 0
+	for _, r := range h.waitFor(t, 5) {
+		if strings.Contains(r.Path, "/files/") {
+			files++
+		}
+		if strings.HasSuffix(r.Path, "/apps") {
+			apps++
+		}
+		if r.Authorization == nil {
+			t.Errorf("%s without the token", r.Path)
+		}
+	}
+	if files != 1 || apps != 2 {
+		t.Errorf("asked %d times for the file, %d for the apps", files, apps)
+	}
+}
+
 func TestReferenceHostileGrants(t *testing.T) {
 	covers("forged-grant", "expired-grant")
 	for _, scenario := range []string{"forged-grant", "expired-grant"} {
