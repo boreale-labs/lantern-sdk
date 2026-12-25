@@ -199,6 +199,8 @@ type fileReader struct {
 	hash  *lantern.Sha256    // of the bytes kept
 	from  map[string]*origin // the origins that gave some of them
 	last  string             // the kind of the last one that did
+
+	resumed bool // what is held was taken unchecked, without an index
 }
 
 func newFileReader(r *route, index *lantern.ChunkList) *fileReader {
@@ -209,12 +211,23 @@ func newFileReader(r *route, index *lantern.ChunkList) *fileReader {
 	return f
 }
 
-// resume takes the chunks an interrupted call left at part, each checked again: how many bytes of it to keep, 0
-// without an index.
+// resume takes the chunks an interrupted call left at part, each checked again: how many bytes of it to keep. Without an
+// index they are all taken, worth nothing until the end, which starts again when they were not the file's.
 func (f *fileReader) resume(part string) int64 {
 	st, err := os.Lstat(part)
-	if f.index == nil || err != nil || !st.Mode().IsRegular() {
+	if err != nil || !st.Mode().IsRegular() {
 		return 0
+	}
+	if f.index == nil {
+		if st.Size() == 0 || st.Size() > f.r.app.Size {
+			return 0
+		}
+		held, err := hashFile(part, st.Size())
+		if err != nil {
+			return 0
+		}
+		f.hash, f.resumed = held, true
+		return st.Size()
 	}
 	in, err := os.Open(part)
 	if err != nil {
@@ -290,7 +303,7 @@ func (f *fileReader) read(ctx context.Context, keep func([]byte) error, restart 
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if err := f.r.failed(o, err); err != nil {
+			if err := f.r.failed(ctx, o, err); err != nil {
 				return err
 			}
 		}
@@ -299,9 +312,11 @@ func (f *fileReader) read(ctx context.Context, keep func([]byte) error, restart 
 			return nil
 		}
 		err := fmt.Errorf("%w: SHA-256 %s, the document says %s", lantern.ErrIntegrity, got, f.r.app.SHA256)
-		if f.index != nil || !f.blame(err) {
+		// What was resumed tells nothing: no telling whether it was what an earlier call left, or a source now.
+		if f.index != nil || !f.resumed && !f.blame(ctx, err) {
 			return err
 		}
+		f.resumed = false
 		f.hash, f.next, f.from = lantern.NewSha256(), 0, map[string]*origin{}
 		if err := restart(); err != nil {
 			return err
@@ -311,7 +326,7 @@ func (f *fileReader) read(ctx context.Context, keep func([]byte) error, restart 
 
 // blame leaves the mirrors that gave a file which is not its document's; false when there is none. Of several, no
 // telling which one lied: none serves this file again, and none is said to have lied.
-func (f *fileReader) blame(err error) bool {
+func (f *fileReader) blame(ctx context.Context, err error) bool {
 	if len(f.from) > 1 {
 		err = fmt.Errorf("%w: one of them gave other bytes", lantern.ErrUnexpectedResponse)
 	}
@@ -319,7 +334,7 @@ func (f *fileReader) blame(err error) bool {
 	for _, o := range f.from {
 		if !o.server() {
 			some = true
-			_ = f.r.failed(o, err)
+			_ = f.r.failed(ctx, o, err)
 		}
 	}
 	return some
@@ -335,6 +350,20 @@ func (c *Client) indexOf(ctx context.Context, app *lantern.App) (*lantern.ChunkL
 		return nil, err
 	}
 	return lantern.ReadChunkIndex(raw, app.Chunks, app.SHA256, app.Size)
+}
+
+// awaitedIndex is indexOf, a maintenance waited for as Options.OnMaintenance says.
+func (c *Client) awaitedIndex(ctx context.Context, app *lantern.App) (*lantern.ChunkList, error) {
+	for {
+		index, err := c.indexOf(ctx, app)
+		said := inMaintenance(err)
+		if said == nil {
+			return index, err
+		}
+		if err := c.waitOver(ctx, app.SHA256, app.Chunks.URL, said); err != nil {
+			return nil, err
+		}
+	}
 }
 
 // save reads the file by r and saves it at path, through path+".part": what was checked chunk by chunk stays there for
@@ -373,7 +402,7 @@ func (c *Client) save(ctx context.Context, r *route, path string, progress func(
 	}
 	if err != nil {
 		out.Close()
-		if index == nil || errors.Is(err, lantern.ErrIntegrity) {
+		if errors.Is(err, lantern.ErrIntegrity) || index == nil && !errors.Is(err, lantern.ErrInMaintenance) {
 			os.Remove(part)
 		}
 		return "", err
@@ -395,7 +424,7 @@ func (c *Client) ReadChecked(ctx context.Context, app *lantern.App, src Sources)
 			yield(nil, err)
 			return
 		}
-		index, err := c.indexOf(ctx, app)
+		index, err := c.awaitedIndex(ctx, app)
 		if err != nil {
 			yield(nil, err)
 			return

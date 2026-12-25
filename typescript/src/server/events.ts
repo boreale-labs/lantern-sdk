@@ -68,7 +68,7 @@ export function withoutAccount(event: HubEvent, user: string): HubEvent | undefi
   return held ? { ...event, data } : event;
 }
 
-/** The scope each event needs (§ 18.2); `ready` and `shutdown` go to every stream. */
+/** The scope each event needs (§ 18.2); `ready`, `maintenance` and `shutdown` go to every stream. */
 export const EVENT_SCOPES: Readonly<Record<string, string>> = {
   library: "library",
   request: "requests",

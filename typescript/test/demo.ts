@@ -521,8 +521,9 @@ export function demoAbout(): ServerAbout {
 export async function makeLantern(
   options: Partial<LanternAppOptions> = {},
   extras: { deltas?: boolean; variants?: boolean } = {},
+  library?: MemoryLibrary,
 ): Promise<LanternApp> {
-  return new LanternApp(await buildLibrary(extras), {
+  return new LanternApp(library ?? (await buildLibrary(extras)), {
     uid: UID,
     name: "Demo shelf",
     base: BASE,

@@ -18,7 +18,8 @@ export abstract class ClientDeltas extends ClientSources {
    * written nor more than each range asked for read. On any failure (no index, an index or a chunk that does not
    * check, a source that cannot give ranges) or when no chunk is found in the seeds, the file is read whole by
    * downloadFile(), as without the family (L-22.3-4), unless the server asks to come back later than the client waits,
-   * or `onPace` stopped it: that error is thrown. `onDelta` is told what a delta download saved.
+   * or `onPace` stopped it, or a maintenance stops it (InMaintenance, as in downloadFile(); what is there is taken
+   * again by the next call): that error is thrown. `onDelta` is told what a delta download saved.
    *
    * What the sink holds of a download cut before (a `FileSink`'s `.part`, or the `.seed` of a resume cut in turn)
    * counts as one more seed: the chunks already there are taken from it, not read again, each still checked by
@@ -55,7 +56,7 @@ export abstract class ClientDeltas extends ClientSources {
           readIndex: async (ref) => {
             const hello = this.hello ?? (await this.handshake());
             if (hello.features["deltas"] === 0) return undefined; // the server withdrew the family
-            const read = await this._chunkIndex({ ...file, chunks: ref });
+            const read = await this._awaitedIndex({ ...file, chunks: ref });
             index = read?.index;
             return read?.raw;
           },

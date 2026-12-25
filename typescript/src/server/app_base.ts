@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { SCHEMA } from "../base.ts";
 import { toBase64 } from "../bytes.ts";
 import * as ed25519 from "../ed25519.ts";
-import type { App, Homebrew, Rating, Section } from "../generated/models.ts";
+import type { App, Homebrew, Maintenance as MaintenanceDocument, Rating, Section } from "../generated/models.ts";
 import { packagesOf } from "../homebrew.ts";
 import * as ratings from "../ratings.ts";
 import * as sig from "../signatures.ts";
@@ -66,6 +66,7 @@ import {
   unauthorized,
 } from "./http.ts";
 import type { Account, Authenticate, Library } from "./library.ts";
+import { Maintenance } from "./maintenance.ts";
 import { type MessageParts, partsLimits, partsOffered } from "./message_parts.ts";
 import {
   MemoryMessageStore,
@@ -128,6 +129,10 @@ export abstract class AppBase {
   readonly pairLimiter = new Limiter(30, 60);
   /** Wrong invitation codes per address. */
   readonly attempts = new Limiter(10, 600);
+  /** What the server's owner plans, starts and ends (SPEC.md § 4.4), while the server runs too. */
+  readonly maintenance: Maintenance;
+  /** The event of the last change of the maintenance, once written. */
+  #maintenanceTold: Promise<void> = Promise.resolve();
   /** The journal of events, when the family `events` is on. */
   readonly hub: EventHub | undefined;
   protected readonly underway = new Underway();
@@ -250,6 +255,14 @@ export abstract class AppBase {
     if (st.wait < 30 || st.wait > 300) throw new RangeError("wait is 30 to 300 seconds (SPEC.md § 18.4)");
     if (!Number.isInteger(st.streams) || st.streams < 1) throw new RangeError("streams is 1 or more");
     this.hub = ev !== undefined ? (ev.hub ?? new EventHub()) : undefined;
+    this.maintenance = options.maintenance ?? new Maintenance();
+    if (this.hub !== undefined)
+      this.maintenance.listen((active, spread) => {
+        // One after the other, and before any answer says it: route() waits for it.
+        this.#maintenanceTold = this.#maintenanceTold
+          .then(async () => void this.hub?.emit("maintenance", { active, spread }, {}, [], await this.position()))
+          .catch((e) => this.onError(e));
+      });
     this.syncStore = options.sync === true ? new MemorySyncStore() : options.sync;
     this.syncItems = options.syncItems ?? 10000;
     if (this.syncItems < 1 || this.syncItems > 100000) throw new RangeError("syncItems is 1 to 100,000 (SPEC.md § 13)");
@@ -473,6 +486,10 @@ export abstract class AppBase {
     let hide: ((platform: string, titleId: string) => boolean) | undefined;
     for (const e of hub.after(after)) {
       if (e.event === "shutdown" || e.event === "ready") continue;
+      if (e.event === "maintenance") {
+        out.push([e, e.data]);
+        continue;
+      }
       if (e.event === "message") {
         const data = this.visibleMessage(account, e);
         if (data !== undefined) out.push([e, data]);
@@ -534,14 +551,17 @@ export abstract class AppBase {
     return data;
   }
 
-  /** Whether a stream's caller may still read events (§ 18.1, L-18.1-8): its token not revoked, its account not frozen nor gone. */
-  protected async stillAllowed(request: ServerRequest): Promise<Account | undefined> {
+  /**
+   * Whether a stream's caller may still read events (§ 18.1, L-18.1-8): its token not revoked, its account not frozen
+   * nor gone. It is still `caller` while a maintenance keeps the accounts from being read: that refuses nobody.
+   */
+  protected async stillAllowed(request: ServerRequest, caller: Account): Promise<Account | undefined> {
     try {
       const account = await this.account(request);
       this.allow(account, "events");
       return account;
-    } catch {
-      return undefined;
+    } catch (e) {
+      return e instanceof HttpProblem && e.code === "maintenance" ? caller : undefined;
     }
   }
 
@@ -598,6 +618,9 @@ export abstract class AppBase {
         const beating = app.streams.heartbeat * 1000 * 0.8;
         let beat = Date.now();
         while (!abort.signal.aborted) {
+          // Asked first: what announced it is among the events read next.
+          const over = app.closes(caller, "events");
+          await app.#maintenanceTold;
           const top = hub.seq;
           for (const [e, data] of await app.visible(caller, platform, last)) {
             if (e.seq > top) break;
@@ -623,10 +646,10 @@ export abstract class AppBase {
             yield encoder.encode(": heartbeat\n\n");
             beat = Date.now();
           }
-          if (Date.now() >= ends) return;
+          if (over || Date.now() >= ends) return;
           await hub.wait(Math.max(50, beating - (Date.now() - beat)), abort.signal);
           // Before what came is written: it may be of an account made again with the name of the caller's
-          const still = await app.stillAllowed(request);
+          const still = await app.stillAllowed(request, caller);
           if (still === undefined) return;
           caller = still;
         }
@@ -791,6 +814,8 @@ export abstract class AppBase {
   async route(original: ServerRequest): Promise<ServerResponse> {
     const request = this.plainQuery(original);
     const path = request.path;
+    this.maintenance.follow();
+    await this.#maintenanceTold;
     if (this.verifyPath !== undefined && path === this.verifyPath) return this.approval(request);
     if (path === "/.well-known/lantern" || path === `${this.base}/v1` || path === `${this.base}/v1/`) {
       const account = await this.account(request);
@@ -843,7 +868,11 @@ export abstract class AppBase {
     await this.deviceUsed(account);
     const chosen = matched.find((m) => m.route.methods.includes(request.method));
     if (chosen === undefined) throw methodNotAllowed([...new Set(matched.flatMap((m) => m.route.methods))]);
-    this.allow(account, chosen.route.family);
+    let { family } = chosen.route;
+    if (family === "changes|events") family = request.query.has("wait") ? "events" : "changes";
+    this.allow(account, family);
+    // A file begun before the maintenance goes on: hFile() looks.
+    if (chosen.route.handler !== "hFile") this.checkOpen(request, account, family);
     const handler = (this as unknown as Record<string, Handler | undefined>)[chosen.route.handler] as Handler;
     return handler.call(this, request, account, chosen.args);
   }
@@ -863,6 +892,11 @@ export abstract class AppBase {
             .slice(space + 1)
             .trim();
     if (scheme.toLowerCase() !== "bearer" || !value) throw unauthorized("Send a token: Authorization: Bearer <token>.");
+    if (this.maintenance.planned?.accounts === false) {
+      const said = this.maintenance.document();
+      // Nobody can say what the token is worth: never 401 (L-4.4-5).
+      if (said?.active) throw AppBase.inMaintenance({ active: true, retry: said.retry as number });
+    }
     const account = this.accounts !== undefined ? await this.accountOf(value) : await this.authenticate?.(request);
     if (account === undefined) throw unauthorized("Unknown, revoked or expired token.", true);
     return account;
@@ -885,6 +919,68 @@ export abstract class AppBase {
     if (cap !== undefined) account.ratingCap = cap;
     account.deviceName = device.device;
     return account;
+  }
+
+  // Maintenance (SPEC.md § 4.4).
+
+  /**
+   * The handshake's `maintenance` as this caller reads it (undefined: nothing to say), and its text's language. To who
+   * is offered nothing beyond pairing, only that one is under way (L-4.4-6).
+   */
+  maintenanceFor(
+    account: Account,
+    languages: readonly string[] = [],
+  ): { said: MaintenanceDocument; language?: string } | undefined {
+    const planned = this.maintenance.planned;
+    const said = this.maintenance.document();
+    if (planned === undefined || said === undefined) return undefined;
+    const offered = Object.entries(this.features(account)).flatMap(([family, level]) => (level > 0 ? [family] : []));
+    if (offered.every((f) => f === "pairing" || f === "signatures"))
+      return said.active ? { said: { active: true, retry: said.retry as number } } : undefined;
+    if (said.active) {
+      const everything = planned.admin && account.scopes.has("admin");
+      said.open = offered.filter((f) => everything || planned.open.includes(f));
+    }
+    if (planned.text === undefined) return { said };
+    const language = languageOf(planned.text, languages, this.language);
+    said.text = inLanguage(planned.text, language);
+    return { said, language };
+  }
+
+  private static inMaintenance(said: MaintenanceDocument, language?: string): HttpProblem {
+    return new HttpProblem(503, "maintenance", said.text ?? "This server is in maintenance; try again later.", {
+      title: "Maintenance",
+      headers: { "Retry-After": String(said.retry) },
+      language,
+      members: { maintenance: said },
+    });
+  }
+
+  /** Whether a maintenance under way closes `family` to this caller. */
+  closes(account: Account, family: string): boolean {
+    const planned = this.maintenance.planned;
+    if (planned === undefined || !this.maintenance.active || (planned.admin && account.scopes.has("admin")))
+      return false;
+    return !planned.open.includes(family === "sign_out" ? "account" : (family.split(".")[0] ?? family));
+  }
+
+  /**
+   * Throws the 503 of a maintenance that closes `family` to this caller (L-4.4-3). LanternApp does it for its own
+   * routes; a host does it for those it adds, once the caller is known and allowed. `sent`: the id of a file, of which
+   * `length` bytes are about to be sent: it goes on when it was begun before (L-4.4-10).
+   */
+  checkOpen(request: ServerRequest, account: Account, family: string, sent?: { file: string; length: number }): void {
+    if (sent !== undefined) {
+      const caller = this.slotKey(request);
+      if (!this.maintenance.active) {
+        if (sent.length > 0) this.maintenance.reads(caller, sent.file, sent.length);
+        return;
+      }
+      if (this.maintenance.begun(caller, sent.file)) return;
+    }
+    if (!this.closes(account, family)) return;
+    const found = this.maintenanceFor(account, request.languages);
+    if (found?.said.active) throw AppBase.inMaintenance(found.said, found.language); // it may have just ended
   }
 
   // Signed requests (SPEC.md § 5.4).
@@ -1063,6 +1159,11 @@ export abstract class AppBase {
     if (this.about !== undefined)
       doc["about"] = this.about.document(`${this.base}/v1/server/icon/${this.about.iconName}`, language);
     await this.telemetry?.refresh();
+    const maintenance = this.maintenanceFor(account, text ? [language] : languages);
+    if (maintenance !== undefined) {
+      doc["maintenance"] = maintenance.said;
+      if (maintenance.language !== undefined) doc["language"] = maintenance.language;
+    }
     const features = this.features(account);
     doc["account"] = acc;
     doc["features"] = features;

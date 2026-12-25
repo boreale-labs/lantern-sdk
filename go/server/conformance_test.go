@@ -219,6 +219,24 @@ func TestConformanceOfOtherAppBackups(t *testing.T) {
 	}
 }
 
+// A server in maintenance, closed to its owner too (SPEC.md § 4.4): its levels are those of what is left. L-4.4-1 to
+// L-4.4-12
+func TestConformanceInMaintenance(t *testing.T) {
+	for name, withAccounts := range map[string]bool{"anonymous": false, "with a token": true} {
+		t.Run(name, func(t *testing.T) {
+			m := server.NewMaintenance(nil)
+			defer m.Stop()
+			if _, err := m.Plan(server.PlannedMaintenance{End: time.Now().Add(time.Hour), Text: "The shelf moves to a larger disk.", CloseToAdmin: true}); err != nil {
+				t.Fatal(err)
+			}
+			runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, Maintenance: m}, withAccounts, anyLevel, []string{"maintenance.said", "maintenance.closed"}, nil)
+		})
+	}
+}
+
+// anyLevel is runSuite's levels for a server that reaches none in full.
+const anyLevel = ""
+
 // runSuite serves the demo library with opts, with accounts when withAccounts (a token bound to its key is given
 // to the suite), and runs the suite against it.
 func runSuite(t *testing.T, opts server.Options, withAccounts bool, levels string, expected []string, extra []string) {
@@ -341,7 +359,7 @@ func runSuiteAfter(t *testing.T, opts server.Options, withAccounts bool, levels 
 			t.Errorf("%s did not pass:\n%s", id, grep(report, id))
 		}
 	}
-	if m := regexp.MustCompile(`(?m)^Levels reached \([^)]*\): (.*)$`).FindStringSubmatch(report); m == nil || m[1] != levels {
+	if m := regexp.MustCompile(`(?m)^Levels reached \([^)]*\): (.*)$`).FindStringSubmatch(report); levels != anyLevel && (m == nil || m[1] != levels) {
 		t.Errorf("the levels reached are not %q:\n%s", levels, tail(report, 14))
 	}
 }
