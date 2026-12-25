@@ -471,7 +471,8 @@ struct Fleet
                        "peers":{"key":")"
                     + std::string(text) + R"(","grant_lifetime":600},"limits":{"page_size":500}})");
             }
-            if (path == std::string_view(chunks.url))
+            if (path == std::string_view(chunks.url)
+                || path == "/api/lantern/v1/chunks/sha256/" + hex_of(sha))
                 return json(index);
             if (path == "/api/lantern/v1/grants/sha256/" + hex_of(sha))
             {
@@ -776,6 +777,31 @@ TEST_CASE("client: what the app does is not a mirror's fault")
         CHECK(f.asked() == Asked { "north.example.org 65536" });
     }
     CHECK(file.left() == 1);
+}
+
+TEST_CASE("client: a file read by the index another server gave (22.6)")
+{
+    Fleet f;
+    const auto index = f.client->chunk_index_of(f.sha, f.size);
+    REQUIRE((index && *index));
+    f.name("north.example.org", f.lies(65536));
+    FileSources file(f.memory, f.target());
+    CHECK(file.use_index(**index));
+    f.client->find_sources(file, nullptr);
+    REQUIRE(file.index() != nullptr);
+    Collect sink;
+    REQUIRE(f.client->read_chunks(file, 0, 2, sink));
+    CHECK(sink.bytes == f.file.substr(0, 131072)); // the wrong chunk was asked of the server again
+    SUBCASE("not that of another file")
+    {
+        ChunkIndex other = **index;
+        other.sha256     = Sha256::of("another file");
+        CHECK_FALSE(file.use_index(other));
+        other = **index;
+        ++other.size;
+        CHECK_FALSE(file.use_index(other));
+        CHECK(same_digest(file.index()->sha256, f.sha));
+    }
 }
 
 TEST_CASE("client: the server's own error is the only one seen, its own bytes are checked too")

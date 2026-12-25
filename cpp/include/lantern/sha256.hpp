@@ -1,6 +1,9 @@
 // SHA-256 (FIPS 180-4), incremental: a download is hashed as it streams,
 // and its state can be saved with a partial file and taken up again after
 // a restart, so a resumed download is still checked whole.
+//
+// Built for an ARMv8 processor with its SHA-2 instructions (-march=armv8-a+crypto,
+// as devkitA64 does for the Switch), it uses them; the digests are the same.
 #pragma once
 
 #include <array>
@@ -44,7 +47,7 @@ class Sha256
     [[nodiscard]] static Digest of(std::string_view text) noexcept;
 
   private:
-    void compress(const std::uint8_t* block) noexcept;
+    void compress(const std::uint8_t* blocks, std::size_t count) noexcept;
     State state_;
 };
 

@@ -168,6 +168,14 @@ void FileSources::add_mirrors(std::span<const Mirror> mirrors)
     }
 }
 
+bool FileSources::use_index(const ChunkIndex& index)
+{
+    if (index.size != target_.size || !same_digest(index.sha256, target_.sha256))
+        return false;
+    index_.emplace(index, allocator_);
+    return true;
+}
+
 DownloadTarget FileSources::target() const noexcept
 {
     return target_;
