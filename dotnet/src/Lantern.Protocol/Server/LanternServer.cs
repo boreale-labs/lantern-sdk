@@ -350,6 +350,13 @@ public sealed partial class LanternServer
             _hub = new EventHub(events.Store ?? new MemoryEvents(options.Entropy), events.Keep);
         }
 
+        Maintenance = options.Maintenance
+            ?? new ServerMaintenance(options.Clock is { } clock ? () => DateTimeOffset.FromUnixTimeSeconds(clock()) : null);
+        if (_hub is not null)
+        {
+            Maintenance.Listen(AnnounceMaintenance);
+        }
+
         if (_hub is not null || _requests is not null)
         {
             library.Subscribe(changes =>
@@ -482,6 +489,7 @@ public sealed partial class LanternServer
 
     private async Task<ServerReply> RouteAsync(ServerRequest request, CancellationToken ct)
     {
+        Maintenance.Follow(); // what it tells is told before any answer says it (L-4.4-13)
         var path = request.Path;
         var notFound = ServerProblemException.NotFound("No such route on this server.");
         if (_gate is { } page && path == page.Auth.PairPath)
@@ -525,16 +533,24 @@ public sealed partial class LanternServer
             // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
             if (segments is ["pairing"])
             {
-                return request.Method == "POST"
-                    ? await PairStartAsync(request, ct).ConfigureAwait(false)
-                    : throw ServerProblemException.MethodNotAllowed(["POST"]);
+                if (request.Method != "POST")
+                {
+                    throw ServerProblemException.MethodNotAllowed(["POST"]);
+                }
+
+                await OpenAsync(request, Anonymous(_gate.Auth.Public), "pairing", null, 0, ct).ConfigureAwait(false);
+                return await PairStartAsync(request, ct).ConfigureAwait(false);
             }
 
             if (segments is ["pairing", { Length: > 0 }])
             {
-                return request.Method == "GET"
-                    ? await PairPollAsync(request, segments[1], ct).ConfigureAwait(false)
-                    : throw ServerProblemException.MethodNotAllowed(["GET"]);
+                if (request.Method != "GET")
+                {
+                    throw ServerProblemException.MethodNotAllowed(["GET"]);
+                }
+
+                await OpenAsync(request, Anonymous(_gate.Auth.Public), "pairing", null, 0, ct).ConfigureAwait(false);
+                return await PairPollAsync(request, segments[1], ct).ConfigureAwait(false);
             }
         }
 
@@ -563,6 +579,13 @@ public sealed partial class LanternServer
         if (route.Family == "sections" && !SectionsFor(who))
         {
             throw ServerProblemException.Unauthorized("The rankings are for the accounts."); // even of a public library (L-5.10-55)
+        }
+
+        // A file begun before the maintenance goes on: FileAsync looks
+        if (segments is not ["files", _])
+        {
+            var family = MaintenanceRules.FamilyOf(segments[0], segments is ["changes"] && Query(request).ContainsKey("wait")) ?? route.Family;
+            await OpenAsync(request, who, family, null, 0, ct).ConfigureAwait(false);
         }
 
         return await route.Handler(request, who, segments, ct).ConfigureAwait(false);
@@ -667,27 +690,14 @@ public sealed partial class LanternServer
     private async Task<ServerReply> HandshakeAsync(ServerRequest request, Caller caller, CancellationToken ct)
     {
         var apps = await AllAppsAsync(ct).ConfigureAwait(false);
-        var features = Vocabulary.Families.ToDictionary(f => f, _ => 0L, StringComparer.Ordinal);
-
-        // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-        foreach (var family in OfferedFamilies)
-        {
-            if (await MayAsync(caller, family, ct).ConfigureAwait(false))
-            {
-                features[family] = Documents.Schema;
-            }
-        }
-
-        // Whoever reaches the server may pair, with a key (SPEC.md § 4.2).
-        if (_gate is not null)
-        {
-            features["pairing"] = Documents.Schema;
-            features["signatures"] = Documents.Schema;
-        }
+        var features = await FeaturesAsync(caller, ct).ConfigureAwait(false);
 
         // One language for both texts (SPEC.md § 4.2)
         var text = _motd ?? _about?.Text;
-        var language = text?.LanguageFor(Languages(request), _language) ?? _language;
+        IReadOnlyList<string> languages = Languages(request);
+        var motdLanguage = text?.LanguageFor(languages, _language);
+        var (maintenance, spoken) = await MaintenanceForAsync(caller, motdLanguage is null ? languages : [motdLanguage], features, ct).ConfigureAwait(false);
+        var language = spoken ?? motdLanguage ?? _language;
         var messaging = May(caller, "messages") || May(caller, "admin.messages") ? _messageLimits : null;
         var parts = messaging is null ? MessageParts.None : MessageParts;
         var telemetry = features["telemetry"] == Documents.Schema ? _telemetry?.Settings : null;
@@ -701,8 +711,8 @@ public sealed partial class LanternServer
             Base = Base,
             Versions = [1],
             Platforms = await PlatformsOfAsync(apps, ct).ConfigureAwait(false),
-            Motd = _motd?.In(language),
-            About = _about?.Document(_iconDocument, language),
+            Motd = _motd?.In(motdLanguage!),
+            About = _about?.Document(_iconDocument, motdLanguage ?? language),
             Account = new Account
             {
                 Name = caller.Name,
@@ -747,10 +757,11 @@ public sealed partial class LanternServer
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
                 : null,
-            Language = text is null ? null : language,
+            Language = spoken ?? motdLanguage,
+            Maintenance = maintenance,
         };
         var reply = JsonReply(request, 200, hello.ToJson());
-        if (text is not null)
+        if (hello.Language is not null)
         {
             reply.Headers.Set("Content-Language", language);
         }

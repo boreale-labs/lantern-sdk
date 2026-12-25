@@ -103,6 +103,12 @@ public sealed partial class LanternServer
         }
 
         var file = await _library.FileAsync(id, ct).ConfigureAwait(false);
+        if (RangeOf(request, file) is not Unsatisfiable and var asked)
+        {
+            var length = request.Method == "GET" ? asked is Bytes(var from, var to) ? to - from + 1 : file.Size : 0;
+            await OpenAsync(request, caller, "library", id, length, ct).ConfigureAwait(false);
+        }
+
         // Asked first: what it refuses opens no file
         var pace = request.Method == "GET" ? await PaceAsync(request, caller, file, ct).ConfigureAwait(false) : null;
         var reply = ServeFile(request, file);

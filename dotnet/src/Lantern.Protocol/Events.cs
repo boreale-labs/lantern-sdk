@@ -14,7 +14,7 @@ public sealed record RawEvent(string Event, string Data, string? Id);
 
 /// <summary>An event of SPEC.md § 18.2.</summary>
 /// <param name="Id">A token of <c>/v1/changes</c> to resume from.</param>
-/// <param name="Event"><c>ready</c>, <c>library</c>, <c>request</c>, <c>pairing</c>, <c>save</c>, <c>sync</c> or <c>shutdown</c>.</param>
+/// <param name="Event"><c>ready</c>, <c>library</c>, <c>request</c>, <c>pairing</c>, <c>save</c>, <c>sync</c>, <c>message</c>, <c>maintenance</c> or <c>shutdown</c>.</param>
 /// <param name="Data">The document, with its <c>schema</c>; the fields this version does not know are kept.</param>
 public sealed record ServerEvent(string? Id, string Event, JsonElement Data);
 
@@ -32,7 +32,7 @@ public sealed record ServerEvent(string? Id, string Event, JsonElement Data);
 public static class EventRules
 {
     /// <summary>The events of this version (SPEC.md § 18.2); a later one may add others, which a reader skips.</summary>
-    public static IReadOnlyList<string> Known { get; } = ["ready", "library", "request", "pairing", "save", "sync", "message", "shutdown"];
+    public static IReadOnlyList<string> Known { get; } = ["ready", "library", "request", "pairing", "save", "sync", "message", "maintenance", "shutdown"];
 
     /// <summary>An event's <c>data</c> (SPEC.md § 13), in bytes.</summary>
     public const int DataLimit = 4096;

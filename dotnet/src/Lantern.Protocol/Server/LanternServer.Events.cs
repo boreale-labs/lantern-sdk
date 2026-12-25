@@ -14,7 +14,7 @@ namespace Lantern.Server;
 /// </summary>
 public sealed partial class LanternServer
 {
-    /// <summary>The scope each event asks for (SPEC.md § 18.2); <c>ready</c> and <c>shutdown</c> go to every stream.</summary>
+    /// <summary>The scope each event asks for (SPEC.md § 18.2); <c>ready</c>, <c>maintenance</c> and <c>shutdown</c> go to every stream.</summary>
     public static IReadOnlyDictionary<string, string> EventScopes { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         ["library"] = "library",
@@ -116,6 +116,12 @@ public sealed partial class LanternServer
                 continue;
             }
 
+            if (e.Event == "maintenance")
+            {
+                found.Add((e, e.Data)); // whatever the caller's scopes
+                continue;
+            }
+
             if (e.Event == "message" && e.Audience.Scope is null or "messages")
             {
                 if (caller.State != CallerState.Frozen && MessageEventFor(caller, e) is { } told)
@@ -211,7 +217,7 @@ public sealed partial class LanternServer
     /// Whether a stream's caller may still read events (SPEC.md § 18.1, L-18.1-8): its token not revoked, its account
     /// not frozen nor gone. The signature was checked when the stream opened: it is not checked again.
     /// </summary>
-    private async Task<Caller?> StillAllowedAsync(ServerRequest request, CancellationToken ct)
+    private async Task<Caller?> StillAllowedAsync(ServerRequest request, Caller known, CancellationToken ct)
     {
         try
         {
@@ -219,9 +225,9 @@ public sealed partial class LanternServer
             Allow(caller, "events");
             return caller;
         }
-        catch (ServerProblemException)
+        catch (ServerProblemException problem)
         {
-            return null;
+            return problem.Maintenance is null ? null : known; // accounts that cannot be read refuse nobody
         }
     }
 
@@ -363,6 +369,8 @@ public sealed partial class LanternServer
         var beating = TimeSpan.FromSeconds(options.Heartbeat) * 0.8;
         while (!ct.IsCancellationRequested)
         {
+            var over = Closes(current, "events"); // asked first: what announces it is then told, and is among the events read next
+            Maintenance.Follow();
             var position = JournalPosition();
             var top = hub.Seq;
             foreach (var (e, data) in await VisibleAsync(current, platform, last, ct).ConfigureAwait(false))
@@ -383,6 +391,11 @@ public sealed partial class LanternServer
                 yield break;
             }
 
+            if (over)
+            {
+                yield break;
+            }
+
             if (Stopwatch.GetElapsedTime(beat) >= beating)
             {
                 yield return Encoding.UTF8.GetBytes(": heartbeat\n\n");
@@ -398,7 +411,7 @@ public sealed partial class LanternServer
             await hub.WaitAsync(last, left < TimeSpan.FromMilliseconds(50) ? TimeSpan.FromMilliseconds(50) : left, ct).ConfigureAwait(false);
 
             // Before anything more is read for it: its account may have been deleted, and another made with the same name
-            var still = await StillAllowedAsync(request, ct).ConfigureAwait(false);
+            var still = await StillAllowedAsync(request, current, ct).ConfigureAwait(false);
             if (still is null)
             {
                 yield break;

@@ -148,7 +148,7 @@ public sealed partial class LanternClient
                 error = [];
             }
 
-            throw Error("file", response.Status, response.Headers, error);
+            throw FileRefusal(target, "file", response.Status, response.Headers, error);
         }
     }
 
@@ -172,6 +172,7 @@ public sealed partial class LanternClient
         private string? _at;
         private DateTimeOffset? _changed;
         private bool _due;
+        private bool _begun; // the server began to send the file: it goes on for as long as it answers, maintenance or not
         private double _renewAt = double.PositiveInfinity;
 
         /// <summary>What the file must be.</summary>
@@ -189,6 +190,12 @@ public sealed partial class LanternClient
         /// <summary>The grant, when the server gave one.</summary>
         internal Grant? Grant { get; set; }
 
+        /// <summary>Whether a maintenance kept the server from giving a grant: it is asked again once it is over.</summary>
+        internal bool Unanswered { get; private set; }
+
+        /// <summary>Whether something may be asked before the server.</summary>
+        internal bool HasSources => Origins().Count > 0;
+
         /// <summary>The peers that take the server's grants.</summary>
         internal IReadOnlyList<Peer> Peers { get; set; } = [];
 
@@ -201,11 +208,23 @@ public sealed partial class LanternClient
         /// </summary>
         internal async Task RenewAsync(CancellationToken cancellationToken)
         {
-            (_due, Grant, _renewAt) = (false, null, double.PositiveInfinity);
+            var before = Grant;
+            (_due, Grant, _renewAt, Unanswered) = (false, null, double.PositiveInfinity, false);
             Grant grant;
             try
             {
                 grant = await client.GrantAsync(expected.Sha256, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ProblemException error) when (error.Kind == ProblemKind.InMaintenance)
+            {
+                // The server gives no other grant: a mirror goes on for as long as this one lasts
+                Unanswered = true;
+                if (before is not null && PeerRules.GrantContents(before.GrantValue) is { } left && client.Now < left.Exp)
+                {
+                    (Grant, _renewAt) = (before, left.Exp);
+                }
+
+                return;
             }
             catch (Exception error) when (error is not (PinMismatchException or OperationCanceledException))
 #pragma warning disable CA1031 // no grant: what asks for one is passed by
@@ -309,7 +328,7 @@ public sealed partial class LanternClient
             var origin = free.Find(o => o.Url == _at) ?? free.FirstOrDefault();
             if (origin is null)
             {
-                var server = new RouteOrigin(Source.Server, file, null, false, (start, end, token) => client.AskServerAsync(expected.Sha256, file, start, end, token));
+                var server = new RouteOrigin(Source.Server, file, null, false, AskServerAsync);
                 origin = all.Prepend(server).MinBy(o => Later.Left(o.Url))!;
             }
 
@@ -319,6 +338,18 @@ public sealed partial class LanternClient
             }
 
             return origin;
+        }
+
+        private async Task<TransportResponse> AskServerAsync(long start, long end, CancellationToken cancellationToken)
+        {
+            if (!_begun)
+            {
+                await client.EnterAsync(client.FileFamily(file), cancellationToken).ConfigureAwait(false);
+            }
+
+            var response = await client.AskServerAsync(expected.Sha256, file, start, end, cancellationToken).ConfigureAwait(false);
+            _begun = true;
+            return response;
         }
 
         /// <summary>Waits until an origin may be asked.</summary>
@@ -412,10 +443,23 @@ public sealed partial class LanternClient
         /// Says what comes after an origin that failed (L-19.7-9 to L-19.7-11): one that asks to come back later is passed by
         /// until then, the server too, which is waited for; any other gives nothing more of this file, and of any other for an
         /// hour when it gave other bytes than the server's; a 403 first asks for another grant, once. <c>false</c> when it was
-        /// the server: nothing comes after it, and the error is the caller's.
+        /// the server: nothing comes after it, and the error is the caller's. A maintenance of the server's is waited for as
+        /// <see cref="ClientOptions.OnMaintenance"/> says, or thrown.
         /// </summary>
-        internal bool Failed(RouteOrigin origin, Exception error)
+        internal async Task<bool> FailedAsync(RouteOrigin origin, Exception error, CancellationToken cancellationToken)
         {
+            if (origin.IsServer && error is ProblemException { Kind: ProblemKind.InMaintenance } said)
+            {
+                await client.WaitOverAsync(expected.Sha256, file, said, cancellationToken).ConfigureAwait(false);
+                _begun = false;
+                if (Unanswered)
+                {
+                    await RenewAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                return true;
+            }
+
             if (Later.Holds(origin.Url, error, origin.IsServer))
             {
                 return true;

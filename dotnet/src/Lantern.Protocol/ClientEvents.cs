@@ -214,6 +214,13 @@ public sealed class EventSubscription : IDisposable
 
                 var next = _backoff.Next(_retry, _client.Jitter());
                 _wait = Math.Max(next, refused.RetryAfter ?? 0);
+                if (refused.Kind == ProblemKind.InMaintenance)
+                {
+                    // No failure: asked again once the server says
+                    _backoff.Reset();
+                    _wait = Math.Max(_retry / 1000.0, refused.RetryAfter ?? 0);
+                }
+
                 if (gone)
                 {
                     _keepOpen = true; // the stream goes on, from now
@@ -300,6 +307,7 @@ public sealed class EventSubscription : IDisposable
                 leave = true;
             }
 
+            _client.Announced(item);
             events.Add(item);
         }
 
@@ -342,6 +350,18 @@ public sealed partial class LanternClient
 
     internal async Task<EventsOpen> OpenEventsAsync(string? lastId, string? platform, bool reconnect, CancellationToken cancellationToken)
     {
+        try
+        {
+            return await TryOpenEventsAsync(lastId, platform, reconnect, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProblemException closed) when (reconnect && closed.Kind == ProblemKind.InMaintenance)
+        {
+            return new EventsOpen(null, closed, Dropped: false);
+        }
+    }
+
+    private async Task<EventsOpen> TryOpenEventsAsync(string? lastId, string? platform, bool reconnect, CancellationToken cancellationToken)
+    {
         if (Hello is null)
         {
             await HandshakeAsync(cancellationToken).ConfigureAwait(false);
@@ -358,6 +378,19 @@ public sealed partial class LanternClient
         }
 
         var url = await CallUrlAsync(call, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await EnterAsync(FamilyOf(call), cancellationToken).ConfigureAwait(false);
+        }
+        catch (TransportException) when (reconnect)
+        {
+            return new EventsOpen(null, null, Dropped: true);
+        }
+        catch (ProblemException off) when (reconnect && off.Status is 429 or (>= 500 and < 600))
+        {
+            return new EventsOpen(null, off, Dropped: false); // the server is not back yet, or not whole
+        }
+
         for (var attempt = 0; attempt < 2; attempt++)
         {
             var request = Prepare(call, url);
@@ -404,7 +437,7 @@ public sealed partial class LanternClient
                     body = [];
                 }
 
-                error = Error("events", response.Status, headers, body);
+                error = Refusal("events", response.Status, headers, body);
             }
 
             if (attempt == 0 && signed && error is ProblemException signing && Retry(signing, headers))
@@ -466,7 +499,13 @@ public sealed partial class LanternClient
             Query = [.. PlatformQuery(platform), ("since", since), ("wait", Text.Format($"{seconds}"))],
             Timeout = _options.Timeout + TimeSpan.FromSeconds(seconds),
         };
-        return await GetAsync(call, Changes.FromJson, cancellationToken).ConfigureAwait(false);
+        var changes = await GetAsync(call, Changes.FromJson, cancellationToken).ConfigureAwait(false);
+        foreach (var item in EventsOf(changes))
+        {
+            Announced(item);
+        }
+
+        return changes;
     }
 
     /// <summary>

@@ -79,12 +79,41 @@ public static class LanternEndpoints
     }
 
     /// <summary>
+    /// For an endpoint of the application's own, before it answers: true when <paramref name="family"/> (one of the handshake's
+    /// features) goes on, else it answered with the 503 of the server's maintenance, or the 401 of a token it does not know
+    /// (<see cref="LanternServer.CheckOpenAsync"/>). The request's body is left unread.
+    /// </summary>
+    /// <param name="server">The server.</param>
+    /// <param name="context">The request, and where to answer.</param>
+    /// <param name="family">The family the endpoint belongs to.</param>
+    /// <param name="file">The id of the file about to be sent, if any: it goes on when it was begun before the maintenance.</param>
+    /// <param name="length">How many of its bytes.</param>
+    /// <param name="proxies">As in <see cref="MapLantern"/>.</param>
+    /// <param name="secure">As in <see cref="MapLantern"/>.</param>
+    public static async Task<bool> CheckOpenAsync(
+        LanternServer server, HttpContext context, string family, string? file = null, long length = 0, TrustedProxies? proxies = null, bool? secure = null)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(context);
+        var ct = context.RequestAborted;
+        var request = await ReadAsync(server, context, proxies ?? NoProxy, secure, ct, withBody: false).ConfigureAwait(false);
+        if (await server.CheckOpenAsync(request, family, file, length, ct).ConfigureAwait(false) is not { } reply)
+        {
+            return true;
+        }
+
+        await WriteAsync(context, reply, ct).ConfigureAwait(false);
+        return false;
+    }
+
+    /// <summary>
     /// What to reserve for a body before any of it arrived: what the client announces is not a promise, so a held
     /// connection that announces the limit and sends nothing costs one page, not the limit.
     /// </summary>
     internal static int InitialCapacity(long? announced, int limit) => (int)Math.Min(announced ?? 0, Math.Min(limit + 1L, 1 << 16));
 
-    private static async Task<ServerRequest> ReadAsync(LanternServer server, HttpContext context, TrustedProxies proxies, bool? secure, CancellationToken ct)
+    private static async Task<ServerRequest> ReadAsync(
+        LanternServer server, HttpContext context, TrustedProxies proxies, bool? secure, CancellationToken ct, bool withBody = true)
     {
         var http = context.Request;
 
@@ -113,7 +142,7 @@ public static class LanternEndpoints
         // Read no more than the server will look at, and less before it knows who sends it
         var limit = server.BodyLimitBeforeAuth(headers);
         byte[] body = [];
-        if (http.ContentLength is null or > 0)
+        if (withBody && http.ContentLength is null or > 0)
         {
             using var memory = new MemoryStream(InitialCapacity(http.ContentLength, limit));
             var buffer = new byte[1 << 14];

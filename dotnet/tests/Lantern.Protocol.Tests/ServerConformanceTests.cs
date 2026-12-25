@@ -398,6 +398,40 @@ public sealed partial class ServerConformanceTests
         Assert.Equal(!closed, output.Contains("not +app_backups: not offered to this caller", StringComparison.Ordinal));
     }
 
+    /// <summary>A server in maintenance, closed to its owner too (SPEC.md § 4.4). L-4.4-1 to L-4.4-12</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheSuitePassesInMaintenance(bool withAccounts)
+    {
+        if (Python is null)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        const string Token = "fictional-token-of-mila-0123456789abcdef";
+        string[] scopes = ["library", "saves", "requests", "admin"];
+        var (accounts, tokens) = (new MemoryAccounts(), new MemoryTokens());
+        accounts.Insert(new AccountInfo("mila", scopes));
+        await tokens.InsertAsync(
+            TokenStore.Hash(Token), new TokenRecord { Id = "d_1", Account = "mila", Device = "console", Scopes = scopes, Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        var options = Served.Options() with { Events = new EventOptions(), Peers = new PeersOptions() };
+        await using var served = await Served.StartAsync(!withAccounts ? options : options with
+        {
+            Auth = new ServerAuth(accounts, tokens) { BearerOnly = true, Admin = accounts },
+            Saves = new SaveOptions(new MemorySaves()),
+            Requests = new MemoryRequests(),
+        });
+        served.Server.Maintenance.Plan(new() { End = DateTimeOffset.UtcNow.AddHours(1), Text = "The shelf moves to a larger disk.", Admin = false });
+
+        string[] token = withAccounts ? ["--token", Token] : [];
+        var output = await RunAsync([served.Url, "--origin", DemoLibrary.Origin, .. token]);
+        Assert.Matches(Passed(), output);
+        Assert.Matches(@"(?m)^PASS\s+§ \S+\s+maintenance\.said\s", output);
+        Assert.Matches(@"(?m)^PASS\s+§ \S+\s+maintenance\.closed\s", output);
+        served.Server.Maintenance.Stop();
+    }
+
     [GeneratedRegex(@"\d+ passed, 0 failed")]
     private static partial Regex Passed();
 }
