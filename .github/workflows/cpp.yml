@@ -238,7 +238,7 @@ jobs:
   sanitizers:
     name: linux (${{ matrix.preset }}, clang)
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30 # a change of a public header builds without the cache: 11 minutes
     strategy:
       fail-fast: false
       matrix:
