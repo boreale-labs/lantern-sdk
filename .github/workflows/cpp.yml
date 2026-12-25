@@ -238,7 +238,8 @@ jobs:
   sanitizers:
     name: linux (${{ matrix.preset }}, clang)
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # Under ASan on a slow runner: twelve minutes to build without ccache, over eight of tests
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -278,7 +279,7 @@ jobs:
   tidy:
     name: clang-tidy (${{ matrix.stdlib }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -537,7 +538,7 @@ jobs:
           key: switch2
       - name: ounce-devkit install script
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/install.sh" \
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" \
             "https://raw.githubusercontent.com/ouncebrew/ounce-devkit/$OUNCE_DEVKIT_COMMIT/install.sh"
       # The script calls dkp-pacman itself: the action's run mode gives it the same retries and offline fallback.
       - name: libounce
