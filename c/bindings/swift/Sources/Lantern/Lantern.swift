@@ -5,8 +5,8 @@
 // icon, a page of apps with the console each is for, the account and the
 // messages; Messages.swift what a message holds beyond its text, Saves.swift the
 // encrypted saves, Sections.swift the lists of games, Sources.swift the
-// downloads, from the server and its mirrors, and Telemetry.swift the
-// telemetry. The CI builds the package and runs its tests.
+// downloads, from the server and its mirrors, Offline.swift those that go on
+// while the server is away, and Telemetry.swift the telemetry. The CI builds the package and runs its tests.
 import CLantern
 import Foundation
 
@@ -38,9 +38,13 @@ public struct LanternError: Error, CustomStringConvertible {
     public let httpStatus: Int
     public let code: String
     public let detail: String
+    /// Erase what `Client.permit(_:platform:)` gave, when any call throws this: the token was revoked, or the
+    /// account frozen. False when the server is only away (L-27.6-2).
+    public let erasesPermit: Bool
 
     init(_ error: lantern_error) {
         var copy = error
+        erasesPermit = lantern_offline_erases(&copy)
         status = error.status
         httpStatus = Int(error.http_status)
         code = withUnsafeBytes(of: &copy.code_text) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
@@ -103,7 +107,7 @@ final class TransportBox {
 
     private func answer(_ r: lantern_request, _ headers: [(String, String)]) throws -> HTTPResponse {
         if let mirrors, r.by_ca || r.check != nil {
-            let request = MirrorRequest(url: string(r.url), headers: headers, patience: r.patience_ms, check: r.check)
+            let request = MirrorRequest(r, headers: headers)
             defer { request.forget() }
             return try mirrors.send(request)
         }
@@ -364,6 +368,13 @@ public final class Client {
     public func setToken(_ token: String) throws {
         var error = newError()
         try check(lantern_client_set_bearer_token(client, token, &error), error)
+    }
+
+    /// A token bound to `key`, the one this device paired with: every request that carries it is signed.
+    public func setToken(_ token: String, key: DeviceKey) throws {
+        var error = newError()
+        let status = key.lend { lantern_client_set_credentials(client, token, $0, &error) }
+        try check(status, error)
     }
 
     /// The account of the token (SPEC.md 5.8); nil for a document of a newer schema.

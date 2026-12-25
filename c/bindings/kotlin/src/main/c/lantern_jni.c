@@ -149,10 +149,11 @@ static jobject ask_mirror(JNIEnv* env, const native_client* native, const lanter
 {
     jclass type   = (*env)->FindClass(env, "dev/boreale/lantern/MirrorRequest");
     jobject asked = (*env)->NewObject(env, type,
-        (*env)->GetMethodID(env, type, "<init>", "(Ljava/lang/String;[Ljava/lang/String;IJ)V"),
+        (*env)->GetMethodID(env, type, "<init>", "(Ljava/lang/String;[Ljava/lang/String;IIJJ)V"),
         new_string(env, request->url), header_lines(env, request),
         (jint)(request->patience_ms > INT32_MAX ? INT32_MAX : request->patience_ms),
-        (jlong)(intptr_t)request->check);
+        (jint)(request->within_ms > INT32_MAX ? INT32_MAX : request->within_ms),
+        (jlong)(intptr_t)request->check, (jlong)(intptr_t)request->witness);
     if (asked == NULL)
         return NULL;
     return (*env)->CallObjectMethod(env, asked,
