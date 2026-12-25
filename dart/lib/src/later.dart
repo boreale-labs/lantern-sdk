@@ -49,9 +49,14 @@ final class Later {
   Later(this.patience, this._clock);
 
   /// The seconds to leave [url] alone; `null` when [error] asks for no wait,
-  /// and for the [server]'s own once it asked for more than [patience]: when to
-  /// come back is then the caller's to say.
-  double? holds(String url, Object error, {required bool server}) {
+  /// and for the [server]'s own, or any when [patient], once it asked for more
+  /// than [patience]: when to come back is then the caller's to say.
+  double? holds(
+    String url,
+    Object error, {
+    required bool server,
+    bool patient = false,
+  }) {
     if (error is! ProblemException || !isLater(error)) {
       return null;
     }
@@ -62,7 +67,7 @@ final class Later {
       (error.retryAfter ?? 0).toDouble(),
     );
     final asked = (before?.asked ?? 0) + wait;
-    if (server && asked * 1e6 > patience.inMicroseconds) {
+    if ((server || patient) && asked * 1e6 > patience.inMicroseconds) {
       return null;
     }
     // A mirror and a peer know no account (L-6.7-6)

@@ -34,7 +34,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
-import 'dart:math' show max;
+import 'dart:math' show max, min;
 import 'dart:typed_data';
 
 import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
@@ -53,7 +53,8 @@ import '../limits.dart' as limits;
 import '../maintenance.dart' show familyOfRoute;
 import '../messages.dart' show seenAtOnce;
 import '../missing.dart' show missingApps;
-import '../peers.dart' show plainHttpToPeer, signGrant;
+import '../offline.dart';
+import '../peers.dart' show mirrorsLimit, plainHttpToPeer, signGrant;
 import '../profiles.dart' show profile, titleIdOk;
 import '../queue.dart';
 import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
@@ -83,6 +84,8 @@ import 'maintenance.dart';
 import 'message.dart';
 import 'message_parts.dart';
 import 'messages.dart';
+import 'offline_store.dart';
+import 'permits.dart';
 import 'problem.dart';
 import 'queue.dart';
 import 'rankings.dart';
@@ -99,6 +102,7 @@ part 'cors.dart';
 part 'events_routes.dart';
 part 'maintenance_routes.dart';
 part 'messages_routes.dart';
+part 'offline_routes.dart';
 part 'peers_routes.dart';
 part 'queue_routes.dart';
 part 'sync_routes.dart';
@@ -288,6 +292,13 @@ final class ServerOptions {
   /// server without one sends the files as they are asked.
   final FileLine? queue;
 
+  /// What the server signs for when it is away, which offers `offline` (SPEC.md
+  /// § 27) to paired devices whose token is bound to a key. It needs [auth], and
+  /// [peers], whose grant key signs: keep its [PeersOptions.seed], or a restart
+  /// voids every permit. [LanternServer.offlineSettings] changes the settings
+  /// while the server runs.
+  final OfflineOptions? offline;
+
   /// Events (SPEC.md § 18): the stream and the long poll, with these limits;
   /// `null`, the default, offers none.
   final EventOptions? events;
@@ -338,6 +349,7 @@ final class ServerOptions {
     this.pace,
     this.maintenance,
     this.queue,
+    this.offline,
     int Function()? clock,
     this.entropy = secureEntropy,
   }) : secret = secret ?? _drawSecret(entropy),
@@ -397,6 +409,9 @@ final class Caller {
   /// The device's id.
   final String? deviceId;
 
+  /// The 32 bytes of the key the token is bound to, when it is.
+  final Uint8List? _key;
+
   /// A caller.
   const Caller({
     required this.state,
@@ -406,8 +421,22 @@ final class Caller {
     this.ratingCap,
     this.device,
     this.deviceId,
-  });
+  }) : _key = null;
+
+  const Caller._ofToken({
+    required Uint8List? key,
+    required this.state,
+    this.name,
+    required this.scopes,
+    this.ratingCap,
+    this.device,
+    this.deviceId,
+  }) : bound = key != null,
+       _key = key;
 }
+
+bool _hasAKey(Caller caller) =>
+    caller.name != null && caller.deviceId != null && caller._key != null;
 
 typedef _Handler =
     Future<ServerReply> Function(
@@ -468,6 +497,24 @@ final class LanternServer extends _Core
   /// or removed with `null`, while the server runs.
   FileLine? queue;
 
+  /// The settings of the permits (SPEC.md § 27), which may change while the
+  /// server runs; `off` without [ServerOptions.offline]. The permits given
+  /// already stay good until they end: a shorter lifetime is for the next ones.
+  ///
+  /// Throws a [DocumentException] when set to a lifetime out of
+  /// [permitLifetimeRange], or on a server without [ServerOptions.offline].
+  OfflineSettings get offlineSettings =>
+      _permits?.settings ?? const OfflineSettings(off: true);
+
+  set offlineSettings(OfflineSettings settings) {
+    final permits = _permits;
+    if (permits == null) {
+      throw const DocumentException('this server signs no permit', 'offline');
+    }
+    settings.check();
+    permits.settings = settings;
+  }
+
   /// The path every route lives under.
   @override
   final String base;
@@ -504,6 +551,7 @@ final class LanternServer extends _Core
   final _Serial _syncLock = _Serial();
   final Future<SigningKey>? _grantKey;
   final int _grantLifetime;
+  final Permits? _permits;
   final SourceNamer? _sourceNamer;
   @override
   final Pacer? _pacer;
@@ -582,6 +630,7 @@ final class LanternServer extends _Core
           ? SigningKey.fromSeed(_drawSecret(o.entropy))
           : SigningKey.fromSeed(o.peers!.seed!),
       _grantLifetime = o.peers?.lifetime ?? 600,
+      _permits = o.offline == null ? null : Permits(o.offline!),
       _sourceNamer = o.peers?.sources,
       _pacer = o.pace,
       _hub = o.events == null
@@ -702,6 +751,17 @@ final class LanternServer extends _Core
       final seed = peers.seed;
       if (seed != null && seed.length != 32) {
         throw const DocumentException('a 32-byte seed', 'peers.seed');
+      }
+    }
+    final offline = options.offline;
+    if (offline != null) {
+      offline.settings.check();
+      if (auth == null || peers == null) {
+        throw const DocumentException(
+          'permits are for paired devices, and signed by the grant key: give '
+              'auth and peers',
+          'offline',
+        );
       }
     }
     if (options.syncItems < 1 || options.syncItems > 100000) {
@@ -1250,6 +1310,12 @@ final class LanternServer extends _Core
           ? HandshakePeers(
               key: toBase64((await _grantKey!).publicKey),
               grantLifetime: _grantLifetime,
+            )
+          : null,
+      offline: features['offline'] == docs.schema
+          ? HandshakeOffline(
+              lifetime: offlineSettings.lifetime,
+              peers: offlineSettings.peers,
             )
           : null,
       telemetry: telemetered?.announced,

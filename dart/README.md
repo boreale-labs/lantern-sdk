@@ -49,7 +49,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | – | – |
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
-| `offline` | – | – |
+| `offline` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -480,6 +480,59 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     await install.undo(); // IntegrityException: the whole file is not the document's
   }
   ```
+- **While the server is away** (SPEC.md § 27): a server may sign in advance what a
+  device may read. With this _permit_, mirrors, and consoles nearby when its owner
+  allows it, go on giving games while it is unreachable. Only a token bound to a
+  device key (`setToken` with a `SigningKey`) has one:
+
+  ```dart
+  // At each refresh of the catalogue; it asks the server once a day at most, and
+  // gives back what is kept otherwise
+  try {
+    kept = await client.permit(kept, platform: 'switch'); // null: this server gives none any more, erase it
+  } on LanternException catch (error) {
+    if (erasesPermit(error)) {
+      kept = null; // the token was revoked, or the account frozen
+    } // else keep it: the server is only away
+  }
+  store.save(catalogue, kept?.toJson()); // both in one write, where the token is kept
+
+  // A file of the catalogue kept, whether the server answers or not
+  final from = await client.downloadWithoutServer(
+    app,
+    kept,
+    FileSink('frostline.nsz'),
+    Sources(
+      sourceTransport: mirrors,
+      memory: memory,
+      peers: found,
+      peerTransport: IoPeerTransport(),
+    ),
+  );
+  ```
+
+  - `KeptPermit.fromJson` reads what was kept, checked again whole: `null` for
+    anything else.
+  - The server is asked first, always. The permit serves when it cannot be
+    reached, says nothing for 10 seconds, or answers `5xx` other than a waiting
+    line; an answer such as `404` or `401` is thrown as usual. While a holder
+    gives, the server is tried again each minute, and goes on with the file from
+    where it stands.
+  - The permit's mirrors come first, then two consoles at most, of a private
+    network, over HTTPS. One that drips, or asks to wait for longer than
+    `ClientOptions.patience`, is left; a slow one alone is cut now and then to try
+    the server. A mirror is known by its `spki`, or by the CA store; a console by
+    the card its server signed for its certificate, so the user is asked nothing
+    and no pin changes (L-27.5-7). Until then it is sent no permit.
+  - Each request is signed by the device key for the certificate the holder shows,
+    so what a holder receives opens nothing elsewhere. It holds no name, token or
+    server address.
+  - Sizes, hashes and chunk indexes are the server's own, from the catalogue kept:
+    a holder that lies is left, and the next one goes on from the last chunk
+    checked. A clock that drifted is put right by the holder's `Date`, once, for
+    these requests alone (L-27.6-5).
+  - Without anyone to give the file, the server's own error is thrown.
+    `readWithoutServer` is the same for an installer, as `readAppChecked`.
 - **Static libraries** (SPEC.md § 21): `StaticLibrary.open` reads one from a
   `TransportSource` (a web host) or a `FolderSource` (`io.dart`); `findLibrary`
   tells a server from a static library at an address. A newer `schema` is a
@@ -710,7 +763,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   devices and invitations (`SqliteAccounts.open`), the requests
   (`SqliteRequests.open`), the sync data (`SqliteSync.open`), the activity, the
   messages and the telemetry (`SqliteActivity.open`, `SqliteMessages.open`,
-  `SqliteTelemetry.open`), the events (`SqliteEvents.open`), the
+  `SqliteTelemetry.open`), the events (`SqliteEvents.open`), the permits
+  (`SqliteOffline.open`), the
   changes of a library (`SqliteJournal.open`), and, each in a
   folder, the save backups with their uploads under way (`FileSaves.open`) and
   the apps' own backups (`FileAppBackups.open`), all in the Python stores' own
@@ -850,6 +904,67 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     not count in `keep`: `server.maintenance` says when there is one.
   - A line that fails goes to `onError`, and the file is sent. `server.queue` sets
     it, or removes it, while the server runs.
+- **While the server is away** (SPEC.md § 27), with `ServerOptions.offline`: the
+  server signs in advance what each device may read, and mirrors and consoles give
+  files on it. It needs accounts and `ServerOptions.peers`, whose key signs
+  permits too:
+
+  ```dart
+  final server = LanternServer(
+    library,
+    ServerOptions(
+      uid: uid,
+      name: 'My shelf',
+      auth: auth,
+      peers: PeersOptions(seed: seed),
+      offline: OfflineOptions(
+        store: SqliteOffline.open('offline.sqlite3'), // what it signed, to take it back: never in memory on a real server
+        settings: const OfflineSettings(lifetime: 7 * 86400),
+        mirrors: (query) => north.of(query), // the mirrors that take permits, each with its spki
+      ),
+    ),
+  );
+  // Its owner's switches, while it runs
+  server.offlineSettings = const OfflineSettings(peers: true);
+  ```
+
+  - A permit cannot be called back from a holder that is cut off too: `lifetime`
+    (an hour to 30 days) is the longest that a right taken away can last there.
+    Say so where the owner sets it (L-27.7-1).
+  - What is withdrawn needs no call of yours. At each request of the family, the
+    lists it signed are compared with what each device may read now: a device
+    revoked, an account frozen or deleted, a scope or a rating cap, a file hidden
+    or removed are found there, and mirrors learn of them within a minute.
+  - `OfflineOptions.away` gives the SHA-256 of the files that are away for a
+    moment (a disk unplugged), which are not withdrawn for that; it throws while
+    the library is being read, rather than withdraw everything.
+
+  Who gives on permits, a mirror or a console that shares, asks a `Holder` before
+  each file. The library has no peer server: the route is yours.
+
+  ```dart
+  final holder = await Holder.open(HolderOptions(
+    uid: uid,
+    key: grantKey,
+    ask: client.askWithdrawn,
+    spki: spki,
+    account: kept.says.account, // a console: the devices of its own account alone
+    kept: state, // to start again while its server is away
+    save: keepState,
+  ));
+  holder.watch(); // asks each minute what was withdrawn; `stop` ends it
+
+  // GET <base>/v1/blobs/sha256/{sha}, with Lantern-Permit: 403, the same whatever the reason
+  final reply = await holder.refuse(request, sha) ?? give(sha);
+  reply.headers.set('Date', holder.date); // for a client whose clock is wrong
+  ```
+
+  - A console that shares needs HTTPS and its server's card (`shareCard`, asked
+    each day, given at `/v1/offline/cards/{uid}`). It stops when its server
+    refuses one, or says in its handshake that consoles give no more (L-27.5-9),
+    and says so with `dropCard`.
+  - A mirror behind a proxy of the same device that holds the certificate listens
+    on loopback, with its name in `HolderOptions.hosts`.
 - **Behind a reverse proxy.** The limits of pairing, of event streams and of
   remembered signatures count by address, and behind a proxy every client has
   the proxy's. Name it, and they count a client by its `X-Forwarded-For`

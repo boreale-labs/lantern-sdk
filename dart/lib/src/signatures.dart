@@ -180,7 +180,9 @@ final class SigningKey {
   /// Signs a request (SPEC.md § 5.4). [url] is absolute; [authorization] is the
   /// Authorization header when the request has one (it is then covered);
   /// [body] is covered through its `Content-Digest` when it is not empty.
-  /// [created] is Unix seconds; [nonce] is [newNonce]'s.
+  /// [created] is Unix seconds; [nonce] is [newNonce]'s. [named] is for a kind
+  /// of request that also covers other headers, after the address: each one's
+  /// name in lower case and its value (a permit's, SPEC.md § 27.4).
   ///
   /// Throws a [DocumentException] when [url] is not an absolute http(s) URL, or
   /// [nonce] is not 22 to 64 characters of base64url.
@@ -191,6 +193,7 @@ final class SigningKey {
     List<int> body = const [],
     required int created,
     required String nonce,
+    List<(String, String)> named = const [],
   }) async {
     if (!_nonce.hasMatch(nonce)) {
       throw const DocumentException(
@@ -201,7 +204,11 @@ final class SigningKey {
     final withBody = body.isNotEmpty;
     final digest = withBody ? contentDigest(body) : null;
     final params = signatureParams(
-      signedComponents(withToken: authorization != null, withBody: withBody),
+      signedComponents(
+        withToken: authorization != null,
+        withBody: withBody,
+        named: named,
+      ),
       created,
       nonce,
       keyid,
@@ -209,6 +216,7 @@ final class SigningKey {
     final base = signatureBase(
       method: method.toUpperCase(),
       uri: targetUri(url),
+      named: named,
       authorization: authorization,
       digest: digest,
       params: params,
@@ -294,13 +302,16 @@ String receivedUri(String scheme, String host, String target) {
   return targetUri('$scheme://$h$slash$target');
 }
 
-/// The components a request covers, in their order.
+/// The components a request covers, in their order; [named] are the others that
+/// its kind asks for, as [SigningKey.signRequest] takes them.
 List<String> signedComponents({
   required bool withToken,
   required bool withBody,
+  List<(String, String)> named = const [],
 }) => [
   '@method',
   '@target-uri',
+  for (final (name, _) in named) name,
   if (withToken) 'authorization',
   if (withBody) 'content-digest',
 ];
@@ -324,9 +335,11 @@ String signatureBase({
   String? authorization,
   String? digest,
   required String params,
+  List<(String, String)> named = const [],
 }) => [
   '"@method": $method',
   '"@target-uri": $uri',
+  for (final (name, value) in named) '"$name": $value',
   if (authorization != null) '"authorization": $authorization',
   if (digest != null) '"content-digest": $digest',
   '"@signature-params": $params',
@@ -500,6 +513,38 @@ Future<VerifiedSignature> verifyRequest({
   int skew = defaultSkew,
   required double now,
 }) async {
+  final verified = await verifySignature(
+    method: method,
+    uri: uri,
+    headers: headers,
+    publicKey: publicKey,
+    withToken: withToken,
+    withBody: withBody,
+    skew: skew,
+    now: now,
+  );
+  if (!nonces.take(verified.keyid, verified.nonce, now, network: network)) {
+    throw const SignatureRefused(
+      'signature_replayed',
+      'This nonce was taken already: a new one for each request.',
+    );
+  }
+  return verified;
+}
+
+/// The checks of [verifyRequest] but for the nonce, which is the caller's to
+/// take, for a request that also covers [named] (a permit's, SPEC.md § 27.4).
+Future<VerifiedSignature> verifySignature({
+  required String method,
+  required String uri,
+  required RequestHeaders headers,
+  required List<int> publicKey,
+  required bool withToken,
+  required bool withBody,
+  List<(String, String)> named = const [],
+  int skew = defaultSkew,
+  required double now,
+}) async {
   final rawInput = headers.signatureInput;
   final rawValue = headers.signature;
   if (rawInput == null ||
@@ -530,7 +575,11 @@ Future<VerifiedSignature> verifyRequest({
     );
   }
   final covered = m.group(1)!.split(' ').map((c) => c.replaceAll('"', ''));
-  final wanted = signedComponents(withToken: withToken, withBody: withBody);
+  final wanted = signedComponents(
+    withToken: withToken,
+    withBody: withBody,
+    named: named,
+  );
   if (covered.join(' ') != wanted.join(' ')) {
     throw SignatureRefused(
       'signature_invalid',
@@ -553,6 +602,7 @@ Future<VerifiedSignature> verifyRequest({
   final base = signatureBase(
     method: method.toUpperCase(),
     uri: uri,
+    named: named,
     authorization: withToken ? headers.authorization : null,
     digest: withBody ? headers.contentDigest : null,
     params: input.substring(signatureLabel.length + 1),
@@ -573,14 +623,7 @@ Future<VerifiedSignature> verifyRequest({
           'Date, and sign within $skew s.',
     );
   }
-  final nonce = m.group(3)!;
-  if (!nonces.take(kid, nonce, now, network: network)) {
-    throw const SignatureRefused(
-      'signature_replayed',
-      'This nonce was taken already: a new one for each request.',
-    );
-  }
-  return VerifiedSignature(kid, created, nonce);
+  return VerifiedSignature(kid, created, m.group(3)!);
 }
 
 /// `Accept-Signature` (RFC 9421 § 5.1) for a 401 of a signature: the components

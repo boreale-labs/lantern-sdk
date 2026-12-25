@@ -13,6 +13,8 @@ import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol_sqlite/lantern_protocol_sqlite.dart';
 import 'package:test/test.dart';
 
+import '../../test/support/offline_store.dart';
+
 const int _at = 1796385600; // 2026-12-04T12:00:00Z
 
 void main() {
@@ -87,6 +89,20 @@ void main() {
     ),
   ]) {
     test('the requests, in $where', () => _requests(open()));
+  }
+  var files = 0;
+  for (final (where, open) in <(String, OfflineStore Function())>[
+    ('memory', MemoryOffline.new),
+    (
+      'a file',
+      () {
+        final store = SqliteOffline.open('${folder.path}/offline${files++}');
+        addTearDown(store.close);
+        return store;
+      },
+    ),
+  ]) {
+    test('the permits, in $where', () => checkOfflineStore(open));
   }
   for (final (where, open) in <(String, SyncStore Function(int Function()))>[
     ('memory', (clock) => MemorySyncStore(clock: clock)),
