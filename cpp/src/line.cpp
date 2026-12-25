@@ -99,9 +99,10 @@ std::optional<QueuePlace> ServerLine::place(const Allocator& allocator) const
 void ServerLine::said(std::optional<QueuePlace> place)
 {
     const std::scoped_lock lock(mutex_);
-    place_.reset();
     if (place)
         place_.emplace(*place, allocator_);
+    else
+        place_.reset();
     told_ = false;
     ++reads_;
     if (place_ && place_->state == place_waiting)
