@@ -507,3 +507,25 @@ TEST_CASE("client: one asks for all that wait (L-25.5-3)")
     CHECK(s.asked("/queue") <= 11);
     CHECK(s.asked("/files/") == 3); // the refusal, then each
 }
+
+TEST_CASE("client: another client of the device leaves the place, another device does not have it (25.5)")
+{
+    Shelf s;
+    s.full();
+    REQUIRE(s.client->set_bearer_token("lt_lea-0123456789"));
+    REQUIRE(s.client->queue_place());
+    REQUIRE(s.line.place());
+    // One more on the same line, with the same access: nothing changed for the server
+    Client second = s.make(true);
+    REQUIRE(second.handshake());
+    REQUIRE(second.set_bearer_token("lt_lea-0123456789"));
+    CHECK(s.line.place());
+    REQUIRE(second.set_bearer_token("lt_lea-0123456789"));
+    CHECK(s.line.place());
+    REQUIRE(second.set_bearer_token("lt_max-0123456789"));
+    CHECK_FALSE(s.line.place());
+    REQUIRE(s.client->queue_place());
+    REQUIRE(s.line.place());
+    second.clear_bearer_token();
+    CHECK_FALSE(s.line.place());
+}

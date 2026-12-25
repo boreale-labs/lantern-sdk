@@ -907,7 +907,8 @@ class Client
     [[nodiscard]] std::string_view family_at(std::string_view url, bool file) const;
     [[nodiscard]] Error in_maintenance() const;
     [[nodiscard]] Result<void> enter(std::string_view family, std::optional<std::uint64_t> seen = {});
-    void another_caller() noexcept;
+    // `device`: whether the server takes this client for another one than before.
+    void another_caller(bool device) noexcept;
     void maintenance_seen(const std::optional<Maintenance>& said);
     [[nodiscard]] std::uint32_t maintenance_refused(
         const std::optional<Maintenance>& said, std::uint32_t retry_after);
