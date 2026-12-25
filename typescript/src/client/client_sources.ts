@@ -14,7 +14,7 @@ import {
 } from "./client_common.ts";
 import { ClientPeers } from "./client_peers.ts";
 import type { DownloadSink } from "./download.ts";
-import { FileReader, type Origin, READING, RESTART, type Reading, Route } from "./route.ts";
+import { FileReader, type Origin, READING, RESTART, type Reading, Route, type RouteHost } from "./route.ts";
 import { readBody, type Transport, type TransportResponse } from "./transport.ts";
 
 /** A file of the library: an app's, a homebrew package's. */
@@ -48,11 +48,14 @@ export abstract class ClientSources extends ClientPeers {
     return (await this._chunkIndex(file))?.index;
   }
 
-  protected async _chunkIndex(file: DeltaFileArg): Promise<{ raw: Uint8Array; index: chunks.ChunkList } | undefined> {
+  protected async _chunkIndex(
+    file: DeltaFileArg,
+    timeout?: number,
+  ): Promise<{ raw: Uint8Array; index: chunks.ChunkList } | undefined> {
     const ref = file.chunks;
     if (ref === undefined) return undefined;
     try {
-      const raw = await this.readIndex(ref);
+      const raw = await this.readIndex(ref, timeout);
       return { raw, index: chunks.readChunkIndex(raw, ref, file.sha256, file.size, { hash: this.hash }) };
     } catch (e) {
       if (e instanceof chunks.UnusableIndex || e instanceof NewerSchema) return undefined;
@@ -73,13 +76,13 @@ export abstract class ClientSources extends ClientPeers {
     }
   }
 
-  protected async readIndex(ref: ChunksRef): Promise<Uint8Array> {
+  protected async readIndex(ref: ChunksRef, timeout = this.timeout): Promise<Uint8Array> {
     const url = this.onOrigin(ref.url, "chunk index");
     if (!Number.isInteger(ref.size) || ref.size < 0 || ref.size > chunks.INDEX_LIMIT)
       throw new chunks.UnusableIndex(`an index of ${ref.size} bytes`);
     await this.enter(this.fileFamily(url));
     const request = await this.prepare("GET", url, { headers: { Accept: JSON_TYPE } });
-    const response = await this.transport.send(request, { timeout: this.timeout });
+    const response = await this.transport.send(request, { timeout });
     this.lastSpki = response.spki;
     try {
       if (response.status !== 200) {
@@ -140,24 +143,40 @@ export abstract class ClientSources extends ClientPeers {
           origin: () => this.#origin("mirror", url, async () => this.elsewhere({ verify: true })),
         })),
       ],
-      server: {
-        kind: "server",
-        url: this.url(file.file),
-        grant: false,
-        open: async (start, end) => {
-          if (!route.begun) await this.enter(this.fileFamily(file.file));
-          const who = {};
-          try {
-            await this.waitTurn(who, file.sha256, file.file); // each range: a turn may end between two
-            const response = await this.#fromServer(file.file, start, end);
-            route.begun = true;
-            this.line.served(who);
-            return response;
-          } finally {
-            this.line.release(who);
-          }
-        },
+      server: this.serverOrigin(file, () => route),
+      ...this.routeEars(file),
+    });
+    if (peers.length > 0 || (named && this.hello?.peers !== undefined)) await route.renew();
+    return route;
+  }
+
+  /** The server, as the origin of a file. `away`: for how long it may be silent, when others may give it (§ 27.6). */
+  protected serverOrigin(file: LibraryFile, route: () => Route, away?: number): Origin {
+    return {
+      kind: "server",
+      url: this.url(file.file),
+      grant: false,
+      open: async (start, end) => {
+        if (!route().begun) await this.enter(this.fileFamily(file.file));
+        const who = {};
+        try {
+          await this.waitTurn(who, file.sha256, file.file, away !== undefined); // each range: a turn may end between two
+          const response = await this.#fromServer(file.file, start, end, away);
+          route().begun = true;
+          this.line.served(who);
+          return response;
+        } finally {
+          this.line.release(who);
+        }
       },
+    };
+  }
+
+  /** What a route tells its client, and what it has it wait for. */
+  protected routeEars(
+    file: LibraryFile,
+  ): Pick<RouteHost, "failure" | "patience" | "hear" | "pause" | "stopped" | "queues" | "waitOver"> {
+    return {
       failure: (f) => this.onSourceFailure(f),
       patience: this.patience,
       hear: (heard) => this.hear(heard),
@@ -165,9 +184,7 @@ export abstract class ClientSources extends ClientPeers {
       stopped: (error) => this.stopped(error),
       queues: (url) => this.queues(url),
       waitOver: (url, error) => this.waitOver(file.sha256, url, error),
-    });
-    if (peers.length > 0 || (named && this.hello?.peers !== undefined)) await route.renew();
-    return route;
+    };
   }
 
   /** An origin that is not the server: nothing of the server's goes to it but a grant (L-19.1-2, L-19.7-7). */
@@ -210,11 +227,11 @@ export abstract class ClientSources extends ClientPeers {
   }
 
   /** The server's own file, read with the client's credentials. */
-  async #fromServer(file: string, start: number, end: number): Promise<TransportResponse> {
+  async #fromServer(file: string, start: number, end: number, timeout = this.timeout): Promise<TransportResponse> {
     const url = this.url(file);
     const headers = { Accept: "*/*", Range: `bytes=${start}-${end}`, ...this.queueHeaders(url) };
     const request = await this.prepare("GET", url, { headers });
-    const response = await this.transport.send(request, { timeout: this.timeout });
+    const response = await this.transport.send(request, { timeout });
     this.lastSpki = response.spki;
     if (response.status === 200 || response.status === 206) return response;
     try {
@@ -312,7 +329,7 @@ export abstract class ClientSources extends ClientPeers {
         await route.renew(); // its mirrors spare a server that has just come back
       }
       if (file.size > 0 && route.sources().length > 0) {
-        const from = await this.#save(route, file, sink, options);
+        const from = await this.saveBy(route, await this.indexToRead(file), file, sink, options);
         if (from !== undefined) {
           options.onSource?.(from.kind, from.url, passed);
           return;
@@ -372,13 +389,13 @@ export abstract class ClientSources extends ClientPeers {
    * server fails too, the rest is dropped. Gives the last origin that served; undefined, the sink empty, when the file
    * made is not its document's: the server's index does not agree with it, and the file is read whole (L-22.3-4).
    */
-  async #save(
+  protected async saveBy(
     route: Route,
+    index: chunks.ChunkList | undefined,
     file: LibraryFile,
     sink: DownloadSink,
     options: Pick<DownloadOptions, "resume" | "progress">,
   ): Promise<Origin | undefined> {
-    const index = await this.indexToRead(file);
     let reader = new FileReader(route, index, this.hash);
     const kept = options.resume === false ? 0 : await reader.resume(sink.held());
     if ((await sink.heldSize()) !== kept) {

@@ -23,7 +23,8 @@ import { after, describe, test } from "node:test";
 import { promisify } from "node:util";
 import * as ed25519 from "../../src/ed25519.ts";
 import { bytes, peers } from "../../src/index.ts";
-import { SqliteTelemetryStore } from "../../src/node/index.ts";
+import { NodeLanternClient, SqliteTelemetryStore } from "../../src/node/index.ts";
+import { Holder } from "../../src/offline.ts";
 import {
   DiscoveryResponder,
   fetchHandler,
@@ -34,6 +35,7 @@ import {
   periodOf,
   type SourceQuery,
 } from "../../src/server/index.ts";
+import { DeviceKey } from "../../src/signatures.ts";
 import { spkiSha256 } from "../../src/spki.ts";
 import { read as readTelemetry } from "../../src/telemetry.ts";
 import { DEMO_ORIGIN, DEMO_SEED, DEMO_TOKEN, demoAccounts, GRANT_SEED, makeLantern, UID } from "../demo.ts";
@@ -253,15 +255,22 @@ const WITH_TOKEN = [
   "sync.installed",
   "sync.malformed",
   "sync.limits",
-  ...["events", "peers", "sync", "app_backups", "telemetry"].map((f) => `features.${f}`),
+  "offline.handshake",
+  "offline.permit",
+  "offline.files",
+  "offline.withdrawn",
+  "offline.card",
+  "offline.holder",
+  ...["events", "peers", "sync", "app_backups", "telemetry", "offline"].map((f) => `features.${f}`),
 ];
 /** The levels the demo reaches with its token (SPEC.md § 17). */
 const LEVELS =
-  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
+  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
 
-/** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4). */
+/** A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4) and its permits. */
 async function demoPeer(
   app: LanternApp,
+  server: string,
 ): Promise<{ url: string; mirror: string; discoveryPort: number; close(): Promise<void> }> {
   const lib = app.library as MemoryLibrary;
   const files = new Map<string, { path: string; size: number }>();
@@ -273,7 +282,10 @@ async function demoPeer(
     files.set(a.sha256, { path, size: ref.size });
   }
   const key = (await ed25519.fromSeed(GRANT_SEED)).publicKey;
-  const peer = new PeerServer({ files, keys: { [UID]: key } });
+  // It holds permits too (§ 27.4), and asks the server what was withdrawn: offline.holder
+  const client = new NodeLanternClient(server, { token: DEMO_TOKEN, key: await DeviceKey.fromSeed(DEMO_SEED) });
+  const holder = new Holder({ uid: UID, key, ask: () => client.askWithdrawn() });
+  const peer = new PeerServer({ files, keys: { [UID]: key }, holder });
   const served = await peer.listen();
   // The same files on a mirror the demo names in its grants (§ 19.7): peers.sources, peers.sources-fetch
   const mirror = await new PeerServer({ files, keys: { [UID]: key }, mirror: true }).listen();
@@ -287,6 +299,7 @@ async function demoPeer(
       datagrams.close();
       await mirror.close();
       await served.close();
+      await client.close();
     },
   };
 }
@@ -343,7 +356,7 @@ async function suite(
     join(SPEC, "conformance", "run.py"),
     url,
     ...(token ? ["--token", DEMO_TOKEN, "--key", keyFile, "--admin-writes"] : []),
-    ...(peer !== undefined ? ["--peer", peer, "--fetch-mirrors"] : []),
+    ...(peer !== undefined ? ["--peer", peer, "--peer-offline", "--fetch-mirrors"] : []),
     "--origin",
     DEMO_ORIGIN,
     ...extra,
@@ -391,7 +404,7 @@ for (const adapter of ["node:http", "fetchHandler"]) {
         const sources = (q: SourceQuery) => (mirror === undefined ? [] : [{ url: peers.blobUrl(mirror, q.sha256) }]);
         const app = await makeLantern({ peers: { seed: GRANT_SEED, sources }, pace }, { deltas: true, variants: true });
         const served = adapter === "node:http" ? await listen(app) : await overFetch(app);
-        const peer = token ? await demoPeer(app) : undefined;
+        const peer = token ? await demoPeer(app, served.url) : undefined;
         mirror = peer?.mirror;
         const responder =
           peer !== undefined

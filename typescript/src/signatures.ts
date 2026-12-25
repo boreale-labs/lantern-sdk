@@ -157,9 +157,18 @@ export function receivedUri(scheme: string, host: string, target: string): strin
   return targetUri(`${scheme}://${h}${target.startsWith("/") ? target : `/${target}`}`);
 }
 
-/** The components a request covers, in their order. */
-export function components(withToken: boolean, withBody: boolean): string[] {
-  return ["@method", "@target-uri", ...(withToken ? ["authorization"] : []), ...(withBody ? ["content-digest"] : [])];
+/**
+ * The components a request covers, in their order. `named`: headers that a kind of request adds after the address, in
+ * lower case (a permit's, SPEC.md § 27.4).
+ */
+export function components(withToken: boolean, withBody: boolean, named: readonly string[] = []): string[] {
+  return [
+    "@method",
+    "@target-uri",
+    ...named,
+    ...(withToken ? ["authorization"] : []),
+    ...(withBody ? ["content-digest"] : []),
+  ];
 }
 
 /** `@signature-params`: the `lantern` member's value of Signature-Input. */
@@ -168,15 +177,16 @@ export function signatureParams(covered: readonly string[], created: number, non
   return `(${inner});created=${created};nonce="${nonce}";keyid="${keyId}";alg="${ALG}"`;
 }
 
-/** The signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components. */
+/** The signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components; `named`: those of more headers, with their values. */
 export function signatureBase(
   method: string,
   uri: string,
   authorization: string | undefined,
   digest: string | undefined,
   params: string,
+  named: readonly (readonly [string, string])[] = [],
 ): string {
-  const lines = [`"@method": ${method}`, `"@target-uri": ${uri}`];
+  const lines = [`"@method": ${method}`, `"@target-uri": ${uri}`, ...named.map(([k, v]) => `"${k}": ${v}`)];
   if (authorization !== undefined) lines.push(`"authorization": ${authorization}`);
   if (digest !== undefined) lines.push(`"content-digest": ${digest}`);
   lines.push(`"@signature-params": ${params}`);
@@ -187,6 +197,19 @@ export interface SignOptions {
   /** Unix seconds; the clock's when absent. */
   created?: number;
   nonce?: string;
+  /** Headers to cover too, after the address, in lower case and this order: `headers` has each. */
+  named?: readonly string[];
+}
+
+/** Each of these headers and its value, or undefined when one is absent. */
+function namedValues(names: readonly string[], headers: Headers): [string, string][] | undefined {
+  const out: [string, string][] = [];
+  for (const name of names) {
+    const value = headers.get(name);
+    if (value === null) return undefined;
+    out.push([name, value]);
+  }
+  return out;
 }
 
 /**
@@ -215,8 +238,11 @@ export async function signRequest(
   const nonce = options.nonce ?? newNonce();
   if (!NONCE.test(nonce)) throw new RangeError("a nonce is 22 to 64 characters of base64url");
   const created = Math.trunc(options.created ?? Date.now() / 1000);
-  const params = signatureParams(components(authorization !== undefined, withBody), created, nonce, key.keyid);
-  const base = signatureBase(method.toUpperCase(), targetUri(url), authorization, digest, params);
+  const names = options.named ?? [];
+  const named = namedValues(names, headers);
+  if (named === undefined) throw new TypeError(`a request that signs ${names.join(", ")} carries them`);
+  const params = signatureParams(components(authorization !== undefined, withBody, names), created, nonce, key.keyid);
+  const base = signatureBase(method.toUpperCase(), targetUri(url), authorization, digest, params, named);
   headers.set("Signature-Input", `${LABEL}=${params}`);
   headers.set("Signature", `${LABEL}=:${toBase64(await key.sign(utf8(base)))}:`);
 }
@@ -331,6 +357,8 @@ export interface VerifyOptions {
   skew?: number;
   /** The server's clock, Unix seconds. */
   now?: number;
+  /** Headers the signature covers too, after the address, in lower case and this order. */
+  named?: readonly string[];
 }
 
 /**
@@ -366,10 +394,13 @@ export async function verifyRequest(
     );
   }
   const covered = (m[1] ?? "").split(" ").map((c) => c.replaceAll('"', ""));
-  const wanted = components(options.withToken, options.withBody);
+  const names = options.named ?? [];
+  const named = namedValues(names, headers);
+  const wanted = components(options.withToken, options.withBody, names);
   if (covered.join(" ") !== wanted.join(" ")) {
     throw new Refused("signature_invalid", `The signature covers ${covered.join(" ")}, not ${wanted.join(" ")}`);
   }
+  if (named === undefined) throw new Refused("signature_invalid", `The request carries no ${names.join(", ")}.`);
   const digest = headers.get("Content-Digest") ?? undefined;
   if (options.withBody && !digest) {
     throw new Refused("signature_invalid", "A signed request with a body carries its Content-Digest.");
@@ -383,6 +414,7 @@ export async function verifyRequest(
     options.withToken ? (headers.get("Authorization") ?? undefined) : undefined,
     options.withBody ? digest : undefined,
     params,
+    named,
   );
   const signature = fromBase64(v[1] ?? "");
   if (signature === undefined || !(await ed25519.verify(publicKey, utf8(base), signature))) {

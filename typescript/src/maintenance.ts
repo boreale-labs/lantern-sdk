@@ -48,6 +48,7 @@ const OWN: ReadonlySet<string> = new Set([
   "messages",
   "pickups",
   "queue",
+  "offline",
   "pairing",
   "admin",
 ]);

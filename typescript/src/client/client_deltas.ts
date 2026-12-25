@@ -1,13 +1,13 @@
 import type { ChunkList } from "../chunks.ts";
 import type { App, ChunksRef, MinSystem, Package } from "../generated/models.ts";
 import type { DeltaOptions, RangeReader } from "./client_common.ts";
-import { ClientSources } from "./client_sources.ts";
+import { ClientOffline } from "./client_offline.ts";
 import { type DeltaReport, deltaDownload } from "./delta.ts";
 import type { DownloadSink } from "./download.ts";
 import { isLater } from "./later.ts";
 
 /** Differential updates (SPEC.md § 22). */
-export abstract class ClientDeltas extends ClientSources {
+export abstract class ClientDeltas extends ClientOffline {
   // Differential updates (SPEC.md § 22).
 
   /**

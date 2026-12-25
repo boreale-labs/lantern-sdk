@@ -70,6 +70,11 @@ export class Later {
     return wait === undefined ? 0 : Math.max(0, wait.until - this.#clock());
   }
 
+  /** The seconds it asked for in all, since its last bytes. */
+  asked(url: string): number {
+    return this.#waits.get(url)?.asked ?? 0;
+  }
+
   /** What it said of itself when it asked for its last wait. */
   pace(url: string): Pace | undefined {
     return this.#waits.get(url)?.pace;

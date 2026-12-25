@@ -217,6 +217,7 @@ export abstract class AppAdmin extends AppTelemetry {
     await this.requestStore?.forget(name);
     await this.activityStore?.forget(name);
     await this.telemetry?.forget(name);
+    await this.permits?.forget(name);
     if (this.messageStore !== undefined)
       await this.writingMessages(async () => {
         await this.messages.forget(name);
