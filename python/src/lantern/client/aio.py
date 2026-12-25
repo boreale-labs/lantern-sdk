@@ -58,6 +58,11 @@ from lantern._generated.models import (
     MessageSubject,
     Package,
     PairingToken,
+    Pickup,
+    PickupConsole,
+    PickupConsoles,
+    PickupCreated,
+    Pickups,
     RatingCap,
     Save,
     Saves,
@@ -1223,6 +1228,61 @@ class AsyncLanternClient:
     ) -> AsyncIterator[MessageRecipient]:
         call = self.core.admin_message_recipients(message_id, page_size, None)
         return self._pages(call, lambda p: p.items, lambda p: p.next)
+
+    # Games left for a console (SPEC.md § 23): lantern.pickups says what a console does with one.
+
+    async def pickup_consoles(
+        self, *, platform: str | None = None, page_size: int | None = None, cursor: str | None = None
+    ) -> PickupConsoles:
+        """LanternClient.pickup_consoles(), awaited."""
+        return await self._send(self.core.pickup_consoles(platform, page_size, cursor))
+
+    def iter_pickup_consoles(
+        self, *, platform: str | None = None, page_size: int | None = None
+    ) -> AsyncIterator[PickupConsole]:
+        return self._pages(self.core.pickup_consoles(platform, page_size, None), lambda p: p.items, lambda p: p.next)
+
+    async def say_what_pickups_do(self, accept: str, *, platform: str | None = None) -> PickupConsole:
+        """LanternClient.say_what_pickups_do(), awaited."""
+        return await self._send(self.core.pickup_accept(accept, platform))
+
+    async def pickups(
+        self,
+        *,
+        console: str | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        page_size: int | None = None,
+        cursor: str | None = None,
+    ) -> Pickups:
+        """LanternClient.pickups(), awaited."""
+        return await self._send(self.core.pickups(console, state, platform, page_size, cursor))
+
+    def iter_pickups(
+        self,
+        *,
+        console: str | None = None,
+        state: str | None = None,
+        platform: str | None = None,
+        page_size: int | None = None,
+    ) -> AsyncIterator[Pickup]:
+        return self._pages(
+            self.core.pickups(console, state, platform, page_size, None), lambda p: p.items, lambda p: p.next
+        )
+
+    async def leave_pickups(
+        self, platform: str, title_ids: Iterable[str], consoles: Iterable[str] | None = None, *, client_id: str
+    ) -> PickupCreated:
+        """LanternClient.leave_pickups(), awaited."""
+        return await self._send(self.core.pickup_leave(platform, title_ids, consoles, client_id))
+
+    async def say_pickup(self, pickup_id: str, state: str, reason: str | None = None) -> Pickup:
+        """LanternClient.say_pickup(), awaited."""
+        return await self._send(self.core.pickup_state(pickup_id, state, reason))
+
+    async def withdraw_pickup(self, pickup_id: str) -> None:
+        """LanternClient.withdraw_pickup(), awaited."""
+        await self._send(self.core.pickup_withdraw(pickup_id))
 
     # Administration (SPEC.md § 5.7, scope admin).
 

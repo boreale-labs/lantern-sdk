@@ -50,6 +50,7 @@ _OWN = frozenset(
         "requests",
         "account",
         "messages",
+        "pickups",
         "pairing",
         "admin",
     ]

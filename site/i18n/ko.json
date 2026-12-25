@@ -112,6 +112,7 @@
   "fam_messages": "서버가 보내는 메시지",
   "fam_app_backups": "앱 자체 데이터 백업",
   "fam_telemetry": "사용 통계(동의한 경우)",
+  "fam_pickups": "본체에 남겨 둔 게임",
   "levels_title": "서버별 달성 수준",
   "levels_text": "서버의 수준은 프로토콜의 테스트 모음이 정합니다. 아래 서버들은 변경할 때마다 다시 평가받습니다.",
   "levels_link": "수준의 의미",

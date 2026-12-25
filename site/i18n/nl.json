@@ -112,6 +112,7 @@
   "fam_messages": "Berichten van de server",
   "fam_app_backups": "Back-ups van de gegevens van een app",
   "fam_telemetry": "Gebruikscijfers, als de gebruiker instemt",
+  "fam_pickups": "Spellen klaargezet voor een console",
   "levels_title": "Het niveau dat elke server haalt",
   "levels_text": "De testsuite van het protocol geeft een server zijn niveau. Deze verdienen het bij elke wijziging opnieuw.",
   "levels_link": "Wat de niveaus betekenen",

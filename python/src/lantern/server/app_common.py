@@ -53,6 +53,7 @@ SCOPE_OF = {
     "messages": "messages",
     "app_backups": "app_backups",
     "telemetry": "account",
+    "pickups": "pickups",
 }
 
 
@@ -167,6 +168,7 @@ ACCOUNT_FAMILIES = (
     "messages",
     "app_backups",
     "telemetry",
+    "pickups",
 )
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
 
@@ -215,6 +217,11 @@ ROUTES = (
     Route(("telemetry",), ("GET", "HEAD", "DELETE"), "telemetry", "telemetry"),
     Route(("telemetry", "{}", "{}"), ("GET", "HEAD", "PUT", "DELETE"), "telemetry", "telemetry_one"),
     Route(("telemetry", "{}", "{}", "{}"), ("DELETE",), "telemetry", "telemetry_choice"),
+    Route(("pickups",), ("GET", "HEAD", "POST"), "pickups", "pickups"),
+    Route(("pickups", "consoles"), ("GET", "HEAD"), "pickups", "pickup_consoles"),
+    Route(("pickups", "consoles", "current"), ("PUT",), "pickups", "pickup_accept"),
+    Route(("pickups", "{}"), ("DELETE",), "pickups", "pickup_withdraw"),
+    Route(("pickups", "{}", "state"), ("PUT",), "pickups", "pickup_state"),
     Route(("requests",), ("GET", "HEAD", "POST"), "requests", "requests"),
     Route(("requests", "{}"), ("DELETE",), "requests", "request_delete"),
     Route(("server", "icon", "{}"), ("GET", "HEAD"), "icon", "server_icon"),

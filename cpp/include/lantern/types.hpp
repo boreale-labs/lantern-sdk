@@ -167,6 +167,7 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> messages;
     std::optional<std::uint64_t> app_backups;
     std::optional<std::uint64_t> telemetry;
+    std::optional<std::uint64_t> pickups;
     Vector<std::pair<String, String>> extra;
 
     HandshakeFeatures() : HandshakeFeatures(allocator_type{}) {}
@@ -195,6 +196,7 @@ struct HandshakeFeatures
           messages(other.messages),
           app_backups(other.app_backups),
           telemetry(other.telemetry),
+          pickups(other.pickups),
           extra(other.extra, allocator)
     {
     }
@@ -219,6 +221,7 @@ struct HandshakeFeatures
           messages(other.messages),
           app_backups(other.app_backups),
           telemetry(other.telemetry),
+          pickups(other.pickups),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -260,6 +263,9 @@ struct HandshakeLimits
     std::optional<std::uint64_t> telemetry_days;
     std::optional<std::uint64_t> telemetry_history_days;
     std::optional<std::uint64_t> rankings_accounts;
+    std::optional<std::uint64_t> pickup_days;
+    std::optional<std::uint64_t> pickups_per_console;
+    std::optional<std::uint64_t> pickups_per_account;
 
     HandshakeLimits() : HandshakeLimits(allocator_type{}) {}
     explicit HandshakeLimits(const allocator_type& allocator)
@@ -295,7 +301,10 @@ struct HandshakeLimits
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
           telemetry_history_days(other.telemetry_history_days),
-          rankings_accounts(other.rankings_accounts)
+          rankings_accounts(other.rankings_accounts),
+          pickup_days(other.pickup_days),
+          pickups_per_console(other.pickups_per_console),
+          pickups_per_account(other.pickups_per_account)
     {
     }
     HandshakeLimits(HandshakeLimits&& other, const allocator_type& allocator)
@@ -325,7 +334,10 @@ struct HandshakeLimits
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
           telemetry_history_days(other.telemetry_history_days),
-          rankings_accounts(other.rankings_accounts)
+          rankings_accounts(other.rankings_accounts),
+          pickup_days(other.pickup_days),
+          pickups_per_console(other.pickups_per_console),
+          pickups_per_account(other.pickups_per_account)
     {
     }
     HandshakeLimits(const HandshakeLimits&)            = default;
@@ -625,6 +637,7 @@ struct Handshake
     std::optional<About> about;
     std::optional<HandshakeTelemetry> telemetry;
     std::optional<Maintenance> maintenance;
+    Vector<String> pages;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -636,7 +649,8 @@ struct Handshake
           motd(allocator),
           account(allocator),
           features(allocator),
-          language(allocator)
+          language(allocator),
+          pages(allocator)
     {
     }
     Handshake(const Handshake& other, const allocator_type& allocator)
@@ -656,7 +670,8 @@ struct Handshake
           static_(with_allocator(other.static_, allocator)),
           about(with_allocator(other.about, allocator)),
           telemetry(with_allocator(other.telemetry, allocator)),
-          maintenance(with_allocator(other.maintenance, allocator))
+          maintenance(with_allocator(other.maintenance, allocator)),
+          pages(other.pages, allocator)
     {
     }
     Handshake(Handshake&& other, const allocator_type& allocator)
@@ -676,7 +691,8 @@ struct Handshake
           static_(with_allocator(std::move(other.static_), allocator)),
           about(with_allocator(std::move(other.about), allocator)),
           telemetry(with_allocator(std::move(other.telemetry), allocator)),
-          maintenance(with_allocator(std::move(other.maintenance), allocator))
+          maintenance(with_allocator(std::move(other.maintenance), allocator)),
+          pages(std::move(other.pages), allocator)
     {
     }
     Handshake(const Handshake&)            = default;

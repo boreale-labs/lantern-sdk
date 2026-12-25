@@ -8,7 +8,8 @@ among them, with a RequestStore (MemoryRequests) requests for games, with an Act
 SqliteActivity) what each account's devices did, and with a MessageStore (MemoryMessages, SqliteMessages) the
 messages between the accounts and the administrators, and with an AppBackupStore (MemoryAppBackups,
 FileAppBackups) the apps' own backups, which it cannot read, and with a TelemetryStore (MemoryTelemetry,
-SqliteTelemetry) what their consoles say of themselves once their user agreed. The pieces it is made of
+SqliteTelemetry) what their consoles say of themselves once their user agreed, and with a PickupStore (MemoryPickups,
+SqlitePickups) the games left for a console. The pieces it is made of
 (problem+json, cursors, files with ranges and digests, the platform filter,
 the handshake, the pairing desk, LAN discovery) are usable on their own.
 Flask and FastAPI adapters are in lantern.server.flask and
@@ -70,6 +71,16 @@ from lantern.server.messages import (
 from lantern.server.pace import Pace, PaceQuery, Pacer
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
+from lantern.server.pickups import (
+    LeftPickups,
+    MemoryPickups,
+    PickupLimits,
+    PickupRefusal,
+    PickupStore,
+    SentPickups,
+    StoredConsole,
+    StoredPickup,
+)
 from lantern.server.rankings import Rankings
 from lantern.server.saves import FileSaveStore, MemorySaveStore, SaveLimits, SaveStore, UploadSession
 from lantern.server.secrets_file import SecretsFile, SecretsSchemaError
@@ -79,6 +90,7 @@ from lantern.server.sqlite_activity import SqliteActivity
 from lantern.server.sqlite_events import SqliteEventHub
 from lantern.server.sqlite_journal import SqliteJournal
 from lantern.server.sqlite_messages import SqliteMessages
+from lantern.server.sqlite_pickups import SqlitePickups
 from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sqlite_sync import SqliteSync
 from lantern.server.sqlite_telemetry import SqliteTelemetry
@@ -123,6 +135,7 @@ __all__ = [
     "Invitation",
     "Journal",
     "LanternApp",
+    "LeftPickups",
     "Library",
     "Limiter",
     "Maintenance",
@@ -132,6 +145,7 @@ __all__ = [
     "MemoryAppBackups",
     "MemoryLibrary",
     "MemoryMessages",
+    "MemoryPickups",
     "MemoryRequests",
     "MemorySaveStore",
     "MemoryTelemetry",
@@ -143,6 +157,9 @@ __all__ = [
     "Pacer",
     "PairingDesk",
     "Pending",
+    "PickupLimits",
+    "PickupRefusal",
+    "PickupStore",
     "Planned",
     "ProblemError",
     "Rankings",
@@ -156,6 +173,7 @@ __all__ = [
     "SecretsFile",
     "SecretsSchemaError",
     "SectionSource",
+    "SentPickups",
     "ServerAbout",
     "ServerRequest",
     "ServerResponse",
@@ -167,13 +185,16 @@ __all__ = [
     "SqliteEventHub",
     "SqliteJournal",
     "SqliteMessages",
+    "SqlitePickups",
     "SqliteRequests",
     "SqliteSync",
     "SqliteTelemetry",
     "StoredActivity",
     "StoredAppBackup",
+    "StoredConsole",
     "StoredImage",
     "StoredMessage",
+    "StoredPickup",
     "StoredRequest",
     "StoredTelemetry",
     "Subject",

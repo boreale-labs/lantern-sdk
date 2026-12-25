@@ -3,6 +3,7 @@ each write is held between the reading of its token and the store, which is when
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import threading
 from collections.abc import Callable
@@ -18,7 +19,7 @@ from test_server_auth import BASE, call
 from test_server_auth import doc as read
 from test_server_writes import archive
 
-EVERY = (*ALL, "sync.read", "sync.write", "app_backups")
+EVERY = (*ALL, "sync.read", "sync.write", "app_backups", "pickups")
 HOMEBREW = "org.example.frostline"
 
 
@@ -175,3 +176,16 @@ def test_two_administrators_who_delete_at_once() -> None:
     held.let_go.set()
     jobs[0].join(10)
     assert out == [204, 204]
+
+
+def test_a_game_left_as_the_account_goes() -> None:
+    """L-5.7-7: neither what a console says nor what is left for it stays."""
+    for write in (
+        lambda s: s("lea", "PUT", "/pickups/consoles/current?platform=switch", {"schema": 1, "accept": "ask"}),
+        lambda s: s.app.leave_pickups("lea", "switch", [GAME]),
+    ):
+        shelf = _shelf()
+        shelf("lea", "PUT", "/pickups/consoles/current?platform=switch", {"schema": 1, "accept": "ask"})
+        _delete_while(shelf, functools.partial(write, shelf))
+        assert shelf.app.pickups is not None and list(shelf.app.pickups.users()) == []
+        assert read(shelf("lea", "GET", "/pickups"))["items"] == []

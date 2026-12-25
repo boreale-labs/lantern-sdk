@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 42
+#define LANTERN_C_API_VERSION 43
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -163,7 +163,7 @@ enum
     LANTERN_CODE_UNKNOWN = 19,
     /* 412: a sync write whose If-Match is not the collection's rev (§ 20.4); since API 2 */
     LANTERN_CODE_PRECONDITION_FAILED = 20,
-    /* 503: the server is in maintenance (§ 4.4), ask again after retry_after seconds; since API 42 */
+    /* 503: the server is in maintenance (§ 4.4), ask again after retry_after seconds; since API 43 */
     LANTERN_CODE_MAINTENANCE = 21
 };
 /* The code's name as § 12 writes it ("account_frozen"); "" for none. */
@@ -1893,7 +1893,7 @@ enum
     LANTERN_EVENT_SYNC        = 5,
     LANTERN_EVENT_SHUTDOWN    = 6,
     LANTERN_EVENT_MESSAGE     = 7, /* since API 27 */
-    LANTERN_EVENT_MAINTENANCE = 8 /* since API 42 */
+    LANTERN_EVENT_MAINTENANCE = 8 /* since API 43 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);

@@ -44,6 +44,7 @@ pub const SCOPES: &[&str] = &[
     "account",
     "messages",
     "app_backups",
+    "pickups",
 ];
 
 /// A save's kinds (SPEC.md § 9.1).
@@ -1200,6 +1201,8 @@ pub struct Handshake {
     pub telemetry: Option<HandshakeTelemetry>,
     #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub maintenance: Option<Maintenance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pages: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1299,6 +1302,12 @@ pub struct Limits {
     pub telemetry_history_days: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rankings_accounts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickup_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickups_per_console: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pickups_per_account: Option<i64>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2088,6 +2097,162 @@ impl std::fmt::Debug for PairingToken {
     }
 }
 
+/// A game left for a console (SPEC.md § 23).
+///
+/// From `common.json#/$defs/pickup`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Pickup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub id: String,
+    pub platform: String,
+    pub title_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub console: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    pub created: String,
+    pub updated: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A console of the account that said what it does with a pickup (SPEC.md § 23.1).
+///
+/// From `common.json#/$defs/pickup_console`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupConsole {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<i64>,
+    pub id: String,
+    pub device: String,
+    pub platform: String,
+    pub accept: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// PUT \<base\>/v1/pickups/consoles/current (SPEC.md § 23.1).
+///
+/// From `pickup-console-update`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupConsoleUpdate {
+    pub schema: i64,
+    pub accept: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/pickups/consoles (SPEC.md § 23.1).
+///
+/// From `pickup-consoles`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupConsoles {
+    pub schema: i64,
+    pub items: Vec<PickupConsole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    pub next: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// POST \<base\>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.
+///
+/// From `pickup-create`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupCreate {
+    pub schema: i64,
+    pub client_id: String,
+    pub platform: String,
+    pub title_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consoles: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The answer to POST \<base\>/v1/pickups (SPEC.md § 23.2).
+///
+/// From `pickup-created`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupCreated {
+    pub schema: i64,
+    pub items: Vec<Pickup>,
+    pub refused: Vec<PickupCreatedRefused>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// PickupCreatedRefused.
+///
+/// From `pickup-created/refused[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupCreatedRefused {
+    pub title_id: String,
+    pub console: String,
+    pub reason: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// PUT \<base\>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).
+///
+/// From `pickup-state`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PickupState {
+    pub schema: i64,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GET \<base\>/v1/pickups: the account's, newest first (SPEC.md § 23).
+///
+/// From `pickups`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Pickups {
+    pub schema: i64,
+    pub items: Vec<Pickup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    pub next: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 ///
 /// From `problem`.
@@ -2240,6 +2405,23 @@ pub struct Section {
 pub struct SectionsSectionsPeriod {
     pub first_week: String,
     pub last_week: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The message that the page \<origin\>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.
+///
+/// From `shared-titles`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SharedTitles {
+    pub schema: i64,
+    pub lantern: String,
+    pub state: String,
+    pub platform: String,
+    pub title_ids: Vec<String>,
+    pub complete: bool,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2802,6 +2984,14 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "pairing-code" => go::<PairingCode>(value),
         "pairing-request" => go::<PairingRequest>(value),
         "pairing-token" => go::<PairingToken>(value),
+        "pickup" => go::<Pickup>(value),
+        "pickup-console" => go::<PickupConsole>(value),
+        "pickup-console-update" => go::<PickupConsoleUpdate>(value),
+        "pickup-consoles" => go::<PickupConsoles>(value),
+        "pickup-create" => go::<PickupCreate>(value),
+        "pickup-created" => go::<PickupCreated>(value),
+        "pickup-state" => go::<PickupState>(value),
+        "pickups" => go::<Pickups>(value),
         "problem" => go::<Problem>(value),
         "request" => go::<TitleRequest>(value),
         "request-create" => go::<RequestCreate>(value),
@@ -2809,6 +2999,7 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "save" => go::<Save>(value),
         "saves" => go::<Saves>(value),
         "sections" => go::<Sections>(value),
+        "shared-titles" => go::<SharedTitles>(value),
         "sync" => go::<Sync>(value),
         "sync-collection" => go::<SyncCollection>(value),
         "sync-write" => go::<SyncWrite>(value),

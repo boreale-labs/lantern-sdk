@@ -14,7 +14,8 @@ encrypted ones kept as sent (§ 9.4); requests (with a request store, § 11);
 messages (with a message store, § 5.9); the apps' own backups, always encrypted
 on the device (with their store, once the server's owner turns them on, § 9.5);
 what the consoles say of themselves once their user agreed (telemetry, with its
-store and the uses its owner makes of it, § 5.10);
+store and the uses its owner makes of it, § 5.10); games left for a console (with
+their store, § 23);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -41,6 +42,7 @@ from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
 from lantern.server.app_messages import MessageRoutes
+from lantern.server.app_pickups import PickupRoutes
 from lantern.server.app_requests import RequestRoutes
 from lantern.server.app_saves import SaveRoutes
 from lantern.server.app_sync import SyncRoutes
@@ -60,6 +62,7 @@ class LanternApp(
     MessageRoutes,
     AppBackupRoutes,
     TelemetryRoutes,
+    PickupRoutes,
     AdminRoutes,
     AppBase,
 ):
@@ -141,6 +144,13 @@ class LanternApp(
       `app.telemetry.settings` changes them while it runs. With the use `rankings`, /v1/sections gives the accounts
       the week's rankings (SPEC.md § 6.5), and `app.rankings()` gives them to this server's own pages;
       `ranking_titles` names them by kind, each a text or one by language, that says neither who nor how many.
+    - `pickups`: a PickupStore (MemoryPickups, SqlitePickups), which offers games left for a console (SPEC.md § 23) to
+      the accounts with the scopes pickups and library, within `pickup_limits`: a game chosen on a phone waits for a
+      console of the same account, which comes for it and has the last word. `pickups_on` turns the family off and on
+      while the server runs; what is kept stays. This server's own pages leave games with `leave_pickups()`, and read
+      `pickup_consoles()` and `pickups_of()`.
+    - `pages`: the pages a web site may link to (SPEC.md § 24) that this server has at its origin's root, "title" and
+      "share", for the handshake: they are its own site's, and lantern.links reads their addresses.
     - `maintenance`: what the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case: see
       lantern.server.maintenance. While it lasts, the handshake says so, the routes it closes answer 503 `maintenance`,
       and the files begun go on for a while; every stream hears when it begins, changes and ends. A host that adds

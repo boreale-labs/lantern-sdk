@@ -45,6 +45,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `messages` | ✓ | ✓ |
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
+| `pickups` | – | – |
 <!-- families:end -->
 
 ## What is there

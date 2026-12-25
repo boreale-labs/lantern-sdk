@@ -238,9 +238,18 @@ WITH_TOKEN = [
     "messages.answer",
     "messages.views",
     "messages.event",
+    # Games left for a console.
+    "pickups.limits",
+    "pickups.list",
+    "pickups.consoles",
+    "pickups.refused",
+    "pickups.cycle",
+    "pickups.none",
+    "pickups.event",
+    "pickups.cleanup",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
-LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas"  # noqa: E501
+LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas"  # noqa: E501
 
 
 def suite() -> ModuleType:

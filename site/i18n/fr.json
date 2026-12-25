@@ -112,6 +112,7 @@
   "fam_messages": "Les messages du serveur",
   "fam_app_backups": "Les sauvegardes propres à une application",
   "fam_telemetry": "Des chiffres d'usage, si l'utilisateur accepte",
+  "fam_pickups": "Les jeux laissés pour une console",
   "levels_title": "Le niveau atteint par chaque serveur",
   "levels_text": "La suite de tests du protocole donne son niveau à un serveur. Ceux-ci le regagnent à chaque changement.",
   "levels_link": "Ce que veulent dire les niveaux",

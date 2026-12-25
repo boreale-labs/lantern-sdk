@@ -534,7 +534,6 @@ inline Result<void> fill(
     ChunkingOptions chunking;
     chunking.min_file_size = std::uint64_t { 128 } << 10U;
     chunking.chunker       = chunker;
-    chunking.chunker_size  = chunker == Chunker::fixed ? cdc_size_least : 0;
     if (auto offered = library.offer_deltas(chunking); !offered)
         return offered;
     std::vector<App> listed;

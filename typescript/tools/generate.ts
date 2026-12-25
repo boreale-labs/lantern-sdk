@@ -258,6 +258,17 @@ class Generator {
     return name;
   }
 
+  /**
+   * Whether a part of an allOf is a definition that only narrows fields by others' values (`if`/`then`): it has no
+   * field of its own to write.
+   */
+  private onlyNarrows(part: Node): boolean {
+    if (typeof part["$ref"] !== "string") return false;
+    const [, target] = this.ref(part["$ref"]);
+    const parts = target["allOf"];
+    return !("properties" in target) && Array.isArray(parts) && parts.every((p) => isNode(p) && "if" in p);
+  }
+
   run(): void {
     for (const name of Object.keys(this.schemas).sort()) {
       if (name === "common") continue;
@@ -268,11 +279,11 @@ class Generator {
       } else if (
         Array.isArray(node["allOf"]) &&
         (Object.keys(node["properties"] ?? {}).every((k) => k === "schema") ||
-          node["allOf"].some((p) => isNode(p) && "$ref" in p))
+          node["allOf"].some((p) => isNode(p) && "$ref" in p && !this.onlyNarrows(p)))
       ) {
         // A document is a definition of common.json (a $ref) or an object of its own, and then the part that
         // adds its `schema`.
-        const parts = (node["allOf"] as unknown[]).filter(isNode);
+        const parts = (node["allOf"] as unknown[]).filter(isNode).filter((p) => !this.onlyNarrows(p));
         const withRef = parts.find((p) => typeof p["$ref"] === "string");
         let model: string;
         if (withRef !== undefined) {

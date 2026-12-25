@@ -16,6 +16,7 @@ from lantern import homebrew as hb
 from lantern.client import LanternClient
 from lantern.discovery import FoundPeer
 from lantern.models import App
+from lantern.pickups import pickup_action
 from lantern.signatures import DeviceKey
 from lantern.static import StaticLibrary
 from lantern.transfers import read_pace
@@ -71,6 +72,7 @@ COVERED = {
     "redirect",
     "later-for-ever",
     "maintenance-hostile",
+    "pickups-hostile",
     "forged-grant",
     "expired-grant",
     "oversized-event",
@@ -381,6 +383,16 @@ def test_a_chunk_size_beyond_the_bound(hostile: HostileServer, tmp_path: Path) -
         with pytest.raises(lantern.UnexpectedResponse):
             c.upload_save("0100ABCD00010000", source, resume=hostile.url + "api/lantern/v1/uploads/u_hostile")
     assert not [r for r in hostile.requests if r["method"] == "PATCH"]
+
+
+@pytest.mark.parametrize("hostile", ["pickups-hostile"], indirect=True)
+def test_games_left_that_are_not_for_this_console(hostile: HostileServer) -> None:
+    """L-23.3-7, L-23.4-1: they are skipped, and no error."""
+    with client(hostile) as c:
+        found = list(c.iter_pickups(console="current", state="open"))
+        does = {p.id: pickup_action(p, "d_me", "ask") for p in found}
+    assert does.pop("pk_right") == "ask" and set(does.values()) == {"skip"}
+    assert sum("/pickups" in r["path"] for r in hostile.requests) == 1
 
 
 @pytest.mark.parametrize("hostile", ["message-image"], indirect=True)

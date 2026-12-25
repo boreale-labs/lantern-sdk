@@ -2028,7 +2028,8 @@ internal static class GeneratedSchemas
         "sync.write",
         "account",
         "messages",
-        "app_backups"
+        "app_backups",
+        "pickups"
       ]
     },
     "app": {
@@ -5543,6 +5544,72 @@ internal static class GeneratedSchemas
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "pickup"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "id": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "console": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "platform": {
+                    "$ref": "common.json#/$defs/platform"
+                  },
+                  "title_id": {
+                    "$ref": "common.json#/$defs/id"
+                  },
+                  "state": {
+                    "enum": [
+                      "waiting",
+                      "seen",
+                      "queued",
+                      "installed",
+                      "declined",
+                      "failed",
+                      "expired"
+                    ]
+                  },
+                  "deleted": {
+                    "const": true
+                  },
+                  "name": false,
+                  "by": false
+                },
+                "required": [
+                  "id",
+                  "console",
+                  "platform",
+                  "title_id"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "state"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "deleted"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
         }
       ]
     },
@@ -6562,6 +6629,281 @@ internal static class GeneratedSchemas
           }
         }
       ]
+    },
+    "pickup_accept": {
+      "description": "What a console does with a game left for it (SPEC.md § 23.1).",
+      "enum": [
+        "none",
+        "ask",
+        "auto"
+      ]
+    },
+    "pickup_reason": {
+      "description": "Why a pickup failed (SPEC.md § 23.3).",
+      "enum": [
+        "space",
+        "incompatible",
+        "gone",
+        "download",
+        "install",
+        "other"
+      ]
+    },
+    "title_ids_of_platform": {
+      "description": "The form of the ids of title_ids on the platforms that have one (SPEC.md Annex A).",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "switch"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/switch_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "3ds"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/3ds_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "vita"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/vita_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "ps4"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/ps4_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "android"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/android_package"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pickup_console": {
+      "description": "A console of the account that said what it does with a pickup (SPEC.md § 23.1).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "accept": {
+          "$ref": "common.json#/$defs/pickup_accept"
+        },
+        "current": {
+          "const": true,
+          "description": "On the calling device only."
+        },
+        "last_used": {
+          "$ref": "common.json#/$defs/minute"
+        },
+        "address": false,
+        "token": false,
+        "key": false,
+        "rating_cap": false
+      },
+      "required": [
+        "id",
+        "device",
+        "platform",
+        "accept"
+      ]
+    },
+    "pickup": {
+      "description": "A game left for a console (SPEC.md § 23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "title_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "console": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "seen",
+            "queued",
+            "installed",
+            "declined",
+            "failed",
+            "expired"
+          ]
+        },
+        "reason": {
+          "$ref": "common.json#/$defs/pickup_reason"
+        },
+        "by": {
+          "$ref": "common.json#/$defs/name",
+          "description": "The device that left it; absent when a page of the server did."
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "updated": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "expires": {
+          "$ref": "common.json#/$defs/time",
+          "description": "While it is open."
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "title_id",
+        "console",
+        "state",
+        "created",
+        "updated"
+      ],
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/profile_ids"
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "properties": {
+              "reason": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "waiting",
+                  "seen",
+                  "queued"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "expires"
+            ]
+          },
+          "else": {
+            "properties": {
+              "expires": false
+            }
+          }
+        }
+      ]
     }
   }
 }
@@ -6934,6 +7276,10 @@ internal static class GeneratedSchemas
         "telemetry": {
           "type": "integer",
           "minimum": 0
+        },
+        "pickups": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -7114,6 +7460,24 @@ internal static class GeneratedSchemas
         "rankings_accounts": {
           "$ref": "common.json#/$defs/rankings_accounts",
           "description": "The accounts a game needs to be in a ranking; absent, read as 1 (SPEC.md § 5.10)."
+        },
+        "pickup_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Days an open pickup waits, and a final one is kept (SPEC.md § 23.3)."
+        },
+        "pickups_per_console": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Open pickups for one console (SPEC.md § 23.3)."
+        },
+        "pickups_per_account": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Open pickups of the account (SPEC.md § 23.3)."
         }
       }
     },
@@ -7209,6 +7573,16 @@ internal static class GeneratedSchemas
     },
     "maintenance": {
       "$ref": "common.json#/$defs/maintenance"
+    },
+    "pages": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "description": "The pages a web site may link to: title, share (SPEC.md § 24). A reader skips another name."
     }
   },
   "required": [
@@ -7389,6 +7763,39 @@ internal static class GeneratedSchemas
     {
       "if": {
         "properties": {
+          "features": {
+            "properties": {
+              "pickups": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "pickups"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "pickup_days",
+              "pickups_per_console",
+              "pickups_per_account"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
           "telemetry": {
             "properties": {
               "uses": {
@@ -7516,6 +7923,9 @@ internal static class GeneratedSchemas
               },
               "telemetry": {
                 "const": 0
+              },
+              "pickups": {
+                "const": 0
               }
             }
           },
@@ -7523,7 +7933,8 @@ internal static class GeneratedSchemas
             "properties": {
               "account_url": false
             }
-          }
+          },
+          "pages": false
         }
       }
     }
@@ -8177,6 +8588,322 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["pickup-console-update"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-console-update.json",
+  "title": "What this console does with a game left for it",
+  "description": "PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "accept": {
+      "$ref": "common.json#/$defs/pickup_accept"
+    }
+  },
+  "required": [
+    "schema",
+    "accept"
+  ]
+}
+""",
+        ["pickup-console"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-console.json",
+  "title": "A console that takes games",
+  "description": "The answer to PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).",
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/pickup_console"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "common.json#/$defs/schema1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    }
+  ]
+}
+""",
+        ["pickup-consoles"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-consoles.json",
+  "title": "The consoles that take games",
+  "description": "GET <base>/v1/pickups/consoles (SPEC.md § 23.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/pickup_console"
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
+        ["pickup-create"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-create.json",
+  "title": "Games to leave for consoles",
+  "description": "POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "client_id": {
+      "$ref": "common.json#/$defs/client_id"
+    },
+    "platform": {
+      "$ref": "common.json#/$defs/served_platform"
+    },
+    "title_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "consoles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
+    },
+    "all": {
+      "const": true
+    }
+  },
+  "required": [
+    "schema",
+    "client_id",
+    "platform",
+    "title_ids"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "consoles"
+      ]
+    },
+    {
+      "required": [
+        "all"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/title_ids_of_platform"
+    }
+  ]
+}
+""",
+        ["pickup-created"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-created.json",
+  "title": "What was left, and what was not",
+  "description": "The answer to POST <base>/v1/pickups (SPEC.md § 23.2).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/pickup"
+      }
+    },
+    "refused": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "title_id": {
+            "$ref": "common.json#/$defs/id"
+          },
+          "console": {
+            "$ref": "common.json#/$defs/opaque"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "description": "title, console, rating_cap, waiting or full; a later version may add one."
+          }
+        },
+        "required": [
+          "title_id",
+          "console",
+          "reason"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "refused"
+  ]
+}
+""",
+        ["pickup-state"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-state.json",
+  "title": "What became of a game left for a console",
+  "description": "PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "state": {
+      "enum": [
+        "seen",
+        "queued",
+        "installed",
+        "declined",
+        "failed"
+      ]
+    },
+    "reason": {
+      "$ref": "common.json#/$defs/pickup_reason"
+    }
+  },
+  "required": [
+    "schema",
+    "state"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "properties": {
+          "reason": false
+        }
+      }
+    }
+  ]
+}
+""",
+        ["pickup"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup.json",
+  "title": "A game left for a console",
+  "description": "The answer to PUT <base>/v1/pickups/{id}/state (SPEC.md § 23.3).",
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/pickup"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "common.json#/$defs/schema1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    }
+  ]
+}
+""",
+        ["pickups"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickups.json",
+  "title": "Games left for consoles",
+  "description": "GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/pickup"
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
         ["problem"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -8512,6 +9239,64 @@ internal static class GeneratedSchemas
   "required": [
     "schema",
     "sections"
+  ]
+}
+""",
+        ["shared-titles"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/shared-titles.json",
+  "title": "The list of games sent to a web site",
+  "description": "The message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "lantern": {
+      "const": "titles"
+    },
+    "state": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,64}$"
+    },
+    "platform": {
+      "$ref": "common.json#/$defs/served_platform"
+    },
+    "title_ids": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "false only when 50,000 ids were not enough."
+    },
+    "name": false,
+    "names": false,
+    "uid": false,
+    "server": false,
+    "account": false,
+    "token": false,
+    "total": false,
+    "hidden": false
+  },
+  "required": [
+    "schema",
+    "lantern",
+    "state",
+    "platform",
+    "title_ids",
+    "complete"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/title_ids_of_platform"
+    }
   ]
 }
 """,

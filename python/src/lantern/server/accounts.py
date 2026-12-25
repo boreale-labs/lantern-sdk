@@ -44,6 +44,7 @@ SCOPES = (
     "account",
     "messages",
     "app_backups",
+    "pickups",
 )
 INVITATION_SYMBOLS = 16  # 80 bits (SPEC.md § 5.5)
 
