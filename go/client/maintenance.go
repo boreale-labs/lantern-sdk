@@ -181,7 +181,10 @@ func (c *Client) waitOver(ctx context.Context, sha, address string, said *lanter
 			if _, reads := c.waiting.last(); reads != seen || !late && due() {
 				break // an event may say meanwhile that it is over
 			}
-			if err := c.waitFor(ctx, sha, fromServer, nil, min(left, time.Second)); err != nil {
+			if c.onPace != nil {
+				c.onPace(Heard{SHA256: sha, Source: fromServer, Wait: left})
+			}
+			if err := c.sleep(ctx, min(left, time.Second)); err != nil {
 				return err
 			}
 		}

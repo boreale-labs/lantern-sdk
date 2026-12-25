@@ -437,9 +437,10 @@ func TestMaintenanceAFileGoesOnWhereItStopped(t *testing.T) {
 	for name, get := range ways {
 		t.Run(name, func(t *testing.T) {
 			var said, heard int
+			var longest time.Duration
 			b := newBench(t, client.Options{LongestWait: 10 * time.Second,
 				OnPace: func(h client.Heard) {
-					if h.Wait > 0 {
+					if longest = max(longest, h.Wait); h.Wait > 0 {
 						heard++
 					}
 				},
@@ -460,8 +461,8 @@ func TestMaintenanceAFileGoesOnWhereItStopped(t *testing.T) {
 			b.mu.Unlock()
 			b.ok(get(b, app, path, nil))
 			b.got(path, sourced)
-			if b.waited() < 5*time.Hour || heard < 5*3600 || said == 0 {
-				t.Errorf("waited %s, heard %d, said %d", b.waited(), heard, said)
+			if b.waited() < 5*time.Hour || heard < 5*3600 || said == 0 || longest < time.Minute { // it hears the time left
+				t.Errorf("waited %s, heard %d (%s at most), said %d", b.waited(), heard, longest, said)
 			}
 			want := []string{"bytes=100000-", "bytes=100000-"}
 			if name == "DownloadVia" { // it learns it from the grant
