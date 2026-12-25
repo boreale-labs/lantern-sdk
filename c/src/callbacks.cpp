@@ -455,10 +455,15 @@ lantern::Result<void> CallbackTransport::send(
     lantern_connection_check check { request.check };
     if (request.check != nullptr)
         out.check = &check;
-    out.by_ca       = request.check == nullptr && request.by_ca;
+    out.by_ca = request.check == nullptr && request.by_ca;
+    lantern_connection_check witness { request.witness };
+    if (out.by_ca && request.witness != nullptr && request.url.starts_with("https://"))
+        out.witness = &witness;
     out.patience_ms = static_cast<std::uint32_t>(
         std::clamp<std::int64_t>(request.patience.count(), 0, std::numeric_limits<std::uint32_t>::max()));
-    lantern_response response { &handler, out.check };
+    out.within_ms = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(request.within.count(), 0, std::numeric_limits<std::uint32_t>::max()));
+    lantern_response response { &handler, out.check != nullptr ? out.check : out.witness };
     lantern_error error         = fresh_error();
     const lantern_status status = callbacks().send(callbacks().user, &out, &response, &error);
     if (status != LANTERN_OK)

@@ -34,6 +34,9 @@ lantern::SignedComponents components_of(const lantern_signed_components& c) noex
     out.target_uri     = text(c.target_uri);
     out.authorization  = text(c.authorization);
     out.content_digest = text(c.content_digest);
+    out.permit         = text(c.permit);
+    out.proof          = text(c.proof);
+    out.holder         = text(c.holder);
     return out;
 }
 
@@ -366,6 +369,9 @@ LANTERN_API lantern_status lantern_check_signature(
     in.target_uri      = text(c.target_uri);
     in.authorization   = text(c.authorization);
     in.content_digest  = text(c.content_digest);
+    in.permit          = text(c.permit);
+    in.proof           = text(c.proof);
+    in.holder          = text(c.holder);
     in.has_body        = c.has_body;
     in.signature_input = text(c.signature_input);
     in.signature       = text(c.signature);

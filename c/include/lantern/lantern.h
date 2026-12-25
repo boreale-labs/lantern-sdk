@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 45
+#define LANTERN_C_API_VERSION 47
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -524,8 +524,18 @@ typedef struct lantern_request
      * says `judges_mirrors`. */
     bool by_ca;
     /* Since API 39. Give up once no byte came for this long, when it is shorter
-     * than the transport's own timeout; 0 leaves that one alone. */
+     * than the transport's own timeout; 0 leaves that one alone. The answer's
+     * headers must all come within this time of its first byte. */
     uint32_t patience_ms;
+    /* Since API 47. Not NULL: a mirror that takes permits (§ 27). The CA store
+     * and its name decide as `by_ca` says, then this check is given the key
+     * that the connection shows, on every connection and before anything is
+     * sent, as `check` is. A transport that does not is never given a permit:
+     * such a mirror is then left. */
+    lantern_connection_check* witness;
+    /* Since API 47. Give up once the whole exchange, its connection included,
+     * took this long; 0 for no limit. */
+    uint32_t within_ms;
 } lantern_request;
 
 /* Where a transport hands the answer as it comes: the status, each header
@@ -685,6 +695,12 @@ typedef struct lantern_signed_components
     const char* target_uri; /* as lantern_target_uri() gives it */
     const char* authorization; /* NULL or "" for a poll */
     const char* content_digest; /* NULL or "" without a body */
+    /* Since API 47. Lantern-Permit, Lantern-Proof and Lantern-Holder: a
+     * request on a permit, signed over the three and nothing of the above but
+     * the method and the target (§ 27.4). */
+    const char* permit;
+    const char* proof;
+    const char* holder;
 } lantern_signed_components;
 /* "@target-uri" of an absolute URL (RFC 9421 § 2.2.2). */
 LANTERN_API lantern_status lantern_target_uri(
@@ -716,6 +732,10 @@ typedef struct lantern_signature_check
     uint32_t skew; /* 0: 300 s */
     bool has_body_sha256;
     uint8_t body_sha256[32];
+    /* Since API 47. As those of lantern_signed_components. */
+    const char* permit;
+    const char* proof;
+    const char* holder;
 } lantern_signature_check;
 typedef struct lantern_signature_verdict
 {
@@ -979,7 +999,9 @@ enum
     /* Since API 34 */
     LANTERN_FAMILY_TELEMETRY = 19,
     /* Since API 44 */
-    LANTERN_FAMILY_PICKUPS = 20
+    LANTERN_FAMILY_PICKUPS = 20,
+    /* Since API 47 */
+    LANTERN_FAMILY_OFFLINE = 21
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -2409,6 +2431,9 @@ typedef struct lantern_held_files_callbacks
      * a save); false when it holds none. Required. */
     bool (*size_of)(void* user, const uint8_t sha256[32], uint64_t* size);
     void (*release)(void* user);
+    /* Since API 47. The size of the chunk index the console kept of that file,
+     * as its server gave it; false when it has none. NULL: it keeps none. */
+    bool (*index_size_of)(void* user, const uint8_t sha256[32], uint64_t* size);
 } lantern_held_files_callbacks;
 typedef struct lantern_peer_limits
 {
@@ -2426,6 +2451,15 @@ typedef struct lantern_peer_request
     const char* range;
     const char* if_range;
     const char* remote_address;
+    /* Since API 47. For lantern_peer_gate_set_offline(): the headers of a
+     * request on a permit, as received, and whether it came over HTTPS. */
+    const char* host; /* Host */
+    const char* permit; /* Lantern-Permit */
+    const char* proof; /* Lantern-Proof */
+    const char* holder; /* Lantern-Holder */
+    const char* signature_input; /* Signature-Input */
+    const char* signature; /* Signature */
+    bool tls;
 } lantern_peer_request;
 typedef struct lantern_peer_gate lantern_peer_gate;
 typedef struct lantern_peer_answer lantern_peer_answer;
@@ -2455,11 +2489,176 @@ LANTERN_API uint64_t lantern_peer_answer_size(const lantern_peer_answer* answer)
 LANTERN_API uint32_t lantern_peer_answer_retry_after(const lantern_peer_answer* answer);
 /* A slot was taken: lantern_peer_gate_release() once the bytes are sent. */
 LANTERN_API bool lantern_peer_answer_slot(const lantern_peer_answer* answer);
+/* Since API 47. Serve the chunk index of lantern_peer_answer_sha256(), and not
+ * the file. */
+LANTERN_API bool lantern_peer_answer_index(const lantern_peer_answer* answer);
 /* The headers to send (Content-Type, Content-Length, and for a file
- * Accept-Ranges, ETag, Repr-Digest, Content-Range). */
+ * Accept-Ranges, ETag, Repr-Digest, Content-Range; to a request on a permit,
+ * Date, in place of the app's own). */
 LANTERN_API size_t lantern_peer_answer_header_count(const lantern_peer_answer* answer);
 LANTERN_API bool lantern_peer_answer_header_at(
     const lantern_peer_answer* answer, size_t index, lantern_header* out);
+
+/* When the server is away (§ 27). Since API 47, like everything below.
+ *
+ * A server signs in advance what a device may read, for some days: a permit
+ * and the list it stands for. Keep it with the catalogue, for each profile; a
+ * mirror or a console nearby then gives a file on it while the server is down.
+ *
+ *     lantern_client_permit(client, kept, NULL, NULL, &kept_now, &error);   once a day
+ *     ...
+ *     lantern_nearby_file_create(memory, &target, kept, peers, identities, n,
+ *         lantern_client_server_time(client), NULL, &file, &error);
+ *     lantern_client_find_index(client, file, chunks, &error);
+ *     lantern_client_download_without_server(client, file, state, sink, NULL, &error);
+ *
+ * The server is always asked first, and again each minute. An error is its
+ * own: erase the permit when lantern_offline_erases() says so, never because
+ * the server is away (L-27.6-2). */
+
+/* What a client keeps of a server for when it is away. */
+typedef struct lantern_kept_permit lantern_kept_permit;
+/* What lantern_kept_permit_write() gave, checked again whole. An error for
+ * anything else, a newer version's included: treat it as none kept. */
+LANTERN_API lantern_status lantern_kept_permit_read(const char* json, size_t size,
+    const lantern_allocator* allocator, lantern_kept_permit** out, lantern_error* error);
+LANTERN_API void lantern_kept_permit_free(lantern_kept_permit* kept);
+/* As JSON, to keep where the token is, and written with the catalogue so that
+ * a power cut leaves the old ones or the new ones. */
+LANTERN_API lantern_status lantern_kept_permit_write(const lantern_kept_permit* kept,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* Whether it stands for this file, and has not ended at `now`. Do not show a
+ * file as available because it is listed: maybe nobody nearby holds it. */
+LANTERN_API bool lantern_kept_permit_lists(
+    const lantern_kept_permit* kept, const uint8_t sha256[32], int64_t now);
+/* When it ends, in Unix seconds; 0 for NULL. */
+LANTERN_API int64_t lantern_kept_permit_ends(const lantern_kept_permit* kept);
+/* The account it is of, for lantern_offline_holder_options. Borrowed. */
+LANTERN_API lantern_str lantern_kept_permit_account(const lantern_kept_permit* kept);
+/* Whether the server lets consoles give files on a permit. */
+LANTERN_API bool lantern_kept_permit_peers(const lantern_kept_permit* kept);
+
+/* The permit to keep in place of `kept` (NULL: none yet), a new object even
+ * when nothing changed: the server is asked once a day at most. *out is NULL
+ * when it gives none: erase the one kept. `platform` NULL: the client's. */
+LANTERN_API lantern_status lantern_client_permit(lantern_client* client, const lantern_kept_permit* kept,
+    const char* platform, const lantern_allocator* allocator, lantern_kept_permit** out,
+    lantern_error* error);
+/* Whether a call that failed so has the permit and its list erased. */
+LANTERN_API bool lantern_offline_erases(const lantern_error* error);
+/* The server's time as this client knows it, in Unix seconds. */
+LANTERN_API int64_t lantern_client_server_time(const lantern_client* client);
+
+/* A file read while its server may be away. Several clients of the same
+ * server, each on its thread, may read from the same one. */
+typedef struct lantern_nearby_file lantern_nearby_file;
+/* `target` is copied; `memory` and `kept` must outlive it. `kept` NULL, past
+ * its end or without this file leaves the server alone. `peers` are the
+ * consoles found on the network and `identities` who each says it is (NULL, or
+ * NULL for one: it is not asked): those over HTTPS may give the file, two at
+ * most, once the server's card says that they are its own (L-27.5-7): no
+ * question is asked, and no pin kept. `now` is the server's time. */
+LANTERN_API lantern_status lantern_nearby_file_create(lantern_source_memory* memory,
+    const lantern_download_target* target, const lantern_kept_permit* kept,
+    const lantern_peer_endpoint* const* peers, const lantern_peer_identity* const* identities,
+    size_t peer_count, int64_t now, const lantern_allocator* allocator, lantern_nearby_file** out,
+    lantern_error* error);
+LANTERN_API void lantern_nearby_file_free(lantern_nearby_file* file);
+/* As those of a lantern_file_sources. */
+LANTERN_API const lantern_chunk_index* lantern_nearby_file_index(const lantern_nearby_file* file);
+LANTERN_API uint64_t lantern_nearby_file_offset_of(const lantern_nearby_file* file, size_t number);
+LANTERN_API bool lantern_nearby_file_chunks_of(
+    const lantern_nearby_file* file, uint64_t first_byte, uint64_t last_byte, size_t* first, size_t* count);
+/* The mirrors and consoles that may still be asked. */
+LANTERN_API size_t lantern_nearby_file_left(const lantern_nearby_file* file);
+/* Whether the server was away the last time it was asked. */
+LANTERN_API bool lantern_nearby_file_away(const lantern_nearby_file* file);
+LANTERN_API void lantern_nearby_file_read(
+    const lantern_nearby_file* file, uint64_t* from_mirrors, uint64_t* from_peers, uint64_t* from_server);
+
+/* The chunk index, from the server or from whoever may give the file; a file
+ * without one is checked whole. Works before a handshake, as both below. */
+LANTERN_API lantern_status lantern_client_find_index(lantern_client* client, lantern_nearby_file* file,
+    const lantern_app_chunks* chunks, lantern_error* error);
+/* As lantern_client_download_with_sources() and lantern_client_read_chunks(). */
+LANTERN_API lantern_status lantern_client_download_without_server(lantern_client* client,
+    lantern_nearby_file* file, lantern_download_state* state, lantern_download_sink* sink,
+    const lantern_stop* stop, lantern_error* error);
+LANTERN_API lantern_status lantern_client_read_nearby_chunks(lantern_client* client,
+    lantern_nearby_file* file, size_t first, size_t count, lantern_download_sink* sink,
+    const lantern_stop* stop, lantern_error* error);
+
+/* A console that shares, on the permits of its server (§ 27.4, § 27.5): ask
+ * its user first (L-27.5-5). */
+
+/* The card that says to others that this console is the server's: `peer` is
+ * the uid this console gives itself, `spki` the SHA-256 of its certificate's
+ * key. Ask for one each day while it shares, and drop it when its user stops. */
+LANTERN_API lantern_status lantern_client_share_card(lantern_client* client, const char* peer,
+    const uint8_t spki[32], const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+LANTERN_API lantern_status lantern_client_drop_card(lantern_client* client, lantern_error* error);
+
+/* What the server withdrew, being asked for: filled within ask_withdrawn(). */
+typedef struct lantern_withdrawn_answer lantern_withdrawn_answer;
+/* Asks the server, for 10 seconds at most: never an error, `answer` says so. */
+LANTERN_API void lantern_client_ask_withdrawn(lantern_client* client, lantern_withdrawn_answer* answer);
+/* For an app that asks by itself: the status, the body of a 200, and the Date
+ * header, NULL when there was none. */
+LANTERN_API void lantern_withdrawn_answer_set(lantern_withdrawn_answer* answer, uint16_t http_status,
+    const char* body, size_t body_size, const char* date);
+
+typedef struct lantern_offline_home_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* lantern_client_ask_withdrawn(), with a client of its own: called from
+     * the thread of lantern_offline_holder_follow(). Left as it is, `answer`
+     * says that the server is away. Required. */
+    void (*ask_withdrawn)(void* user, lantern_withdrawn_answer* answer);
+    /* Keeps `kept` through a restart, for lantern_offline_holder_options.
+     * Required. */
+    void (*keep)(void* user, lantern_str kept);
+    void (*release)(void* user);
+} lantern_offline_home_callbacks;
+typedef struct lantern_offline_holder_options
+{
+    size_t struct_size;
+    /* Its server, read over a connection that was authenticated: a permit's
+     * lantern_kept_permit, or a handshake. */
+    const lantern_grant_key* server;
+    /* The certificate it shows. Without it, plain HTTP on this device alone. */
+    bool has_spki;
+    uint8_t spki[32];
+    /* Whom its user lets it serve (L-27.5-6): the devices of this account, its
+     * own (lantern_kept_permit_account()), or all those of the server. */
+    const char* account;
+    bool everyone;
+    /* What keep() was given before a restart; NULL the first time. */
+    const char* kept;
+    /* The names of a mirror whose certificate another program of this device
+     * holds, with their port unless it is 443. */
+    const char* const* hosts;
+    size_t host_count;
+} lantern_offline_holder_options;
+typedef struct lantern_offline_holder lantern_offline_holder;
+/* `options` is copied; `clock` NULL: the system's. */
+LANTERN_API lantern_status lantern_offline_holder_create(const lantern_offline_holder_options* options,
+    const lantern_offline_home_callbacks* home, lantern_clock* clock, const lantern_allocator* allocator,
+    lantern_offline_holder** out, lantern_error* error);
+LANTERN_API void lantern_offline_holder_free(lantern_offline_holder* holder);
+/* Asks the server what it withdrew when a minute passed, and returns at once
+ * otherwise: whether this console may serve. Call it every few seconds from a
+ * thread of the app's while it shares; the others may be called meanwhile. */
+LANTERN_API bool lantern_offline_holder_follow(lantern_offline_holder* holder);
+/* The card to give to whoever connects; NULL: none. */
+LANTERN_API void lantern_offline_holder_set_card(lantern_offline_holder* holder, const char* card);
+/* False when its user stops sharing, when the server no longer lets consoles
+ * give, and when it refuses a card (L-27.5-9). True when made. */
+LANTERN_API void lantern_offline_holder_set_enabled(lantern_offline_holder* holder, bool enabled);
+/* Has a gate take permits too, which `holder` checks; NULL: grants alone. It
+ * must outlive the gate, which then needs the new members of
+ * lantern_peer_request. */
+LANTERN_API void lantern_peer_gate_set_offline(lantern_peer_gate* gate, lantern_offline_holder* holder);
 
 /* --------------------------------------------------------- Sync (§ 20) */
 

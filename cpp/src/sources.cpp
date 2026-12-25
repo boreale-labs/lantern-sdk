@@ -185,19 +185,7 @@ std::uint64_t FileSources::offset_of(std::size_t number) const noexcept
 
 FileSources::Chunks FileSources::chunks_of(const ByteRange& range) const noexcept
 {
-    Chunks found;
-    if (!index_ || range.first > range.last || range.last >= index_->size)
-        return found;
-    std::uint64_t offset = 0;
-    for (std::size_t i = 0; i < index_->chunks.size() && offset <= range.last; ++i)
-    {
-        offset += index_->chunks[i].length;
-        if (offset <= range.first)
-            ++found.first;
-        else
-            ++found.count;
-    }
-    return found;
+    return index_ ? detail::chunks_in(*index_, range) : Chunks {};
 }
 
 std::size_t FileSources::left() const
@@ -426,9 +414,7 @@ void FileSources::served(const Ask& ask, std::uint64_t bytes, std::chrono::nanos
         return;
     if (bytes >= source_measure || last)
     {
-        const auto micros = std::max<std::int64_t>(
-            std::chrono::duration_cast<std::chrono::microseconds>(waited).count(), 1);
-        memory_->measured(ask.url, bytes * 1'000'000 / static_cast<std::uint64_t>(micros));
+        memory_->measured(ask.url, detail::rate_of(bytes, waited));
     }
     if (ask.trial)
     {

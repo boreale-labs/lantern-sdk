@@ -7,6 +7,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 
 #include <lantern/lantern.hpp>
 
@@ -207,4 +208,77 @@ TEST_CASE("http1: a connection waits no longer than its limit, on the clock that
     CHECK(http1::idle_too_long(seconds(1), seconds(3600), seconds(15)));
     // The wall clock set back: how long it was is not known
     CHECK(http1::idle_too_long(seconds(1), seconds(-5), seconds(15)));
+}
+
+TEST_CASE("http1: an answer that drips ends at the time the request has in all")
+{
+    // A byte each 20 ms, of an answer that would take ten seconds
+    class Drip final : public http1::Stream
+    {
+      public:
+        std::size_t reads = 0;
+        Result<void> write(std::span<const char>) override { return {}; }
+        Result<std::size_t> read(std::span<char> buffer) override
+        {
+            constexpr std::string_view begins = "HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n";
+            if (reads++ == 0)
+                return begins.copy(buffer.data(), buffer.size());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            buffer[0] = 'x';
+            return std::size_t { 1 };
+        }
+    };
+    const auto url = split_url("http://127.0.0.1:1/x");
+    REQUIRE(url);
+    Request request;
+    request.url    = "http://127.0.0.1:1/x";
+    request.within = std::chrono::milliseconds(200);
+    Drip stream;
+    Collect out;
+    const auto answered = http1::exchange(stream, *url, request, out, nullptr);
+    REQUIRE_FALSE(answered);
+    CHECK(answered.error().category() == Category::transport);
+    CHECK(stream.reads > 1);
+    CHECK(stream.reads < 100);
+}
+
+TEST_CASE("http1: headers or a chunk's line that drip are a silence")
+{
+    // A byte each 20 ms, never the end of what it begins
+    class Drip final : public http1::Stream
+    {
+      public:
+        explicit Drip(std::string_view begins)
+            : begins_(begins)
+        {
+        }
+        std::size_t reads = 0;
+        Result<void> write(std::span<const char>) override { return {}; }
+        Result<std::size_t> read(std::span<char> buffer) override
+        {
+            if (reads++ == 0)
+                return begins_.copy(buffer.data(), buffer.size());
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            buffer[0] = 'x';
+            return std::size_t { 1 };
+        }
+
+      private:
+        std::string_view begins_;
+    };
+    for (const std::string_view begins :
+        { "HTTP/1.1 200 OK\r\nX: ", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1;x=" })
+    {
+        const auto url = split_url("http://127.0.0.1:1/x");
+        REQUIRE(url);
+        Request request;
+        request.url      = "http://127.0.0.1:1/x";
+        request.patience = std::chrono::milliseconds(200);
+        Drip stream(begins);
+        Collect out;
+        const auto answered = http1::exchange(stream, *url, request, out, nullptr);
+        REQUIRE_FALSE(answered);
+        CHECK(answered.error().category() == Category::transport);
+        CHECK(stream.reads < 100);
+    }
 }

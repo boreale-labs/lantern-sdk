@@ -2,6 +2,7 @@
 // and sourced_reads.cpp, which asks. Not installed.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -168,6 +169,37 @@ struct FileSources::Trial
     Trial& operator=(Trial&&)      = default;
     ~Trial()                       = default;
 };
+
+namespace detail
+{
+
+// The chunks of `index` that hold `range` (FileSources::chunks_of()).
+inline FileSources::Chunks chunks_in(const ChunkIndex& index, const ByteRange& range) noexcept
+{
+    FileSources::Chunks found;
+    if (range.first > range.last || range.last >= index.size)
+        return found;
+    std::uint64_t offset = 0;
+    for (std::size_t i = 0; i < index.chunks.size() && offset <= range.last; ++i)
+    {
+        offset += index.chunks[i].length;
+        if (offset <= range.first)
+            ++found.first;
+        else
+            ++found.count;
+    }
+    return found;
+}
+
+// Bytes per second.
+inline std::uint64_t rate_of(std::uint64_t bytes, std::chrono::nanoseconds waited) noexcept
+{
+    const auto micros
+        = std::max<std::int64_t>(std::chrono::duration_cast<std::chrono::microseconds>(waited).count(), 1);
+    return bytes * 1'000'000 / static_cast<std::uint64_t>(micros);
+}
+
+} // namespace detail
 
 // L-19.7-6: a source's `spki`, on the very connection the grant then takes.
 class SpkiCheck final : public ConnectionCheck

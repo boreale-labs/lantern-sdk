@@ -59,7 +59,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | ✓ | – |
 | `queue` | – | – |
 | `companions` | – | – |
-| `offline` | – | – |
+| `offline` | ✓ | – |
 <!-- families:end -->
 
 ## What it does
@@ -153,6 +153,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   The mirrors a server names in a grant (§ 19.7, `sources.hpp`), measured,
   left when they lie or slow down, passed by while they ask to come back
   later, each chunk checked as it comes (§ 22.5).
+- **While the server is away** (§ 27, `offline.hpp`, `nearby.hpp`): the permit
+  it signed in advance, kept with the catalogue, on which its mirrors and the
+  consoles it vouches for give the same files; and the side of a console that
+  shares, `OfflineHolder` (below).
 - **What slows a download** (`transfers.hpp`): what a server says of itself
   (`Lantern-Pace`, § 6.7), the waits it asks for, and the section `transfers`
   of telemetry (§ 5.10) made from what the app measured ([below](#what-slows-a-download)).
@@ -1187,9 +1191,10 @@ as `minimum_tls()`. A transport of the app's own must do the same.
 **What a request may ask of the transport**: `Request::check` (a peer's or a
 mirror's key, § 19.6, § 19.7), `Request::by_ca` (the CA store decides, not the
 `ServerTrust`) and `Request::patience` (a silence after which to give up, when
-it is shorter than the transport's own). Both adapters do all three; a
-transport of the app's own that ignored `by_ca` would refuse such a mirror
-while the server's key is pinned.
+it is shorter than the transport's own), `Request::witness` (shown the key of a
+mirror that the CA store vouched for) and `Request::within` (the time the whole
+exchange has). Both adapters do them all; a transport of the app's own that
+ignored `by_ca` would refuse such a mirror while the server's key is pinned.
 
 **The hybrid post-quantum exchange** (SPEC.md § 2, L-2-12, a SHOULD): the
 adapters set no list of key-exchange groups, so what they offer is what the TLS
@@ -1628,6 +1633,63 @@ differential update, `FileSources::add_mirrors()` tries the document's public
 mirrors after them, and `FileSources::read()` says how much came from where.
 Peers are not among them: `download_from_peer()` stays the app's to call.
 
+### While the server is away
+
+A server may sign in advance what a device may read (`features.offline`, § 27, `offline.hpp`, `nearby.hpp`): with this
+*permit*, mirrors, and consoles nearby when its owner allows it, go on giving games while it is unreachable. Only a
+token bound to a device key has one.
+
+```cpp
+// At each refresh of the catalogue; the server is asked once a day at most
+auto now = client->permit(kept ? &*kept : nullptr);   // what is kept otherwise; nothing: it gives none, so erase it
+if (now)
+    kept = std::move(*now);
+else if (lantern::offline_erases(now.error()))        // the token was revoked, or the account frozen (L-27.6-2)
+    kept.reset();
+// kept->write(json) with the catalogue, in one write, where the token is; KeptPermit::read() checks it all again
+
+// A file of the catalogue kept, whether the server answers or not
+lantern::NearbyFile file(memory, {app.file, app.size, app.sha256}, kept ? &*kept : nullptr, peers,
+    client->server_time());
+client->find_index(file, app.chunks ? &*app.chunks : nullptr);
+client->download_without_server(file, state, sink);   // or read_chunks(), for an installer
+```
+
+- The server is asked first, always. The permit serves when it cannot be reached, says nothing for 10 seconds, or
+  answers `5xx` other than a waiting line; a `404` or a `401` is its answer. While a holder gives, the server is tried
+  again each minute, and goes on with the file from where it stands. Without anyone to give it, the error is the
+  server's own.
+- The permit's mirrors come first, then two consoles at most, over HTTPS. A mirror is known by its `spki`, or by the
+  CA store; a console by the card its server signed for its certificate, so nobody is asked anything and no pin
+  changes (L-27.5-7). Until then it is sent no permit.
+- Each request is signed by the device key for the certificate the holder shows: what a holder receives opens nothing
+  elsewhere, and holds no name, token or server address.
+- Sizes, hashes and chunk indexes are those of the catalogue kept. A holder that lies, drips or stalls is left, and
+  the next one goes on from the last chunk checked.
+- Both adapters do what this needs. A transport of the app's own shows the certificate's key to `Request::witness`
+  once the CA store vouched for a mirror, and ends the exchange at `Request::within`; one that never asks the witness
+  goes without those mirrors.
+
+A console that shares gives on the same permits, once its user agreed (L-27.5-5):
+
+```cpp
+lantern::OfflineHolderOptions options;
+options.server  = kept->server();
+options.spki    = my_certificate_spki;
+options.account = kept->claims.account();             // its own account's devices, or `everyone`
+options.kept    = saved;                              // what OfflineHome::keep() was given before a restart
+lantern::OfflineHolder holder(options, home, clock);  // `home` asks with Client::ask_withdrawn()
+gate.set_offline(&holder);                            // the PeerGate that takes the grants
+holder.set_card(*client->share_card(my_peer_uid, my_certificate_spki));   // again each day
+while (sharing)
+    holder.follow();                                  // every few seconds, from a thread of its own
+```
+
+The app fills the members `host`, `permit`, `proof`, `holder`, `signature_input`, `signature` and `tls` of a
+`PeerRequest`, and sends the headers `PeerAnswer` gives, `Date` included. `403 forbidden` answers every permit that is
+stolen, altered, expired, withdrawn, made for another holder or used twice, and never says which. A console keeps
+its own `uid`: a card asked for under another one than its last is refused.
+
 ### What slows a download
 
 `ClientConfig::pace` hears what the server and its mirrors say of their own
@@ -1941,6 +2003,7 @@ if (done)
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
+- **The server's side of § 27**: `lantern::Server` signs no permit; the Python library does.
 - **The server's side of § 4.4**: `lantern::Server` has no maintenance; the
   client acts on one.
 - The rest of the server core (see [Server core](#server-core)): peers,
