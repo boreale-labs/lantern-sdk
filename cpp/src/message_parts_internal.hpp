@@ -69,6 +69,5 @@ using Refusal = std::optional<String>;
 
 // 64 lower-case hex digits.
 [[nodiscard]] std::optional<Digest> digest_of(std::string_view hex) noexcept;
-[[nodiscard]] bool is_title_of(std::string_view platform, std::string_view title_id);
 
 } // namespace lantern::detail

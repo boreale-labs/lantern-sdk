@@ -126,6 +126,12 @@ typedef struct lantern_telemetry lantern_telemetry;
 typedef struct lantern_telemetry_entry_history lantern_telemetry_entry_history;
 typedef struct lantern_telemetry_entry lantern_telemetry_entry;
 typedef struct lantern_telemetry_entries lantern_telemetry_entries;
+typedef struct lantern_pickup lantern_pickup;
+typedef struct lantern_pickups lantern_pickups;
+typedef struct lantern_pickup_refusal lantern_pickup_refusal;
+typedef struct lantern_pickup_created lantern_pickup_created;
+typedef struct lantern_pickup_console lantern_pickup_console;
+typedef struct lantern_pickup_consoles lantern_pickup_consoles;
 typedef struct lantern_peer_reply lantern_peer_reply;
 typedef struct lantern_grant_source lantern_grant_source;
 typedef struct lantern_grant lantern_grant;
@@ -1047,6 +1053,50 @@ LANTERN_API const lantern_telemetry_entry* lantern_telemetry_entries_get_items_a
 LANTERN_API bool lantern_telemetry_entries_get_total(const lantern_telemetry_entries* value, uint64_t* out);
 LANTERN_API lantern_str lantern_telemetry_entries_get_next(const lantern_telemetry_entries* value);
 
+/* Pickup: A game left for a console. */
+LANTERN_API lantern_str lantern_pickup_get_id(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_platform(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_title_id(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_name(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_console(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_state(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_reason(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_by(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_created(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_updated(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_expires(const lantern_pickup* value);
+
+/* Pickups: GET <base>/v1/pickups: the account's, newest first. */
+LANTERN_API size_t lantern_pickups_get_items_count(const lantern_pickups* value);
+LANTERN_API const lantern_pickup* lantern_pickups_get_items_at(const lantern_pickups* value, size_t index);
+LANTERN_API bool lantern_pickups_get_total(const lantern_pickups* value, uint64_t* out);
+LANTERN_API lantern_str lantern_pickups_get_next(const lantern_pickups* value);
+
+/* PickupRefusal. */
+LANTERN_API lantern_str lantern_pickup_refusal_get_title_id(const lantern_pickup_refusal* value);
+LANTERN_API lantern_str lantern_pickup_refusal_get_console(const lantern_pickup_refusal* value);
+LANTERN_API lantern_str lantern_pickup_refusal_get_reason(const lantern_pickup_refusal* value);
+
+/* PickupCreated: The answer to POST <base>/v1/pickups. */
+LANTERN_API size_t lantern_pickup_created_get_items_count(const lantern_pickup_created* value);
+LANTERN_API const lantern_pickup* lantern_pickup_created_get_items_at(const lantern_pickup_created* value, size_t index);
+LANTERN_API size_t lantern_pickup_created_get_refused_count(const lantern_pickup_created* value);
+LANTERN_API const lantern_pickup_refusal* lantern_pickup_created_get_refused_at(const lantern_pickup_created* value, size_t index);
+
+/* PickupConsole: A console of the account that said what it does with a pickup. */
+LANTERN_API lantern_str lantern_pickup_console_get_id(const lantern_pickup_console* value);
+LANTERN_API lantern_str lantern_pickup_console_get_device(const lantern_pickup_console* value);
+LANTERN_API lantern_str lantern_pickup_console_get_platform(const lantern_pickup_console* value);
+LANTERN_API lantern_str lantern_pickup_console_get_accept(const lantern_pickup_console* value);
+LANTERN_API bool lantern_pickup_console_get_current(const lantern_pickup_console* value, bool* out);
+LANTERN_API lantern_str lantern_pickup_console_get_last_used(const lantern_pickup_console* value);
+
+/* PickupConsoles: GET <base>/v1/pickups/consoles. */
+LANTERN_API size_t lantern_pickup_consoles_get_items_count(const lantern_pickup_consoles* value);
+LANTERN_API const lantern_pickup_console* lantern_pickup_consoles_get_items_at(const lantern_pickup_consoles* value, size_t index);
+LANTERN_API bool lantern_pickup_consoles_get_total(const lantern_pickup_consoles* value, uint64_t* out);
+LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_consoles* value);
+
 /* PeerReply: A peer's answer, unicast, to a discovery request that asks for peers. */
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply* value);
@@ -1226,6 +1276,21 @@ LANTERN_API lantern_status lantern_read_telemetry_entry(const char* text, size_t
 /* telemetry-entries.json */
 LANTERN_API lantern_status lantern_read_telemetry_entries(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_telemetry_entries** out, lantern_error* error);
+/* pickups.json */
+LANTERN_API lantern_status lantern_read_pickups(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickups** out, lantern_error* error);
+/* pickup.json */
+LANTERN_API lantern_status lantern_read_pickup(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup** out, lantern_error* error);
+/* pickup-created.json */
+LANTERN_API lantern_status lantern_read_pickup_created(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_created** out, lantern_error* error);
+/* pickup-consoles.json */
+LANTERN_API lantern_status lantern_read_pickup_consoles(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_consoles** out, lantern_error* error);
+/* pickup-console.json */
+LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_console** out, lantern_error* error);
 /* discovery-peer.json */
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error);
@@ -1280,6 +1345,11 @@ LANTERN_API void lantern_app_backup_free(lantern_app_backup* value);
 LANTERN_API void lantern_telemetry_free(lantern_telemetry* value);
 LANTERN_API void lantern_telemetry_entry_free(lantern_telemetry_entry* value);
 LANTERN_API void lantern_telemetry_entries_free(lantern_telemetry_entries* value);
+LANTERN_API void lantern_pickups_free(lantern_pickups* value);
+LANTERN_API void lantern_pickup_free(lantern_pickup* value);
+LANTERN_API void lantern_pickup_created_free(lantern_pickup_created* value);
+LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value);
+LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value);
 LANTERN_API void lantern_peer_reply_free(lantern_peer_reply* value);
 LANTERN_API void lantern_grant_free(lantern_grant* value);
 LANTERN_API void lantern_sync_state_free(lantern_sync_state* value);
