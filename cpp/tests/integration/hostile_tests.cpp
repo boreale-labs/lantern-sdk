@@ -376,6 +376,34 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
             == 1);
     }
+    else if (s.name == "maintenance-hostile")
+    {
+        // A maintenance, with nothing of what it says wrong; asked for once
+        Device device(s, false);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        DownloadState state;
+        Sink sink;
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto done = device->download({ app.file, app.size, app.sha256 }, state, sink);
+            REQUIRE_FALSE(done);
+            CHECK(done.error().code() == Code::maintenance);
+            CHECK(done.error().retry_after() > 590);
+            CHECK(done.error().retry_after() <= 600);
+        }
+        const auto said = device->maintenance();
+        REQUIRE(said);
+        CHECK(said->active);
+        CHECK(said->end.empty());
+        CHECK(said->text.empty());
+        CHECK(said->open.empty());
+        CHECK(said->retry == 600);
+        CHECK(device->has_token());
+        const auto log = server_log();
+        CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
+            == 1);
+    }
     else if (s.name == "truncated")
     {
         // Cut: a transport error, nothing to install; resumed with a Range

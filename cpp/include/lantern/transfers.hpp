@@ -105,6 +105,11 @@ class PaceWatch
     // Lets `time` pass, a fifth of a second at most, in a wait the server asked for. False gives the download
     // up, as when its user cancels it. It sleeps unless the app has something better.
     [[nodiscard]] virtual bool pause(std::chrono::milliseconds time);
+    // The server is in maintenance (§ 4.4) and stopped a file: asked then, and each time it still is once
+    // `said.retry` passed. True waits for its end, however long (`longest_wait` does not count), and goes on
+    // from where the file stopped; false gives the error back, Code::maintenance: what came is kept, and the
+    // next call goes on from it. The waits are heard and paused as the others.
+    [[nodiscard]] virtual bool maintenance(const Maintenance& said);
 };
 
 // What slowed a download, in the specification's order.

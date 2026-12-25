@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 43).
+specification's **draft 0.11** (C API version 44).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -748,17 +748,21 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
-Version 43 of the API only added to version 42: `LANTERN_FAMILY_PICKUPS`, for `lantern_client_offers()`, and
+Version 44 of the API only added to version 43: `LANTERN_FAMILY_PICKUPS`, for `lantern_client_offers()`, and
 `LANTERN_EVENT_PICKUP`, which an event stream gives when a game is left for a console (SPEC.md § 23), and the accessors
 of that family's documents. The client's calls are the C++ library's alone for now.
+
+Version 43 of the API only added to version 42: `LANTERN_CODE_MAINTENANCE` and `LANTERN_EVENT_MAINTENANCE`. The client
+now acts on a server's maintenance (SPEC.md § 4.4): the calls of the families it closes fail with that code at once,
+without asking the server, until `retry_after` seconds have passed; the next one then reads the handshake first. A
+download fails with it too, keeps what it has and goes on from there: the C API has no callback yet to have it wait.
 
 Version 42 of the API only added to version 41: the accessors of what a handshake says of the games left for a console
 (SPEC.md § 23) and of the pages a web site may link to (§ 24): `lantern_handshake_features_get_pickups()`, its three
 limits, and `lantern_handshake_get_pages_count()` with `_at()`.
 
 Version 41 of the API only added to version 40: the accessors of a server's maintenance (SPEC.md § 4.4), which the
-handshake and a problem may hold (`lantern_handshake_get_maintenance()`, `lantern_problem_get_maintenance()`). The client
-does not act on it yet: the calls it closes fail as any `503`.
+handshake and a problem may hold (`lantern_handshake_get_maintenance()`, `lantern_problem_get_maintenance()`).
 
 Version 35 of the API only added to version 34: telemetry on a server ([below](#telemetry-on-a-server)), with a store
 for it, its owner's settings, what the app's own pages read, the lists of games of the week, and

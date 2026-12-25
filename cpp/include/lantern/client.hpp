@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -26,6 +27,7 @@
 #include <lantern/error.hpp>
 #include <lantern/events.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/maintenance.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
@@ -116,6 +118,9 @@ struct ClientConfig
     // that asks for it is passed by until then in both cases.
     PaceWatch* pace = nullptr;
     std::chrono::seconds longest_wait { 600 };
+    // What the clients of one server, with the same token, share of its maintenance (maintenance.hpp, § 4.4),
+    // so that they wait together. It must outlive them. Null: the client has its own.
+    ServerMaintenance* maintenance = nullptr;
 };
 
 // § 5.2: how a device asks to pair.
@@ -145,6 +150,8 @@ struct Pairing
     std::array<char, 19> fingerprint {};
     // Seconds to wait before the next poll (`interval`, more after a 429).
     std::uint32_t wait = 5;
+    // `wait` as it was before a maintenance made it longer (§ 4.4), and will be again.
+    std::optional<std::uint32_t> usual_wait;
 
     explicit Pairing(const allocator_type& allocator = {})
         : code(allocator)
@@ -373,6 +380,15 @@ class Client
     // The schema the server writes for a family, 0 when it does not offer
     // it to this caller (or before the handshake).
     [[nodiscard]] std::uint64_t offers(Family family) const noexcept;
+
+    // § 4.4: the server's maintenance, planned or under way, as it last said; nothing without one. Its fields
+    // are checked: show `text` as plain text, and `end` as no promise. While one is under way, the calls of
+    // the families it closes fail with Code::maintenance without asking the server, until it is time to ask
+    // again; one then reads the handshake first by itself. When the user asks to try again, call handshake().
+    [[nodiscard]] std::optional<Maintenance> maintenance() const;
+    // In how long an app that shows it calls handshake() again: 0 when it is time, nothing when nothing asks
+    // for it. The event `maintenance` draws it at random over the time the server gives.
+    [[nodiscard]] std::optional<std::chrono::milliseconds> handshake_due() const;
 
     // The server's icon (§ 4.2, `about.icon`), checked before anything decodes it: its size, its SHA-256, a
     // PNG or a JPEG that is not animated and is as said (L-4.2-15). Nothing when the server has none, or one
@@ -805,9 +821,9 @@ class Client
     [[nodiscard]] Result<void> erase_telemetry(
         std::string_view console, std::string_view homebrew, std::string_view choice);
     [[nodiscard]] Result<void> check_message(std::string_view body, std::string_view client_id) const;
-    [[nodiscard]] Error problem(const Response& response) const;
+    [[nodiscard]] Error problem(const Response& response);
     [[nodiscard]] Error problem(
-        std::uint16_t status, std::string_view body, std::string_view retry_after) const;
+        std::uint16_t status, std::string_view body, std::string_view retry_after, bool untrusted = false);
     void refine_signature_error(Error& error) const;
     void take_server_date(std::string_view date);
     void update_accept_schema();
@@ -821,6 +837,20 @@ class Client
         const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
     // Waits as `said` asks, the watch told of it; false once the app gives up.
     [[nodiscard]] bool wait_for(PaceHeard said, const std::atomic<bool>* stop = nullptr);
+    // § 4.4 (maintenance.cpp). The family of an address, "" for one that no maintenance closes.
+    [[nodiscard]] std::string_view family_at(std::string_view url, bool file) const;
+    [[nodiscard]] Error in_maintenance() const;
+    [[nodiscard]] Result<void> enter(std::string_view family, std::optional<std::uint64_t> seen = {});
+    void another_caller() noexcept;
+    void maintenance_seen(const std::optional<Maintenance>& said);
+    [[nodiscard]] std::uint32_t maintenance_refused(
+        const std::optional<Maintenance>& said, std::uint32_t retry_after);
+    void maintenance_event(std::string_view data);
+    void maintenance_announced(std::optional<std::uint64_t> spread);
+    [[nodiscard]] Result<void> wait_over(Error error, std::string_view family, const Digest& file,
+        const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
+    // chunk_index(), a maintenance waited for when the watch says so.
+    [[nodiscard]] Read<ChunkIndex> index_of(const AppChunks& chunks, const DownloadTarget& target);
     struct RangeSource;
     class RangeHandler;
     [[nodiscard]] Result<void> fetch_range(DeltaAssembler& assembler, const ByteRange& range,
@@ -860,6 +890,8 @@ class Client
     PaceWatch* watch_             = nullptr;
     std::chrono::seconds longest_wait_ { 0 };
     std::optional<Pace> last_pace_; // of the last answer
+    std::shared_ptr<ServerMaintenance> own_maintenance_; // what copies of this client share too
+    ServerMaintenance* maintenance_ = nullptr;
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

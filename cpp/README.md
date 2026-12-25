@@ -125,6 +125,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   account's consoles. A pickup gives no right and skips no check.
 - **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
   handshake, and its icon, checked before anything decodes it.
+- **A maintenance of the server** (§ 4.4, `maintenance.hpp`): the families it
+  closes are asked nothing until it is time, one client reads the handshake for
+  all, and a download goes on where it stopped
+  ([below](#a-maintenance-of-the-server)).
 - **The consoles a package is made for** (§ 6.1, § 8.2, `consoles.hpp`): said
   before the download and read from the file after it, and the build of a
   homebrew for this console.
@@ -1490,6 +1494,45 @@ server's heartbeat. A console that sleeps asks
 `wait_changes(state.last_id_view(), 0)` on waking, then opens its stream
 again (Annex B.10).
 
+### A maintenance of the server
+
+A server in maintenance (§ 4.4) still answers, and closes some families for a
+while. It is no failure: keep the library on the screen, the token and the
+queue, and say what the server says.
+
+```cpp
+if (const auto said = client->maintenance())             // planned, or under way (`active`)
+    banner(said->text, said->start, said->end);          // plain text; `end` is no promise
+if (const auto due = client->handshake_due(); due && due->count() == 0)
+    client->handshake();                                 // an app that only shows it; and when its user tries again
+```
+
+The client does the rest. A call of a closed family fails at once with
+`Code::maintenance`, without asking the server, until `retry_after()` seconds
+have passed; the next call then reads the handshake first by itself. The event
+`maintenance`, on the stream or in a long poll, has the handshake read again
+at a random moment of the time the server gives, so that a thousand consoles
+do not come back together. A pairing is only `waiting`. What the server
+leaves open, for everyone or for this account, goes on, and so does a file it
+still sends.
+
+A download waits for the end when the app's watch says so, however long
+(`longest_wait` does not count), and goes on from the byte where it stopped;
+mirrors with a grant still valid are used meanwhile:
+
+```cpp
+bool maintenance(const lantern::Maintenance& said) override   // of the PaceWatch, see below
+{
+    screen.maintenance(said.text, said.end);
+    return true;                                         // false: Code::maintenance, and the next call goes on from there
+}
+```
+
+An app with several clients of one server and one token (a list, a queue of
+downloads) gives them one `ServerMaintenance` (`ClientConfig::maintenance`):
+one of them reads the handshake for all. After `sign_out()` or another token,
+the handshake is read again, since a server may let its administrators in.
+
 ## Mirrors and peers
 
 ```cpp
@@ -1588,7 +1631,8 @@ Peers are not among them: `download_from_peer()` stays the app's to call.
 pace (§ 6.7) as the bytes of each request begin. With it, a download also
 waits for a server that asks to come back later (`429`, or `503` with
 `Retry-After`: Annex B.2), the time it says or longer, `longest_wait` in all
-without a byte (ten minutes). Without it, or past that, the call fails with
+without a byte (ten minutes; a [maintenance](#a-maintenance-of-the-server)
+is another matter). Without it, or past that, the call fails with
 `status()` and `retry_after()`, since nobody could cancel the wait.
 
 ```cpp
@@ -1774,7 +1818,8 @@ An `Error` has:
   and `effective_code()`, the code to act on: the server's, or the one its
   status implies (§ 12); draft 0.4's `key_required`, `signature_required`,
   `signature_invalid`, `signature_expired` and `signature_replayed`, and
-  draft 0.5's `precondition_failed` (412) included;
+  draft 0.5's `precondition_failed` (412) and draft 0.11's `maintenance`
+  (503) included;
 - `detail()` and `title()`, for people, bounded and without control
   characters, and `retry_after()`.
 
@@ -1893,7 +1938,8 @@ if (done)
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
-- **The server's side of § 6.7**: `lantern::Server` does not say `Lantern-Pace`.
+- **The server's side of § 4.4**: `lantern::Server` has no maintenance; the
+  client acts on one.
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 
