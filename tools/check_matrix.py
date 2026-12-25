@@ -56,6 +56,7 @@ CPP_CONFORMANCE = {
     "encrypted_saves": "e2e.upload",
     "app_backups": "app-backups.cycle",
     "telemetry": "telemetry.cycle",
+    "queue": "queue.file",
     "deltas": "features.deltas",
 }
 #: The calls that read each family in the Rust client (`fn name`, under rust/src), the Go client (`func … Name`, under
@@ -112,6 +113,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
             "stop_all_telemetry",
         ],
         "queue": ["queue_place", "use_queue_pass", "leave_queue"],
+        "offline": ["permit", "ask_withdrawn", "share_card", "drop_card", "download_without_server", "read_without_server"],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],

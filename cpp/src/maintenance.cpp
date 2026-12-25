@@ -276,12 +276,12 @@ std::string_view Client::family_at(std::string_view url, bool file) const
 }
 
 // What a maintenance closes is said to each caller: an administrator may go on with everything (§ 4.4).
-void Client::another_caller() noexcept
+void Client::another_caller(bool device) noexcept
 {
     if (maintenance_->said_any())
         maintenance_->read_again(milliseconds(0));
-    if (line_ != nullptr)
-        line_->said(std::nullopt); // another device, for the server
+    if (device && line_ != nullptr)
+        line_->said(std::nullopt); // the place was another device's
 }
 
 Error Client::in_maintenance() const

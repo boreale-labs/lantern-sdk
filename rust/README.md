@@ -42,7 +42,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `pickups` | – | – |
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
-| `offline` | – | – |
+| `offline` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -499,6 +499,53 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   button, for this wait. `ProblemKind::Conflict` says that there is no place, or
   no pass left.
 
+- **While the server is away** (SPEC.md § 27): a server may sign in advance what
+  a device may read. With this _permit_, mirrors, and consoles nearby when its
+  owner allows it, go on giving games while it is unreachable. Only a token bound
+  to a device key (`set_token` with a `DeviceKey`) has one.
+
+  ```rust
+  // At each refresh of the catalogue; it asks the server once a day at most.
+  match client.permit(kept.as_ref(), Some("switch")) {
+      Ok(PermitNow::Kept) => {}
+      Ok(PermitNow::New(permit)) => kept = Some(*permit),
+      Ok(PermitNow::None) => kept = None, // this server gives none any more
+      Err(e) if erases_permit(&e) => kept = None, // the token was revoked, or the account frozen
+      Err(_) => {} // keep it: the server is only away
+  }
+  store.save(&catalogue, kept.as_ref().map(KeptPermit::to_json).transpose()?)?; // in one write, where the token is
+
+  // A file of the catalogue kept, whether the server answers or not.
+  let sources = Sources::new()
+      .with_grant_sources(&mirrors, &memory) // `HttpMirrors`, and the `MirrorMemory` of this server
+      .with_peers(&found, &peers, &pins); // the consoles found, `HttpPeers`
+  let source = client.download_without_server(&app, kept.as_ref(), &mut sink, &sources)?;
+  ```
+
+  - `KeptPermit::from_json` reads what was kept, checked again whole: start from
+    `None` when it fails.
+  - The server is asked first, always. The permit serves when it cannot be
+    reached, says nothing for ten seconds, or answers `5xx` other than a waiting
+    line; an answer such as `404` or `401` is the error as usual. While a holder
+    gives, the server is tried again each minute, and goes on with the file from
+    where it stands.
+  - The permit's mirrors come first, then two consoles at most, of a private
+    network, over HTTPS. One that drips, or asks to wait for longer than
+    `ClientOptions::longest_wait`, is left; a slow one alone is cut now and then
+    to try the server. A mirror is known by its `spki`, or by the CA store; a
+    console by the card its server signed for its certificate, so the user is
+    asked nothing and no pin changes (L-27.5-7). Until then it is sent no permit.
+  - Each request is signed by the device key for the certificate the holder
+    shows, so what a holder receives opens nothing elsewhere. It holds no name,
+    token or server address.
+  - Sizes, hashes and chunk indexes are the server's own, from the catalogue
+    kept: a holder that lies is left, and the next one goes on from the last
+    chunk checked. A clock that drifted is put right by the holder's `Date`,
+    once, for these requests alone (L-27.6-5).
+  - Without anyone to give the file, the error is the server's own.
+    `Client::read_without_server` is the same for an installer, as
+    `read_app_checked`.
+
 - **Installing as it reads** (SPEC.md § 22.5): `Client::read_app_checked` (and
   `read_checked`) hands an installer the file a chunk at a time, from the same
   sources, each chunk held whole and checked by the server's index first. It
@@ -817,6 +864,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     | `SqliteActivity` | what the devices did | a SQLite file |
     | `SqliteMessages` | the messages | a SQLite file |
     | `SqliteTelemetry` | the telemetry | a SQLite file |
+    | `SqliteOffline` | the permits it signed, and what it took back | a SQLite file |
     | `SqliteEvents` | the events of the streams and the long polls, the last `EventOptions::keep` | a SQLite file |
     | `SqliteJournal` | the changes of a `MemoryLibrary`, for `changes` | a SQLite file |
     | `FileSaves` | the save backups, and the uploads under way, which go on after the restart | a folder |
@@ -1024,6 +1072,58 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
       does not count in `keep`: `Server::maintenance` says when there is one.
     - A line that fails goes to `Options::on_error`, and the file is sent.
       `Server::set_queue` sets it, or removes it, while the server runs.
+  - **Permits for when the server is away** (`Options::offline`, `OfflineStore`,
+    `MemoryOffline`, `SqliteOffline`; SPEC.md § 27): they need accounts
+    (`Options::auth`) and `Options::peers`, whose key signs them too.
+
+    ```rust
+    // What it signed, to take it back: never in memory on a real server
+    let mut offline = OfflineOptions::new(Arc::new(SqliteOffline::open("offline.sqlite3")?));
+    offline.settings.lifetime = 7 * 86_400;
+    offline.mirrors = Some(Arc::new(|asked| Ok(north(asked)))); // the mirrors that take permits, each with its spki
+    options.offline = Some(offline);
+
+    let mut settings = server.offline_settings(); // its owner's switches, while it runs
+    settings.peers = true;
+    server.set_offline(settings)?;
+    ```
+
+    - A permit cannot be called back from a holder that is cut off too:
+      `lifetime` (an hour to 30 days) is the longest that a right taken away can
+      last there. Say so where the owner sets it (L-27.7-1).
+    - What is withdrawn needs no call of yours. At each request of the family,
+      the lists it signed are compared with what each device may read now: a
+      device revoked, an account frozen or deleted, a scope or a rating cap, a
+      file hidden or removed are found there, and mirrors learn of them within a
+      minute.
+    - `OfflineOptions::away` gives the SHA-256 of the files that are away for a
+      moment (a disk unplugged), which are not withdrawn for that; it fails while
+      the library is being read, rather than withdraw everything.
+    - Who gives on permits, a mirror or a console that shares, asks a
+      `server::Holder` before each file. The crate has no peer server: the route
+      is yours.
+
+      ```rust
+      let mut options = HolderOptions::new(&hello.uid, &grant_key, Arc::new(move || client.lock().unwrap().ask_withdrawn()));
+      options.spki = Some(spki);
+      options.account = Some(kept.says().account.clone()); // a console: the devices of its own account alone
+      (options.kept, options.save) = (state, Some(keep_state)); // to start again while its server is away
+      let holder = Holder::new(options)?;
+      holder.watch(); // asks each minute what was withdrawn
+
+      // GET <base>/v1/blobs/sha256/{sha}, with `Lantern-Permit`
+      match holder.admit(&request, sha) {
+          Ok(()) => give(sha, holder.date()), // this `Date`, for a client whose clock is wrong
+          Err(refused) => refused, // 403, the same whatever the reason
+      }
+      ```
+
+    - A console that shares needs HTTPS and its server's card
+      (`Client::share_card`, asked each day, given at `/v1/offline/cards/{uid}`);
+      it stops when its server refuses one, or says in its handshake that
+      consoles give no more (L-27.5-9), and says so with `Client::drop_card`.
+    - A mirror behind a proxy of the same device that holds the certificate
+      listens on loopback, with its name in `HolderOptions::hosts`.
   - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are

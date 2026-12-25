@@ -117,6 +117,14 @@ name = "server"
 required-features = ["server"]
 
 [[test]]
+name = "client_offline"
+required-features = ["server"]
+
+[[test]]
+name = "server_offline"
+required-features = ["server"]
+
+[[test]]
 name = "server_stores"
 required-features = ["server"]
 

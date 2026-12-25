@@ -118,6 +118,7 @@ set(LANTERN_C_SOURCES
     src/deltas.cpp
     src/discovery.cpp
     src/events.cpp
+    src/file_line.cpp
     src/generated/documents.cpp
     src/homebrew.cpp
     src/message_store.cpp

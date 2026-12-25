@@ -132,6 +132,7 @@ add_library(lantern
     src/server_library.cpp
     src/server_message_parts.cpp
     src/server_messages.cpp
+    src/server_line.cpp
     src/server_maintenance.cpp
     src/server_missing.cpp
     src/server_network.cpp
