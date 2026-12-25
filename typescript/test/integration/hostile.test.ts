@@ -22,6 +22,7 @@ import {
   DocumentError,
   FetchTransport,
   homebrew as hb,
+  InMaintenance,
   IntegrityError as Integrity,
   IntegrityError,
   LanternClient,
@@ -230,6 +231,29 @@ describe("the malicious test server", () => {
           .filter((r) => r.path.includes("/files/"));
         assert.equal(files.length, 1);
       }
+    });
+  });
+
+  when("maintenance-hostile", "a maintenance that is wrong everywhere is one, and nothing is forgotten", async () => {
+    await scenario("maintenance-hostile", async (server) => {
+      const c = client(server);
+      const app = (await c.apps()).items[0];
+      assert.ok(app);
+      for (let i = 0; i < 3; i++)
+        await assert.rejects(c.downloadAppTo(app, join(folder, "maintenance.nsp")), (e: unknown) => {
+          assert.ok(e instanceof InMaintenance);
+          const { active, end, text, open } = e.maintenance;
+          assert.deepEqual([active, end, text, open], [true, undefined, undefined, []]);
+          assert.ok(e.retryAfter >= 598 && e.retryAfter <= 600);
+          return true;
+        });
+      await c.handshake(); // the user asks: it says nothing of a maintenance, so that calls go on, with the token
+      assert.deepEqual((await c.apps()).items[0], app);
+      await c.close();
+      await until(() => requestsOf(server.log).filter((r) => r.path.endsWith("/apps")).length === 2);
+      const seen = requestsOf(server.log);
+      assert.equal(seen.filter((r) => r.path.includes("/files/")).length, 1);
+      assert.ok(seen.every((r) => r.authorization));
     });
   });
 

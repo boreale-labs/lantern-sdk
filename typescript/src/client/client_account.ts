@@ -1,5 +1,5 @@
 import { DocumentError, LanternError, SCHEMA } from "../base.ts";
-import { SignatureRefused, TransportError, Unauthorized, UnexpectedResponse } from "../errors.ts";
+import { ProblemError, SignatureRefused, TransportError, Unauthorized, UnexpectedResponse } from "../errors.ts";
 import type {
   AccountActivity,
   AccountDetails,
@@ -45,6 +45,7 @@ export abstract class ClientAccount extends ClientRequests {
   ): Promise<Uint8Array | undefined> {
     try {
       const url = this.onOrigin(said.url, what);
+      await this.enter(this.family(url));
       const request = await this.prepare("GET", url, { headers: { Accept: said.type }, anonymous });
       const response = await this.transport.send(request, { timeout: this.timeout });
       try {
@@ -53,7 +54,12 @@ export abstract class ClientAccount extends ClientRequests {
         await response.cancel();
       }
     } catch (e) {
-      if (e instanceof TransportError || e instanceof UnexpectedResponse || e instanceof DocumentError)
+      if (
+        e instanceof TransportError ||
+        e instanceof UnexpectedResponse ||
+        e instanceof DocumentError ||
+        e instanceof ProblemError
+      )
         return undefined;
       throw e;
     }
@@ -127,6 +133,8 @@ export abstract class ClientAccount extends ClientRequests {
    */
   async signOut(): Promise<boolean> {
     try {
+      // The user asks: the server is looked at again before it is given up.
+      if (this.waiting.holds("account") !== undefined) await this.handshake();
       await this.send(this._deletion("/account/devices/current", "sign-out"));
       return true;
     } catch (e) {

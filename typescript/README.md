@@ -395,6 +395,46 @@ const later = await client.poll(kept.lastId, 60); // long polling: the changes, 
   (§ 18.1); `Gone` means the id is too old: read the library again, then
   open a stream without `since`.
 
+### A maintenance of the server
+
+A server may say that it is in maintenance (§ 4.4): it still answers, and closes some families for a while.
+
+```ts
+import { InMaintenance, type Maintenance } from "lantern-protocol";
+
+await client.handshake(); // an error only while the server cannot read its accounts
+const now = client.maintenance; // undefined, or { active, start, end, text, open, retry }
+if (now !== undefined) screen.banner(now.text, now.active, now.end); // plain text; `end` is a hope, not a promise
+
+try {
+  for await (const app of client.iterApps()) show(app);
+} catch (e) {
+  if (!(e instanceof InMaintenance)) throw e; // neither ServerError nor Unauthorized: keep the catalogue, the token, the files
+  screen.pause(e.maintenance, e.retryAfter);
+}
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families throw `InMaintenance` at once, and
+  those of the families in `now.open` go on.
+- Once `retry` seconds have passed, the next call reads the handshake first, once for all that waits. An app that shows
+  the maintenance does it by itself: `client.handshakeDue` says in how many seconds (0: now, `undefined`: nothing asks
+  for it). The event `maintenance`, on the stream or in a long poll, sets it at random over the time the server gives,
+  so that a thousand consoles do not come back together. A stream that a maintenance closes waits for its end.
+- A user who presses "try again" is never held back: call `client.handshake()`.
+- A file keeps what arrived of it. `onMaintenance` has downloads wait for the end and go on where they stopped, however
+  long it takes (`patience` does not count here); without it they throw `InMaintenance`, and the next call resumes:
+
+```ts
+const client = new NodeLanternClient(url, {
+  onMaintenance: (now: Maintenance) => {
+    screen.pause(now); // each time the maintenance is still there; `onPace` hears the seconds left
+    return !cancelled;
+  },
+});
+```
+
+A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
 ### Mirrors, grants and peers
 
 ```ts
@@ -1338,6 +1378,42 @@ It is in the handshake of every caller, with or without a token (§ 4.2): put in
 icon is served at an address that holds its SHA-256, without a token. `motd` and `text` are one text, in `language`,
 or one per language, given in the best the caller accepts.
 
+### A maintenance
+
+```ts
+const now = Date.now() / 1000;
+app.maintenance.plan({
+  start: now + 3600, // now without it; planned, it is announced and closes nothing yet
+  end: now + 3 * 3600, // without it, it ends by itself after `longest` (a day)
+  text: { en: "The shelf moves to a larger disk.", fr: "Les jeux changent de disque." },
+  open: ["events", "saves"], // the families that go on; `peers` leaves the grants, and so the mirrors
+  spread: 900, // over how many seconds the consoles come back: 60 for a few, 900 for a thousand
+});
+app.maintenance.stop(); // over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance`
+and a `Retry-After` drawn for each answer (§ 4.4). It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`admin: false` changes it), and `plan()`
+  and `stop()` are calls of your program, which needs no token;
+- **the files begun before it go on** for `grace` seconds (900);
+- **`accounts: false`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a
+  `401` that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**, and one kept ends at the time it had:
+
+```ts
+await writeFile("maintenance.json", JSON.stringify(app.maintenance.planned ?? null)); // undefined once it is over
+
+const kept = JSON.parse(await readFile("maintenance.json", "utf8")); // at the next start
+if (kept !== null) app.maintenance.plan(kept);
+```
+
+Each process of a server has a `Maintenance` of its own (the option `maintenance` takes one you made): plan it in every
+one, with the same `start`. A host that adds routes, or serves the files itself, calls
+`app.checkOpen(request, account, "library", { file: id, length: size })` once it knows the caller: it throws the `503`
+when the family is closed.
+
 ### Differential updates and browsers, served
 
 `MemoryLibrary` cuts every app and package of 128 KiB to 64 MiB into chunks
@@ -1409,7 +1485,8 @@ A server's error answer throws the `ProblemError` of its status:
 `SignatureReplayed`), `Forbidden` and `AccountFrozen`, `NotFound`,
 `Conflict`, `Gone` (an expired cursor or token: read again from the start),
 `PreconditionFailed` (a sync write's `If-Match`), `TooLarge`,
-`Unprocessable`, `SlowDown`, `ServerError` and `Unavailable`.
+`Unprocessable`, `SlowDown`, `ServerError` and `Unavailable`, and
+`InMaintenance` (a `503` that says so, [apart from the others](#a-maintenance-of-the-server)).
 `e.status` is always there; `e.code` is the code when this library knows it,
 `undefined` otherwise (act on the status alone, SPEC.md § 12); `e.detail` is
 bounded and without control characters; `e.retryAfter` is in seconds.

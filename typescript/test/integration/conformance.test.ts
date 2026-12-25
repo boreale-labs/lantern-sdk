@@ -352,6 +352,29 @@ async function suite(
   }
 }
 
+describe("the conformance suite against the demo in maintenance", () => {
+  for (const token of [false, true])
+    test(token ? "with a token bound to its key" : "anonymously", async () => {
+      const app = await makeLantern();
+      const text = "The shelf moves to a larger disk.";
+      app.maintenance.plan({ end: Date.now() / 1000 + 3600, text, admin: false });
+      const served = await listen(app);
+      try {
+        const args = token ? ["--token", DEMO_TOKEN, "--key", keyFile] : [];
+        const { stdout } = await run(PYTHON, [join(SPEC, "conformance", "run.py"), served.url, ...args], {
+          maxBuffer: 1 << 24,
+          timeout: 300_000,
+        });
+        assert.doesNotMatch(stdout, /^FAIL/m);
+        for (const check of ["maintenance.said", "maintenance.closed"])
+          assert.match(stdout, new RegExp(`^PASS\\s+§ \\S+\\s+${check.replace(".", "\\.")}`, "m"));
+      } finally {
+        app.shutdown(1);
+        await served.close();
+      }
+    });
+});
+
 /** Told without `on` to a caller who has no account. */
 const pace = () => ({ word: "limited", on: "account", endsIn: 3600 }) as const;
 
