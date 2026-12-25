@@ -14,7 +14,6 @@ namespace lantern
 
 using detail::add_query;
 using detail::append_segment;
-using detail::bytes_of;
 
 namespace
 {
