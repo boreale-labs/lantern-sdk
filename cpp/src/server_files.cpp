@@ -5,6 +5,7 @@
 
 #include <lantern/byte_range.hpp>
 #include <lantern/digest.hpp>
+#include <lantern/pace.hpp>
 
 #include "server_internal.hpp"
 
@@ -27,6 +28,41 @@ bool shows_media(const Title& title, std::string_view suffix) noexcept
     return shown(title.icon) || shown(title.banner)
         || std::ranges::any_of(title.screenshots, [&](const Image& image)
             { return !image.external.value_or(false) && std::string_view(image.url).ends_with(suffix); });
+}
+
+// What the app says of the pace of these bytes (§ 6.7), in the answer that carries them; or, in its place,
+// the 429 that has the client come back. A pace is a hint: one that cannot be written costs no file.
+std::optional<ProblemError> say_pace(const ServerState& state, const ServerRequest& request,
+    const detail::Caller& caller, const LibraryFile& file, ServerResponse& response)
+{
+    const String address = detail::plain_address(request.remote, state.allocator);
+    PaceQuery query;
+    query.sha256    = file.sha256;
+    query.size      = file.size;
+    query.address   = address;
+    query.account   = caller.name;
+    query.device_id = caller.device_id;
+    PaceTold told   = state.pace->pace(query);
+    // Whose limit it is, is that account's business (L-6.7-3)
+    if (told.pace && caller.name.empty())
+        told.pace->on.reset();
+    std::optional<String> value;
+    if (told.pace)
+    {
+        if (auto written = write_pace(*told.pace, state.allocator))
+            value = std::move(*written);
+    }
+    if (told.retry_after == 0)
+    {
+        if (value)
+            response.headers.set("Lantern-Pace", *value);
+        return std::nullopt;
+    }
+    ProblemError later
+        = detail::slow_problem(state, told.retry_after, "This server holds its files back; try again later.");
+    if (value)
+        later.headers.set("Lantern-Pace", *value);
+    return later;
 }
 
 } // namespace
@@ -120,6 +156,23 @@ Answer file_route(const ServerState& state, const ServerRequest& request, const 
     if (!*found)
         return std::unexpected(detail::not_found(state, "No such file; read the app again."));
     auto served = serve_library_file(state, request, **found);
+    // A file begun before the maintenance goes on: this route looks, not route()
+    if (served)
+    {
+        const std::uint64_t length = served->file ? served->file->length : 0;
+        if (auto closed = check_maintenance(state, request, caller, "library", SentFile { name, length }))
+            return std::unexpected(std::move(*closed));
+    }
+    if (state.pace != nullptr && served && request.method == "GET" && served->status < 300)
+    {
+        if (auto later = say_pace(state, request, caller, **found, *served))
+            return std::unexpected(std::move(*later));
+    }
+    if (served)
+    {
+        if (auto waits = check_line(state, request, caller, **found, *served))
+            return std::unexpected(std::move(*waits));
+    }
     if (served && request.method == "GET")
         note_download(state, caller, name);
     return served;

@@ -7,8 +7,11 @@
 
 use std::fmt;
 
-use crate::generated::models::{ERROR_CODES, Problem};
+use crate::generated::models::{ERROR_CODES, Maintenance, Problem, QueuePlace};
 use crate::limits::{load_json, printable};
+use crate::line::{read_queued, retry_of as retry_of_place};
+use crate::maintenance::{RETRY_LIMIT, read_maintenance, retry_of};
+use crate::transfers::Pace;
 
 const DETAIL_LIMIT: usize = 512;
 const PROBLEM_LIMIT: usize = 1 << 16;
@@ -49,8 +52,19 @@ pub enum ProblemKind {
     SlowDown,
     /// 500, or another 5xx.
     ServerError,
-    /// 503: scanning or maintenance; `retry_after` says when to come back.
+    /// 503: scanning; `retry_after` says when to come back.
     Unavailable,
+    /// 503 `maintenance`: the server is in maintenance (SPEC.md § 4.4), and that
+    /// is no failure. Keep the token, the catalogue and the files (L-4.4-15), and
+    /// ask nothing more of what it closes before `retry_after`, always there, as
+    /// `maintenance` is.
+    InMaintenance,
+    /// 503 `queued`: the file waits for its turn (SPEC.md § 25), and that is no
+    /// failure either (L-25.5-1). A client whose
+    /// [`PaceWatch`](crate::client::PaceWatch) can wait does it by itself, and
+    /// gives this only when the application stops; what is already there is kept,
+    /// and the next call goes on from it. `queue` says where the device stands.
+    Queued,
     /// Any other status.
     Other,
 }
@@ -84,6 +98,14 @@ pub struct ProblemError {
     pub detail: Option<String>,
     /// `Retry-After`, in seconds, when the server said.
     pub retry_after: Option<u64>,
+    /// What the server said of its pace with it (`Lantern-Pace`, SPEC.md § 6.7).
+    pub pace: Option<Pace>,
+    /// The server's maintenance (SPEC.md § 4.4), of a
+    /// [`ProblemKind::InMaintenance`] alone.
+    pub maintenance: Option<Maintenance>,
+    /// Where this device stands in the line for files (SPEC.md § 25), of a
+    /// [`ProblemKind::Queued`] alone: it always waits.
+    pub queue: Option<QueuePlace>,
 }
 
 impl fmt::Display for ProblemError {
@@ -127,6 +149,8 @@ fn kind_of(status: u16, code: Option<&str>) -> ProblemKind {
         (413, _) => ProblemKind::TooLarge,
         (422, _) => ProblemKind::Unprocessable,
         (429, _) => ProblemKind::SlowDown,
+        (503, Some("maintenance")) => ProblemKind::InMaintenance,
+        (503, Some("queued")) => ProblemKind::Queued,
         (503, _) => ProblemKind::Unavailable,
         (500..=599, _) => ProblemKind::ServerError,
         _ => ProblemKind::Other,
@@ -136,8 +160,40 @@ fn kind_of(status: u16, code: Option<&str>) -> ProblemKind {
 /// The error for an answer: its kind by status, its problem document when the
 /// body is one (an unreadable body still gives the status). `retry_after` is
 /// the value of the `Retry-After` header.
+///
+/// The `end` of a maintenance is kept as the server said it, past or not:
+/// nothing here tells the time.
 #[must_use]
 pub fn problem_error(status: u16, body: &[u8], retry_after: Option<&str>) -> ProblemError {
+    problem_error_at(status, body, retry_after, None)
+}
+
+/// What a `503 maintenance` says of it, one that says nothing more, or says it
+/// is not under way, included.
+fn maintenance_of(problem: Option<&Problem>, after: Option<u64>, now: Option<f64>) -> Maintenance {
+    let said = problem.and_then(|p| p.maintenance.as_ref());
+    read_maintenance(said, now.unwrap_or(f64::NEG_INFINITY))
+        .filter(|m| m.active)
+        .unwrap_or_else(|| {
+            let retry = after.and_then(|s| i64::try_from(s).ok());
+            let mut found = Maintenance {
+                active: true,
+                open: Some(Vec::new()),
+                retry: retry.filter(|r| (1..=RETRY_LIMIT).contains(r)),
+                ..Maintenance::default()
+            };
+            found.retry = i64::try_from(retry_of(&found)).ok();
+            found
+        })
+}
+
+/// [`problem_error`], of an answer the server gave at `now`, in Unix seconds.
+pub(crate) fn problem_error_at(
+    status: u16,
+    body: &[u8],
+    retry_after: Option<&str>,
+    now: Option<f64>,
+) -> ProblemError {
     let problem: Option<Problem> = load_json(body, PROBLEM_LIMIT, "problem")
         .ok()
         .and_then(|value| serde_json::from_value(value).ok());
@@ -152,12 +208,22 @@ pub fn problem_error(status: u16, body: &[u8], retry_after: Option<&str>) -> Pro
     let detail = text
         .filter(|t| !t.is_empty())
         .map(|t| printable(t, DETAIL_LIMIT));
+    let after = seconds(retry_after);
+    let maintenance =
+        (kind == ProblemKind::InMaintenance).then(|| maintenance_of(problem.as_ref(), after, now));
+    let queue = (kind == ProblemKind::Queued)
+        .then(|| read_queued(problem.as_ref().and_then(|p| p.queue.as_ref()), after));
+    let own = maintenance.as_ref().map(retry_of);
+    let own = own.or(queue.as_ref().map(|p| retry_of_place(p).as_secs()));
     ProblemError {
         status,
         kind,
         problem,
         code,
         detail,
-        retry_after: seconds(retry_after),
+        retry_after: own.or(after),
+        pace: None,
+        maintenance,
+        queue,
     }
 }

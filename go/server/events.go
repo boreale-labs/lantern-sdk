@@ -3,6 +3,8 @@
 package server
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +12,6 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,6 +40,13 @@ type EventOptions struct {
 	// Retry is the seconds a client waits before it connects again, which the stream and `shutdown` say
 	// (default 5).
 	Retry int
+	// Store is where the events are kept: in memory by default. With one that keeps them (sqlitestore.OpenEvents) and
+	// the same Options.Secret, a client resumes after a restart from the last id it read, and the processes that share
+	// the store send each other's events.
+	Store EventStore
+	// Poll is how often Store is looked at for another process's events, while a stream or a long poll waits (default
+	// 200 ms).
+	Poll time.Duration
 }
 
 func (o EventOptions) withDefaults() (EventOptions, error) {
@@ -60,9 +68,12 @@ func (o EventOptions) withDefaults() (EventOptions, error) {
 	if o.Retry == 0 {
 		o.Retry = 5
 	}
+	if o.Poll == 0 {
+		o.Poll = 200 * time.Millisecond
+	}
 	if o.Heartbeat < 5 || o.Heartbeat > 60 || o.Streams < 1 || o.Wait < 30 || o.Wait > 300 || o.Keep < 1 || o.Lifetime < 0 ||
-		o.Retry < 1 || o.Retry > 3600 {
-		return o, errors.New("lantern: events: Heartbeat is 5 to 60 seconds, Streams 1 or more, Wait 30 to 300 seconds, Retry 1 to 3600 (SPEC.md § 18.4)")
+		o.Retry < 1 || o.Retry > 3600 || o.Poll < 0 {
+		return o, errors.New("lantern: events: Heartbeat is 5 to 60 seconds, Streams 1 or more, Wait 30 to 300 seconds, Retry 1 to 3600, Poll above 0 (SPEC.md § 18.4)")
 	}
 	return o, nil
 }
@@ -82,70 +93,74 @@ type ChangeSource interface {
 	OnChange(listen func(position int64, changes []LibraryChange))
 }
 
-// eventScopes are the scopes each event asks for (SPEC.md § 18.2); `ready` and `shutdown` go to every stream.
+// eventScopes are the scopes each event asks for (SPEC.md § 18.2); `ready`, `maintenance` and `shutdown` go to every stream.
 var eventScopes = map[string]string{
 	"library": "library", "request": "requests", "save": "saves", "pairing": "admin", "sync": "sync.read",
-	"message": "messages",
+	"message": "messages", "turn": "library",
 }
 
-// recorded is an event as kept: its sequence number and id, its type and data, and who may see it.
-type recorded struct {
-	seq      int64
-	id       string
-	event    string
-	data     map[string]any
-	scope    string // "" for every stream
-	user     string // the account it is about, "" for any
-	platform string
-	titleID  string
-	changes  []LibraryChange
+// waitingEvent is an event the store has not kept yet, and what makes its id.
+type waitingEvent struct {
+	event StoredEvent
+	id    func(seq int64) string
 }
 
-// hub keeps the events and wakes the streams and the long polls.
+// hub gives the events to the store, and wakes the streams and the long polls.
 type hub struct {
-	opts  EventOptions
-	epoch string
+	opts   EventOptions
+	store  EventStore
+	shared bool // other processes may write to the store
+
+	// An event that the store refused (a full disk) waits here, and is kept before anything else is, or is read: what it
+	// tells of has happened. Until then, reading the events fails, rather than leave one out.
+	writing sync.Mutex
+	waiting []waitingEvent
 
 	mu       sync.Mutex
-	seq      int64
-	floor    int64 // the sequence numbers at or below it are gone
-	events   []*recorded
 	changed  chan struct{} // closed at each event, and replaced
 	streams  map[string]int
+	quiet    chan struct{} // closed when no stream is left, which ends the polling
 	stopping chan struct{}
 	stopOnce sync.Once
 }
 
 func newHub(opts EventOptions) *hub {
-	return &hub{opts: opts, epoch: randomID("", 4), changed: make(chan struct{}), streams: map[string]int{}, stopping: make(chan struct{})}
+	h := &hub{opts: opts, store: opts.Store, shared: opts.Store != nil, changed: make(chan struct{}), streams: map[string]int{},
+		stopping: make(chan struct{})}
+	if h.store == nil {
+		h.store = NewMemoryEvents()
+	}
+	return h
 }
 
 // emit keeps an event and wakes whoever waits; id makes its id from its sequence number.
-func (h *hub) emit(e *recorded, id func(seq int64) string) *recorded {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.seq++
-	e.seq, e.id = h.seq, id(h.seq)
-	h.events = append(h.events, e)
-	if len(h.events) > h.opts.Keep {
-		dropped := h.events[:len(h.events)-h.opts.Keep]
-		h.floor = dropped[len(dropped)-1].seq
-		h.events = slices.Clone(h.events[len(dropped):])
+func (h *hub) emit(e StoredEvent, id func(seq int64) string) {
+	h.writing.Lock()
+	h.waiting = append(h.waiting, waitingEvent{e, id})
+	if extra := len(h.waiting) - h.opts.Keep; extra > 0 {
+		h.waiting = slices.Clone(h.waiting[extra:])
 	}
-	h.wakeLocked()
-	return e
+	_ = h.flushLocked() // told by the next read
+	h.writing.Unlock()
+	h.wake()
 }
 
-func (h *hub) wakeLocked() {
-	close(h.changed)
-	h.changed = make(chan struct{})
+func (h *hub) flushLocked() error {
+	for len(h.waiting) > 0 {
+		if err := h.store.Add(context.Background(), h.waiting[0].event, h.opts.Keep, h.waiting[0].id); err != nil {
+			return err
+		}
+		h.waiting = h.waiting[1:]
+	}
+	return nil
 }
 
-// wake wakes the streams and the long polls with nothing new: a token revoked, an account frozen.
+// wake wakes the streams and the long polls: an event, a token revoked, an account frozen.
 func (h *hub) wake() {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.wakeLocked()
+	close(h.changed)
+	h.changed = make(chan struct{})
 }
 
 // wait is the channel closed at the next event or wake; take it before reading what follows a position, so
@@ -156,19 +171,59 @@ func (h *hub) wait() <-chan struct{} {
 	return h.changed
 }
 
-// state is the last sequence number and the floor.
-func (h *hub) state() (seq, floor int64) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.seq, h.floor
+// state is the last sequence number and the floor: the numbers at or below it are gone.
+func (h *hub) state(ctx context.Context) (seq, floor int64, err error) {
+	h.writing.Lock()
+	err = h.flushLocked()
+	h.writing.Unlock()
+	if err != nil {
+		return 0, 0, err
+	}
+	return h.store.State(ctx)
 }
 
 // after are the events after seq, up to the last.
-func (h *hub) after(seq int64) []*recorded {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	i := sort.Search(len(h.events), func(i int) bool { return h.events[i].seq > seq })
-	return slices.Clone(h.events[i:])
+func (h *hub) after(ctx context.Context, seq int64) ([]StoredEvent, error) {
+	h.writing.Lock()
+	err := h.flushLocked()
+	h.writing.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return h.store.After(ctx, seq)
+}
+
+// forget erases the events of an account that is being deleted, those that wait included.
+func (h *hub) forget(ctx context.Context, user string) error {
+	h.writing.Lock()
+	defer h.writing.Unlock()
+	var left []waitingEvent
+	for _, w := range h.waiting {
+		if w.event.User != user {
+			w.event, _ = w.event.Without(user)
+			left = append(left, w)
+		}
+	}
+	h.waiting = left
+	return h.store.Forget(ctx, user)
+}
+
+// poll wakes the streams and the long polls at another process's events, until quiet is closed.
+func (h *hub) poll(quiet <-chan struct{}) {
+	tick := time.NewTicker(h.opts.Poll)
+	defer tick.Stop()
+	seen := int64(-1)
+	for {
+		select {
+		case <-quiet:
+			return
+		case <-tick.C:
+		}
+		if seq, _, err := h.state(context.Background()); err == nil && seq != seen {
+			seen = seq
+			h.wake()
+		}
+	}
 }
 
 // take reserves a stream's slot for key; false beyond the limit.
@@ -177,6 +232,10 @@ func (h *hub) take(key string) bool {
 	defer h.mu.Unlock()
 	if h.streams[key] >= h.opts.Streams {
 		return false
+	}
+	if h.shared && len(h.streams) == 0 {
+		h.quiet = make(chan struct{})
+		go h.poll(h.quiet)
 	}
 	h.streams[key]++
 	return true
@@ -190,17 +249,31 @@ func (h *hub) release(key string) {
 	} else {
 		h.streams[key]--
 	}
+	if h.shared && len(h.streams) == 0 {
+		close(h.quiet)
+	}
 }
 
 func (h *hub) stop() { h.stopOnce.Do(func() { close(h.stopping) }) }
 
-// token is a token of /v1/changes (kind "s") that is also an event's id (L-18.1-1): a journal's position, and the
-// events' epoch and sequence number.
+// eventToken is a token of /v1/changes (kind "s") that is also an event's id (L-18.1-1): a journal's position, and the
+// events' epoch and sequence number. It is written as the Python library writes it, whose files a store reads.
 type eventToken struct {
 	E string `json:"e"`           // the journal's epoch
 	N int64  `json:"n"`           // its position
-	V string `json:"v,omitempty"` // the events' epoch
-	M *int64 `json:"m,omitempty"` // the last event
+	V any    `json:"v,omitempty"` // the events' epoch and the last event, [epoch, seq]
+}
+
+// last is the event a token names; false for a token given without one.
+func (t eventToken) last() (epoch string, seq int64, ok bool) {
+	pair, _ := t.V.([]any)
+	if len(pair) != 2 {
+		return "", 0, false
+	}
+	epoch, named := pair[0].(string)
+	number, _ := pair[1].(json.Number)
+	seq, err := number.Int64()
+	return epoch, seq, named && err == nil
 }
 
 // journalPoint is the journal's epoch and position now; "" and 0 for a library without one.
@@ -212,7 +285,7 @@ func (s *Server) journalPoint() (string, int64) {
 }
 
 func (s *Server) eventID(epoch string, position, seq int64) string {
-	return s.cursors.sealer.seal("s", eventToken{E: epoch, N: position, V: s.events.epoch, M: &seq})
+	return s.cursors.sealer.seal("s", eventToken{E: epoch, N: position, V: []any{s.events.store.Epoch(), seq}})
 }
 
 // emit keeps an event of the server's own (a request done, a backup kept: SPEC.md § 18.2) for the streams that may
@@ -221,11 +294,20 @@ func (s *Server) emit(event string, data map[string]any, user, platform, titleID
 	if s.events == nil {
 		return
 	}
+	defer s.underway.begin().end()
+	if user != "" {
+		if there, err := s.remains(context.Background(), user); err != nil || !there {
+			if err != nil {
+				s.failed(nil, err)
+			}
+			return
+		}
+	}
 	epoch, position := s.journalPoint()
-	s.emitAt(epoch, position, &recorded{event: event, data: data, scope: eventScopes[event], user: user, platform: platform, titleID: titleID})
+	s.emitAt(epoch, position, StoredEvent{Event: event, Data: data, Scope: eventScopes[event], User: user, Platform: platform, TitleID: titleID})
 }
 
-func (s *Server) emitAt(epoch string, position int64, e *recorded) {
+func (s *Server) emitAt(epoch string, position int64, e StoredEvent) {
 	s.events.emit(e, func(seq int64) string { return s.eventID(epoch, position, seq) })
 }
 
@@ -241,7 +323,7 @@ func (s *Server) LibraryChanged(changes ...LibraryChange) {
 }
 
 func (s *Server) libraryChangedAt(epoch string, position int64, changes []LibraryChange) {
-	s.emitAt(epoch, position, &recorded{event: "library", data: map[string]any{"schema": lantern.Schema}, scope: "library", changes: changes})
+	s.emitAt(epoch, position, StoredEvent{Event: "library", Data: map[string]any{"schema": lantern.Schema}, Scope: "library", Changes: changes})
 }
 
 // Shutdown tells every stream that the server stops (`shutdown`, L-18.2-2), and ends them: call it before the
@@ -263,21 +345,21 @@ func (s *Server) wakeStreams() {
 
 // canSee is an event's data for this caller, or false when it may not see it (SPEC.md § 18.2): of its scopes and its
 // account, of its platform when it named one, within its rating cap. hide tells what its cap hides.
-func canSee(c *caller, platform string, hide func(platform, titleID string) bool, rec *recorded) (map[string]any, bool) {
-	if rec.event == "ready" || rec.event == "shutdown" {
-		return rec.data, true
+func canSee(c *caller, platform string, hide func(platform, titleID string) bool, rec *StoredEvent) (map[string]any, bool) {
+	if rec.Event == "ready" || rec.Event == "shutdown" || rec.Event == "maintenance" {
+		return rec.Data, true
 	}
 	admin := slices.Contains(c.scopes, "admin")
-	if rec.event == "message" {
+	if rec.Event == "message" {
 		return seenMessage(c, admin, rec)
 	}
-	adminSees := rec.event == "request" && admin // every account's requests (SPEC.md § 11, L-11-6)
-	if rec.scope == "" || (!slices.Contains(c.scopes, rec.scope) && !adminSees) {
+	adminSees := rec.Event == "request" && admin // every account's requests (SPEC.md § 11, L-11-6)
+	if rec.Scope == "" || (!slices.Contains(c.scopes, rec.Scope) && !adminSees) {
 		return nil, false
 	}
-	if rec.event == "library" {
+	if rec.Event == "library" {
 		families, platforms := map[string]bool{}, map[string]bool{}
-		for _, ch := range rec.changes {
+		for _, ch := range rec.Changes {
 			if platform != "" && ch.Platform != platform {
 				continue
 			}
@@ -298,24 +380,24 @@ func canSee(c *caller, platform string, hide func(platform, titleID string) bool
 		}
 		return map[string]any{"schema": lantern.Schema, "families": sortedKeys(families), "platforms": sortedKeys(platforms)}, true
 	}
-	if rec.user != "" && rec.user != c.name && !adminSees {
+	if rec.User != "" && rec.User != c.name && !adminSees {
 		return nil, false
 	}
-	if platform != "" && rec.platform != "" && rec.platform != platform {
+	if platform != "" && rec.Platform != "" && rec.Platform != platform {
 		return nil, false
 	}
-	if c.cap != nil && rec.titleID != "" && rec.platform != "" && hide(rec.platform, rec.titleID) {
+	if c.cap != nil && rec.TitleID != "" && rec.Platform != "" && hide(rec.Platform, rec.TitleID) {
 		return nil, false
 	}
-	if adminSees && rec.user != "" { // an administrator is told whose request it is
-		out := make(map[string]any, len(rec.data)+1)
-		for k, v := range rec.data {
+	if adminSees && rec.User != "" { // an administrator is told whose request it is
+		out := make(map[string]any, len(rec.Data)+1)
+		for k, v := range rec.Data {
 			out[k] = v
 		}
-		out["user"] = rec.user
+		out["user"] = rec.User
 		return out, true
 	}
-	return rec.data, true
+	return rec.Data, true
 }
 
 func sortedKeys(m map[string]bool) []string {
@@ -332,8 +414,11 @@ func sortedKeys(m map[string]bool) []string {
 // (L-18.1-4).
 //
 // It also gives the id to answer `ready` with: one made again from what the token holds, never the text the client sent.
-func (s *Server) eventStart(since string) (int64, string, *Problem) {
-	seq, floor := s.events.state()
+func (s *Server) eventStart(r *http.Request, since string) (int64, string, *Problem) {
+	seq, floor, err := s.events.state(r.Context())
+	if err != nil {
+		return 0, "", s.fail(r, err)
+	}
 	if since == "" {
 		epoch, position := s.journalPoint()
 		return seq, s.eventID(epoch, position, seq), nil
@@ -343,16 +428,30 @@ func (s *Server) eventStart(since string) (int64, string, *Problem) {
 		return 0, "", badRequest("Unknown event id: one this server never gave.")
 	}
 	var tok eventToken
-	if err := json.Unmarshal(raw, &tok); err != nil {
+	numbers := json.NewDecoder(bytes.NewReader(raw))
+	numbers.UseNumber()
+	if err := numbers.Decode(&tok); err != nil {
 		return 0, "", badRequest("Unknown event id.")
 	}
-	if tok.M == nil || tok.V != s.events.epoch || *tok.M < floor {
-		return 0, "", Gone("This event id is too old for this server: read again, then connect without one.")
+	epoch, last, ok := tok.last()
+	if !ok || epoch != s.events.store.Epoch() || last < floor {
+		return 0, "", eventsGone()
 	}
-	if *tok.M > seq {
+	if last > seq {
 		return 0, "", badRequest("Unknown event id: one this server never gave.")
 	}
-	return *tok.M, s.eventID(tok.E, tok.N, *tok.M), nil
+	return last, s.eventID(tok.E, tok.N, last), nil
+}
+
+// sees is canSee, a turn being told to its own device alone.
+func (s *Server) sees(r *http.Request, c *caller, platform string, hide func(platform, titleID string) bool, rec *StoredEvent) (map[string]any, bool) {
+	if rec.Event != "turn" {
+		return canSee(c, platform, hide, rec)
+	}
+	if !slices.Contains(c.scopes, rec.Scope) {
+		return nil, false
+	}
+	return turnFor(s.lineCaller(r, c).Key, rec)
 }
 
 // hideFor is what the caller's rating cap hides, read when an event needs it.
@@ -397,6 +496,7 @@ func sseEvent(id, event string, data map[string]any) []byte {
 
 // handleEvents is GET <base>/v1/events (SPEC.md § 18.1): a stream of Server-Sent Events.
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
+	endWork(r)
 	q, p := query(r)
 	if p != nil {
 		return p
@@ -409,7 +509,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 	if since == "" {
 		since = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
 	}
-	last, ready, p := s.eventStart(since)
+	last, lastID, p := s.eventStart(r, since)
 	if p != nil {
 		return p
 	}
@@ -437,36 +537,47 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 		}
 		return flusher.Flush() == nil
 	}
-	if !write(append([]byte("retry: "+strconv.Itoa(h.opts.Retry*1000)+"\n\n"), sseEvent(ready, "ready", map[string]any{"schema": lantern.Schema})...)) {
+	if !write(append([]byte("retry: "+strconv.Itoa(h.opts.Retry*1000)+"\n\n"), sseEvent(lastID, "ready", map[string]any{"schema": lantern.Schema})...)) {
 		return nil
 	}
-	beat := time.Duration(h.opts.Heartbeat) * time.Second
+	// Heartbeat is the longest silence promised (L-18.1-6): the line leaves a fifth sooner, which leaves a slow machine
+	// and the network the time to carry it
+	beat := time.Duration(h.opts.Heartbeat) * time.Second * 4 / 5
 	timer := time.NewTimer(beat)
 	defer timer.Stop()
 	ends := time.NewTimer(h.opts.Lifetime)
 	defer ends.Stop()
 	alive := func() bool {
 		now, p := s.account(r)
-		return p == nil && now.state != "frozen"
+		// a maintenance that keeps the accounts from being read refuses nobody
+		return p == nil && now.state != "frozen" || p != nil && p.Maintenance != nil
 	}
 	for {
 		woken := h.wait() // before the events are read, so that none falls between
 		select {
 		case <-h.stopping:
-			epoch, position := s.journalPoint()
-			seq, _ := h.state()
-			write(sseEvent(s.eventID(epoch, position, seq), "shutdown", map[string]any{"schema": lantern.Schema, "retry": h.opts.Retry}))
+			// the last event read here: one that came since is sent after the restart
+			write(sseEvent(lastID, "shutdown", map[string]any{"schema": lantern.Schema, "retry": h.opts.Retry}))
 			return nil
 		default:
 		}
 		if !alive() {
 			return nil
 		}
+		over := s.closes(c, "events") // asked first: what announces it is then told, and is among the events read next
+		s.maintenance.Follow()
 		var out []byte
-		for _, e := range h.after(last) {
-			last = e.seq
-			if data, ok := canSee(c, platform, hide, e); ok {
-				out = append(out, sseEvent(e.id, e.event, data)...)
+		kept, err := h.after(r.Context(), last)
+		if err != nil {
+			if r.Context().Err() == nil {
+				s.fail(r, err) // the client connects again, and is answered then
+			}
+			return nil
+		}
+		for _, e := range kept {
+			last, lastID = e.Seq, e.ID
+			if data, ok := s.sees(r, c, platform, hide, &e); ok {
+				out = append(out, sseEvent(e.ID, e.Event, data)...)
 			}
 		}
 		if len(out) > 0 {
@@ -480,6 +591,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 				}
 			}
 			timer.Reset(beat)
+		}
+		if over {
+			return nil
 		}
 		select {
 		case <-r.Context().Done():
@@ -500,6 +614,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) *Problem {
 // handleLongPoll is GET <base>/v1/changes?since=&wait= (SPEC.md § 18.3): the changes, and the events after since that
 // the stream would send this caller, once there is one or `wait` seconds have passed.
 func (s *Server) handleLongPoll(w http.ResponseWriter, r *http.Request) *Problem {
+	endWork(r)
 	q, p := query(r)
 	if p != nil {
 		return p
@@ -513,7 +628,7 @@ func (s *Server) handleLongPoll(w http.ResponseWriter, r *http.Request) *Problem
 	if p != nil {
 		return p
 	}
-	start, _, p := s.eventStart(since)
+	start, _, p := s.eventStart(r, since)
 	if p != nil {
 		return p
 	}
@@ -532,22 +647,28 @@ func (s *Server) handleLongPoll(w http.ResponseWriter, r *http.Request) *Problem
 	var examined int64
 	for {
 		woken := h.wait()
-		examined, _ = h.state()
-		found = found[:0]
-		for _, e := range h.after(start) {
-			if e.seq > examined {
+		if examined, _, err = h.state(r.Context()); err != nil {
+			return s.fail(r, err)
+		}
+		kept, err := h.after(r.Context(), start)
+		if err != nil {
+			return s.fail(r, err)
+		}
+		for _, e := range kept {
+			if e.Seq > examined {
 				break
 			}
-			if e.event == "ready" || e.event == "shutdown" {
+			if e.Event == "ready" || e.Event == "shutdown" {
 				continue
 			}
-			if data, ok := canSee(c, platform, hide, e); ok {
-				found = append(found, map[string]any{"id": e.id, "event": e.event, "data": data})
+			if data, ok := s.sees(r, c, platform, hide, &e); ok {
+				found = append(found, map[string]any{"id": e.ID, "event": e.Event, "data": data})
 			}
 		}
 		if len(found) > 0 {
 			break
 		}
+		start = examined
 		stop := false
 		select {
 		case <-woken:
@@ -561,6 +682,14 @@ func (s *Server) handleLongPoll(w http.ResponseWriter, r *http.Request) *Problem
 		if stop {
 			break
 		}
+		// The token may be revoked since, its account frozen, or deleted and made again.
+		if c, p = s.account(r); p == nil {
+			p = s.allow(c, "events")
+		}
+		if p != nil {
+			return p
+		}
+		hide = s.hideFor(r, c)
 	}
 	epoch, position := s.journalPoint()
 	added, removed := []lantern.App{}, []string{}

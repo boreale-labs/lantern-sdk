@@ -8,6 +8,7 @@
 // adapter; the TLS ones in each TLS adapter's binary (LANTERN_HOSTILE_TLS).
 #include <doctest.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -155,7 +156,7 @@ struct Device
     Device(const Device&)            = delete;
     Device& operator=(const Device&) = delete;
 
-    explicit Device(const Scenario& s, bool pinned)
+    explicit Device(const Scenario& s, bool pinned, PaceWatch* watch = nullptr, ServerLine* line = nullptr)
     {
         if (pinned)
         {
@@ -175,6 +176,8 @@ struct Device
         config.platform   = "switch";
         config.random     = &random;
         config.trust      = pinned ? &trust : nullptr;
+        config.pace       = watch;
+        config.line       = line;
         auto made         = Client::create(*transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
@@ -292,6 +295,47 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         for (const Logged& entry : server_log())
             CHECK((entry.method == "GET" || entry.method == "HEAD"));
     }
+    else if (s.name == "message-image")
+    {
+        // The image of `m_right` alone; the others without theirs, and no error
+        Device device(s, false);
+        device.shake_with_token(s);
+        const auto page = device->messages();
+        REQUIRE(page);
+        REQUIRE(*page);
+        CHECK((*page)->items.size() == 6);
+        for (const Message& message : (*page)->items)
+        {
+            CAPTURE(message.id);
+            CHECK_FALSE(message.body.empty());
+            REQUIRE(message.image);
+            CHECK(device->message_image(*message.image).has_value() == (message.id == "m_right"));
+        }
+        // The handshake, the page, and the five images of this origin; no redirect followed
+        const auto log = server_log();
+        CHECK(log.size() == 7);
+        for (const Logged& entry : log)
+            CHECK_FALSE(entry.path.starts_with("/elsewhere/"));
+        token_only_here(s);
+    }
+    else if (s.name == "pickups-hostile")
+    {
+        // The page read without an error, `pk_right` alone asked about, and nothing said of the others
+        Device device(s, false);
+        device.shake_with_token(s);
+        const auto page = device->pickups({ .console = "current", .state = "open" });
+        REQUIRE(page);
+        REQUIRE(*page);
+        std::vector<std::string> asked;
+        for (const Pickup& left : (*page)->items)
+        {
+            if (pickup_action(left, { .console = "d_me", .accept = "ask" }) != PickupAction::skip)
+                asked.emplace_back(left.id);
+        }
+        CHECK(asked == std::vector<std::string> { "pk_right" });
+        CHECK(server_log().size() == 2);
+        token_only_here(s);
+    }
     else if (s.name == "oversized-document" || s.name == "deep-document" || s.name == "long-string"
         || s.name == "page-too-long")
     {
@@ -310,6 +354,99 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         REQUIRE_FALSE(done);
         CHECK(done.error().category() == Category::integrity);
         CHECK(state.received == 0); // nothing kept to resume from
+    }
+    else if (s.name == "later-for-ever")
+    {
+        // Neither years nor at once again: the 429, with its time
+        struct Watch final : PaceWatch
+        {
+            bool any = false;
+            void heard(const PaceHeard&) override { any = true; }
+        } watch;
+        Device device(s, false, &watch);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        DownloadState state;
+        Sink sink;
+        const auto later = device->download({ app.file, app.size, app.sha256 }, state, sink);
+        REQUIRE_FALSE(later);
+        CHECK(later.error().status() == 429);
+        CHECK(later.error().retry_after() == 999'999'999);
+        CHECK_FALSE(watch.any);
+        const auto log = server_log();
+        CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
+            == 1);
+    }
+    else if (s.name == "maintenance-hostile")
+    {
+        // A maintenance, with nothing of what it says wrong; asked for once
+        Device device(s, false);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        DownloadState state;
+        Sink sink;
+        for (int i = 0; i < 3; ++i)
+        {
+            const auto done = device->download({ app.file, app.size, app.sha256 }, state, sink);
+            REQUIRE_FALSE(done);
+            CHECK(done.error().code() == Code::maintenance);
+            CHECK(done.error().retry_after() > 590);
+            CHECK(done.error().retry_after() <= 600);
+        }
+        const auto said = device->maintenance();
+        REQUIRE(said);
+        CHECK(said->active);
+        CHECK(said->end.empty());
+        CHECK(said->text.empty());
+        CHECK(said->open.empty());
+        CHECK(said->retry == 600);
+        CHECK(device->has_token());
+        const auto log = server_log();
+        CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
+            == 1);
+    }
+    else if (s.name == "queue-hostile")
+    {
+        // A place, with nothing of what it says wrong; asked for once
+        ServerLine line;
+        struct Watch final : PaceWatch
+        {
+            std::vector<QueuePlace> told;
+            std::chrono::milliseconds waited { 0 };
+            void heard(const PaceHeard&) override { }
+            bool queued(const QueuePlace& place) override
+            {
+                told.push_back(place);
+                return true;
+            }
+            bool pause(std::chrono::milliseconds time) override
+            {
+                waited += time;
+                return waited < std::chrono::seconds(5);
+            }
+        } watch;
+        Device device(s, false, &watch, &line);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        DownloadState state;
+        Sink sink;
+        const auto done = device->download({ app.file, app.size, app.sha256 }, state, sink);
+        REQUIRE_FALSE(done);
+        CHECK(done.error().category() == Category::usage); // given up by the app
+        REQUIRE_FALSE(watch.told.empty());
+        const QueuePlace& place = watch.told.front();
+        CHECK(place.state == place_waiting);
+        CHECK_FALSE(place.position);
+        CHECK_FALSE(place.wait);
+        CHECK(place.retry == 60);
+        CHECK(place.keep == 120);
+        CHECK(place.priority == false);
+        CHECK_FALSE(place.passes);
+        const auto log = server_log();
+        CHECK(std::ranges::count_if(log, [](const Logged& asked) { return asked.path.contains("/files/"); })
+            == 1);
+        CHECK(std::ranges::none_of(log,
+            [](const Logged& asked) { return asked.method == "GET" && asked.path.ends_with("/queue"); }));
     }
     else if (s.name == "truncated")
     {
@@ -450,6 +587,33 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         REQUIRE_FALSE(streamed);
         CHECK(streamed.error().category() == Category::limit);
         CHECK(seen.events <= 1);
+    }
+    else if (s.name == "sources-hostile")
+    {
+        // The grant's sources skipped, refused or dropped, the file from the server, and no error seen
+        Device device(s, false);
+        device.shake_with_token(s);
+        const App app = first_app(device);
+        SourceMemory memory;
+        FileSources file(memory, { app.file, app.size, app.sha256 });
+        device->find_sources(file, nullptr);
+        CHECK(file.left() == 3); // plain HTTP at a public address, and an spki in upper case: skipped
+        DownloadState state;
+        Sink sink;
+        REQUIRE(device->download_with_sources(file, state, sink));
+        CHECK(sink.bytes.size() == app.size);
+        std::vector<std::string> sources;
+        for (const Logged& entry : server_log())
+        {
+            CHECK_FALSE(entry.path.starts_with("/elsewhere/")); // no redirect followed
+            if (!entry.path.starts_with("/source/"))
+                continue;
+            sources.push_back(entry.path);
+            CHECK(entry.authorization.empty());
+            CHECK(entry.grant);
+        }
+        CHECK(sources == std::vector<std::string> { "/source/moved", "/source/half", "/source/other" });
+        token_only_here(s);
     }
     else if (s.name == "mirror-wrong-bytes")
     {

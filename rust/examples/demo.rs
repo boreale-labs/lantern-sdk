@@ -19,6 +19,8 @@
 
 #[path = "../tests/common/demo.rs"]
 mod demo;
+#[path = "../tests/common/line.rs"]
+mod line;
 
 use std::net::{SocketAddr, UdpSocket};
 use std::process::ExitCode;
@@ -27,10 +29,12 @@ use std::sync::Arc;
 use lantern_protocol::client::{Entropy, OsEntropy};
 use lantern_protocol::server::axum_adapter::router;
 use lantern_protocol::server::{
-    AccountInfo, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryMessages, MemoryTokens,
-    Options, PeersOptions, Server,
+    AccountInfo, AppBackupsMode, Auth, Discovery, MemoryAccounts, MemoryActivity, MemoryAppBackups,
+    MemoryMessages, MemoryOffline, MemoryTelemetry, MemoryTokens, MessageParts, OfflineOptions,
+    Options, PeersOptions, Server, TelemetrySettings,
 };
 use lantern_protocol::signatures::DeviceKey;
+use lantern_protocol::telemetry::USES;
 
 fn argument(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -80,7 +84,7 @@ async fn run() -> Result<(), String> {
         let accounts = Arc::new(MemoryAccounts::new());
         accounts.insert(AccountInfo::new(
             "demo",
-            &["library", "account", "messages"],
+            &["library", "account", "messages", "app_backups"],
         ));
         let mut auth = Auth::new(accounts, Arc::new(MemoryTokens::new()), entropy.clone());
         auth.public = match mode.as_str() {
@@ -91,8 +95,17 @@ async fn run() -> Result<(), String> {
         options.auth = Some(auth);
         options.activity = Some(Arc::new(MemoryActivity::new()));
         options.messages = Some(Arc::new(MemoryMessages::new()));
+        options.message_parts = MessageParts::default();
+        options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+        options.app_backups_mode = AppBackupsMode::Open;
+        options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
+        options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+        options.telemetry_settings = TelemetrySettings::new(&USES);
     }
+    let line = Arc::new(line::Line::wide());
+    options.queue = Some(Arc::clone(&line) as _);
     let server = Arc::new(Server::new(Arc::new(library), options).map_err(|e| e.to_string())?);
+    line.joins(&server);
     if let Some(udp) = argument("--discovery") {
         let socket = UdpSocket::bind(&udp).map_err(|e| format!("--discovery {udp}: {e}"))?;
         let discovery = Discovery::new(Arc::clone(&server), addr.port());

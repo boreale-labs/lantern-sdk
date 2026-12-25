@@ -3,8 +3,8 @@
 # warning an error, dotnet format, the tests (the specification's vectors
 # among them, the client against the malicious test server, and the server
 # against the specification's conformance suite, in the tests and as a
-# program, and the SQLite files of the stores read by the Python library's and
-# the other way round) on Linux, macOS and Windows, with their coverage on Linux, the
+# program, and the files and folders of the stores read by the Python library's
+# and the other way round) on Linux, macOS and Windows, with their coverage on Linux, the
 # packages checked for known vulnerabilities, and the NuGet packages built (not
 # published: a release is one version for every language, RELEASING.md).
 name: dotnet

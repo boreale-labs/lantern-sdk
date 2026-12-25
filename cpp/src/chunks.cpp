@@ -44,6 +44,14 @@ std::optional<std::uint64_t> whole_number(std::string_view text) noexcept
     return value;
 }
 
+void add_chunk(ChunkIndex& index, Sha256& hash)
+{
+    IndexedChunk chunk;
+    chunk.length = static_cast<std::uint32_t>(hash.length());
+    chunk.sha256 = hash.finish();
+    index.chunks.push_back(chunk);
+}
+
 int compare_digests(const Digest& a, const Digest& b) noexcept
 {
     return std::memcmp(a.data(), b.data(), a.size());
@@ -61,7 +69,7 @@ struct ReadIndex
     std::optional<std::uint64_t> size;
     std::optional<Digest> sha256;
     bool has_chunker = false;
-    bool known_alg   = false;
+    std::optional<Chunker> alg; // nothing for one this library does not know
     std::optional<std::uint64_t> chunker_size;
     bool has_chunks = false;
     // A chunk not of the form, or too many of them
@@ -173,7 +181,10 @@ bool read_chunker(json::Reader& reader, ReadIndex& out) noexcept
             const json::Event event = reader.next();
             if (event == json::Event::error)
                 return false;
-            out.known_alg = event == json::Event::string && reader.text() == cdc_algorithm;
+            if (event == json::Event::string && reader.text() == cdc_algorithm)
+                out.alg = Chunker::cdc;
+            else if (event == json::Event::string && reader.text() == fixed_algorithm)
+                out.alg = Chunker::fixed;
             if (event != json::Event::string && !reader.skip())
                 return false;
         }
@@ -360,7 +371,7 @@ Read<ChunkIndex> read_chunk_index(
     if (*found.schema != 1)
         return fail(Category::invalid_response, "a chunk index of schema 0");
     // A chunker this library does not know: the file is read whole
-    if (!found.has_chunker || !found.known_alg || !found.chunker_size || !is_cdc_size(*found.chunker_size))
+    if (!found.has_chunker || !found.alg || !found.chunker_size || !is_cdc_size(*found.chunker_size))
         return std::optional<ChunkIndex> {};
     if (!found.sha256 || !found.size || !same_digest(*found.sha256, sha256) || *found.size != size)
         return fail(Category::integrity, "the chunk index of another file");
@@ -372,6 +383,11 @@ Read<ChunkIndex> read_chunk_index(
     std::uint64_t total = 0;
     for (const IndexedChunk& chunk : found.chunks)
     {
+        if (*found.alg == Chunker::fixed
+            && (chunk.length > *found.chunker_size
+                || (chunk.length != *found.chunker_size && &chunk != &found.chunks.back())))
+            return fail(
+                Category::invalid_response, "a chunk that is not of the chunker's size (SPEC.md 22.4)");
         if (chunk.length > bounds->max)
             return fail(Category::invalid_response, "a chunk above the chunker's most (SPEC.md 22.3)");
         total += chunk.length;
@@ -382,6 +398,7 @@ Read<ChunkIndex> read_chunk_index(
     ChunkIndex index(allocator);
     index.size         = size;
     index.sha256       = sha256;
+    index.chunker      = *found.alg;
     index.chunker_size = *found.chunker_size;
     index.chunks       = std::move(found.chunks);
     return index;
@@ -423,7 +440,9 @@ Result<DeltaPlan> plan_delta(const ChunkIndex& index, std::span<const Seed> seed
         std::size_t at  = 0;
         while (at < seed.size())
         {
-            const std::size_t length = cdc_next(seed.subspan(at), *bounds);
+            const std::size_t length = index.chunker == Chunker::fixed
+                ? static_cast<std::size_t>(std::min<std::uint64_t>(index.chunker_size, seed.size() - at))
+                : cdc_next(seed.subspan(at), *bounds);
             SeedChunk chunk;
             chunk.sha256 = Sha256::of(seed.subspan(at, length));
             chunk.length = static_cast<std::uint32_t>(length);
@@ -621,6 +640,82 @@ Result<void> DeltaAssembler::finish()
     if (!same_digest(hash.finish(), index_->sha256))
         return fail(Category::integrity, "the file put together does not match its SHA-256: read it whole");
     return {};
+}
+
+String write_chunk_index(const ChunkIndex& index, Allocator allocator)
+{
+    // Canonical JSON: the names in order, no space
+    String text(allocator);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("chunker");
+    w.begin_object();
+    w.key("alg");
+    w.string(index.chunker == Chunker::fixed ? fixed_algorithm : cdc_algorithm);
+    w.key("size");
+    w.number(index.chunker_size);
+    w.end_object();
+    w.key("chunks");
+    w.begin_array();
+    for (const IndexedChunk& chunk : index.chunks)
+    {
+        const auto hex = to_hex(chunk.sha256);
+        w.begin_array();
+        w.number(static_cast<std::uint64_t>(chunk.length));
+        w.string(std::string_view(hex.data(), hex.size()));
+        w.end_array();
+    }
+    w.end_array();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("sha256");
+    const auto hex = to_hex(index.sha256);
+    w.string(std::string_view(hex.data(), hex.size()));
+    w.key("size");
+    w.number(index.size);
+    w.end_object();
+    return text;
+}
+
+FixedIndexer::FixedIndexer(std::uint64_t size, Allocator allocator)
+    : index_(allocator)
+    , usable_(is_cdc_size(size))
+{
+    index_.chunker      = Chunker::fixed;
+    index_.chunker_size = size;
+}
+
+void FixedIndexer::update(std::span<const std::byte> bytes)
+{
+    if (!usable_)
+        return;
+    file_.update(bytes);
+    while (!bytes.empty())
+    {
+        if (index_.chunks.size() == chunks_limit)
+        {
+            usable_ = false;
+            return;
+        }
+        const std::uint64_t left = index_.chunker_size - chunk_.length();
+        const auto now = bytes.first(static_cast<std::size_t>(std::min<std::uint64_t>(left, bytes.size())));
+        chunk_.update(now);
+        bytes = bytes.subspan(now.size());
+        if (chunk_.length() == index_.chunker_size)
+            add_chunk(index_, chunk_);
+    }
+}
+
+Result<ChunkIndex> FixedIndexer::finish()
+{
+    if (!usable_)
+        return fail(Category::usage,
+            "chunks of a power of two from 65536 to 4194304 bytes, 100000 at most (SPEC.md 22.4)");
+    if (chunk_.length() != 0)
+        add_chunk(index_, chunk_);
+    index_.size   = file_.length();
+    index_.sha256 = file_.finish();
+    return std::move(index_);
 }
 
 } // namespace lantern

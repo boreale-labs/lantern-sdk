@@ -453,21 +453,22 @@ func (s *Server) verifyURL(r *http.Request) (string, *Problem) {
 	return s.scheme(r) + "://" + strings.ToLower(host) + s.verify, nil
 }
 
-// clientAddr is the address a request counts against: its peer, or what the application names. An IPv4-mapped IPv6
-// address counts as its IPv4 one and any other IPv6 address as its /64, since a network hands a host a whole /64 and
-// a limit per full address is one a client walks around.
+// clientAddr is the address a request counts against: its caller's. An IPv4-mapped IPv6 address counts as its IPv4 one
+// and any other IPv6 address as its /64, since a network hands a host a whole /64 and a limit per full address is one a
+// client walks around.
 func (s *Server) clientAddr(r *http.Request) string {
-	var host string
-	if s.addrOf != nil {
-		host = s.addrOf(r)
-	} else {
-		host = r.RemoteAddr
-		if i := strings.LastIndex(host, ":"); i >= 0 {
-			host = host[:i]
-		}
-		host = strings.Trim(host, "[]")
+	address, _ := s.callerAddr(r)
+	return limiterKey(address)
+}
+
+// signatureNetwork is the network a request's signature counts against: "", which has no limit, for an address that
+// many clients share, so that a fleet behind a proxy is never held to one network's share.
+func (s *Server) signatureNetwork(r *http.Request) string {
+	address, shared := s.callerAddr(r)
+	if shared {
+		return ""
 	}
-	return limiterKey(host)
+	return limiterKey(address)
 }
 
 // limiterKey is host as a limit counts it; what is no IP address is kept as it is.

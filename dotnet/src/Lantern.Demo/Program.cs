@@ -50,6 +50,7 @@ if (mode is not null)
     auth = new ServerAuth(accounts, new MemoryTokens()) { Public = mode == "public", Admin = accounts };
 }
 
+var line = new DemoLine(1000);
 var server = new LanternServer(
     DemoLibrary.Create(),
     new ServerOptions
@@ -64,13 +65,19 @@ var server = new LanternServer(
         About = DemoAbout.About,
         CorsOrigins = [DemoLibrary.Origin],
         Saves = auth is null ? null : new SaveOptions(new MemorySaves()),
+        AppBackups = auth is null ? null : new AppBackupOptions(new MemoryAppBackups()) { Mode = AppBackupsMode.Open },
         Requests = auth is null ? null : new MemoryRequests(),
         Activity = auth is null ? null : new MemoryActivity(),
         Messages = auth is null ? null : new MemoryMessages(),
+        MessageParts = auth is null ? null : new MessageParts(),
+        Telemetry = auth is null ? null : new MemoryTelemetry(),
+        TelemetrySettings = auth is null ? null : new TelemetrySettings { Uses = TelemetryRules.Uses },
         Sync = auth is null ? null : new MemorySyncStore(),
         Events = new EventOptions(),
         Peers = new PeersOptions(),
+        Queue = line,
     });
+line.Tell = server.TurnCame;
 var builder = WebApplication.CreateSlimBuilder();
 builder.Logging.ClearProviders();
 builder.WebHost.ConfigureKestrel(kestrel =>

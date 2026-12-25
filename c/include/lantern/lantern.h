@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 28
+#define LANTERN_C_API_VERSION 51
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -162,7 +162,11 @@ enum
     /* A code of a later version: act on effective_code. */
     LANTERN_CODE_UNKNOWN = 19,
     /* 412: a sync write whose If-Match is not the collection's rev (§ 20.4); since API 2 */
-    LANTERN_CODE_PRECONDITION_FAILED = 20
+    LANTERN_CODE_PRECONDITION_FAILED = 20,
+    /* 503: the server is in maintenance (§ 4.4), ask again after retry_after seconds; since API 43 */
+    LANTERN_CODE_MAINTENANCE = 21,
+    /* 503: the file waits for its turn (§ 25), ask again after retry_after seconds; since API 46 */
+    LANTERN_CODE_QUEUED = 22
 };
 /* The code's name as § 12 writes it ("account_frozen"); "" for none. */
 LANTERN_API const char* lantern_code_name(lantern_code code);
@@ -516,6 +520,24 @@ typedef struct lantern_request
      * instead of the lantern_trust. Only given to a transport that says
      * `checks_peers`. */
     lantern_connection_check* check;
+    /* Since API 39. True: a mirror over a connection that the CA store and the
+     * mirror's name decide, not the lantern_trust, whose pin is the server's
+     * own (§ 19.7). Never with `check`, and only given to a transport that
+     * says `judges_mirrors`. */
+    bool by_ca;
+    /* Since API 39. Give up once no byte came for this long, when it is shorter
+     * than the transport's own timeout; 0 leaves that one alone. The answer's
+     * headers must all come within this time of its first byte. */
+    uint32_t patience_ms;
+    /* Since API 47. Not NULL: a mirror that takes permits (§ 27). The CA store
+     * and its name decide as `by_ca` says, then this check is given the key
+     * that the connection shows, on every connection and before anything is
+     * sent, as `check` is. A transport that does not is never given a permit:
+     * such a mirror is then left. */
+    lantern_connection_check* witness;
+    /* Since API 47. Give up once the whole exchange, its connection included,
+     * took this long; 0 for no limit. */
+    uint32_t within_ms;
 } lantern_request;
 
 /* Where a transport hands the answer as it comes: the status, each header
@@ -548,6 +570,10 @@ typedef struct lantern_transport_callbacks
      * one. False (the default): no request goes to a peer over HTTPS
      * through this transport, the call gives LANTERN_ERROR_UNSUPPORTED. */
     bool checks_peers;
+    /* Since API 39. True: send() reads lantern_request.by_ca. False (the
+     * default): no request marked so goes through this transport, and a file
+     * is not read from the mirrors its grant names without an `spki`. */
+    bool judges_mirrors;
 } lantern_transport_callbacks;
 typedef struct lantern_transport lantern_transport;
 LANTERN_API lantern_status lantern_transport_create(const lantern_transport_callbacks* callbacks,
@@ -671,6 +697,12 @@ typedef struct lantern_signed_components
     const char* target_uri; /* as lantern_target_uri() gives it */
     const char* authorization; /* NULL or "" for a poll */
     const char* content_digest; /* NULL or "" without a body */
+    /* Since API 47. Lantern-Permit, Lantern-Proof and Lantern-Holder: a
+     * request on a permit, signed over the three and nothing of the above but
+     * the method and the target (§ 27.4). */
+    const char* permit;
+    const char* proof;
+    const char* holder;
 } lantern_signed_components;
 /* "@target-uri" of an absolute URL (RFC 9421 § 2.2.2). */
 LANTERN_API lantern_status lantern_target_uri(
@@ -702,6 +734,10 @@ typedef struct lantern_signature_check
     uint32_t skew; /* 0: 300 s */
     bool has_body_sha256;
     uint8_t body_sha256[32];
+    /* Since API 47. As those of lantern_signed_components. */
+    const char* permit;
+    const char* proof;
+    const char* holder;
 } lantern_signature_check;
 typedef struct lantern_signature_verdict
 {
@@ -800,6 +836,111 @@ LANTERN_API lantern_status lantern_system_decider_create(const lantern_system_ca
     const lantern_allocator* allocator, lantern_system_decider** out, lantern_error* error);
 LANTERN_API void lantern_system_decider_free(lantern_system_decider* decider);
 
+/* Since API 40, down to the client. What a server or a mirror says of the
+ * bytes it sends (Lantern-Pace, § 6.7). */
+typedef int32_t lantern_pace_word;
+enum
+{
+    LANTERN_PACE_NONE    = 0, /* it says nothing */
+    LANTERN_PACE_LIMITED = 1, /* it holds the bytes back */
+    LANTERN_PACE_BUSY    = 2, /* others download too */
+    LANTERN_PACE_COLD    = 3 /* the file comes from a slower place */
+};
+/* Whose limit it is. */
+typedef int32_t lantern_pace_on;
+enum
+{
+    LANTERN_PACE_ON_UNSAID  = 0, /* or the server's own */
+    LANTERN_PACE_ON_ACCOUNT = 1,
+    LANTERN_PACE_ON_DEVICE  = 2
+};
+/* `on` and `ends_in` go with LIMITED alone. Frozen: it is a member of others. */
+typedef struct lantern_pace
+{
+    lantern_pace_word word;
+    lantern_pace_on on;
+    uint32_t ends_in; /* in how many seconds the limit ends, a week at most; 0: not said */
+} lantern_pace;
+/* Reads the header, for an app that reads a file by itself. False, and NONE,
+ * for one that cannot be read or a word this library does not know (L-6.7-7). */
+LANTERN_API bool lantern_read_pace(const char* header, size_t size, lantern_pace* out);
+
+typedef int32_t lantern_bytes_from;
+enum
+{
+    LANTERN_BYTES_FROM_SERVER = 0,
+    LANTERN_BYTES_FROM_MIRROR = 1,
+    LANTERN_BYTES_FROM_PEER   = 2 /* never counted in telemetry (L-5.10-59) */
+};
+typedef struct lantern_pace_heard
+{
+    size_t struct_size;
+    uint8_t file[32]; /* its SHA-256 */
+    lantern_bytes_from from;
+    lantern_pace pace;
+    /* 0: its bytes begin. Otherwise it asked to come back later (a 429, or a
+     * 503 with Retry-After: Annex B.2), and this is the time left. */
+    uint64_t wait_ms;
+} lantern_pace_heard;
+/* Hears what slows the files a client reads, on the thread that reads them. It
+ * is a hint for people: show it only once the app saw for itself that it waits
+ * for the network. Never call the client from here. */
+typedef struct lantern_pace_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* As the bytes of each request begin, and once a second while a wait goes
+     * on. Required; `said` lives until it returns. */
+    void (*heard)(void* user, const lantern_pace_heard* said);
+    /* Lets this time pass, 200 ms at most, in a wait that was asked for; false
+     * gives the download up, as when its user cancels it. NULL: it sleeps, and
+     * a lantern_stop still ends the wait. */
+    bool (*pause)(void* user, uint32_t milliseconds);
+    void (*release)(void* user);
+    /* Since API 48. The server is in maintenance (§ 4.4) and stopped a file:
+     * asked then, and each time it still is once `retry` seconds passed. True
+     * waits for its end, however long (`longest_wait_s` does not count), and
+     * goes on from where the file stopped; false, or NULL, gives the error
+     * back, LANTERN_CODE_MAINTENANCE: what came is kept, and the next call
+     * goes on from it. The waits are heard and paused as the others. `said`
+     * lives until it returns. */
+    bool (*maintenance)(void* user, const lantern_maintenance* said);
+    /* Since API 49. A file waits for its turn (§ 25), with a
+     * lantern_client_config.line: asked each time the server says where this
+     * device stands. True, or NULL, waits, however long (`longest_wait_s` does
+     * not count), and the file then begins, or goes on from where it stopped,
+     * by itself; false gives the place back and the error,
+     * LANTERN_CODE_QUEUED: what came is kept. The waits are heard and paused as
+     * the others. `place` lives until it returns. */
+    bool (*queued)(void* user, const lantern_queue_place* place);
+} lantern_pace_callbacks;
+/* One may serve several clients when its callbacks may be called from their
+ * threads. */
+typedef struct lantern_pace_watch lantern_pace_watch;
+LANTERN_API lantern_status lantern_pace_watch_create(const lantern_pace_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_pace_watch** out, lantern_error* error);
+LANTERN_API void lantern_pace_watch_free(lantern_pace_watch* watch);
+
+/* Since API 48. The maintenance of one server (§ 4.4), as its clients last
+ * read it. A client has its own; give one to all the clients of a server and
+ * of a token (lantern_client_config.maintenance), and they wait together: one
+ * reads the handshake for the others. It may be used from several threads, and
+ * so must the allocator be; it must outlive its clients. */
+typedef struct lantern_server_maintenance lantern_server_maintenance;
+LANTERN_API lantern_status lantern_server_maintenance_create(
+    const lantern_allocator* allocator, lantern_server_maintenance** out, lantern_error* error);
+LANTERN_API void lantern_server_maintenance_free(lantern_server_maintenance* maintenance);
+
+/* Since API 49. Where this device stands in the line of one server for its
+ * files (§ 25). Give one to all the clients of a server and of a token
+ * (lantern_client_config.line), and they wait together: one asks for the
+ * others. It may be used from several threads, and so must the allocator be; it
+ * must outlive its clients. */
+typedef struct lantern_server_line lantern_server_line;
+LANTERN_API lantern_status lantern_server_line_create(
+    const lantern_allocator* allocator, lantern_server_line** out, lantern_error* error);
+LANTERN_API void lantern_server_line_free(lantern_server_line* line);
+
 /* -------------------------------------------------------------- The client */
 
 typedef struct lantern_client lantern_client;
@@ -846,6 +987,23 @@ typedef struct lantern_client_config
      * refused (LANTERN_ERROR_REFUSED) and a floor goes on. Borrowed, and must
      * outlive the client. */
     lantern_system_decider* system_decide;
+    /* Since API 40. Hears what slows the files, and lets a download wait for a
+     * server that asks to come back later; NULL: such an answer fails at once,
+     * with its status and `retry_after`, since nobody could cancel the wait.
+     * Borrowed, and must outlive the client. */
+    lantern_pace_watch* pace;
+    /* Since API 40. The longest wait in all without a byte, in seconds, before
+     * that failure; 0: 600. */
+    uint32_t longest_wait_s;
+    /* Since API 48. What the clients of one server, with the same token, share
+     * of its maintenance; NULL: the client has its own. Borrowed, and must
+     * outlive the client. */
+    lantern_server_maintenance* maintenance;
+    /* Since API 49. The line for the server's files, with a `pace`: the server
+     * may then have a file wait for its turn. NULL, or without a `pace`: it is
+     * not told that this client can wait, and the files of a server that sends
+     * as many as it can come slowly. Borrowed, and must outlive the client. */
+    lantern_server_line* line;
 } lantern_client_config;
 
 LANTERN_API lantern_status lantern_client_create(
@@ -858,6 +1016,35 @@ LANTERN_API lantern_status lantern_client_handshake(
     lantern_client* client, lantern_handshake** out, lantern_error* error);
 /* Borrowed; NULL before a handshake. */
 LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client* client);
+
+/* Since API 48. The server's maintenance (§ 4.4), planned or under way
+ * (`active`), as it last said, without the fields that could not be read;
+ * LANTERN_ABSENT and *out NULL without one. While it is under way the calls of
+ * the families it closes fail with LANTERN_CODE_MAINTENANCE without asking the
+ * server, until it is time to ask again. Freed with lantern_maintenance_free(). */
+LANTERN_API lantern_status lantern_client_maintenance(
+    const lantern_client* client, lantern_maintenance** out, lantern_error* error);
+/* Since API 48. In how many milliseconds the handshake is to be read again
+ * because of a maintenance: 0 when it is time; false when nothing asks for it.
+ * A call does it by itself; an app that only shows the maintenance calls
+ * lantern_client_handshake() then. */
+LANTERN_API bool lantern_client_handshake_due(const lantern_client* client, uint64_t* milliseconds);
+
+/* Since API 49. Where this device stands in the line for the server's files
+ * (§ 25.2, LANTERN_FAMILY_QUEUE), before a download or during one: its state is
+ * "free", "full" (a file asked now would wait, about `wait` seconds), "waiting"
+ * or "turn". It takes no place. LANTERN_ABSENT for a state this library does
+ * not know. Freed with lantern_queue_place_free(). */
+LANTERN_API lantern_status lantern_client_queue_place(
+    lantern_client* client, lantern_queue_place** out, lantern_error* error);
+/* Has it go before the others, for one of the account's passes
+ * (the `passes` of its place): only when its user just asked for it, for
+ * this wait. LANTERN_CODE_CONFLICT without a place, or without a pass left. */
+LANTERN_API lantern_status lantern_client_use_queue_pass(
+    lantern_client* client, lantern_queue_place** out, lantern_error* error);
+/* Gives its place, or its turn, back: its downloads were cancelled, or came
+ * from elsewhere. */
+LANTERN_API lantern_status lantern_client_leave_queue(lantern_client* client, lantern_error* error);
 
 typedef int32_t lantern_family;
 enum
@@ -882,7 +1069,17 @@ enum
     LANTERN_FAMILY_DELTAS = 15,
     /* Since API 27 (draft 0.11) */
     LANTERN_FAMILY_ACCOUNT  = 16,
-    LANTERN_FAMILY_MESSAGES = 17
+    LANTERN_FAMILY_MESSAGES = 17,
+    /* Since API 30 */
+    LANTERN_FAMILY_APP_BACKUPS = 18,
+    /* Since API 34 */
+    LANTERN_FAMILY_TELEMETRY = 19,
+    /* Since API 44 */
+    LANTERN_FAMILY_PICKUPS = 20,
+    /* Since API 46 */
+    LANTERN_FAMILY_QUEUE = 21,
+    /* Since API 47 */
+    LANTERN_FAMILY_OFFLINE = 22
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -1790,14 +1987,17 @@ LANTERN_API lantern_status lantern_browse_dnssd_dual(lantern_udp_socket* socket4
 typedef int32_t lantern_event_kind;
 enum
 {
-    LANTERN_EVENT_READY    = 0,
-    LANTERN_EVENT_LIBRARY  = 1,
-    LANTERN_EVENT_REQUEST  = 2,
-    LANTERN_EVENT_PAIRING  = 3,
-    LANTERN_EVENT_SAVE     = 4,
-    LANTERN_EVENT_SYNC     = 5,
-    LANTERN_EVENT_SHUTDOWN = 6,
-    LANTERN_EVENT_MESSAGE  = 7 /* since API 27 */
+    LANTERN_EVENT_READY       = 0,
+    LANTERN_EVENT_LIBRARY     = 1,
+    LANTERN_EVENT_REQUEST     = 2,
+    LANTERN_EVENT_PAIRING     = 3,
+    LANTERN_EVENT_SAVE        = 4,
+    LANTERN_EVENT_SYNC        = 5,
+    LANTERN_EVENT_SHUTDOWN    = 6,
+    LANTERN_EVENT_MESSAGE     = 7, /* since API 27 */
+    LANTERN_EVENT_MAINTENANCE = 8, /* since API 43 */
+    LANTERN_EVENT_PICKUP      = 9, /* since API 44: read the games left for this console again (§ 23) */
+    LANTERN_EVENT_TURN        = 10 /* since API 46 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);
@@ -2094,8 +2294,8 @@ LANTERN_API lantern_status lantern_client_download_from_peer(lantern_client* cli
  * API 6 (draft 0.7), like everything below. */
 typedef struct lantern_chunk_index lantern_chunk_index;
 LANTERN_API void lantern_chunk_index_free(lantern_chunk_index* index);
-/* The whole file's size and SHA-256, and the chunker's size (`lantern-cdc-1`,
- * 64 KiB to 4 MiB). */
+/* The whole file's size and SHA-256, and the chunker's size (`lantern-cdc-1` or
+ * `lantern-fixed-1`, 64 KiB to 4 MiB). */
 LANTERN_API uint64_t lantern_chunk_index_size(const lantern_chunk_index* index);
 LANTERN_API void lantern_chunk_index_sha256(const lantern_chunk_index* index, uint8_t out[32]);
 LANTERN_API uint64_t lantern_chunk_index_chunker_size(const lantern_chunk_index* index);
@@ -2135,6 +2335,8 @@ typedef struct lantern_delta_peer
     const lantern_peer_endpoint* endpoint;
     const lantern_grant* grant;
 } lantern_delta_peer;
+/* Since API 39: the sources of one file, below. */
+typedef struct lantern_file_sources lantern_file_sources;
 typedef struct lantern_delta_options
 {
     size_t struct_size;
@@ -2155,6 +2357,9 @@ typedef struct lantern_delta_options
     /* Since API 23. What each of `peers` says it is, in order (`peer_count`
      * of them); NULL, or a NULL one: a peer that cannot be identified. */
     const lantern_peer_identity* const* peer_identities;
+    /* Since API 39. The file's sources (lantern_client_find_sources()), asked
+     * before any of those; NULL: none. */
+    lantern_file_sources* sources;
 } lantern_delta_options;
 typedef struct lantern_delta_report
 {
@@ -2188,6 +2393,100 @@ LANTERN_API lantern_status lantern_client_download_with_index(lantern_client* cl
     size_t seed_count, lantern_download_sink* sink, const lantern_delta_options* options,
     lantern_delta_report* report, lantern_error* error);
 
+/* ----------------------------- The mirrors a grant names (§ 19.7, § 22.5) */
+
+/* Since API 39, like everything below. A server names, in the answer to a
+ * grant, mirrors that serve the file to the holder of that grant. One is
+ * trusted for nothing: it gets the grant and nothing else of the server's,
+ * over a connection its `spki` or the CA store vouches for; each chunk is
+ * checked before the sink gets it; and the server is always the last source,
+ * so that a mirror that lies, stalls or lost the file costs time, never an
+ * error.
+ *
+ *     lantern_file_sources_create(memory, &target, NULL, &file, &error);
+ *     lantern_client_find_sources(client, file, chunks, &error);   chunks: the app's
+ *     lantern_client_download_with_sources(client, file, state, sink, NULL, &error);
+ *
+ * A transport of callbacks reads from them once it says `judges_mirrors`, and
+ * `checks_peers` for those that have an `spki`; the library's own do. */
+
+/* What the app learnt of its server's mirrors, for an hour, told to nobody:
+ * which one lied and how fast each was from here. Keep one per server, for
+ * every file and client of it, from any thread (the allocator's too). */
+typedef struct lantern_source_memory lantern_source_memory;
+LANTERN_API lantern_status lantern_source_memory_create(
+    const lantern_allocator* allocator, lantern_source_memory** out, lantern_error* error);
+LANTERN_API void lantern_source_memory_free(lantern_source_memory* memory);
+
+/* Where an app's or a package's chunk index is, for an app that kept its three
+ * members and not the document (a queue of downloads): freed with
+ * lantern_app_chunks_free(), unlike the one of a document, which is borrowed. */
+LANTERN_API lantern_status lantern_app_chunks_create(const char* url, uint64_t size, const uint8_t sha256[32],
+    const lantern_allocator* allocator, lantern_app_chunks** out, lantern_error* error);
+LANTERN_API void lantern_app_chunks_free(lantern_app_chunks* chunks);
+
+/* One file and where it is read: its grant, its index, the sources left.
+ * Several clients of the same server, each on its thread, may read from the
+ * same one at once, and share what each learns: the allocator is then used
+ * from those threads. `memory` must outlive it; `target` is copied. */
+LANTERN_API lantern_status lantern_file_sources_create(lantern_source_memory* memory,
+    const lantern_download_target* target, const lantern_allocator* allocator, lantern_file_sources** out,
+    lantern_error* error);
+LANTERN_API void lantern_file_sources_free(lantern_file_sources* file);
+/* The document's public mirrors (§ 19.2), by their addresses, tried after the
+ * grant's sources: 8 at most, those of a mirror's form. Before any read. */
+LANTERN_API lantern_status lantern_file_sources_add_mirrors(
+    lantern_file_sources* file, const char* const* urls, size_t count, lantern_error* error);
+/* The server's chunk index, checked: borrowed, NULL when the file has none usable. */
+LANTERN_API const lantern_chunk_index* lantern_file_sources_index(const lantern_file_sources* file);
+/* Where the chunk `number` of the index begins; the file's size, or 0 without
+ * an index, past the last one. */
+LANTERN_API uint64_t lantern_file_sources_offset_of(const lantern_file_sources* file, size_t number);
+/* The chunks that hold the bytes `first_byte` to `last_byte`, included. False,
+ * without any, when there is no index or the range is not in the file. */
+LANTERN_API bool lantern_file_sources_chunks_of(
+    const lantern_file_sources* file, uint64_t first_byte, uint64_t last_byte, size_t* first, size_t* count);
+/* How many sources may still be tried before the server. */
+LANTERN_API size_t lantern_file_sources_left(const lantern_file_sources* file);
+/* The bytes that came so far from the sources and from the server, once
+ * checked (or as they came, for a file without an index). */
+LANTERN_API void lantern_file_sources_read(
+    const lantern_file_sources* file, uint64_t* from_sources, uint64_t* from_server);
+
+/* A flag that any thread raises to stop the calls that were given it: they
+ * then return LANTERN_ERROR_USAGE. Free it once they all did. */
+typedef struct lantern_stop lantern_stop;
+LANTERN_API lantern_status lantern_stop_create(
+    const lantern_allocator* allocator, lantern_stop** out, lantern_error* error);
+LANTERN_API void lantern_stop_free(lantern_stop* stop);
+/* True stops; false lets the calls to come go on. */
+LANTERN_API void lantern_stop_set(lantern_stop* stop, bool stopped);
+LANTERN_API bool lantern_stop_is_set(const lantern_stop* stop);
+
+/* Finds where `file` may be read, before it is: its chunk index (`chunks`, an
+ * app's or a package's; NULL: none), and a grant with the mirrors its server
+ * names. Neither is needed: what the server does not give, or answers with an
+ * error, is passed by, and the file then comes from the server alone. */
+LANTERN_API lantern_status lantern_client_find_sources(lantern_client* client, lantern_file_sources* file,
+    const lantern_app_chunks* chunks, lantern_error* error);
+/* The file whole into `sink`, from what `state` has received on, as
+ * lantern_client_download(): from the sources, then from the server, which is
+ * asked last and alone may fail. The first sources are measured for a file of
+ * 100 MB or more. Without an index the bytes are written as they come and the
+ * whole file is checked: the sink is emptied (restart) when a source lied.
+ * `stop` may be NULL. */
+LANTERN_API lantern_status lantern_client_download_with_sources(lantern_client* client,
+    lantern_file_sources* file, lantern_download_state* state, lantern_download_sink* sink,
+    const lantern_stop* stop, lantern_error* error);
+/* The `count` chunks of the index from `first` on, each written whole and
+ * checked, in their order: for an installer that reads as it installs (§ 22.5),
+ * from several clients and threads at once if it wants. It takes the memory of
+ * one chunk. An error is the server's, or the sink's: the chunks written before
+ * it are good. An installer that read every chunk still checks the whole file's
+ * SHA-256 before it makes anything final (L-22.5-3). */
+LANTERN_API lantern_status lantern_client_read_chunks(lantern_client* client, lantern_file_sources* file,
+    size_t first, size_t count, lantern_download_sink* sink, const lantern_stop* stop, lantern_error* error);
+
 /* 10/8, 172.16/12, 192.168/16, fc00::/7 or fe80::/10, written as an address. */
 LANTERN_API bool lantern_is_private_host(const char* host);
 /* The discovery datagram asking for the peers too. */
@@ -2211,6 +2510,9 @@ typedef struct lantern_held_files_callbacks
      * a save); false when it holds none. Required. */
     bool (*size_of)(void* user, const uint8_t sha256[32], uint64_t* size);
     void (*release)(void* user);
+    /* Since API 47. The size of the chunk index the console kept of that file,
+     * as its server gave it; false when it has none. NULL: it keeps none. */
+    bool (*index_size_of)(void* user, const uint8_t sha256[32], uint64_t* size);
 } lantern_held_files_callbacks;
 typedef struct lantern_peer_limits
 {
@@ -2228,6 +2530,15 @@ typedef struct lantern_peer_request
     const char* range;
     const char* if_range;
     const char* remote_address;
+    /* Since API 47. For lantern_peer_gate_set_offline(): the headers of a
+     * request on a permit, as received, and whether it came over HTTPS. */
+    const char* host; /* Host */
+    const char* permit; /* Lantern-Permit */
+    const char* proof; /* Lantern-Proof */
+    const char* holder; /* Lantern-Holder */
+    const char* signature_input; /* Signature-Input */
+    const char* signature; /* Signature */
+    bool tls;
 } lantern_peer_request;
 typedef struct lantern_peer_gate lantern_peer_gate;
 typedef struct lantern_peer_answer lantern_peer_answer;
@@ -2257,11 +2568,176 @@ LANTERN_API uint64_t lantern_peer_answer_size(const lantern_peer_answer* answer)
 LANTERN_API uint32_t lantern_peer_answer_retry_after(const lantern_peer_answer* answer);
 /* A slot was taken: lantern_peer_gate_release() once the bytes are sent. */
 LANTERN_API bool lantern_peer_answer_slot(const lantern_peer_answer* answer);
+/* Since API 47. Serve the chunk index of lantern_peer_answer_sha256(), and not
+ * the file. */
+LANTERN_API bool lantern_peer_answer_index(const lantern_peer_answer* answer);
 /* The headers to send (Content-Type, Content-Length, and for a file
- * Accept-Ranges, ETag, Repr-Digest, Content-Range). */
+ * Accept-Ranges, ETag, Repr-Digest, Content-Range; to a request on a permit,
+ * Date, in place of the app's own). */
 LANTERN_API size_t lantern_peer_answer_header_count(const lantern_peer_answer* answer);
 LANTERN_API bool lantern_peer_answer_header_at(
     const lantern_peer_answer* answer, size_t index, lantern_header* out);
+
+/* When the server is away (§ 27). Since API 47, like everything below.
+ *
+ * A server signs in advance what a device may read, for some days: a permit
+ * and the list it stands for. Keep it with the catalogue, for each profile; a
+ * mirror or a console nearby then gives a file on it while the server is down.
+ *
+ *     lantern_client_permit(client, kept, NULL, NULL, &kept_now, &error);   once a day
+ *     ...
+ *     lantern_nearby_file_create(memory, &target, kept, peers, identities, n,
+ *         lantern_client_server_time(client), NULL, &file, &error);
+ *     lantern_client_find_index(client, file, chunks, &error);
+ *     lantern_client_download_without_server(client, file, state, sink, NULL, &error);
+ *
+ * The server is always asked first, and again each minute. An error is its
+ * own: erase the permit when lantern_offline_erases() says so, never because
+ * the server is away (L-27.6-2). */
+
+/* What a client keeps of a server for when it is away. */
+typedef struct lantern_kept_permit lantern_kept_permit;
+/* What lantern_kept_permit_write() gave, checked again whole. An error for
+ * anything else, a newer version's included: treat it as none kept. */
+LANTERN_API lantern_status lantern_kept_permit_read(const char* json, size_t size,
+    const lantern_allocator* allocator, lantern_kept_permit** out, lantern_error* error);
+LANTERN_API void lantern_kept_permit_free(lantern_kept_permit* kept);
+/* As JSON, to keep where the token is, and written with the catalogue so that
+ * a power cut leaves the old ones or the new ones. */
+LANTERN_API lantern_status lantern_kept_permit_write(const lantern_kept_permit* kept,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* Whether it stands for this file, and has not ended at `now`. Do not show a
+ * file as available because it is listed: maybe nobody nearby holds it. */
+LANTERN_API bool lantern_kept_permit_lists(
+    const lantern_kept_permit* kept, const uint8_t sha256[32], int64_t now);
+/* When it ends, in Unix seconds; 0 for NULL. */
+LANTERN_API int64_t lantern_kept_permit_ends(const lantern_kept_permit* kept);
+/* The account it is of, for lantern_offline_holder_options. Borrowed. */
+LANTERN_API lantern_str lantern_kept_permit_account(const lantern_kept_permit* kept);
+/* Whether the server lets consoles give files on a permit. */
+LANTERN_API bool lantern_kept_permit_peers(const lantern_kept_permit* kept);
+
+/* The permit to keep in place of `kept` (NULL: none yet), a new object even
+ * when nothing changed: the server is asked once a day at most. *out is NULL
+ * when it gives none: erase the one kept. `platform` NULL: the client's. */
+LANTERN_API lantern_status lantern_client_permit(lantern_client* client, const lantern_kept_permit* kept,
+    const char* platform, const lantern_allocator* allocator, lantern_kept_permit** out,
+    lantern_error* error);
+/* Whether a call that failed so has the permit and its list erased. */
+LANTERN_API bool lantern_offline_erases(const lantern_error* error);
+/* The server's time as this client knows it, in Unix seconds. */
+LANTERN_API int64_t lantern_client_server_time(const lantern_client* client);
+
+/* A file read while its server may be away. Several clients of the same
+ * server, each on its thread, may read from the same one. */
+typedef struct lantern_nearby_file lantern_nearby_file;
+/* `target` is copied; `memory` and `kept` must outlive it. `kept` NULL, past
+ * its end or without this file leaves the server alone. `peers` are the
+ * consoles found on the network and `identities` who each says it is (NULL, or
+ * NULL for one: it is not asked): those over HTTPS may give the file, two at
+ * most, once the server's card says that they are its own (L-27.5-7): no
+ * question is asked, and no pin kept. `now` is the server's time. */
+LANTERN_API lantern_status lantern_nearby_file_create(lantern_source_memory* memory,
+    const lantern_download_target* target, const lantern_kept_permit* kept,
+    const lantern_peer_endpoint* const* peers, const lantern_peer_identity* const* identities,
+    size_t peer_count, int64_t now, const lantern_allocator* allocator, lantern_nearby_file** out,
+    lantern_error* error);
+LANTERN_API void lantern_nearby_file_free(lantern_nearby_file* file);
+/* As those of a lantern_file_sources. */
+LANTERN_API const lantern_chunk_index* lantern_nearby_file_index(const lantern_nearby_file* file);
+LANTERN_API uint64_t lantern_nearby_file_offset_of(const lantern_nearby_file* file, size_t number);
+LANTERN_API bool lantern_nearby_file_chunks_of(
+    const lantern_nearby_file* file, uint64_t first_byte, uint64_t last_byte, size_t* first, size_t* count);
+/* The mirrors and consoles that may still be asked. */
+LANTERN_API size_t lantern_nearby_file_left(const lantern_nearby_file* file);
+/* Whether the server was away the last time it was asked. */
+LANTERN_API bool lantern_nearby_file_away(const lantern_nearby_file* file);
+LANTERN_API void lantern_nearby_file_read(
+    const lantern_nearby_file* file, uint64_t* from_mirrors, uint64_t* from_peers, uint64_t* from_server);
+
+/* The chunk index, from the server or from whoever may give the file; a file
+ * without one is checked whole. Works before a handshake, as both below. */
+LANTERN_API lantern_status lantern_client_find_index(lantern_client* client, lantern_nearby_file* file,
+    const lantern_app_chunks* chunks, lantern_error* error);
+/* As lantern_client_download_with_sources() and lantern_client_read_chunks(). */
+LANTERN_API lantern_status lantern_client_download_without_server(lantern_client* client,
+    lantern_nearby_file* file, lantern_download_state* state, lantern_download_sink* sink,
+    const lantern_stop* stop, lantern_error* error);
+LANTERN_API lantern_status lantern_client_read_nearby_chunks(lantern_client* client,
+    lantern_nearby_file* file, size_t first, size_t count, lantern_download_sink* sink,
+    const lantern_stop* stop, lantern_error* error);
+
+/* A console that shares, on the permits of its server (§ 27.4, § 27.5): ask
+ * its user first (L-27.5-5). */
+
+/* The card that says to others that this console is the server's: `peer` is
+ * the uid this console gives itself, `spki` the SHA-256 of its certificate's
+ * key. Ask for one each day while it shares, and drop it when its user stops. */
+LANTERN_API lantern_status lantern_client_share_card(lantern_client* client, const char* peer,
+    const uint8_t spki[32], const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+LANTERN_API lantern_status lantern_client_drop_card(lantern_client* client, lantern_error* error);
+
+/* What the server withdrew, being asked for: filled within ask_withdrawn(). */
+typedef struct lantern_withdrawn_answer lantern_withdrawn_answer;
+/* Asks the server, for 10 seconds at most: never an error, `answer` says so. */
+LANTERN_API void lantern_client_ask_withdrawn(lantern_client* client, lantern_withdrawn_answer* answer);
+/* For an app that asks by itself: the status, the body of a 200, and the Date
+ * header, NULL when there was none. */
+LANTERN_API void lantern_withdrawn_answer_set(lantern_withdrawn_answer* answer, uint16_t http_status,
+    const char* body, size_t body_size, const char* date);
+
+typedef struct lantern_offline_home_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* lantern_client_ask_withdrawn(), with a client of its own: called from
+     * the thread of lantern_offline_holder_follow(). Left as it is, `answer`
+     * says that the server is away. Required. */
+    void (*ask_withdrawn)(void* user, lantern_withdrawn_answer* answer);
+    /* Keeps `kept` through a restart, for lantern_offline_holder_options.
+     * Required. */
+    void (*keep)(void* user, lantern_str kept);
+    void (*release)(void* user);
+} lantern_offline_home_callbacks;
+typedef struct lantern_offline_holder_options
+{
+    size_t struct_size;
+    /* Its server, read over a connection that was authenticated: a permit's
+     * lantern_kept_permit, or a handshake. */
+    const lantern_grant_key* server;
+    /* The certificate it shows. Without it, plain HTTP on this device alone. */
+    bool has_spki;
+    uint8_t spki[32];
+    /* Whom its user lets it serve (L-27.5-6): the devices of this account, its
+     * own (lantern_kept_permit_account()), or all those of the server. */
+    const char* account;
+    bool everyone;
+    /* What keep() was given before a restart; NULL the first time. */
+    const char* kept;
+    /* The names of a mirror whose certificate another program of this device
+     * holds, with their port unless it is 443. */
+    const char* const* hosts;
+    size_t host_count;
+} lantern_offline_holder_options;
+typedef struct lantern_offline_holder lantern_offline_holder;
+/* `options` is copied; `clock` NULL: the system's. */
+LANTERN_API lantern_status lantern_offline_holder_create(const lantern_offline_holder_options* options,
+    const lantern_offline_home_callbacks* home, lantern_clock* clock, const lantern_allocator* allocator,
+    lantern_offline_holder** out, lantern_error* error);
+LANTERN_API void lantern_offline_holder_free(lantern_offline_holder* holder);
+/* Asks the server what it withdrew when a minute passed, and returns at once
+ * otherwise: whether this console may serve. Call it every few seconds from a
+ * thread of the app's while it shares; the others may be called meanwhile. */
+LANTERN_API bool lantern_offline_holder_follow(lantern_offline_holder* holder);
+/* The card to give to whoever connects; NULL: none. */
+LANTERN_API void lantern_offline_holder_set_card(lantern_offline_holder* holder, const char* card);
+/* False when its user stops sharing, when the server no longer lets consoles
+ * give, and when it refuses a card (L-27.5-9). True when made. */
+LANTERN_API void lantern_offline_holder_set_enabled(lantern_offline_holder* holder, bool enabled);
+/* Has a gate take permits too, which `holder` checks; NULL: grants alone. It
+ * must outlive the gate, which then needs the new members of
+ * lantern_peer_request. */
+LANTERN_API void lantern_peer_gate_set_offline(lantern_peer_gate* gate, lantern_offline_holder* holder);
 
 /* --------------------------------------------------------- Sync (§ 20) */
 
@@ -2434,6 +2910,100 @@ LANTERN_API lantern_status lantern_encrypt_save(const lantern_save_key* key,
     const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
 LANTERN_API lantern_status lantern_decrypt_save(const lantern_save_key* key, const uint8_t* backup,
     size_t size, lantern_download_sink* out, lantern_error* error);
+
+/* --------------- An app's own encrypted backups (§ 9.5, e2e-1; API 30) */
+
+/* What an app holds of its user and no game's save does (a play history, its
+ * settings), sealed on the device under the same save key, key id and phrase
+ * as § 9.4's, with a wrapping key of each homebrew's own: a backup made for
+ * one opens neither for another nor as a save's. `homebrew` is the homebrew's
+ * own id ("org.example.frostline"); NULL, empty or malformed is a USAGE error.
+ * lantern_encrypted_save_size() says the size of the encrypted backup.
+ *
+ *     lantern_make_app_backup_header(key, random, self, header, &error);
+ *     lantern_app_backup_source_create(key, header, self, content, size, NULL, &sealed, &error);
+ *     lantern_client_send_app_backup(client, self, sealed, lantern_encrypted_save_size(size),
+ *         NULL, &kept, &error);
+ */
+#define LANTERN_APP_BACKUP_SCHEME "lantern-app-e2e-1"
+/* The largest one a server may take, encrypted: 64 MiB. */
+#define LANTERN_MAX_APP_BACKUP_SIZE 67108864
+/* A new backup's header (a new file key per backup): kept, with the content,
+ * until it is sent, to send the same bytes again after a cut. */
+LANTERN_API lantern_status lantern_make_app_backup_header(const lantern_save_key* key, lantern_random* random,
+    const char* homebrew, uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error* error);
+/* The same, the file key and wrap nonce given: the test vectors' way. */
+LANTERN_API lantern_status lantern_make_app_backup_header_with(const lantern_save_key* key,
+    const uint8_t file_key[32], const uint8_t wrap_nonce[24], const char* homebrew,
+    uint8_t out[LANTERN_SAVE_HEADER_SIZE], lantern_error* error);
+/* The key id an app's backup needs, from its first 16 bytes at least. An
+ * error for a save's. */
+LANTERN_API lantern_status lantern_app_backup_key_id(
+    const uint8_t* backup, size_t size, char out[17], lantern_error* error);
+/* The content's encrypted bytes, for lantern_client_send_app_backup(), a
+ * chunk of 64 KiB in memory at a time. `content` (in clear, `content_size`
+ * bytes) is borrowed and must outlive it, and must not change; the key is
+ * copied. lantern_encrypting_source_describe() is for a save's alone: USAGE. */
+LANTERN_API lantern_status lantern_app_backup_source_create(const lantern_save_key* key,
+    const uint8_t header[LANTERN_SAVE_HEADER_SIZE], const char* homebrew, lantern_upload_source* content,
+    uint64_t content_size, const lantern_allocator* allocator, lantern_upload_source** out,
+    lantern_error* error);
+/* A whole one in memory, both ways (its bytes in a lantern_string). What
+ * `out` got is the content only on LANTERN_OK. */
+LANTERN_API lantern_status lantern_encrypt_app_backup(const lantern_save_key* key,
+    const uint8_t header[LANTERN_SAVE_HEADER_SIZE], const char* homebrew, const uint8_t* content, size_t size,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+LANTERN_API lantern_status lantern_decrypt_app_backup(const lantern_save_key* key, const char* homebrew,
+    const uint8_t* backup, size_t size, lantern_download_sink* out, lantern_error* error);
+
+/* The account's, the newest first, from every device (scope `app_backups`: a
+ * device paired without it pairs again to get it). */
+typedef struct lantern_app_backups_query
+{
+    size_t struct_size;
+    const char* homebrew; /* that homebrew's alone; NULL or "": all */
+    const char* platform; /* overrides the configuration's */
+    uint32_t page_size; /* 0: the server's */
+    const char* cursor;
+} lantern_app_backups_query;
+/* `query` may be NULL: the first page of all. */
+LANTERN_API lantern_status lantern_client_app_backups(lantern_client* client,
+    const lantern_app_backups_query* query, lantern_app_backups** out, lantern_error* error);
+/* Whether the server takes new ones from this caller: false where it does not
+ * offer them, and where it is closed to new ones, which
+ * lantern_client_offers(LANTERN_FAMILY_APP_BACKUPS) above 0 then tells: those
+ * it has are still read and erased. */
+LANTERN_API bool lantern_client_app_backups_open(const lantern_client* client);
+/* Sends one, already encrypted: never the content nor the key. Ask the user
+ * before the first one, naming the server (L-9.5-12), and put no token and no
+ * key in the content (L-9.5-13). After a cut, send the same bytes again, never
+ * a new encryption: the server answers with the entry it has (L-9.5-9).
+ * Nothing leaves when the server takes none, when the bytes are not an app's
+ * encrypted backup (UNSUPPORTED both), or above `limits.app_backup_size`
+ * (LIMIT). `size` is that of the encrypted bytes `sealed` gives; `platform`
+ * (NULL or "") overrides the configuration's. The library's own transports
+ * send it a piece at a time; one of lantern_transport_create() is given the
+ * whole body, in memory. LANTERN_ABSENT: sent, and the answer is of a newer
+ * schema. */
+LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client, const char* homebrew,
+    lantern_upload_source* sealed, uint64_t size, const char* platform, lantern_app_backup** out,
+    lantern_error* error);
+/* Downloads a backup of `homebrew` and gives what it holds to `out`, a chunk
+ * at a time. One of another homebrew than `homebrew`, of another scheme or
+ * key is REFUSED before anything is downloaded (L-9.5-15). Only on LANTERN_OK does `out` hold the content:
+ * on an error it is told to restart, and nothing of it is to be used. Ask the
+ * user again before it replaces what the device holds (L-9.5-18). */
+LANTERN_API lantern_status lantern_client_open_app_backup(lantern_client* client, const char* homebrew,
+    const lantern_app_backup* backup, const lantern_save_key* key, lantern_download_sink* out,
+    lantern_error* error);
+LANTERN_API lantern_status lantern_client_delete_app_backup(
+    lantern_client* client, const lantern_app_backup* backup, lantern_error* error);
+/* Erases all the account has of a homebrew, from every device: on `platform`
+ * (or the configuration's), or on all when neither is given. No error when
+ * there was none. */
+LANTERN_API lantern_status lantern_client_delete_app_backups(
+    lantern_client* client, const char* homebrew, const char* platform, lantern_error* error);
+
 /* The primitives, for the test vectors. */
 LANTERN_API bool lantern_hkdf_sha256(const uint8_t* salt, size_t salt_size, const uint8_t* ikm,
     size_t ikm_size, const uint8_t* info, size_t info_size, uint8_t* out, size_t out_size);
@@ -2674,6 +3244,8 @@ LANTERN_API lantern_status lantern_client_remove_message(
  * or that of `user` alone (NULL or "": all). */
 LANTERN_API lantern_status lantern_client_admin_messages(lantern_client* client, const char* user,
     const lantern_page_query* page, lantern_admin_messages** out, lantern_error* error);
+/* What an administrator's message holds beyond its text; see below. */
+typedef struct lantern_message_content lantern_message_content;
 typedef struct lantern_admin_message_create
 {
     size_t struct_size;
@@ -2684,13 +3256,533 @@ typedef struct lantern_admin_message_create
     const lantern_message_subject_input* subject;
     const char* user; /* the account written to, or … */
     bool everyone; /* … every account there is now */
-    const char* level; /* "info" (NULL or "") or "important" */
+    const char* level; /* "info" (NULL or ""), "important", or "quiet" where the server takes it */
     const char* expires; /* a UTC time; NULL or "": never */
     const char* author; /* the name to sign with; may be NULL */
+    /* Since API 33. What it holds beyond its text (NULL: nothing), borrowed for
+     * the call. With a text in blocks, `body` may be NULL: it is then their
+     * plain text. What the server does not announce is refused here (USAGE),
+     * because an older one would drop it in silence (L-5.9-27). */
+    const lantern_message_content* content;
 } lantern_admin_message_create;
 /* Writes as the administrators, to one account or to everyone. */
 LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* client,
     const lantern_admin_message_create* message, lantern_message** out, lantern_error* error);
+
+/* -------------------------------------- Rich messages (§ 5.9; API 33) */
+
+/* A message of the server may ask to be shown in a way, and hold its text in
+ * blocks, an image and buttons, read with the accessors of lantern_message.
+ * `body` is always the whole text: a part that is not known, not wanted or not
+ * well formed is left out, never the text (L-5.9-28). Nothing here draws or
+ * opens anything; show every text as plain text (L-5.9-21). */
+
+/* The ways to be shown, from the least to the most; each a bit of a set. */
+enum
+{
+    LANTERN_MESSAGE_LIST   = 1, /* in the list alone */
+    LANTERN_MESSAGE_BRIEF  = 2,
+    LANTERN_MESSAGE_BANNER = 4,
+    LANTERN_MESSAGE_POSTER = 8
+};
+/* The kinds of buttons, as bits. */
+enum
+{
+    LANTERN_MESSAGE_OPEN_TITLE    = 1,
+    LANTERN_MESSAGE_OPEN_HOMEBREW = 2,
+    LANTERN_MESSAGE_GET_TITLE     = 4,
+    LANTERN_MESSAGE_OPEN_SCREEN   = 8,
+    LANTERN_MESSAGE_ANSWER        = 16,
+    LANTERN_MESSAGE_LINK          = 32
+};
+/* The screens the button `open_screen` opens, as bits. */
+enum
+{
+    LANTERN_MESSAGE_SCREEN_UPDATES   = 1,
+    LANTERN_MESSAGE_SCREEN_DOWNLOADS = 2,
+    LANTERN_MESSAGE_SCREEN_REQUESTS  = 4,
+    LANTERN_MESSAGE_SCREEN_ACCOUNT   = 8,
+    LANTERN_MESSAGE_SCREEN_TELEMETRY = 16
+};
+/* The most buttons of a message. */
+#define LANTERN_MESSAGE_ACTIONS_MAX 3
+/* The largest image of a message, in bytes; it is 1280x720 pixels at most. */
+#define LANTERN_MESSAGE_IMAGE_MAX 524288
+
+/* What an app can do with a message, now. */
+typedef struct lantern_message_abilities
+{
+    size_t struct_size;
+    /* The kinds of buttons it has, without GET_TITLE when it downloads nothing. */
+    uint32_t actions;
+    /* The screens it has, for this device and this user. */
+    uint32_t screens;
+    /* The most its user lets this server show (0: BANNER): never POSTER until
+     * they allow one for it (L-5.9-30). */
+    uint32_t most;
+    bool opening; /* the app is opening, the only moment for a poster */
+    bool playing; /* a game runs: nothing is shown over it (L-5.9-32) */
+} lantern_message_abilities;
+/* What to show of a message. */
+typedef struct lantern_shown_message
+{
+    size_t struct_size;
+    const char* level; /* "quiet", "info" (one that is not known too) or "important"; static */
+    bool badge; /* it counts among the unread ones */
+    uint32_t display; /* how to show it, at most: one of the ways above */
+    bool rich; /* show its blocks, and not its `body` */
+    /* The places in the message's `actions` of the buttons to show. */
+    size_t actions[LANTERN_MESSAGE_ACTIONS_MAX];
+    size_t action_count;
+    /* Say that telemetry chose it, and lead to stopping that (L-5.9-50). */
+    bool stop;
+} lantern_shown_message;
+/* What an app shows of a message of the server: never more than the message
+ * asks, nor than its user allows (L-5.9-29). `*out` with its struct_size set.
+ * False for a NULL argument. */
+LANTERN_API bool lantern_show_message(
+    const lantern_message* message, const lantern_message_abilities* abilities, lantern_shown_message* out);
+/* The plain text of a message's blocks (L-5.9-34). LANTERN_ABSENT when it has
+ * none, or one that is not known or not well formed: `body` is shown. */
+LANTERN_API lantern_status lantern_message_blocks_text(const lantern_message* message,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* The host of a link, in lower case and with its port when it has one, to show
+ * beside its label before anything opens (L-5.9-44). LANTERN_ABSENT for an
+ * address that is not HTTPS, in ASCII, without a user or a password: show no
+ * button for it (L-5.9-45). */
+LANTERN_API lantern_status lantern_link_host(
+    const char* url, const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+
+/* A message's image, checked before anything decodes it: from this server's
+ * origin alone, no redirect followed, its size, its SHA-256, its type and its
+ * dimensions as said (L-5.9-38). LANTERN_ABSENT when anything differs: show the
+ * message without it, and no error. The bytes are the string's. */
+LANTERN_API lantern_status lantern_client_message_image(
+    lantern_client* client, const lantern_message_image* image, lantern_string** out, lantern_error* error);
+/* The same check for bytes the app read by itself; DIMENSIONS: not those said,
+ * or not of 64x64 to 1280x720 pixels. A NULL image has no size: SIZE. */
+LANTERN_API lantern_icon_problem lantern_check_message_image(
+    const lantern_message_image* image, const uint8_t* bytes, size_t size);
+/* Answers a message whose button is `answer`: the id of one of its choices. The
+ * last answer is the account's, on every device, and the administrators see it
+ * (L-5.9-46, L-5.9-47). */
+LANTERN_API lantern_status lantern_client_answer_message(
+    lantern_client* client, const char* id, const char* choice, lantern_error* error);
+/* Agrees, for the whole account, that the administrators know which of their
+ * messages were seen, or takes it back, which erases what was kept of it
+ * (L-5.9-55). The account's `views` says it, and has no value where the server
+ * does not keep it: ask nothing then. Ask the user first, false by default. */
+LANTERN_API lantern_status lantern_client_share_views(
+    lantern_client* client, bool share, lantern_account_details** out, lantern_error* error);
+/* Says that these messages were seen: their whole text was on the screen,
+ * opened and read to its end, or in a poster; never one that was a notice, a
+ * banner or a line of the list, or that was seen before its user agreed
+ * (L-5.9-52, L-5.9-56). `*shared` (may be NULL) is false when the account does
+ * not share them any more, and nothing was sent: erase those you kept. */
+LANTERN_API lantern_status lantern_client_say_seen(
+    lantern_client* client, const char* const* ids, size_t count, bool* shared, lantern_error* error);
+/* Scope `admin`. Sends an image for the messages to come, and gives its SHA-256
+ * for lantern_message_content_set_image(): a PNG or a JPEG, not animated, of
+ * 64x64 to 1280x720 pixels, `limits.message_image` bytes at most. The server
+ * keeps it for a day at least. */
+LANTERN_API lantern_status lantern_client_keep_message_image(
+    lantern_client* client, const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error);
+/* Scope `admin`. Whom a message of the server went to, by name, with their
+ * answers. `views` false says that the account does not share what it saw,
+ * never that it did not see the message (L-5.9-59). */
+LANTERN_API lantern_status lantern_client_admin_message_recipients(lantern_client* client, const char* id,
+    const lantern_page_query* page, lantern_admin_message_recipients** out, lantern_error* error);
+
+/* What an administrator's app, or a server's own page, writes beyond a text: a
+ * way to be shown, blocks, an image, buttons. Every string is copied. A block
+ * or a button goes after those there; USAGE, and nothing changed, for one that
+ * no reader could show. The rest is checked as the message is sent. */
+/* A piece of a block's text. Frozen: it is passed in an array. */
+typedef struct lantern_text_run
+{
+    const char* text;
+    bool bold;
+} lantern_text_run;
+/* An item of a list. Frozen too. */
+typedef struct lantern_text_item
+{
+    const lantern_text_run* runs;
+    size_t run_count;
+} lantern_text_item;
+/* A choice of an answer. Frozen too. */
+typedef struct lantern_text_choice
+{
+    const char* id;
+    const char* label;
+} lantern_text_choice;
+LANTERN_API lantern_status lantern_message_content_create(
+    const lantern_allocator* allocator, lantern_message_content** out, lantern_error* error);
+LANTERN_API void lantern_message_content_free(lantern_message_content* content);
+/* A heading, of one line. */
+LANTERN_API lantern_status lantern_message_content_add_heading(
+    lantern_message_content* content, const lantern_text_run* runs, size_t run_count, lantern_error* error);
+/* A paragraph, whose runs may hold line feeds. */
+LANTERN_API lantern_status lantern_message_content_add_paragraph(
+    lantern_message_content* content, const lantern_text_run* runs, size_t run_count, lantern_error* error);
+/* A list, of items of one line. */
+LANTERN_API lantern_status lantern_message_content_add_list(lantern_message_content* content,
+    const lantern_text_item* items, size_t item_count, lantern_error* error);
+/* The plain text of the blocks, "" without any: the message's `body`. Borrowed
+ * until the next block. */
+LANTERN_API lantern_str lantern_message_content_text(const lantern_message_content* content);
+/* The most it asks to be shown: one of the ways above, or 0 for none said. A
+ * banner and a poster need the message to expire. */
+LANTERN_API lantern_status lantern_message_content_set_display(
+    lantern_message_content* content, uint32_t display, lantern_error* error);
+/* An image, by what lantern_client_keep_message_image() or
+ * lantern_server_keep_message_image() gave; NULL: none. */
+LANTERN_API lantern_status lantern_message_content_set_image(
+    lantern_message_content* content, const uint8_t* sha256, lantern_error* error);
+/* The buttons, LANTERN_MESSAGE_ACTIONS_MAX at most. Opens a title's page, or a
+ * homebrew's. */
+LANTERN_API lantern_status lantern_message_content_add_open_title(
+    lantern_message_content* content, const char* platform, const char* title_id, lantern_error* error);
+LANTERN_API lantern_status lantern_message_content_add_open_homebrew(
+    lantern_message_content* content, const char* platform, const char* homebrew, lantern_error* error);
+/* Offers to download a title, or one of its apps (`app_id`, may be NULL). */
+LANTERN_API lantern_status lantern_message_content_add_get_title(lantern_message_content* content,
+    const char* platform, const char* title_id, const char* app_id, lantern_error* error);
+/* Opens one of LANTERN_MESSAGE_SCREEN_*. */
+LANTERN_API lantern_status lantern_message_content_add_open_screen(
+    lantern_message_content* content, uint32_t screen, lantern_error* error);
+/* Asks for one of 2 to 4 choices. */
+LANTERN_API lantern_status lantern_message_content_add_answer(lantern_message_content* content,
+    const lantern_text_choice* choices, size_t choice_count, lantern_error* error);
+/* Opens an HTTPS address elsewhere, whose host the app shows; `label` may be
+ * NULL. */
+LANTERN_API lantern_status lantern_message_content_add_link(
+    lantern_message_content* content, const char* url, const char* label, lantern_error* error);
+
+/* ----------------------------------------- Telemetry (§ 5.10; API 34) */
+
+/* What a console tells a server about itself (LANTERN_FAMILY_TELEMETRY), once its
+ * user agreed to it: its system, its games, its homebrew and the minutes played
+ * by week. The server reads all of it. In order:
+ *
+ *   1. lantern_client_plan_telemetry(), with the agreement the app kept, says
+ *      what to ask the user, and what may leave;
+ *   2. the app asks: it names the server, each section, each use, the history
+ *      and from how many accounts a game is ranked, with nothing ticked
+ *      beforehand, and refusing as easy as accepting (L-5.10-6 to L-5.10-8);
+ *   3. lantern_telemetry_plan_answer() makes the agreement, which the app keeps
+ *      for this server, this account and this app alone (L-5.10-13), and
+ *      forgets when the user signs out;
+ *   4. then, once a day at most, the app plans again, fills a
+ *      lantern_telemetry_draft, prepares it and sends it.
+ *
+ * Never put in a document a day or an hour, a user's name or which user played,
+ * a serial number, an address, a region, a language or the space left
+ * (L-5.10-18). */
+
+/* The sections and the uses, each a bit of a set. */
+enum
+{
+    LANTERN_TELEMETRY_SECTION_SYSTEM   = 1,
+    LANTERN_TELEMETRY_SECTION_APPS     = 2,
+    LANTERN_TELEMETRY_SECTION_HOMEBREW = 4,
+    LANTERN_TELEMETRY_SECTION_PLAY     = 8,
+    /* What slows the console's downloads (since version 38): lantern_measured_download, below. An app that
+     * does not measure them leaves it out of what it asks its user for. */
+    LANTERN_TELEMETRY_SECTION_TRANSFERS = 16
+};
+enum
+{
+    LANTERN_TELEMETRY_USE_VIEW       = 1, /* shown to the administrators, console by console */
+    LANTERN_TELEMETRY_USE_STATISTICS = 2, /* counted with the other consoles' */
+    LANTERN_TELEMETRY_USE_MESSAGES   = 4, /* chooses whom an administrator's message goes to */
+    /* Counts the account's games in lists that every user of the server sees. */
+    LANTERN_TELEMETRY_USE_RANKINGS  = 8,
+    LANTERN_TELEMETRY_USE_DOWNLOADS = 16, /* for the uses above, looks at its downloads too */
+    LANTERN_TELEMETRY_USE_HISTORY   = 32 /* keeps what changed, not only the last state */
+};
+/* The word a document has for one of them ("" for another value), and back (0
+ * for a word this library does not know). */
+LANTERN_API const char* lantern_telemetry_section_word(uint32_t section);
+LANTERN_API uint32_t lantern_find_telemetry_section(const char* word);
+LANTERN_API const char* lantern_telemetry_use_word(uint32_t use);
+LANTERN_API uint32_t lantern_find_telemetry_use(const char* word);
+
+typedef struct lantern_telemetry_choice
+{
+    size_t struct_size;
+    uint32_t sections;
+    uint32_t uses;
+    /* With the use `history`: how long it is kept. The screen says so when there
+     * is no limit (L-5.10-35). */
+    bool history_without_limit;
+    uint64_t history_days;
+    /* With the use `rankings`: how many accounts a game needs to be in a list; 0
+     * without it. The screen says that every user of the server sees these
+     * lists, and this number; at 1 or 2, that others may guess who plays
+     * (L-5.10-58). */
+    uint64_t rankings_accounts;
+} lantern_telemetry_choice;
+
+/* What a user agreed to, or refused. It only shrinks, but for the answer to a
+ * new question. */
+typedef struct lantern_telemetry_agreement lantern_telemetry_agreement;
+/* To keep it, as JSON with a `schema`, and to read it back. LANTERN_ABSENT for
+ * what a newer version wrote: nothing is agreed then, and it is not to be
+ * written over. */
+LANTERN_API lantern_status lantern_telemetry_agreement_write(const lantern_telemetry_agreement* agreed,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+LANTERN_API lantern_status lantern_telemetry_agreement_read(const char* text, size_t size,
+    const lantern_allocator* allocator, lantern_telemetry_agreement** out, lantern_error* error);
+LANTERN_API void lantern_telemetry_agreement_free(lantern_telemetry_agreement* agreed);
+/* What the screen named, and what they accepted of it. False for NULL. */
+LANTERN_API bool lantern_telemetry_agreement_told(
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_choice* out);
+LANTERN_API bool lantern_telemetry_agreement_accepted(
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_choice* out);
+/* Its user stopped these uses, these sections, or all of it: they are not asked
+ * again. Tell the server too, before anything else is sent, with
+ * lantern_client_stop_telemetry() (L-5.10-11, L-5.10-12). */
+LANTERN_API void lantern_telemetry_agreement_stop(
+    lantern_telemetry_agreement* agreed, uint32_t sections, uint32_t uses);
+LANTERN_API void lantern_telemetry_agreement_stop_all(lantern_telemetry_agreement* agreed);
+/* What its user stopped at the server, as its answer says: their own choice too
+ * (L-5.10-32). */
+LANTERN_API void lantern_telemetry_agreement_take(
+    lantern_telemetry_agreement* agreed, const lantern_telemetry_entry* entry);
+
+/* What an app asks its user, and what it may send. */
+typedef struct lantern_telemetry_plan lantern_telemetry_plan;
+/* From what the server announced and the agreement the app kept (NULL: never
+ * asked). Nothing to ask nor to send where it does not offer the family. After
+ * the handshake. */
+LANTERN_API lantern_status lantern_client_plan_telemetry(lantern_client* client,
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_plan** out, lantern_error* error);
+/* The same from a handshake the app holds. */
+LANTERN_API lantern_status lantern_plan_telemetry(const lantern_handshake* handshake,
+    const lantern_telemetry_agreement* agreed, const lantern_allocator* allocator,
+    lantern_telemetry_plan** out, lantern_error* error);
+LANTERN_API void lantern_telemetry_plan_free(lantern_telemetry_plan* plan);
+/* What to ask, and what may leave: false, and nothing filled, for nothing. */
+LANTERN_API bool lantern_telemetry_plan_ask(
+    const lantern_telemetry_plan* plan, lantern_telemetry_choice* out);
+LANTERN_API bool lantern_telemetry_plan_send(
+    const lantern_telemetry_plan* plan, lantern_telemetry_choice* out);
+/* The agreement once the user answered what the plan asks: what they accepted
+ * of it, or 0 and 0 when they refused, which is not asked again (L-5.10-9).
+ * What they agreed to before stands. USAGE when there was nothing to ask, or
+ * for what the plan does not name. */
+LANTERN_API lantern_status lantern_telemetry_plan_answer(const lantern_telemetry_plan* plan,
+    uint32_t sections, uint32_t uses, lantern_random* random, const lantern_allocator* allocator,
+    lantern_telemetry_agreement** out, lantern_error* error);
+
+/* The document an app fills, with what it could read: a section it could not
+ * stays out, which says that it is not known; one with nothing in it is there,
+ * and empty (L-5.10-16). Every string is copied; filling a section again
+ * replaces it. */
+typedef struct lantern_telemetry_draft lantern_telemetry_draft;
+LANTERN_API lantern_status lantern_telemetry_draft_create(const lantern_client_app_input* app,
+    const lantern_allocator* allocator, lantern_telemetry_draft** out, lantern_error* error);
+LANTERN_API void lantern_telemetry_draft_free(lantern_telemetry_draft* draft);
+/* What runs in the background of a console. Frozen: it is passed in an array. */
+typedef struct lantern_telemetry_module_input
+{
+    const char* id; /* its homebrew's id; may be NULL */
+    const char* name;
+    const char* version; /* may be NULL */
+} lantern_telemetry_module_input;
+typedef struct lantern_telemetry_system_input
+{
+    size_t struct_size;
+    const char* model; /* a word of the profile ("switch-oled") */
+    const char* version;
+    const char* custom_name; /* the modified system, a word of the profile; NULL: none */
+    const char* custom_version;
+    bool has_modules; /* false: not known */
+    const lantern_telemetry_module_input* modules;
+    size_t module_count;
+} lantern_telemetry_system_input;
+LANTERN_API lantern_status lantern_telemetry_draft_set_system(
+    lantern_telemetry_draft* draft, const lantern_telemetry_system_input* system, lantern_error* error);
+/* An app installed on the console. Frozen too. */
+typedef struct lantern_telemetry_app_input
+{
+    const char* title_id;
+    const char* app_id;
+    const char* type; /* "base", "update" or "dlc" */
+    uint64_t version_code;
+    const char* version_name; /* may be NULL */
+} lantern_telemetry_app_input;
+LANTERN_API lantern_status lantern_telemetry_draft_set_apps(lantern_telemetry_draft* draft,
+    const lantern_telemetry_app_input* apps, size_t count, lantern_error* error);
+/* A homebrew on the console. Frozen too. */
+typedef struct lantern_telemetry_homebrew_input
+{
+    const char* id; /* may be NULL: not known */
+    const char* name;
+    const char* version; /* may be NULL */
+    bool has_build;
+    uint64_t build;
+    const char* source; /* a word of § 5.10 ("manual"); may be NULL */
+} lantern_telemetry_homebrew_input;
+LANTERN_API lantern_status lantern_telemetry_draft_set_homebrew(lantern_telemetry_draft* draft,
+    const lantern_telemetry_homebrew_input* homebrew, size_t count, lantern_error* error);
+/* The minutes of a game in a week. Frozen too. */
+typedef struct lantern_telemetry_minutes
+{
+    const char* title_id;
+    const char* week; /* lantern_iso_week() */
+    uint64_t minutes;
+} lantern_telemetry_minutes;
+/* The weeks covered, LANTERN_TELEMETRY_WEEKS at most, and the minutes played in
+ * them: a game that is not there was not played. `partial`: the weeks the
+ * console does not know whole. */
+#define LANTERN_TELEMETRY_WEEKS 12
+LANTERN_API lantern_status lantern_telemetry_draft_set_play(lantern_telemetry_draft* draft,
+    const char* first_week, const char* last_week, const char* const* partial, size_t partial_count,
+    const lantern_telemetry_minutes* played, size_t played_count, lantern_error* error);
+
+/* Since API 40. What slowed a download; also its place in `spent_ms`, below. */
+typedef int32_t lantern_slow_cause;
+enum
+{
+    LANTERN_SLOW_NETWORK    = 0, /* it waited for bytes, and the server said nothing of itself */
+    LANTERN_SLOW_LIMITED    = 1,
+    LANTERN_SLOW_BUSY       = 2,
+    LANTERN_SLOW_COLD       = 3,
+    LANTERN_SLOW_PROCESSING = 4, /* it decrypted, decompressed or checked */
+    LANTERN_SLOW_STORAGE    = 5 /* it wrote */
+};
+#define LANTERN_SLOW_CAUSES 6
+/* The word a document has for it; "" for another value. */
+LANTERN_API const char* lantern_slow_cause_word(lantern_slow_cause cause);
+/* What the time spent waiting for bytes counts as, after what their server or
+ * mirror said last; NULL: nothing. */
+LANTERN_API lantern_slow_cause lantern_slow_cause_of(const lantern_pace* pace);
+
+typedef int32_t lantern_transfer_link;
+enum
+{
+    LANTERN_TRANSFER_LINK_UNKNOWN = 0, /* or it changed during the download */
+    LANTERN_TRANSFER_LINK_WIFI    = 1,
+    LANTERN_TRANSFER_LINK_WIRED   = 2
+};
+typedef int32_t lantern_transfer_storage;
+enum
+{
+    LANTERN_TRANSFER_STORAGE_UNKNOWN  = 0, /* or it changed during the download */
+    LANTERN_TRANSFER_STORAGE_INTERNAL = 1,
+    LANTERN_TRANSFER_STORAGE_CARD     = 2
+};
+/* A download that ended, as its app measured it. Frozen: it is passed in an array. */
+typedef struct lantern_measured_download
+{
+    /* What this server and the mirrors it names gave, never a peer (L-5.10-59). */
+    uint64_t bytes;
+    /* From its first request to its last byte written, without the pauses, the
+     * console's sleep and the waits the server asked for. */
+    uint64_t lasted_ms;
+    /* The part of it that went to each lantern_slow_cause. */
+    uint64_t spent_ms[LANTERN_SLOW_CAUSES];
+    /* The week it ended, of lantern_iso_week(): keep no more of the day. */
+    const char* week;
+    lantern_transfer_link link;
+    lantern_transfer_storage storage;
+    bool has_bars;
+    uint8_t bars; /* the Wi-Fi's, 0 to 3 */
+} lantern_measured_download;
+/* Whether a download is long enough to say something, 200 MB and 60 s at least
+ * (L-5.10-60): keep those, on the device, for LANTERN_TRANSFER_WEEKS. */
+LANTERN_API bool lantern_download_counts(const lantern_measured_download* download);
+/* The cause that took 70 % of the time or more (L-5.10-62), for the app's own
+ * advice too; false when none did. */
+LANTERN_API bool lantern_download_slowed_by(
+    const lantern_measured_download* download, lantern_slow_cause* out);
+/* The section `transfers`: the week `this_week`, of lantern_iso_week(), and the
+ * ones before it. The downloads that do not count, or of other weeks, are left
+ * out. USAGE for a week that is not one, or a link, a storage or bars that are
+ * not those above. */
+#define LANTERN_TRANSFER_WEEKS 4
+LANTERN_API lantern_status lantern_telemetry_draft_set_transfers(lantern_telemetry_draft* draft,
+    const char* this_week, const lantern_measured_download* downloads, size_t count, lantern_error* error);
+
+/* Writes what the user agreed to, and removes each section they did not, or
+ * that the server does not want. `*may_send` false when nothing may leave: every
+ * section is then removed. USAGE for what a server would refuse. */
+LANTERN_API lantern_status lantern_telemetry_plan_prepare(
+    const lantern_telemetry_plan* plan, lantern_telemetry_draft* draft, bool* may_send, lantern_error* error);
+/* The document, borrowed until the draft changes: to show its user what leaves,
+ * and to send it. */
+LANTERN_API const lantern_telemetry* lantern_telemetry_draft_document(const lantern_telemetry_draft* draft);
+/* The first way a document breaks § 5.10's form (L-5.10-20); "" when it does not. */
+LANTERN_API const char* lantern_telemetry_problem(const lantern_telemetry* document);
+/* The document as JSON, as it is sent: what an app shows of it, or keeps. */
+LANTERN_API lantern_status lantern_write_telemetry(const lantern_telemetry* document,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+
+/* The bytes of a console's id, its NUL included. */
+#define LANTERN_CONSOLE_ID_SIZE 23
+/* A console's id (L-5.10-19): draw one for each server and each account of it,
+ * never from the hardware nor from the account, and keep it. */
+LANTERN_API lantern_status lantern_new_console_id(
+    lantern_random* random, char out[LANTERN_CONSOLE_ID_SIZE], lantern_error* error);
+LANTERN_API bool lantern_is_console_id(const char* text);
+/* The ISO 8601 week of a day ("2026-W52"), its NUL included; give the day in the
+ * console's own time zone. False for a day that is not. */
+#define LANTERN_WEEK_SIZE 9
+LANTERN_API bool lantern_iso_week(int32_t year, uint32_t month, uint32_t day, char out[LANTERN_WEEK_SIZE]);
+/* The Monday of such a week, each `out` may be NULL; false when there is no such
+ * week. */
+LANTERN_API bool lantern_iso_week_start(const char* week, int32_t* year, uint32_t* month, uint32_t* day);
+/* What a document says of a game in a week (L-5.10-17). False: not known, never
+ * to be shown nor counted as 0. `*whole` (may be NULL): whether the week is
+ * covered whole. */
+LANTERN_API bool lantern_minutes_played(const lantern_telemetry* document, const char* title_id,
+    const char* week, uint64_t* minutes, bool* whole);
+
+/* Sends a document that lantern_telemetry_plan_prepare() completed, in place of
+ * the last one: once a day at most, unless the user changed a choice
+ * (L-5.10-24). Nothing leaves where the server does not announce telemetry
+ * (UNSUPPORTED), for more than `agreed` holds (REFUSED), of another form than
+ * § 5.10's (USAGE), or above `limits.telemetry_size` (LIMIT). `homebrew`: the
+ * app's own id; `platform` NULL: the client's.
+ *
+ * Then lantern_telemetry_agreement_take() what it answers, and keep the
+ * agreement. LANTERN_CODE_GONE says that they stopped it all:
+ * lantern_telemetry_agreement_stop_all(), and nothing asks again (L-5.10-32). */
+LANTERN_API lantern_status lantern_client_send_telemetry(lantern_client* client, const char* console,
+    const char* homebrew, const lantern_telemetry* document, const lantern_telemetry_agreement* agreed,
+    const char* platform, lantern_telemetry_entry** out, lantern_error* error);
+/* What the server keeps of the account's consoles, the last received first,
+ * without the documents; and one of them with its document (scope `account`). */
+LANTERN_API lantern_status lantern_client_telemetry(lantern_client* client, const lantern_page_query* page,
+    lantern_telemetry_entries** out, lantern_error* error);
+LANTERN_API lantern_status lantern_client_telemetry_entry(lantern_client* client, const char* console,
+    const char* homebrew, lantern_telemetry_entry** out, lantern_error* error);
+/* Stops one use or one section of a console for an app, by its word
+ * (lantern_telemetry_use_word(), lantern_telemetry_section_word()), or all of it
+ * for NULL, and erases what the server kept. Send nothing before the server was
+ * told (L-5.10-12). */
+LANTERN_API lantern_status lantern_client_stop_telemetry(lantern_client* client, const char* console,
+    const char* homebrew, const char* word, lantern_error* error);
+/* The same for every console and every app of the account. */
+LANTERN_API lantern_status lantern_client_stop_all_telemetry(lantern_client* client, lantern_error* error);
+
+/* The lists of games a server may give among its sections (§ 6.5), each a bit of
+ * a set. */
+typedef uint32_t lantern_ranking;
+enum
+{
+    LANTERN_RANKING_NONE            = 0,
+    LANTERN_RANKING_MOST_PLAYED     = 1,
+    LANTERN_RANKING_RISING          = 2,
+    LANTERN_RANKING_MOST_INSTALLED  = 4,
+    LANTERN_RANKING_MOST_DOWNLOADED = 8
+};
+/* Which list a section is, for an app that shows it under its own words, its
+ * first app being the first of the list. NONE for any other, a kind of a later
+ * version included: a shelf like another, with its title (L-6.5-2). Keep the
+ * order of its `apps` in both cases (L-6.5-1). */
+LANTERN_API lantern_ranking lantern_section_ranking(const lantern_section* section);
 
 /* ------------------------------------------------------ The server (§ 17) */
 
@@ -3507,12 +4599,12 @@ LANTERN_API lantern_status lantern_account_store_create(const lantern_account_ca
 LANTERN_API lantern_status lantern_account_store_create_memory(
     const lantern_allocator* allocator, lantern_account_store** out, lantern_error* error);
 LANTERN_API void lantern_account_store_free(lantern_account_store* store);
-/* A new account of a memory store (USAGE for a name that is not § 5.7's, a scope that is not
- * § 4.2's, a name already taken, or a store of callbacks). `created`: Unix seconds. */
+/* A new account of a store of the library's own, in memory or durable (USAGE for a name that is not § 5.7's,
+ * a scope that is not § 4.2's, a name already taken, or a store of callbacks). `created`: Unix seconds. */
 LANTERN_API lantern_status lantern_account_store_add_account(
     lantern_account_store* store, const lantern_account_info* account, lantern_error* error);
 /* A token this store did not issue (a demo's, one moved from another store) to an account of a
- * memory store, kept as its hash; `key` (32 bytes) binds it to a device key (§ 5.4), NULL: not
+ * store of the library's own, kept as its hash; `key` (32 bytes) binds it to a device key (§ 5.4), NULL: not
  * bound. `expires`: NULL for a token until it is revoked. The device's id comes from the hash. */
 LANTERN_API lantern_status lantern_account_store_add_token(lantern_account_store* store, lantern_str token,
     lantern_str account, lantern_str device_name, const char* const* scopes, size_t scope_count,
@@ -3592,8 +4684,10 @@ LANTERN_API void lantern_request_store_free(lantern_request_store* store);
 
 /* ------------------------------ Stores kept across a restart (API 27) */
 
-/* Named blobs: where the library's own activity and message stores keep a
- * snapshot, written after every change. A name is 1 to 96 letters, digits,
+/* Named blobs: where the library's own stores (the accounts, the requests, the
+ * sync data, the activity, the messages, the telemetry, the apps' backups), the
+ * event log and the server's secret are kept. A store writes its snapshot after
+ * every change. A name is 1 to 96 letters, digits,
  * '.', '_' and '-', not starting with '.': it may be a file's. A store makes
  * its calls one at a time, but two stores over one lantern_blob_store call
  * from two threads. */
@@ -3610,12 +4704,24 @@ typedef struct lantern_blob_callbacks
         void* user, lantern_str name, size_t max_bytes, lantern_blob_sink* sink, lantern_error* error);
     /* Replaces the blob whole, all or nothing: a reader (after a crash too)
      * sees the old bytes or the new ones, never a mix (write another file, then
-     * rename it). It holds people's messages: keep it readable by the server
-     * alone. */
+     * rename it). It holds people's messages, their accounts and the server's
+     * secret: keep it readable by the server alone. */
     lantern_status (*write)(
         void* user, lantern_str name, const uint8_t* bytes, size_t size, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
+    /* Since API 32. Removes the blob; one that is not there is LANTERN_OK.
+     * Only the stores that keep one blob per thing need it, and refuse blobs
+     * without it: lantern_app_backup_store_create_durable(),
+     * lantern_telemetry_store_create_durable() and
+     * lantern_sync_store_create_durable(). */
+    lantern_status (*remove)(void* user, lantern_str name, lantern_error* error);
+    /* Since API 36. Adds the bytes to the end of the blob, creating it. After a
+     * crash a blob may end in part of what was appended: its reader copes. Only
+     * lantern_event_log_create_durable() needs it, and refuses blobs without
+     * it. */
+    lantern_status (*append)(
+        void* user, lantern_str name, const uint8_t* bytes, size_t size, lantern_error* error);
 } lantern_blob_callbacks;
 typedef struct lantern_blob_store lantern_blob_store;
 LANTERN_API lantern_status lantern_blob_store_create(const lantern_blob_callbacks* callbacks,
@@ -3631,6 +4737,43 @@ enum
      * written over; every change fails (STORAGE). */
     LANTERN_DURABLE_NEWER = 2
 };
+
+/* Since API 36. The accounts, the devices (with the SHA-256 of their token,
+ * never the token) and the invitations, whose code is a secret while it can be
+ * redeemed, in the blob `name` (NULL: "accounts"). They answer as
+ * lantern_account_store_create_memory()'s do, and take accounts and tokens with
+ * the same functions: a store that is LOADED has its accounts already. The
+ * pairings are not kept: a restart cuts them, and the device starts again.
+ * STORAGE for a blob that is not the library's or cannot be read. `blobs` is
+ * borrowed: it outlives the store. */
+LANTERN_API lantern_status lantern_account_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_account_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_account_store_state(const lantern_account_store* store);
+/* Since API 36. The requests for games, in the blob `name` (NULL: "requests"),
+ * as above. */
+LANTERN_API lantern_status lantern_request_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_request_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_request_store_state(const lantern_request_store* store);
+
+/* Since API 36. The journal of a server's events (§ 18), so that an event id
+ * outlives a restart (lantern_server_options.event_log, with `secret`): a
+ * header, then a line per event, appended to the blob `name` (NULL: "events").
+ * A last line that a crash cut short is dropped. An event that could not be kept
+ * fails nothing: only a restart loses it. `blobs` needs `append`, and is
+ * borrowed: it outlives the log. A log serves one server at a time. */
+typedef struct lantern_event_log lantern_event_log;
+LANTERN_API lantern_status lantern_event_log_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_event_log** out, lantern_error* error);
+/* What the server found there: NOTHING until lantern_server_create() read it. */
+LANTERN_API lantern_durable_state lantern_event_log_state(const lantern_event_log* log);
+LANTERN_API void lantern_event_log_free(lantern_event_log* log);
+/* Since API 36. The secret for lantern_server_options.secret: read from the
+ * blob `name` (NULL: "secret"), or drawn from `random` and written there.
+ * `*kept` (may be NULL) is false when a later version's is there, which is
+ * never written over: the secret is then good for this run alone. Wipe `secret`
+ * once the server is made. */
+LANTERN_API lantern_status lantern_durable_secret(lantern_blob_store* blobs, const char* name,
+    lantern_random* random, uint8_t secret[32], bool* kept, lantern_error* error);
 
 /* --------------------- What an account's devices did (§ 5.8; API 27) */
 
@@ -3700,6 +4843,15 @@ LANTERN_API void lantern_activity_store_free(lantern_activity_store* store);
 
 /* ------------------ Messages with the administrators (§ 5.9; API 27) */
 
+/* Since API 35. A console a message was chosen for by the telemetry its account
+ * shares (L-5.9-48): its entry's console and app, and the name of the device
+ * that sent it. Frozen. */
+typedef struct lantern_kept_target
+{
+    const char* console;
+    const char* homebrew;
+    const char* device;
+} lantern_kept_target;
 /* A message, as kept. A text it has not is "" (NULL is taken as ""). */
 typedef struct lantern_message_info
 {
@@ -3722,12 +4874,61 @@ typedef struct lantern_message_info
     const char* author; /* the name the administrators sign with */
     const char* device; /* the name of the device that sent it */
     uint64_t seq; /* its order, 1 or more, which the store gives (0 in `add`) */
+    /* Since API 33. What an administrator's holds beyond its text. A store keeps
+     * `rich` and `actions` as they are: its blocks and its buttons, each a JSON
+     * array as in § 5.9's document. */
+    const char* display; /* "list", "brief", "banner" or "poster" */
+    const char* rich;
+    const char* actions;
+    bool has_image;
+    uint8_t image[32]; /* the SHA-256 of its image, one the store keeps */
+    /* Since API 35. Whether telemetry chose its account, and for which consoles:
+     * none once all of them stopped (L-5.9-51). */
+    bool targeted;
+    const lantern_kept_target* targets;
+    size_t target_count;
 } lantern_message_info;
 typedef struct lantern_message_sink lantern_message_sink;
-/* USAGE for a message without its id, its body or its `seq`, or a second one
- * where one is expected. */
+/* USAGE for a message without its id, its body or its `seq`, for a `rich` or an
+ * `actions` that is not what the store was given, or for a second one where one
+ * is expected. */
 LANTERN_API lantern_status lantern_message_sink_add(
     lantern_message_sink* sink, const lantern_message_info* message);
+
+/* Since API 33. An account a message of the server was written to. Times are
+ * Unix seconds, to the minute. */
+typedef struct lantern_recipient_info
+{
+    size_t struct_size;
+    const char* user;
+    bool views; /* it says which messages it saw */
+    bool has_seen;
+    int64_t seen; /* when it first saw this one */
+    const char* choice; /* that of its last answer; "" (or NULL): none */
+    int64_t answered; /* when it gave it */
+} lantern_recipient_info;
+/* Since API 33. What is known of an image a message may name. */
+typedef struct lantern_message_image_info
+{
+    size_t struct_size;
+    uint8_t sha256[32];
+    const char* type; /* "image/png" or "image/jpeg" */
+    uint64_t width;
+    uint64_t height;
+    uint64_t size;
+} lantern_message_image_info;
+/* What the callbacks below put into, each copied at once. USAGE for an answer
+ * without its message or its choice, an account without its name, an image
+ * without its type or its size, or a second image. */
+typedef struct lantern_answer_sink lantern_answer_sink;
+LANTERN_API lantern_status lantern_answer_sink_add(
+    lantern_answer_sink* sink, const char* message_id, const char* choice);
+typedef struct lantern_recipient_sink lantern_recipient_sink;
+LANTERN_API lantern_status lantern_recipient_sink_add(
+    lantern_recipient_sink* sink, const lantern_recipient_info* recipient);
+typedef struct lantern_message_image_sink lantern_message_image_sink;
+LANTERN_API lantern_status lantern_message_image_sink_set(
+    lantern_message_image_sink* sink, const lantern_message_image_info* image);
 
 /* Where a server keeps the messages: the library's own, in memory or over
  * blobs, or the app's callbacks over its database. The server does the
@@ -3775,6 +4976,54 @@ typedef struct lantern_message_callbacks
     lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
+    /* Since API 33. What a message holds beyond its text
+     * (lantern_server_options.message_parts): give every one of these, or none,
+     * and the server then offers no part. The store also keeps the last members
+     * of lantern_message_info; its `add` gives USAGE, and keeps nothing, for an
+     * `image` it does not have. Answers and views go with their message, and
+     * with their account (`forget`). */
+    /* Keeps the account's answer to a message in place of the one before
+     * (L-5.9-46); `*changed` false, and nothing changed, when it is the same
+     * choice or there is no such message. */
+    lantern_status (*answer)(void* user, lantern_str account, lantern_str id, lantern_str choice,
+        int64_t time, bool* changed, lantern_error* error);
+    /* The account's choices, one per message it answered. */
+    lantern_status (*answers)(
+        void* user, lantern_str account, lantern_answer_sink* sink, lantern_error* error);
+    /* The account agrees to say which messages it saw, or stops: every view of
+     * it is then erased (L-5.9-58). */
+    lantern_status (*share_views)(void* user, lantern_str account, bool share, lantern_error* error);
+    /* Whether it agreed; false at first (L-5.9-53). */
+    lantern_status (*shares_views)(void* user, lantern_str account, bool* shares, lantern_error* error);
+    /* Erases every view, and every agreement to give them (L-5.9-58). */
+    lantern_status (*stop_views)(void* user, lantern_error* error);
+    /* Keeps when the account first saw these messages, all of its view; nothing
+     * for one that does not share it (L-5.9-57). */
+    lantern_status (*saw)(void* user, lantern_str account, const char* const* ids, size_t count, int64_t time,
+        lantern_error* error);
+    /* The accounts a message was written to, by name, those that removed it
+     * included. */
+    lantern_status (*recipients)(
+        void* user, lantern_str id, lantern_recipient_sink* sink, lantern_error* error);
+    /* Keeps an image a message may name; one already kept has just come again
+     * (L-5.9-36). */
+    lantern_status (*keep_image)(void* user, const lantern_message_image_info* image, const uint8_t* bytes,
+        size_t size, int64_t time, lantern_error* error);
+    /* What is kept of an image, and its bytes; none: nothing set. */
+    lantern_status (*image)(
+        void* user, const uint8_t* sha256, lantern_message_image_sink* sink, lantern_error* error);
+    lantern_status (*image_data)(
+        void* user, const uint8_t* sha256, lantern_blob_sink* sink, lantern_error* error);
+    /* Erases the images whose last message is gone, and those that came before
+     * `before` and that no message ever named. */
+    lantern_status (*sweep_images)(void* user, int64_t before, lantern_error* error);
+    /* Since API 35. Takes a console, by its entry, out of the `targets` of its
+     * account's messages, which stay (L-5.9-51); with an empty `account`, every
+     * console of everyone's. NULL: the store does not keep `targeted` and
+     * `targets`, and no message is chosen by telemetry
+     * (lantern_server_write_to_consoles()). */
+    lantern_status (*untarget)(
+        void* user, lantern_str account, lantern_str console, lantern_str homebrew, lantern_error* error);
 } lantern_message_callbacks;
 typedef struct lantern_message_store lantern_message_store;
 LANTERN_API lantern_status lantern_message_store_create(const lantern_message_callbacks* callbacks,
@@ -3783,7 +5032,9 @@ LANTERN_API lantern_status lantern_message_store_create(const lantern_message_ca
 LANTERN_API lantern_status lantern_message_store_create_memory(
     const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
 /* As lantern_activity_store_create_durable(), in the blob `name` (NULL:
- * "messages"). */
+ * "messages"). Each image of a message is a blob of its own,
+ * `<name>.<its SHA-256>`: a server offers images over blobs with their `remove`
+ * alone. */
 LANTERN_API lantern_status lantern_message_store_create_durable(lantern_blob_store* blobs, const char* name,
     const lantern_allocator* allocator, lantern_message_store** out, lantern_error* error);
 LANTERN_API lantern_durable_state lantern_message_store_state(const lantern_message_store* store);
@@ -3914,6 +5165,89 @@ LANTERN_API lantern_status lantern_save_store_create_memory(
     const lantern_allocator* allocator, lantern_save_store** out, lantern_error* error);
 LANTERN_API void lantern_save_store_free(lantern_save_store* store);
 
+/* ------------------- The apps' own backups, on a server (§ 9.5; API 32) */
+
+/* A backup as a store keeps it (§ 9.5): the entry the server lists, `sha256`
+ * and `size` those of the bytes as sent, which nobody but the user's devices
+ * can open. `device` and `device_id` are "" (or NULL) when absent. */
+typedef struct lantern_stored_app_backup
+{
+    size_t struct_size;
+    const char* platform;
+    const char* homebrew; /* the homebrew's id: "org.example.frostline" */
+    const char* backup_id;
+    const char* created; /* RFC 3339 */
+    uint64_t size;
+    uint8_t sha256[32];
+    const char* device; /* the name of the device that sent it, and its id */
+    const char* device_id;
+    const char* encryption_scheme;
+    const char* encryption_key_id;
+    uint64_t seq; /* its order, 1 or more, which the store gives and never gives again (0 in `keep`) */
+} lantern_stored_app_backup;
+/* What the callback `backups` puts into: each one is copied at once. USAGE for
+ * a backup without its platform, its homebrew, its id, its `created`, its
+ * encryption or its `seq`. */
+typedef struct lantern_app_backup_sink lantern_app_backup_sink;
+LANTERN_API lantern_status lantern_app_backup_sink_add(
+    lantern_app_backup_sink* sink, const lantern_stored_app_backup* backup);
+
+/* Where a server keeps the apps' own backups, for the accounts with the scope
+ * `app_backups`: the library's own, in memory or over blobs, or the app's
+ * callbacks over its disk or database. The server does the protocol's work
+ * (the scheme and the key id a backup begins with, the Content-Digest, the
+ * limits, the same bytes sent again, the oldest dropped); a store keeps bytes
+ * and entries, and has nothing to open them with. The server makes its checks
+ * and the change they lead to one step; several threads call. A callback that
+ * fails makes the request a 500. */
+typedef struct lantern_app_backup_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The account's backups, of every homebrew, the oldest kept first. */
+    lantern_status (*backups)(
+        void* user, lantern_str account, lantern_app_backup_sink* sink, lantern_error* error);
+    /* A backup's bytes, as sent: put with lantern_file_sink_set(), `size` and
+     * `sha256` those of its entry, "application/octet-stream". Nothing put: the
+     * account has none of that id. */
+    lantern_status (*archive)(void* user, lantern_str account, lantern_str backup_id, lantern_file_sink* sink,
+        lantern_error* error);
+    /* Keeps a new backup as the account's newest, whole or not at all. */
+    lantern_status (*keep)(void* user, lantern_str account, const lantern_stored_app_backup* backup,
+        const uint8_t* bytes, size_t size, lantern_error* error);
+    /* Erases backups of the account, their bytes with them; an id it has not is
+     * nothing. */
+    lantern_status (*drop)(
+        void* user, lantern_str account, const lantern_str* backup_ids, size_t count, lantern_error* error);
+    /* Erases every backup of an account (§ 5.7). */
+    lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+} lantern_app_backup_callbacks;
+typedef struct lantern_app_backup_store lantern_app_backup_store;
+LANTERN_API lantern_status lantern_app_backup_store_create(const lantern_app_backup_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_app_backup_store** out, lantern_error* error);
+/* In memory, behind a mutex: lost with the store. */
+LANTERN_API lantern_status lantern_app_backup_store_create_memory(
+    const lantern_allocator* allocator, lantern_app_backup_store** out, lantern_error* error);
+/* The list in the blob `name` (NULL: "app_backups"; 24 bytes at most), read
+ * back here, and each backup in a blob of its own, `<name>.<backup id>`.
+ * `blobs` is borrowed: it outlives the store. USAGE when it has no `remove`;
+ * STORAGE when the list cannot be read, or is not one of the library's. */
+LANTERN_API lantern_status lantern_app_backup_store_create_durable(lantern_blob_store* blobs,
+    const char* name, const lantern_allocator* allocator, lantern_app_backup_store** out,
+    lantern_error* error);
+LANTERN_API lantern_durable_state lantern_app_backup_store_state(const lantern_app_backup_store* store);
+LANTERN_API void lantern_app_backup_store_free(lantern_app_backup_store* store);
+/* What the server's owner says of them (L-9.5-1). */
+typedef int32_t lantern_app_backups_mode;
+enum
+{
+    LANTERN_APP_BACKUPS_OFF    = 0, /* not offered; what is kept stays, and is given to nobody */
+    LANTERN_APP_BACKUPS_OPEN   = 1,
+    LANTERN_APP_BACKUPS_CLOSED = 2 /* no new one; those kept are listed, given and erased */
+};
+
 /* What an account keeps of its sync data (§ 20), as the sync store's callbacks
  * give or are given it: an item with its key, its JSON `value` ("" for a
  * deletion, which has `deleted` instead), its `updated` (a sync time as kept)
@@ -3999,6 +5333,17 @@ LANTERN_API lantern_status lantern_sync_store_create(const lantern_sync_callback
 LANTERN_API lantern_status lantern_sync_store_create_memory(lantern_random* random, uint32_t item_limit,
     const lantern_allocator* allocator, lantern_sync_store** out, lantern_error* error);
 LANTERN_API void lantern_sync_store_free(lantern_sync_store* store);
+/* Since API 36. The same, kept across a restart: each account's data in the blob
+ * `<name>.<account>` (NULL: "sync"; 31 bytes at most), read the first time it is
+ * asked for. `blobs` needs `remove`; like `random`, it outlives the store. */
+LANTERN_API lantern_status lantern_sync_store_create_durable(lantern_blob_store* blobs, const char* name,
+    lantern_random* random, uint32_t item_limit, const lantern_allocator* allocator, lantern_sync_store** out,
+    lantern_error* error);
+/* What the store found where it keeps the account's data, when it last read it:
+ * NEWER for data a later version wrote, whose changes fail (STORAGE) while the
+ * other accounts' go on; NOTHING otherwise. */
+LANTERN_API lantern_durable_state lantern_sync_store_state(
+    const lantern_sync_store* store, lantern_str account);
 
 /* Since API 27. A text in one of the languages it is written in ("fr",
  * "pt-BR"). Frozen. */
@@ -4027,6 +5372,260 @@ typedef struct lantern_server_about
     const char* website; /* HTTPS addresses: the server's website, … */
     const char* account_url; /* … and where a person signs in to their account */
 } lantern_server_about;
+
+/* ------------------- Telemetry, on a server (§ 5.10; API 35) */
+
+/* What names an entry: one for each account, console and app. Frozen. */
+typedef struct lantern_telemetry_key
+{
+    const char* user; /* the account */
+    const char* console;
+    const char* homebrew; /* the app's id */
+} lantern_telemetry_key;
+/* An entry as a store keeps it, without its document. A text it has not is ""
+ * (NULL is taken as ""); the sections and the uses are bits
+ * (LANTERN_TELEMETRY_SECTION_*, LANTERN_TELEMETRY_USE_*). */
+typedef struct lantern_telemetry_info
+{
+    size_t struct_size;
+    const char* user;
+    const char* console;
+    const char* homebrew;
+    const char* platform;
+    const char* consent; /* names the agreement it was sent under */
+    int64_t received; /* Unix seconds, on a minute */
+    const char* device; /* the name of the device that sent it, as it was then, and its id */
+    const char* device_id;
+    uint32_t uses; /* those in effect */
+    uint32_t sections; /* those kept */
+    uint32_t refused; /* the sections its user refused */
+    uint32_t stopped_uses; /* what they stopped at the server under this agreement */
+    uint32_t stopped_sections;
+    uint64_t rankings_accounts; /* how many accounts they were told, with that use; 0: none */
+    uint64_t size; /* the document's, in bytes */
+    const char* since; /* the first day of its history ("2026-12-23"); "": it has none */
+    bool history_without_limit;
+    uint64_t history_days; /* those its user agreed to */
+    uint64_t history_size;
+    uint64_t seq; /* the order it was received in, 1 or more, which the store gives (0 in `save`) */
+} lantern_telemetry_info;
+/* What the callback `entries` puts into, each copied at once. USAGE for an entry
+ * without its account, its console, its app or its `seq`, or with a bit that is
+ * none. */
+typedef struct lantern_telemetry_sink lantern_telemetry_sink;
+LANTERN_API lantern_status lantern_telemetry_sink_add(
+    lantern_telemetry_sink* sink, const lantern_telemetry_info* entry);
+
+/* Where a server keeps the telemetry: the library's own, in memory or over
+ * blobs, or the app's callbacks over its database. The server does the
+ * protocol's work (the uses in effect, what was stopped, the history, and what
+ * goes by itself: too old, sent by a device that is gone, no longer offered); a
+ * store keeps entries, texts it never reads, and the agreements that ended. The
+ * server calls it one call at a time. A callback that fails makes the request a
+ * 500. What it is told to erase must be gone for good. */
+typedef struct lantern_telemetry_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* The account's entries, or everyone's (`account` empty), the first received
+     * first. */
+    lantern_status (*entries)(
+        void* user, lantern_str account, lantern_telemetry_sink* sink, lantern_error* error);
+    /* An entry's document, and its history, as saved: put with
+     * lantern_blob_sink_set(). Nothing put: there is none. */
+    lantern_status (*document)(
+        void* user, const lantern_telemetry_key* key, lantern_blob_sink* sink, lantern_error* error);
+    lantern_status (*history)(
+        void* user, const lantern_telemetry_key* key, lantern_blob_sink* sink, lantern_error* error);
+    /* Keeps an entry whole or not at all, in place of the one of the same key,
+     * and forgets that an agreement had ended for it. `history` is empty when it
+     * has none: the one before goes. An `entry->seq` of 0 asks for the next one,
+     * never given twice; another is kept. Gives the entry's in `*seq`. */
+    lantern_status (*save)(void* user, const lantern_telemetry_info* entry, lantern_str document,
+        lantern_str history, uint64_t* seq, lantern_error* error);
+    /* Erases an entry, its document and its history. With `ended`, a consent, that
+     * alone is remembered (L-5.10-29). */
+    lantern_status (*drop)(
+        void* user, const lantern_telemetry_key* key, lantern_str ended, lantern_error* error);
+    /* The consent of the agreement that ended for this key; nothing put: none
+     * did. */
+    lantern_status (*ended)(
+        void* user, const lantern_telemetry_key* key, lantern_blob_sink* sink, lantern_error* error);
+    /* Erases all of an account, what it stopped included (§ 5.7). The rankings
+     * stay: they name nobody. */
+    lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
+    /* Called once, when the store is freed; may be NULL. */
+    void (*release)(void* user);
+    /* The lists of games of the week, which the server counts once and reads back,
+     * after a restart too: give both, or none, and the server then takes no use
+     * `rankings`. What was kept last, nothing put when there is nothing; and
+     * keeping a text in place of it, an empty one erasing it. */
+    lantern_status (*rankings)(void* user, lantern_blob_sink* sink, lantern_error* error);
+    lantern_status (*keep_rankings)(void* user, lantern_str rankings, lantern_error* error);
+} lantern_telemetry_callbacks;
+typedef struct lantern_telemetry_store lantern_telemetry_store;
+LANTERN_API lantern_status lantern_telemetry_store_create(const lantern_telemetry_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_telemetry_store** out, lantern_error* error);
+/* In memory, behind a mutex: lost with the store. */
+LANTERN_API lantern_status lantern_telemetry_store_create_memory(
+    const lantern_allocator* allocator, lantern_telemetry_store** out, lantern_error* error);
+/* The list, with the rankings, in the blob `name` (NULL: "telemetry"), read back
+ * here, and each document and each history in a blob of its own. `blobs` is
+ * borrowed: it outlives the store. USAGE when it has no `remove`, which erasing
+ * needs; STORAGE when the list cannot be read, or is not one of the
+ * library's. */
+LANTERN_API lantern_status lantern_telemetry_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_telemetry_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_telemetry_store_state(const lantern_telemetry_store* store);
+LANTERN_API void lantern_telemetry_store_free(lantern_telemetry_store* store);
+
+/* A game, as the lists name it. Frozen. */
+typedef struct lantern_ranked_game
+{
+    const char* platform;
+    const char* title_id;
+} lantern_ranked_game;
+/* What the server's owner decides of telemetry (L-5.10-3). */
+typedef struct lantern_telemetry_settings
+{
+    size_t struct_size;
+    /* The sections the server wants (0: all of them), and what it does with
+     * them: name each use it makes and none that it does not (L-5.10-2). Without
+     * a use, telemetry is off. DOWNLOADS and HISTORY only add to the others.
+     * RANKINGS makes the lists of games that every account sees (§ 6.5): it needs
+     * APPS or PLAY, and a store that keeps them. */
+    uint32_t sections;
+    uint32_t uses;
+    uint64_t size; /* the largest document, 64 KiB to 4 MiB (0: 1 MiB): the HTTP server must take it */
+    uint32_t days; /* an entry lives after it was last received, 30 to 366 (0: 180) */
+    bool history_without_limit;
+    uint64_t history_days; /* 0: 365 */
+    uint32_t entries; /* an account may have; a 413 beyond, and none is dropped (0: 64) */
+    /* How many accounts a game needs to be in a list (0: 5). At 1 or 2 others may
+     * guess who plays, and the apps say so to whoever they ask (L-5.10-48).
+     * Lowered, those who were told more are not counted until they are asked
+     * again (L-5.10-49). */
+    uint32_t rankings_accounts;
+    uint32_t rankings; /* the lists given, bits of LANTERN_RANKING_* (0: all of them) */
+    const lantern_ranked_game* unranked; /* the games left out of them */
+    size_t unranked_count;
+} lantern_telemetry_settings;
+/* Why a server takes no such settings; "" when it does. */
+LANTERN_API const char* lantern_telemetry_settings_problem(const lantern_telemetry_settings* settings);
+/* What a list is called, one line of 512 bytes at most: `title` in the options'
+ * `language`, or, when `texts` holds some, one per language. Frozen. */
+typedef struct lantern_ranking_title
+{
+    lantern_ranking ranking;
+    const char* title;
+    const lantern_localized_text* texts;
+    size_t text_count;
+} lantern_ranking_title;
+
+/* Since API 33. What the administrators' messages may hold beyond a text
+ * (§ 5.9), each part of which the server's owner turns on or off (L-5.9-24). */
+typedef struct lantern_message_parts
+{
+    size_t struct_size;
+    bool quiet; /* the level "quiet" */
+    uint32_t displays; /* the ways to be shown: LANTERN_MESSAGE_LIST and the others */
+    uint32_t rich; /* the most blocks of a text in blocks, 1 to 64; 0: none */
+    uint32_t image; /* the most bytes of an image, 65536 to LANTERN_MESSAGE_IMAGE_MAX; 0: none */
+    uint32_t actions; /* the kinds of buttons: LANTERN_MESSAGE_OPEN_TITLE and the others */
+    bool views; /* the accounts that agree may say which messages they saw */
+} lantern_message_parts;
+/* Every part, with 32 blocks and the largest images; `*out` with its struct_size
+ * set. */
+LANTERN_API void lantern_message_parts_all(lantern_message_parts* out);
+
+/* --------------------- The line for a server's files (§ 25; API 51) */
+
+/* Who asks. Borrowed for the call. */
+typedef struct lantern_line_caller
+{
+    size_t struct_size;
+    /* Names its device, and holds no address nor token: it can be kept, and
+     * given to lantern_server_turn_came(). */
+    lantern_str key;
+    /* Whose places are served in turn (L-25.3-3), and its paired device; empty
+     * for a caller without a token. */
+    lantern_str account;
+    lantern_str device_id;
+    lantern_str address; /* the caller's network address */
+} lantern_line_caller;
+
+/* What it asks for. Borrowed for the call. */
+typedef struct lantern_line_file
+{
+    size_t struct_size;
+    const uint8_t* sha256; /* 32 bytes */
+    uint64_t size;
+    uint64_t length; /* the bytes of it to be sent */
+    /* Whether its client can wait. One older than the line takes its place like
+     * another, but is never told: its bytes are sent, and holding them back until
+     * its turn is the app's, as it reads the file (L-25.1-5). */
+    bool can_wait;
+} lantern_line_file;
+
+/* Where a device stands (§ 25.2). */
+typedef enum lantern_place_state
+{
+    LANTERN_PLACE_FREE    = 0, /* no place, and a file asked now is sent */
+    LANTERN_PLACE_FULL    = 1, /* no place, and a file asked now would wait */
+    LANTERN_PLACE_WAITING = 2,
+    LANTERN_PLACE_TURN    = 3 /* its turn has come */
+} lantern_place_state;
+
+/* What the line says of it. The callbacks are given one that is free and says
+ * nothing. Nothing of the others is told but `position` and `wait`. */
+typedef struct lantern_line_place
+{
+    size_t struct_size;
+    lantern_place_state state;
+    uint64_t position; /* from 1; 0: not said */
+    bool has_wait;
+    uint64_t wait; /* the seconds it may still wait, an estimate */
+    uint32_t retry; /* when to ask again, 1 to 300 seconds (0: 60) */
+    uint32_t keep; /* how long a silent device keeps its place, in seconds (0: twice `retry`) */
+    bool priority; /* it goes before the others, for a pass */
+    bool has_passes;
+    uint32_t passes; /* those its account has left */
+} lantern_line_place;
+
+/* An app's line for its files: who waits, for how long and who goes first are its
+ * own, and the server decides nothing. A device has one place, whatever it opens.
+ * An answer that began goes on to its end, which the app knows by the response it
+ * frees. The callbacks are called from the threads that handle requests, several
+ * at once. One that fails with an `http_status` of 400 or more in `error` gives
+ * the answer: that status, its `detail` and its `retry_after`. */
+typedef struct lantern_file_line_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* Asked when a device wants the bytes of a file. They are sent now unless
+     * `place->state` is WAITING: the device then took a place, and a client that
+     * can wait is told it (503 `queued`). The file is sent too when it fails
+     * without an `http_status`. Required. */
+    lantern_status (*place)(void* user, const lantern_line_caller* caller, const lantern_line_file* file,
+        lantern_line_place* place, lantern_error* error);
+    /* Where a device stands. It takes no place, and keeps the one it has.
+     * Required. */
+    lantern_status (*look)(
+        void* user, const lantern_line_caller* caller, lantern_line_place* place, lantern_error* error);
+    /* Gives its place or its turn back, if it has one. Required. */
+    lantern_status (*leave)(void* user, const lantern_line_caller* caller, lantern_error* error);
+    /* Has its place go before the others, for one of its account's passes, and
+     * none when it does already. LANTERN_ABSENT when it has no place, when its
+     * turn has come, or when no pass is left. NULL: there are no passes. */
+    lantern_status (*use_pass)(
+        void* user, const lantern_line_caller* caller, lantern_line_place* place, lantern_error* error);
+    void (*release)(void* user);
+} lantern_file_line_callbacks;
+
+typedef struct lantern_file_line lantern_file_line;
+LANTERN_API lantern_status lantern_file_line_create(const lantern_file_line_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_file_line** out, lantern_error* error);
+LANTERN_API void lantern_file_line_free(lantern_file_line* line);
 
 /* What a server is: zero (or NULL) members keep the defaults. */
 typedef struct lantern_server_options
@@ -4088,7 +5687,8 @@ typedef struct lantern_server_options
      * (`auth.skew`), 60 to 900 (0: 60). A nonce is kept twice as long. */
     uint32_t skew;
     /* The most nonces kept at once, then a signed request is a 429 until the
-     * oldest expire (0: 65536). */
+     * oldest expire (0: 200000). A device key holds a tenth of it at most, and
+     * a network (an IPv4 address, an IPv6 /64) a quarter. */
     uint32_t nonce_limit;
     /* The approval page (§ 5.2, § 5.3): a path of this server, which shows the
      * code and the short fingerprint of `spki` and approves nothing, or an
@@ -4158,7 +5758,7 @@ typedef struct lantern_server_options
      * lantern_server_response_hold() and lantern_server_response_step()).
      * Streams and held requests use the library and the account store while
      * they last: drop them before either. The journal is kept in memory (an
-     * event id of a previous run is a 410). */
+     * event id of a previous run is a 410), and in `event_log` when given. */
     bool events;
     /* The most seconds between two lines of a stream, 5 to 60 (0: 15). */
     uint32_t heartbeat;
@@ -4204,10 +5804,65 @@ typedef struct lantern_server_options
     uint32_t messages_per_day;
     uint32_t messages_kept; /* per conversation, and as many announcements (0: 500) */
     uint32_t message_days; /* 1 to 365 (0: 90) */
+    /* Since API 32. The apps' own backups (§ 9.5), for the accounts with the
+     * scope `app_backups`: where they are kept (NULL: the server offers none),
+     * and whether it offers them, which its owner alone decides: OFF until they
+     * say so; lantern_server_set_app_backups_mode() changes it while the server
+     * runs. Whatever the mode, an account deleted takes its backups along. It
+     * needs `accounts`. Borrowed: it outlives the server. */
+    lantern_app_backup_store* app_backups;
+    lantern_app_backups_mode app_backups_mode;
+    /* The backups kept per homebrew, platform and device, the oldest beyond
+     * being dropped (0: 10). */
+    uint32_t app_backups_kept;
+    /* The largest backup, 1 to 64 MiB (0: 8 MiB): the HTTP server must take a
+     * body of that size. And the bytes one account keeps in all, that size at
+     * least (0: 256 MiB): beyond, a 413, and nothing is dropped to make room. */
+    uint64_t app_backup_size;
+    uint64_t app_backups_total;
+    /* Since API 33. What the administrators' messages may hold beyond a text;
+     * NULL: nothing. It needs `messages`, a store that keeps them;
+     * lantern_server_set_message_parts() changes it while the server runs.
+     * Without `views`, those the store has are erased (L-5.9-58). */
+    const lantern_message_parts* message_parts;
+    /* Since API 35. The telemetry of the accounts' consoles, once their user
+     * agreed to it (§ 5.10), for the scope `account`: where it is kept (NULL:
+     * the server offers none), and what its owner decides (NULL: off, and what is
+     * kept is still listed, given and erased by its user, L-5.10-5), copied;
+     * lantern_server_set_telemetry_settings() changes it while the server runs.
+     * It needs `accounts`. Borrowed: it outlives the server. */
+    lantern_telemetry_store* telemetry;
+    const lantern_telemetry_settings* telemetry_settings;
+    /* What the lists of games are called: "Most played", "Rising", "Most
+     * installed" and "Most downloaded" otherwise. Copied. */
+    const lantern_ranking_title* ranking_titles;
+    size_t ranking_title_count;
+    /* Since API 36. What the cursors, the `since` tokens and the event ids are
+     * sealed with, 32 bytes, copied (NULL: drawn from `random`, and all of them
+     * die with the server). A secret: lantern_durable_secret() keeps one. */
+    const uint8_t* secret;
+    /* Since API 36. Where the journal of the events is kept, for a client to
+     * resume after a restart with an id of the run before; it needs `events`,
+     * and the same `secret` at each start. NULL: in memory alone. Borrowed: it
+     * outlives the server. */
+    lantern_event_log* event_log;
+    /* Since API 50. Told of a maintenance of the server (§ 4.4,
+     * lantern_server_plan_maintenance()) that is planned, changed, begun, ended
+     * or called off, before any answer says so: whether it is under way, and over
+     * how many seconds the consoles come back. NULL: the streams of events alone
+     * are told. From any thread that asks the server something, one at a time; it
+     * must call no function of this server but lantern_server_event_mark(). */
+    void (*maintenance_told)(void* user, bool active, uint32_t spread);
+    void* maintenance_user;
+    /* Since API 51. The line for the files of the apps and of the homebrews
+     * (§ 25), which offers the family `queue`. NULL: none.
+     * lantern_server_set_line() changes it while the server runs. Borrowed: it
+     * outlives the server. */
+    lantern_file_line* line;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
-/* `library`, `random` (which draws the cursors' secret) and `clock` are
+/* `library`, `random` (which draws the cursors' secret when none is given) and `clock` are
  * borrowed: they outlive the server. A library serves one server. */
 LANTERN_API lantern_status lantern_server_create(const lantern_server_options* options,
     lantern_library* library, lantern_random* random, lantern_clock* clock,
@@ -4269,6 +5924,82 @@ LANTERN_API bool lantern_server_response_file(const lantern_server_response* res
  * 0 at its end). A reader's failure is its status (STORAGE by default). */
 LANTERN_API lantern_status lantern_server_response_read_file(lantern_server_response* response,
     uint64_t position, uint8_t* out, size_t size, size_t* read, lantern_error* error);
+/* Since API 50, down to lantern_server_check_open(). A maintenance as the
+ * server's owner plans it (§ 4.4). LANTERN_INIT() gives one that starts now, for
+ * a day at most, with the events open. Copied by the call it is given to. */
+typedef struct lantern_planned_maintenance
+{
+    size_t struct_size;
+    int64_t start; /* when it begins, in Unix seconds (0: now) */
+    /* When the server expects to be back, in Unix seconds; 0 when nobody knows:
+     * it then ends `longest` after its start. */
+    int64_t end;
+    /* A few words for the server's people, 512 bytes at most, in the options'
+     * `language`; or, when `texts` holds some, one per language. */
+    const char* text;
+    const lantern_localized_text* texts;
+    size_t text_count;
+    /* The families that go on, words of the handshake's `features` ("peers"
+     * leaves the grants, and so the mirrors). NULL: "events"; not NULL with a
+     * count of 0: none. */
+    const char* const* open;
+    size_t open_count;
+    /* How long after the start the files begun before it still go on, in seconds
+     * (0: 900); `no_grace`: not at all. */
+    uint32_t grace;
+    bool no_grace;
+    /* The time over which the consoles come back, 60 to 3600 seconds (0: 60): a
+     * minute suits a few consoles, 15 minutes a thousand. */
+    uint32_t spread;
+    /* How long it lasts without an `end`, in seconds (0: a day). */
+    uint32_t longest;
+    /* True: it closes to the scope `admin` too. By default everything goes on for
+     * it, so that the owner looks before the others come back. */
+    bool closed_to_admin;
+    /* True: the accounts cannot be read (they are being restored). A token is
+     * then answered 503, never 401, on the handshake too, and nobody is known to
+     * be an administrator (L-4.4-5). */
+    bool accounts_unread;
+} lantern_planned_maintenance;
+/* Plans a maintenance, or changes the one there is. The handshake says it; while
+ * it lasts, the routes of the families it closes answer 503 `maintenance` with
+ * when to come back, and the files begun before go on for a while. `*start` (may
+ * be NULL) gets when it begins: keep it with the plan, and plan it again when the
+ * server starts, for a restart neither to end a maintenance nor to make it longer
+ * (L-4.4-11). Each process of a server has its own: plan it in every one, with
+ * the same `start`. USAGE, and nothing changes, for what § 4.4 does not allow. */
+LANTERN_API lantern_status lantern_server_plan_maintenance(const lantern_server* server,
+    const lantern_planned_maintenance* plan, int64_t* start, lantern_error* error);
+/* Says that it is over, or called off. One ends by itself too. */
+LANTERN_API void lantern_server_stop_maintenance(const lantern_server* server);
+/* Whether a maintenance is planned or under way; `*active` says which, `*start`
+ * when it begins and `*end` when the server expects to be back (0: nobody
+ * knows). Each may be NULL. False without one, or once it is over. */
+LANTERN_API bool lantern_server_planned_maintenance(
+    const lantern_server* server, bool* active, int64_t* start, int64_t* end);
+/* Tells the streams and `maintenance_told` what began or ended since. The server
+ * does it at each request, at each step of a stream and while a long poll waits;
+ * it has no timer: an app whose `maintenance_told` must hear of the time with
+ * nobody there calls this from one of its own. */
+LANTERN_API void lantern_server_follow_maintenance(const lantern_server* server);
+/* For the routes an app adds beside the server's: whether a maintenance closes
+ * `family` (a word of the handshake's `features`) to who sent `request`. `*out`
+ * is NULL when the route may answer, or else the answer to send in its place: the
+ * 503, or the 401 of a token the server does not know. Ask it once the caller was
+ * checked. `file` (empty: none) names a file about to be sent, and `length` how
+ * many bytes of it: one begun before the maintenance goes on for a while. */
+LANTERN_API lantern_status lantern_server_check_open(const lantern_server* server,
+    const lantern_server_request* request, lantern_str family, lantern_str file, uint64_t length,
+    lantern_server_response** out, lantern_error* error);
+/* Since API 51. The line for the files (§ 25), from the next request on; NULL:
+ * none. Borrowed: the line before outlives the requests that began with it. */
+LANTERN_API void lantern_server_set_line(const lantern_server* server, lantern_file_line* line);
+/* Since API 51. Says that its turn has come to the device the line knows as `key`
+ * (lantern_line_caller): the event `turn`, to it alone, when the server has
+ * events. `hold` is how long the turn waits for it, 10 to 600 seconds
+ * (LANTERN_ERROR_USAGE otherwise). The line's callbacks may call it. */
+LANTERN_API lantern_status lantern_server_turn_came(
+    const lantern_server* server, lantern_str key, uint32_t hold, lantern_error* error);
 /* Since API 18. Events (§ 18), for a server made with the option `events`.
  * The server stops on purpose (L-18.2-2): every stream gives `shutdown` and
  * ends, and the held long polls answer at once; later streams begin with
@@ -4279,8 +6010,9 @@ LANTERN_API void lantern_server_shutdown(const lantern_server* server);
  * Nothing without `events`. Same rules as lantern_library_observer_changed(). */
 LANTERN_API void lantern_server_library_changed(
     const lantern_server* server, const lantern_library_change* changes, size_t count);
-/* A number that changes whenever an event is recorded or the server shuts
- * down: a held request waits until it is not the response's mark any more. */
+/* A number that changes whenever an event is recorded, a device is revoked, an
+ * account is changed or deleted, or the server shuts down: a held request waits
+ * until it is not the response's mark any more. */
 LANTERN_API uint64_t lantern_server_event_mark(const lantern_server* server);
 /* A long poll with nothing to say yet is not an answer (§ 18.3): hold the
  * request until lantern_server_event_mark() is not `*mark` any more, or `*ms`
@@ -4292,8 +6024,9 @@ LANTERN_API bool lantern_server_response_hold(
 /* A stream (§ 18.1) is an answer of status 200 with no `Content-Length` and no
  * body: after the head, step it as often as the HTTP server's clock lets it
  * (every few tens of milliseconds gives events in good time, and at the least
- * once within the heartbeat) and write what it says, until it gives false or
- * the client leaves, then close the connection. */
+ * once in a tenth of the heartbeat, or its comment comes too late) and write
+ * what it says, until it gives false or the client leaves, then close the
+ * connection. */
 LANTERN_API bool lantern_server_response_is_stream(const lantern_server_response* response);
 /* Steps a stream at `now_ms`, milliseconds of a steady clock of the app's (any
  * origin, never going back). `*out` is what it says now (borrowed until the
@@ -4341,6 +6074,23 @@ LANTERN_API lantern_status lantern_server_refuse_pairing(
  * says it signed out. LANTERN_ABSENT when there is no such device. */
 LANTERN_API lantern_status lantern_server_revoke_device(
     const lantern_server* server, const char* id, lantern_error* error);
+/* Since API 32. Deletes an account with all the server keeps of it, as the
+ * administration API does (§ 5.7) without its checks: for the app's own pages,
+ * in place of the store's own `delete_account`, which knows nothing of the
+ * other stores. LANTERN_ABSENT for an account the store does not have, what is
+ * left of it being erased all the same: call it after an account was deleted
+ * straight in your database, or again after an error. USAGE without
+ * `accounts`, and for an account that a store which does not administer still
+ * has. It waits for the requests being handled: never call it from a
+ * callback. */
+LANTERN_API lantern_status lantern_server_delete_account(
+    const lantern_server* server, const char* name, lantern_error* error);
+/* Since API 32. What the server's owner says of the apps' own backups (§ 9.5),
+ * from the next request on. USAGE for a mode other than OFF without
+ * `app_backups`. */
+LANTERN_API lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server* server);
+LANTERN_API lantern_status lantern_server_set_app_backups_mode(
+    const lantern_server* server, lantern_app_backups_mode mode, lantern_error* error);
 /* Since API 27. A message the administrators write from the app's own pages: to
  * one account, `user`, or to `everyone` there is now. */
 typedef struct lantern_server_message
@@ -4356,10 +6106,14 @@ typedef struct lantern_server_message
     const char* subject_kind; /* "title" or "homebrew"; NULL or "": about nothing */
     const char* subject_platform;
     const char* subject_ident; /* the title's id, or the homebrew's */
-    const char* level; /* "info" (NULL or "") or "important" */
+    const char* level; /* "info" (NULL or ""), "important", or "quiet" where message_parts has it */
     bool has_expires;
     int64_t expires; /* Unix seconds, in the future */
     const char* author; /* the name to sign with */
+    /* Since API 33. What it holds beyond its text, of what message_parts offers
+     * (NULL: nothing), borrowed for the call. With a text in blocks, `body` may
+     * be NULL: it is then their plain text. */
+    const lantern_message_content* content;
 } lantern_server_message;
 /* Messages as the server's store keeps them. */
 typedef struct lantern_kept_messages lantern_kept_messages;
@@ -4381,6 +6135,132 @@ LANTERN_API lantern_status lantern_server_write_message(const lantern_server* se
  * without `messages`. */
 LANTERN_API lantern_status lantern_server_messages(const lantern_server* server, const char* user,
     const lantern_allocator* allocator, lantern_kept_messages** out, lantern_error* error);
+/* Since API 33. What the administrators' messages may hold beyond a text, from
+ * the next request on: a part turned off leaves every message, those written
+ * before included (L-5.9-25), and turning `views` off erases every view and
+ * every agreement to give them (L-5.9-58). USAGE for a part that is not of
+ * § 5.9, or that the store does not keep. The first gives them as they are now,
+ * `*out` with its struct_size set. */
+LANTERN_API void lantern_server_message_parts(const lantern_server* server, lantern_message_parts* out);
+LANTERN_API lantern_status lantern_server_set_message_parts(
+    const lantern_server* server, const lantern_message_parts* parts, lantern_error* error);
+/* Since API 33. Keeps an image for the messages to come, for a day at least, and
+ * gives its SHA-256 for lantern_message_content_set_image() (L-5.9-36): a PNG
+ * or a JPEG, whole, not animated, of 64x64 to 1280x720 pixels. */
+LANTERN_API lantern_status lantern_server_keep_message_image(const lantern_server* server,
+    const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error);
+/* Since API 33. Whom a message of the server was written to, of the accounts
+ * there still are, by name: their answers, and what those that agreed say they
+ * saw. Never show as "not seen" an account whose `views` is false
+ * (L-5.9-59). */
+typedef struct lantern_kept_recipients lantern_kept_recipients;
+LANTERN_API lantern_status lantern_server_message_recipients(const lantern_server* server, const char* id,
+    const lantern_allocator* allocator, lantern_kept_recipients** out, lantern_error* error);
+LANTERN_API size_t lantern_kept_recipients_count(const lantern_kept_recipients* recipients);
+/* Fills `*out` (its struct_size set) with the account at `index`, its texts
+ * borrowed from `recipients`; false beyond the end. */
+LANTERN_API bool lantern_kept_recipients_at(
+    const lantern_kept_recipients* recipients, size_t index, lantern_recipient_info* out);
+LANTERN_API void lantern_kept_recipients_free(lantern_kept_recipients* recipients);
+
+/* Since API 35. What the server's owner says of telemetry (§ 5.10), from the next
+ * request on: what is no longer offered is erased at once (L-5.10-42). USAGE for
+ * settings that have a problem, or without `telemetry`. The first gives a copy
+ * of them as they are now, every default written out. */
+typedef struct lantern_kept_telemetry_settings lantern_kept_telemetry_settings;
+LANTERN_API lantern_status lantern_server_telemetry_settings(const lantern_server* server,
+    const lantern_allocator* allocator, lantern_kept_telemetry_settings** out, lantern_error* error);
+LANTERN_API const lantern_telemetry_settings* lantern_kept_telemetry_settings_get(
+    const lantern_kept_telemetry_settings* settings);
+LANTERN_API void lantern_kept_telemetry_settings_free(lantern_kept_telemetry_settings* settings);
+LANTERN_API lantern_status lantern_server_set_telemetry_settings(
+    const lantern_server* server, const lantern_telemetry_settings* settings, lantern_error* error);
+/* Erases what is too old, and what a device that is gone sent. Reading and
+ * sending do too: call it once a day, for a server that nobody asks. */
+LANTERN_API lantern_status lantern_server_sweep_telemetry(const lantern_server* server, lantern_error* error);
+/* For the app's own pages, which read telemetry for a use, one of
+ * LANTERN_TELEMETRY_USE_*, and get only what that use is in effect for
+ * (L-5.10-27): VIEW for what is shown console by console, STATISTICS for what is
+ * counted with the others', MESSAGES to choose whom to write to, RANKINGS for
+ * what they are counted from. USAGE for another. The entries of an account, or
+ * of everyone (`user` NULL or ""), the last received first. */
+typedef struct lantern_kept_telemetry lantern_kept_telemetry;
+LANTERN_API lantern_status lantern_server_telemetry(const lantern_server* server, uint32_t use,
+    const char* user, const lantern_allocator* allocator, lantern_kept_telemetry** out, lantern_error* error);
+LANTERN_API size_t lantern_kept_telemetry_count(const lantern_kept_telemetry* entries);
+/* Fills `*out` (its struct_size set) with the entry at `index`, its texts
+ * borrowed from `entries`; false beyond the end. */
+LANTERN_API bool lantern_kept_telemetry_at(
+    const lantern_kept_telemetry* entries, size_t index, lantern_telemetry_info* out);
+LANTERN_API void lantern_kept_telemetry_free(lantern_kept_telemetry* entries);
+/* An entry's document, its uses those in effect. LANTERN_ABSENT when there is
+ * none for that use. */
+LANTERN_API lantern_status lantern_server_telemetry_document(const lantern_server* server, uint32_t use,
+    const lantern_telemetry_key* key, const lantern_allocator* allocator, lantern_telemetry** out,
+    lantern_error* error);
+/* What changed on a console, by the day the server learned of it (L-5.10-38). */
+typedef struct lantern_telemetry_change
+{
+    size_t struct_size;
+    const char* day; /* "2026-12-23" */
+    const char* part; /* "app", "system", "apps" or "homebrew" */
+    bool known; /* false from when the part is not known any more: no `before` nor `after` then */
+    /* The app, the system, the game or the homebrew, as the document has it, in
+     * JSON; "" when there was none, or is none any more. */
+    const char* before;
+    const char* after;
+} lantern_telemetry_change;
+/* An entry's history: its changes, the oldest first; and the minutes played in
+ * the weeks that were over, in their order, a game that was not played being
+ * left out. LANTERN_ABSENT when it has none for that use. */
+typedef struct lantern_telemetry_history lantern_telemetry_history;
+LANTERN_API lantern_status lantern_server_telemetry_history(const lantern_server* server, uint32_t use,
+    const lantern_telemetry_key* key, const lantern_allocator* allocator, lantern_telemetry_history** out,
+    lantern_error* error);
+LANTERN_API size_t lantern_telemetry_history_change_count(const lantern_telemetry_history* history);
+LANTERN_API bool lantern_telemetry_history_change_at(
+    const lantern_telemetry_history* history, size_t index, lantern_telemetry_change* out);
+LANTERN_API size_t lantern_telemetry_history_played_count(const lantern_telemetry_history* history);
+LANTERN_API bool lantern_telemetry_history_played_at(
+    const lantern_telemetry_history* history, size_t index, lantern_telemetry_minutes* out);
+LANTERN_API void lantern_telemetry_history_free(lantern_telemetry_history* history);
+/* Since API 35. The lists of games of the week (§ 6.5), whole, for the server's
+ * own pages: a caller gets of each the 20 first apps it may see, and none of
+ * fewer than 3. LANTERN_ABSENT without the use RANKINGS. The first call of a week
+ * counts them, here or for a caller: make one each Monday (UTC), or the
+ * activity may no longer hold the four weeks that MOST_DOWNLOADED needs. The
+ * editions of a game are games of their own: nothing here groups them. */
+typedef struct lantern_kept_rankings lantern_kept_rankings;
+LANTERN_API lantern_status lantern_server_rankings(const lantern_server* server,
+    const lantern_allocator* allocator, lantern_kept_rankings** out, lantern_error* error);
+/* The day they were counted, the weeks they are of ("2026-W48"), and how many
+ * accounts each game had at least. */
+LANTERN_API lantern_str lantern_kept_rankings_get_calculated(const lantern_kept_rankings* rankings);
+LANTERN_API lantern_str lantern_kept_rankings_get_first_week(const lantern_kept_rankings* rankings);
+LANTERN_API lantern_str lantern_kept_rankings_get_last_week(const lantern_kept_rankings* rankings);
+LANTERN_API uint32_t lantern_kept_rankings_get_accounts(const lantern_kept_rankings* rankings);
+/* The games of one list, the first of it first; none for a list that is not
+ * given. */
+LANTERN_API size_t lantern_kept_rankings_count(
+    const lantern_kept_rankings* rankings, lantern_ranking ranking);
+LANTERN_API bool lantern_kept_rankings_at(
+    const lantern_kept_rankings* rankings, lantern_ranking ranking, size_t index, lantern_ranked_game* out);
+LANTERN_API void lantern_kept_rankings_free(lantern_kept_rankings* rankings);
+/* Since API 35. Writes to the accounts of consoles chosen by their telemetry, as
+ * lantern_server_write_message() does: one message for each account, by name,
+ * that says it was chosen and for which consoles (L-5.9-48). `entries` is what
+ * lantern_server_telemetry() gave for MESSAGES, the only agreement to be chosen;
+ * `chosen` the indexes of those to write to (NULL: all of them). One that
+ * stopped it since, or agreed anew, is left out, and an account with none left
+ * gets nothing (L-5.9-51): compare `*out` (which may be NULL) with what was
+ * asked. The same `client_id` again gives the same messages, and writes those
+ * that an error kept from being written. USAGE for a `user`, `everyone` or
+ * `reply_to`, for what lantern_server_write_message() refuses, and without
+ * `telemetry`, or a message store that has `untarget`. */
+LANTERN_API lantern_status lantern_server_write_to_consoles(const lantern_server* server,
+    const lantern_server_message* message, const lantern_kept_telemetry* entries, const size_t* chosen,
+    size_t chosen_count, const lantern_allocator* allocator, lantern_kept_messages** out,
+    lantern_error* error);
 
 /* ------------------------------------------ Writing a static library (§ 21) */
 

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from lantern.chunks import FIXED, index_file
 from lantern.server._sqlite import SqliteFile, StoreSchemaError
 
 __all__ = [
@@ -158,11 +159,19 @@ def hash_pending(
     limit: int = 100,
     on_hashed: Callable[[str, str], object] | None = None,
     should_stop: Callable[[], bool] | None = None,
+    on_index: Callable[[str, bytes], object] | None = None,
+    chunker: str = FIXED,
 ) -> int:
     """Hashes up to `limit` pending files, read in place under `roots` (by source); how many were recorded.
 
     A file that changed or vanished while it was read stays pending, or is removed by the next `sync`: the hash
-    is kept only if the validators still match. `should_stop` is asked between files, to end early."""
+    is kept only if the validators still match. `should_stop` is asked between files, to end early.
+
+    `on_index` is given each file's SHA-256 and the bytes of its chunk index (SPEC.md § 22.1), made in the same
+    read, before the hash is recorded: a file that is listed then has its index. `chunker` is FIXED, which costs
+    nothing more than the hash and lets clients check a file read from a mirror as it comes (§ 22.4, § 22.5), or
+    ALG, which looks at each byte a second time for updates by differences. A file too large for any is hashed
+    alone."""
     done = 0
     for row in store.pending(limit, tuple(roots)):
         if should_stop is not None and should_stop():
@@ -172,12 +181,18 @@ def hash_pending(
             before = file.stat()
             if (before.st_size, before.st_mtime_ns) != (row.size, row.mtime_ns):
                 continue
-            digest = sha256_file(file)
+            if on_index is None:
+                digest, index = sha256_file(file), None
+            else:
+                found = index_file(file, alg=chunker)
+                digest, index = found.sha256, found.cdc
             after = file.stat()
         except OSError:
             continue
         if (after.st_size, after.st_mtime_ns) != (row.size, row.mtime_ns):
             continue
+        if on_index is not None and index is not None:
+            on_index(digest, index[1])
         if store.set_hash(row, digest):
             done += 1
             if on_hashed is not None:

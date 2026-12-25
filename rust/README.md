@@ -2,8 +2,48 @@
 
 The Rust library of the [Lantern protocol](https://lantern.boreale.dev/), the
 open protocol between console homebrews and the library servers people run at
-home. Draft 0.11, nothing released yet. The plan is in the workbench; this
-README says what is there.
+home. Draft 0.11: the API changes until 1.0. The versions are on
+[the releases page](https://github.com/boreale-labs/lantern-sdk/releases), since
+0.5.0, and not on crates.io yet: name the tag of one in `Cargo.toml`.
+
+```toml
+lantern-protocol = { git = "https://github.com/boreale-labs/lantern-sdk", tag = "v<version>" }
+```
+
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | ✓ | ✓ |
+| `telemetry` | ✓ | ✓ |
+| `pickups` | – | – |
+| `queue` | ✓ | ✓ |
+| `companions` | – | – |
+| `offline` | ✓ | ✓ |
+<!-- families:end -->
 
 ## What is there
 
@@ -84,6 +124,44 @@ README says what is there.
   (L-9.4-11). Checked byte for byte against
   `vectors/encrypted-saves.json`.
 
+- **An app's own backups** (SPEC.md § 9.5, `lantern-app-e2e-1`, scope
+  `app_backups`): what an app holds of its user and no game's save does (a play
+  history, settings, lists), kept on a server and encrypted on the device under
+  the same `SaveKey` and recovery phrase as the saves. There is no form in
+  clear. The scope `saves` does not give it: a device that paired without
+  `app_backups` pairs again.
+
+  ```rust
+  const APP: &str = "org.example.shelf"; // the app's own homebrew id
+  // Offered to this account, and not closed to new ones; asked for this server alone (L-9.5-12).
+  if client.app_backups_open()? && they_agreed(&server_name) {
+      let header = e2e::new_app_header(&key, APP, &entropy)?; // one for each backup
+      let sealed = e2e::encrypt_app(&key, APP, &content, &header)?;
+      client.send_app_backup(APP, &sealed, None)?; // after a cut, the same `sealed` again
+  }
+  let mine = AppBackupsOptions { homebrew: Some(APP.to_owned()), ..Default::default() };
+  for backup in client.all_app_backups(&mine)? { // the newest first, from every device
+      if backup.encryption.key_id != key.key_id() {
+          continue; // ask for that key's recovery phrase before making a new key (L-9.5-15)
+      }
+      let content = client.open_app_backup(APP, &backup, &key)?; // whole, or `Error::RefusedBackup`
+      break;
+  }
+  client.delete_app_backups(APP, None)?; // all of them; `delete_app_backup` erases one
+  ```
+
+  `send_app_backup` takes bytes already encrypted, never the content nor the
+  key, and refuses before anything leaves what is not an app's encrypted
+  backup, what is above `limits.app_backup_size`, and any where the family is
+  absent or closed. Where the server takes no new one, `offers("app_backups")`
+  is still true: offer to restore and to erase those it has. `open_app_backup`
+  compares the homebrew, the scheme and the key's id before it downloads; a
+  backup opens for its own homebrew alone. Showing the phrase before the first
+  backup (L-9.5-16), asking before a restored one replaces anything (L-9.5-18)
+  and putting no token and no key in the content (L-9.5-13) are the app's to do.
+  Checked byte for byte against `vectors/app-backups.json`, and with the Python
+  library both ways (`tests/app_backups_cross.rs`).
+
 - **Administration** (SPEC.md § 5.7, scope `admin`): accounts (list, make,
   freeze or change scopes, delete with `confirm`), devices (list, revoke),
   waiting pairings (list, approve with its grant, refuse), invitations (list,
@@ -110,6 +188,93 @@ README says what is there.
   after a cut: the server keeps one message. The size is in bytes of UTF-8,
   checked against `limits.message_size` before it is sent. Show a message as
   plain text and open no address it holds by yourself.
+
+  A message of the server may hold more than its text: a level, a display,
+  blocks, an image, buttons. `lantern_protocol::messages::shown` says what to
+  show of it from what your app can do (`Abilities`): the level, whether it
+  counts in the badge, the display, its blocks or its `body`, the buttons. A part
+  it does not know is never an error, and the text is always enough:
+
+  ```rust
+  use lantern_protocol::messages::{Abilities, shown};
+
+  let able = Abilities { actions: &["open_title", "link", "answer"], ..Abilities::default() };
+  for message in client.messages(&AdminList::default())?.items {
+      let seen = shown(&message, &able);
+      // Checked before anything decodes it; `None`: show the message without it.
+      let picture = message.image.as_ref().map(|i| client.message_image(i)).transpose()?.flatten();
+  }
+  client.answer_message(&id, "yes")?; // one of the choices of its button `answer`
+  ```
+
+  Before a link opens, ask, with its host (`link_host`). `share_views(true)`,
+  only when the user says so, lets the administrators see when a message was
+  seen; `say_seen` then says it, and sends nothing while the account did not
+  agree. An administrator's app writes the same parts
+  (`AdminMessageCreate::with_rich`, which writes `body` too, `MessageBlock` and
+  `MessageAction`; `keep_message_image` sends an image first): they are refused
+  before they are sent when the server does not announce them in `limits`.
+  `admin_message_recipients` gives whom a message went to and their answers: an
+  account whose `views` is false does not share what it saw, never show it as
+  "not seen".
+
+- **Telemetry** (SPEC.md § 5.10, scope `account`): what a console says of
+  itself (its system, its installed apps, its homebrew, its play time), to a
+  server that asks for it and once its user agreed, each section and each use
+  on its own. `lantern_protocol::telemetry` holds the rules, without input or
+  output; the client sends nothing outside of them.
+
+  ```rust
+  use lantern_protocol::telemetry::{Agreement, Readings, document};
+
+  let mut plan = client.plan_telemetry(agreed.as_ref())?;
+  if let Some(ask) = &plan.ask {
+      // Name the server, each section, each use, how long a history is kept; nothing ticked beforehand.
+      let (sections, uses) = my_screen(ask); // both empty: refused, for good
+      let answered = plan.answered(&sections, &uses, &OsEntropy)?;
+      keep(&answered.to_json()); // `Agreement::from_json` reads it back
+      plan = client.plan_telemetry(Some(&answered))?;
+      agreed = Some(answered);
+  }
+  // Once a day at most. `None`: nothing may leave.
+  if let (Some(made), Some(under)) = (document(&plan, &app, readings)?, &agreed) {
+      // `console`: drawn once with `new_console_id`, never from the hardware, and kept.
+      let entry = client.send_telemetry(&console, APP, &made, under, None)?;
+      agreed = Some(under.taking(&entry)); // what its user stopped from elsewhere
+  }
+  client.stop_telemetry(&console, APP, Some("play"))?; // `None`: all of this app's
+  ```
+
+  `plan_telemetry` asks for what is new only: a refused section is not asked
+  again, and a longer history is asked once. `document` leaves out what was not
+  agreed to and says what was refused; a section left `None` in `Readings` is
+  not known, which is not the same as an empty one. A `410` (`ProblemKind::Gone`)
+  means that its user stopped it from elsewhere: `Agreement::ended`, and nothing
+  asks again. `telemetry`, `all_telemetry` and `telemetry_entry` give back what
+  the server keeps, `stop_all_telemetry` erases it for every console, and
+  `week_of` and `minutes_played` count the weeks of play. The screen, forgetting
+  the agreement at sign-out and keeping telemetry out of backups are the app's.
+
+- **Rankings** (SPEC.md § 5.10, § 6.5): the use `rankings` puts games in lists
+  that every user of the server sees. The screen of the agreement says so, and
+  that a game needs `ask.rankings_accounts` accounts to be in one, the server
+  owner's own number; at 1 or 2, that others may guess who plays (L-5.10-58).
+  Lowered since, it is asked again, once. Agreed to without `view`,
+  `statistics` nor `messages`, only the play time and the installed apps leave.
+  To read them, the scope `library` is enough: they come with the other
+  sections, and `ranking_of` tells which is one, and which.
+
+  ```rust
+  use lantern_protocol::telemetry::ranking_of;
+
+  for section in client.sections()?.sections {
+      match ranking_of(&section) {
+          // Your own words, or `section.title`; the first of `apps` is the first of the list.
+          Some("most-played") => show_numbered("The most played", &section.apps),
+          _ => show_shelf(&section.title, &section.apps), // a shelf like another
+      }
+  }
+  ```
 
 - **What a server says of itself** (SPEC.md § 4.2): `about` in the handshake,
   and `server_icon`, the icon read without the token, on the server's origin
@@ -169,6 +334,224 @@ README says what is there.
   you asked an older peer for), and a reply whose `uid` is not a UUID is
   passed by.
 
+- **The mirrors a grant names** (SPEC.md § 19.7): a server may name, in the
+  answer to a file's grant, mirrors that serve it to the holder of that grant
+  (`Grant::sources`). `Sources::with_grant_sources` has `download_via` and
+  `download_app_via` try them first, in the server's order, then the peers, the
+  public mirrors and the server:
+
+  ```rust
+  let mirrors = HttpMirrors::default();          // http_transport, feature `http`
+  let memory = MirrorMemory::new();              // one per server, kept while the app runs
+  let sources = Sources::new().with_grant_sources(&mirrors, &memory);
+  client.download_app_via(&app, &mut FileSink::new("frostline.nsz"), &sources)?;
+  ```
+
+  Nothing is taken on a mirror's word. It gets the grant and nothing else, over
+  a connection checked first: by the `spki` the server gave, else by the CA
+  store, and nobody is asked (L-19.7-6, L-19.7-18). The file is read as ranges
+  of 64 MiB; with the server's chunk index (the app's `chunks`,
+  `Sources::with_chunks` for another file) each chunk is checked before it is
+  kept, so that a source that lies, refuses, redirects, is silent for 10
+  seconds or slows down costs the chunk it was sending, and the next one goes on
+  from there. One that asks to come back later (`429`, or `503` with
+  `Retry-After`) is passed by until then, while the next one serves, and is
+  asked again (Annex B.2). Without an index the file is checked at its end, and read again
+  without who gave it when it is wrong. The server's own failure is the only
+  error; what was checked by then stays in the sink for the next call.
+  `MirrorMemory` leaves a mirror that lied alone for an hour (L-19.7-10) and
+  keeps how fast each one was: for a file of 100 MB or more with an index, the
+  first three are measured with 4 MiB each of the file itself (L-19.7-20).
+  `sources` has what a client decides, checked against `vectors/sources.json`
+  (`usable_sources`, `source_trusted`, `after_source`, `choose_source`); a
+  transport of your own implements `SourceTransport`.
+
+- **What slows a download** (SPEC.md § 6.7, § 5.10; `transfers`):
+  `ClientOptions::pace` hears what the server and its mirrors say of their own
+  pace (`Lantern-Pace`), as the bytes of each request begin. With it, a download
+  also waits for a server that asks to come back later (`429`, or `503` with
+  `Retry-After`: Annex B.2), the time it says or longer, `longest_wait` in all
+  without a byte (ten minutes). Without it, or past that, the call fails with
+  the server's error, its `retry_after` and its `pace`: nobody could stop the
+  wait.
+
+  ```rust
+  impl PaceWatch for Screen { // on the thread that downloads
+      fn heard(&self, heard: &Heard<'_>) {
+          if !heard.wait.is_zero() {
+              self.later(heard.wait); // once a second while it waits
+          } else if heard.source != Source::Peer {
+              self.pace(heard.pace); // limited, busy, cold; `None` when it says nothing
+          }
+      }
+      fn pause(&self, time: Duration) -> bool { // 200 ms at most
+          std::thread::sleep(time);
+          !self.cancelled() // `false`: `Error::Stopped`
+      }
+  }
+  options.pace = Some(screen.clone());
+  ```
+
+  It is a hint for people: show it only once the app saw for itself that it
+  waits for the network, and not its own work or the storage. In WebAssembly,
+  where a thread cannot sleep, `pause` is the application's to write.
+
+  An app that measures its downloads has the cause of each, for its own advice,
+  and the section `transfers` of telemetry, for a user who agreed to it:
+
+  ```rust
+  let mut done = Download {
+      bytes: received,  // from this server and its mirrors, never from a peer
+      lasted,           // without the pauses, the sleep and the waits asked for
+      week: week_of(2026, 12, 24).unwrap_or_default(), // the console's own time zone
+      link: Some(Link::Wifi),
+      bars: Some(2),
+      storage: Some(Storage::Card),
+      ..Download::default()
+  };
+  done.spend(SlowCause::from(pace), waiting_for_bytes);
+  done.spend(SlowCause::Processing, decrypting);
+  done.spend(SlowCause::Storage, writing);
+  if done.slowed_by() == Some(SlowCause::Storage) {
+      advise_another_card(); // 70 % of the time or more
+  }
+  if done.counts() {
+      kept.push(done); // 200 MB and 60 s at least; four weeks of them, on the device
+  }
+  readings.transfers = transfers::section(&kept, &this_week); // then `telemetry::document`
+  ```
+
+- **A maintenance of the server** (SPEC.md § 4.4): the server still answers, and
+  closes some families for a while. Their calls fail with
+  `ProblemKind::InMaintenance`, which is neither `ServerError` nor a refused
+  token: keep the catalogue, the token and the files.
+
+  ```rust
+  match client.apps(&query) {
+      Err(Error::Problem(p)) if p.kind == ProblemKind::InMaintenance => {
+          screen.later(p.maintenance.as_ref(), p.retry_after); // always there
+      }
+      other => show(other?),
+  }
+  if let Some(now) = client.maintenance() { // planned or under way, as last said
+      screen.banner(now); // `text` is plain text; `end` is a hope, not a promise
+  }
+  ```
+
+  What is closed is not asked for: after a first refusal the calls of those
+  families fail at once, and those of the families in `open` go on. Once
+  `retry` seconds have passed, the next call reads the handshake first, once
+  for all that waits. An app that shows the maintenance does it by itself:
+  `Client::handshake_due` says when. The event `maintenance`, on the stream or
+  in a long poll, sets it at random over the time the server gives, so that a
+  thousand consoles do not come back together; a stream that a maintenance
+  closes waits for its end. A user who presses "try again" is never held back:
+  call `handshake`.
+
+  A file keeps what arrived of it. `PaceWatch::maintenance` has downloads wait
+  for the end when it gives `true`, and go on where they stopped, however long
+  it takes (`longest_wait` does not count here); `heard` is told the time left
+  every second. Without it they fail with the maintenance, and the next call
+  resumes. A mirror's `503` is never the server's maintenance, and mirrors go
+  on with the grants already given.
+
+  ```rust
+  fn maintenance(&self, now: &Maintenance) -> bool { // in `impl PaceWatch for Screen`
+      self.banner(now); // each time it is still there
+      !self.cancelled()
+  }
+  ```
+
+- **Waiting one's turn** (SPEC.md § 25): a server whose bytes are too few for
+  all may serve some while the others wait in a line. A file that waits has not
+  failed: it begins by itself when its turn comes. An app that shows it says so
+  in its `PaceWatch`:
+
+  ```rust
+  // in `impl PaceWatch for Screen`
+  fn can_wait(&self) -> bool {
+      true
+  }
+  fn queue(&self, place: &QueuePlace) -> bool { // waits however long: `longest_wait` does not count here
+      self.waiting(place.position, place.wait, place.priority); // "4th in line, about 6 minutes"
+      !self.cancelled()
+  }
+  ```
+
+  - `position` and `wait`, in seconds, are hints: either may be `None`, and both
+    may grow. `Client::place` gives the last one, `None` when nothing waits.
+  - The server is asked again after `retry` seconds, or at once when the event
+    `turn` comes to this client's stream or long poll. A client that downloads
+    hears no event: have the one that listens call `came` on the handle that
+    `Client::turn` gave. Only files wait: the catalogue goes on.
+  - `false` gives the place back, and the error is a `ProblemKind::Queued`,
+    neither `ServerError` nor `Unavailable`, with the place in `queue`; what
+    arrived of the file is kept. A download stopped by `pause` keeps its place:
+    `leave_queue` gives it back.
+  - **Without `can_wait`** the server is not told that this client can wait: it
+    sends the bytes, slowly while others wait.
+
+  `Client::queue_place` says where this device stands before it downloads, on a
+  server that offers `queue` (`None` on another): `line::FREE`, `line::FULL` (a
+  file asked now would wait, about `wait` seconds), `line::WAITING` or
+  `line::TURN`; it takes no place. `Client::use_queue_pass` has it go before the
+  others for one of the account's `passes`: only when the user presses the
+  button, for this wait. `ProblemKind::Conflict` says that there is no place, or
+  no pass left.
+
+- **While the server is away** (SPEC.md § 27): a server may sign in advance what
+  a device may read. With this _permit_, mirrors, and consoles nearby when its
+  owner allows it, go on giving games while it is unreachable. Only a token bound
+  to a device key (`set_token` with a `DeviceKey`) has one.
+
+  ```rust
+  // At each refresh of the catalogue; it asks the server once a day at most.
+  match client.permit(kept.as_ref(), Some("switch")) {
+      Ok(PermitNow::Kept) => {}
+      Ok(PermitNow::New(permit)) => kept = Some(*permit),
+      Ok(PermitNow::None) => kept = None, // this server gives none any more
+      Err(e) if erases_permit(&e) => kept = None, // the token was revoked, or the account frozen
+      Err(_) => {} // keep it: the server is only away
+  }
+  store.save(&catalogue, kept.as_ref().map(KeptPermit::to_json).transpose()?)?; // in one write, where the token is
+
+  // A file of the catalogue kept, whether the server answers or not.
+  let sources = Sources::new()
+      .with_grant_sources(&mirrors, &memory) // `HttpMirrors`, and the `MirrorMemory` of this server
+      .with_peers(&found, &peers, &pins); // the consoles found, `HttpPeers`
+  let source = client.download_without_server(&app, kept.as_ref(), &mut sink, &sources)?;
+  ```
+
+  - `KeptPermit::from_json` reads what was kept, checked again whole: start from
+    `None` when it fails.
+  - The server is asked first, always. The permit serves when it cannot be
+    reached, says nothing for ten seconds, or answers `5xx` other than a waiting
+    line; an answer such as `404` or `401` is the error as usual. While a holder
+    gives, the server is tried again each minute, and goes on with the file from
+    where it stands.
+  - The permit's mirrors come first, then two consoles at most, of a private
+    network, over HTTPS. One that drips, or asks to wait for longer than
+    `ClientOptions::longest_wait`, is left; a slow one alone is cut now and then
+    to try the server. A mirror is known by its `spki`, or by the CA store; a
+    console by the card its server signed for its certificate, so the user is
+    asked nothing and no pin changes (L-27.5-7). Until then it is sent no permit.
+  - Each request is signed by the device key for the certificate the holder
+    shows, so what a holder receives opens nothing elsewhere. It holds no name,
+    token or server address.
+  - Sizes, hashes and chunk indexes are the server's own, from the catalogue
+    kept: a holder that lies is left, and the next one goes on from the last
+    chunk checked. A clock that drifted is put right by the holder's `Date`,
+    once, for these requests alone (L-27.6-5).
+  - Without anyone to give the file, the error is the server's own.
+    `Client::read_without_server` is the same for an installer, as
+    `read_app_checked`.
+
+- **Installing as it reads** (SPEC.md § 22.5): `Client::read_app_checked` (and
+  `read_checked`) hands an installer the file a chunk at a time, from the same
+  sources, each chunk held whole and checked by the server's index first. It
+  refuses a file without an index before it reads a byte, and only its `Ok`
+  makes the installation final: the whole file was checked too (L-22.5-3).
+
 - **Pinning peers** (SPEC.md § 19.6): a peer's certificate is its own, so the
   client pins it per peer `uid`, as it pins its server's. A peer that speaks
   HTTPS announces `spki` in its reply and DNS-SD record (`Peer::spki`), and
@@ -216,8 +599,10 @@ README says what is there.
   `format_sync_time`).
 
 - **Differential updates** (SPEC.md § 22, feature `deltas`): `chunks` is the
-  chunker `lantern-cdc-1` (`cut_file`, `gear`, `chunk_bounds`), a file's chunk
-  index (`build_chunk_index`, `chunks_ref_for`, `chunk_size_for`), the checks a
+  chunkers `lantern-cdc-1` (`cut_file`, `gear`, `chunk_bounds`) and
+  `lantern-fixed-1` (`Chunker::Fixed`, § 22.4), a file's chunk
+  index (`build_chunk_index`, `chunks_ref_for`, `chunk_size_for`, and
+  `index_file`, which hashes and cuts a file in one read), the checks a
   client makes before it uses one (`read_chunk_index`: bytes of the size and
   SHA-256 `chunks` gives, `schema` 1, a chunker it knows, its file's `sha256` and
   `size`, chunks of 1 byte to the chunker's most, 100,000 at most, their sizes
@@ -233,8 +618,10 @@ README says what is there.
   commits only once the file's `sha256` is right. It reads the whole file
   instead, and gives `None`, when the app has no index, the server withdrew
   the family, the index cannot be used, no chunk is in the seeds, or a range or
-  a chunk fails (L-22.3-4). The ranges are read from the server alone; a mirror
-  or a peer is read through `assemble`'s own `read` callback.
+  a chunk fails (L-22.3-4). These read from the server alone:
+  `download_app_via_with_seeds`, and `download_via_with_seeds` for another file,
+  take the ranges, or the whole file, from the sources of `download_app_via`,
+  each chunk checked before it is kept, and from the server last.
 
 - **Static libraries, read** (SPEC.md § 21): `static_library::StaticLibrary`
   reads a library served as files, over a `StaticSource` it is given: a folder
@@ -270,7 +657,10 @@ README says what is there.
   problem+json for every error, `Date` on every answer, and `Discovery`, the
   answer to LAN discovery (only to a local address, five a second at most).
   With the feature `axum`, `server::axum_adapter::router` gives a `Router` to
-  serve or to nest, files read in blocks on tokio's blocking threads.
+  serve or to nest, files read in blocks on tokio's blocking threads. A
+  stream of events or a long poll holds no thread while it waits: thousands
+  may be open at once. The runtime needs its timers (`enable_all`, as
+  `#[tokio::main]` does).
   `examples/demo.rs` serves a fictional library; the specification's
   conformance suite runs against it in CI, in the tests and as a program
   (`tests/server_conformance.rs`, `Lantern Core +titles +homebrew +cheats`).
@@ -305,10 +695,21 @@ README says what is there.
     frozen account is a 403 `account_frozen` with every feature at 0 but
     `pairing` and `signatures`; a token never holds a scope its account lost.
     `Request::remote` (the address; `axum_adapter` reads it when the router is
-    served with `into_make_service_with_connect_info`) keys the limits.
+    served with `into_make_service_with_connect_info`) keys the limits, an
+    IPv6 address by its /64. Of the signed requests remembered against a replay
+    (`Auth::nonce_limit`, 200,000), one device holds a tenth and one network a
+    quarter, or `Auth::nonce_network_limit`: past any, `429 slow_down`.
     Tested without a network (`tests/server_auth.rs`, the Rust client pairing
     with a key and reading signed included) and by the conformance suite with
     the token and the key of a device the test pairs and approves.
+  - **Behind a reverse proxy**, name it in `Options::trusted_proxies`
+    (`10.0.0.0/8`): the limits of pairing, of event streams and of remembered
+    signatures then count a client by its `X-Forwarded-For` address, as far as
+    these proxies vouch for it. By default none is trusted: every client shares
+    the proxy's allowance, and a client's own header never picks its address.
+    Two cases have no limit of signatures by network: a proxy you did not name,
+    when its address is local and it sends `X-Forwarded-For` or `Forwarded`,
+    and a named one that does not say who its client is.
   - **The other families of the library** (`server::Library`'s optional
     methods, each a default that offers nothing): `titles` (one, many up to
     the limit, `titles/changes` and `media/{name}` kept a year), `changes`
@@ -365,44 +766,365 @@ README says what is there.
     another content, `429` past the limits by minute and by day, erased in
     number and in time and with the account. `Server::write_message` writes
     from the application's own pages. Announcements need `Auth::with_admin`,
-    which lists the accounts.
-  - **What survives a restart** (feature `sqlite`): `SqliteActivity::open` and
-    `SqliteMessages::open` keep the activity and the messages in a file each,
-    readable by its owner alone, the same files as the Python and TypeScript
-    stores. One written by a newer version is refused (`StoreSchemaError`) and
-    left as it is. SQLite is built with the crate, so a C compiler is needed.
-    Accounts, tokens, requests, saves and sync are kept in memory or by the
-    application: `TokenRecord::new`, `StoredRequest::new`, `UploadSession::new`
-    and `Invitation::new` build again what a store of its own reads.
-  - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`; SPEC.md § 9): one
+    which lists the accounts. `Options::message_parts` says what the
+    administrators may put beyond a text: `MessageParts::default()` is
+    everything (the level `quiet`, displays, text in blocks, an image, buttons,
+    who saw it), `MessageParts::none()`, the default, a text alone.
+    `Server::set_message_parts` changes it while the server runs: a part turned
+    off leaves every message, those written before included, and turning
+    `views` off erases what was seen. `Server::keep_message_image` and
+    `Server::message_recipients` are for the application's own pages. A
+    `MessageStore` of your own has these methods to add (`answer`, `saw`,
+    `recipients`, `keep_image`, `targets`, `untarget`…).
+  - **Telemetry of the consoles** (`Options::telemetry`, `TelemetryStore`,
+    `MemoryTelemetry`, `Options::telemetry_settings`; SPEC.md § 5.10), for the
+    accounts that agreed. It is off until the owner names a use:
+    `TelemetrySettings::new(&["view", "statistics", "history"])`, whose fields
+    say the sections, the days an entry is kept (180), those of its history
+    (365; `None`: no limit), the size of a document and the entries of one
+    account. A document is kept only for the uses and the sections both
+    announced and agreed to, the last in place of the one before. Stopping
+    erases at once: one use, one section, one app of a console, or everything;
+    so do a sign-out, the end of the account and the owner's withdrawing of a
+    use or a section. `Server::telemetry` is for the application's own pages:
+    `entries(None, Some("statistics"))` and `document(&key, Some("statistics"))`
+    give nothing to a use that is not in effect; `set_settings` changes the
+    settings while the server runs, and `sweep`, called once a day, erases what
+    is too old. Nothing of a document is said in an error. An expired token, or
+    one your `Tokens` no longer lists, is a device gone: what it sent is erased,
+    so `Tokens::list` must not answer an empty list when it only failed.
+
+    The section `transfers` (what slows a console's downloads) is asked for
+    with the others unless `sections` leaves it out, and no history holds it
+    (L-5.10-64).
+
+    With the use `messages`, the application's own pages may choose by it whom
+    to write to (§ 5.9), and by nothing else:
+
+    ```rust
+    let records = server.telemetry().ok_or("no telemetry")?;
+    let mut old = records.entries(None, Some("messages"))?;
+    old.retain(|e| {
+        let document = records.document(&e.key, Some("messages"));
+        matches!(document, Ok(Some(d)) if runs_an_old_system(&d)) // your own condition
+    });
+    let message = AdminMessageCreate::to_consoles("System 23.0.1 is out.", kept_with_the_draft);
+    let sent = server.write_to_consoles(&message, &old, "ada")?; // one an account
+    ```
+
+    Each message says that it was chosen, and for which consoles of its account.
+    A console that stopped since it was chosen, or agreed anew, is left out:
+    compare what was sent with what was asked. After an error, the same
+    `client_id` finishes the send without a second message. Whenever the use
+    stops, by its user, by a sign-out, by its age or by the owner, the messages
+    kept name the console no more (L-5.9-51). A message posted to the route with
+    `targeted` or `targets` is refused (L-5.9-49).
+  - **Rankings** (`Server::rankings`, `Options::ranking_titles`; SPEC.md
+    § 5.10, § 6.5): the most played, rising, most installed and most downloaded
+    games, as sections of the library, once the telemetry has the use
+    `rankings`:
+
+    ```rust
+    let mut settings = TelemetrySettings::new(&["view", "rankings"]);
+    settings.rankings_accounts = 5; // from how many accounts a game is ranked: 1 or more
+    settings.rankings = vec!["most-played".into(), "rising".into()]; // all by default
+    settings.unranked = vec![Game::new("switch", "0100ABCD00010000")]; // left out by the owner
+    options.telemetry_settings = settings;
+    let titles = [("en", "Most played"), ("fr", "Les plus joués")]; // in English by default
+    options.ranking_titles.insert("most-played".into(), Text::by_language(titles));
+
+    let week = server.rankings()?; // every Monday (UTC)
+    ```
+
+    A game counts the accounts that agreed to it, one each whatever their
+    consoles, over the four weeks that are over, and is ranked from
+    `rankings_accounts` of them (5 by default). No list says how many, or who.
+    The count is kept with the telemetry and made once a week, by whoever asks
+    first: call `Server::rankings` on Mondays, since the activity, kept for
+    `Options::activity_days`, may no longer hold what the most downloaded need
+    (they also ask for the use `downloads`). Raising the number counts again at
+    once; lowering it asks the users again, and counts only those who agreed to
+    it. A list has 3 to 20 games of the library, of which a caller gets those it
+    may see; under 3, it has none. Only accounts get them, even where the
+    library is public, and a ranking that the library gives by itself is left
+    out. Turning the use off erases the lists; what a person stops is out of the
+    next count. `server::rankings::count` is the rule alone, without a store. A
+    `TelemetryStore` of your own has `rankings` and `keep_rankings` to add, and
+    keeps the number each user was told, `StoredTelemetry::rankings_accounts`.
+  - **What survives a restart.** The stores named `Memory…` forget everything,
+    and are what a server has unless told otherwise. These keep it, in the same
+    files as the Python library's, so that a server may be written again in the
+    other language and keep its own:
+
+    | Store | What it keeps | Where |
+    |---|---|---|
+    | `SqliteAccounts` | the accounts, their devices (a token's hash, never the token) and their invitations | a SQLite file |
+    | `SqliteRequests` | the requests for games | a SQLite file |
+    | `SqliteSync` | the sync data | a SQLite file |
+    | `SqliteActivity` | what the devices did | a SQLite file |
+    | `SqliteMessages` | the messages | a SQLite file |
+    | `SqliteTelemetry` | the telemetry | a SQLite file |
+    | `SqliteOffline` | the permits it signed, and what it took back | a SQLite file |
+    | `SqliteEvents` | the events of the streams and the long polls, the last `EventOptions::keep` | a SQLite file |
+    | `SqliteJournal` | the changes of a `MemoryLibrary`, for `changes` | a SQLite file |
+    | `FileSaves` | the save backups, and the uploads under way, which go on after the restart | a folder |
+    | `FileAppBackups` | the apps' own backups | a folder |
+
+    ```rust
+    let accounts = Arc::new(SqliteAccounts::open("accounts.sqlite3")?);
+    let journal = Arc::new(SqliteJournal::open("journal.sqlite3")?);
+    let library = MemoryLibrary::new("/api/lantern", entropy.clone()).with_change_log(journal);
+    let mut events = EventOptions::new(&*entropy);
+    events.store = Some(Arc::new(SqliteEvents::open("events.sqlite3")?));
+
+    let mut options = Options::new(uid, "My shelf", &*entropy);
+    options.secret = secret; // 32 random bytes that you keep: another one refuses the ids given before
+    options.auth = Some(Auth::new(accounts.clone(), accounts.clone(), entropy).with_admin(accounts));
+    options.requests = Some(Arc::new(SqliteRequests::open("requests.sqlite3")?));
+    options.sync = Some(Arc::new(SqliteSync::open("sync.sqlite3")?));
+    options.saves = Some(SaveOptions::new(Arc::new(FileSaves::open("saves")?)));
+    options.events = Some(events);
+    ```
+
+    - The files in SQLite ask for the feature `sqlite`, which builds SQLite
+      with the crate, so a C compiler is needed; the folders do not.
+    - A SQLite file is readable by its owner alone (on Unix). A link in its
+      place is refused, and so is a file written by a newer version
+      (`StoreSchemaError`), which is left as it is. Several processes may open
+      the same one. A folder is for one process at a time; an `index.json` of a
+      newer schema is read as empty and never written over: every write then
+      gets `503`.
+    - A file of an earlier version gains what it lacks when it is opened: one of
+      accounts of schema 1 becomes one of schema 2; those of messages from before
+      their parts, and of telemetry from before the rankings, keep their schema.
+    - With `SqliteEvents` and `SqliteJournal`, a client goes on after a restart
+      from the last id or `since` it has, in place of a `410` and a full read.
+      Processes may share the events' file, with the same `Options::secret`: a
+      stream of one sends the events of the others, within
+      `EventOptions::poll` (200 ms). A `MemoryLibrary` is filled anew at each
+      start: give each app the `id` it had, or a client takes it for another
+      one, and record in the journal (`ChangeLog::record`, `ChangeKind::Removed`)
+      what went while the server was stopped.
+    - When a store cannot be read or written, the answer is a `500`, told to
+      `Options::on_error`: never a `401`, which would have a device forget its
+      token. An event or a change that a full disk refused waits in memory until
+      the file takes it.
+    - Deleting an account erases what it had in every store, and its name from
+      the events told to several accounts; an account made again under the same
+      name finds nothing of it. The SQLite files overwrite what is erased, their
+      write-ahead logs too.
+    - `SqliteAccounts` also gives an account a rating cap (`set_rating_cap`) and
+      holds one device back without unpairing it (`set_suspended`: `403`
+      `account_frozen`). Cutting an account's scopes back cuts its devices', for
+      good.
+    - The TypeScript library's file of events has another layout: only Python's
+      is read here.
+
+    A store of the application's own implements the same traits (`Accounts`,
+    `Tokens`, `AccountAdmin`, `RequestStore`, `SaveStore`, `AppBackupStore`,
+    `SyncStore`, `EventStore`, `ChangeLog`…), each method giving a `StoreError`
+    when it fails. `TokenRecord::new`, `StoredRequest::new`,
+    `UploadSession::new`, `StoredAppBackup::new`, `Invitation::new`,
+    `StoredEvent::new` and `LoggedChange::new` build again what it reads.
+  - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`, `FileSaves`; SPEC.md § 9): one
     request, or a resumable upload with the offset and the final digest, the
     most recent backups kept per title, and encrypted ones (§ 9.4) kept as
     they come.
-  - **Requests** (`Options::requests`, `RequestStore`, `MemoryRequests`;
+  - **The apps' own backups** (`Options::app_backups`, `AppBackupStore`,
+    `MemoryAppBackups`, `Options::app_backup_limits`; SPEC.md § 9.5), which the
+    server cannot read. They are off until the owner says so:
+    `Options::app_backups_mode`, then `Server::set_app_backups_mode` from the
+    server's own settings. `AppBackupsMode::Off` puts the family at 0 and gives
+    nothing of what is kept, `Closed` refuses new ones (`403`,
+    `limits.app_backups_new: false`) and still lists, gives and erases the
+    others. One that is not encrypted is a `400`, and nothing of it is kept or
+    said back. Beyond `kept` (10) for a homebrew, a platform and a device, the
+    oldest of those goes, and no other's; `total` (256 MiB) bounds an account,
+    `413`, and nothing is dropped. The same bytes sent again by the same device
+    are the backup already kept (`200`). An account sees its own alone, an
+    administrator nobody's, and deleting the account erases them, whatever the
+    mode. `FileAppBackups` keeps them across a restart.
+  - **Requests** (`Options::requests`, `RequestStore`, `MemoryRequests`,
+    `SqliteRequests`;
     SPEC.md § 11): the table of states, and a request done when its title
     arrives in the library.
 
   - **Events** (`Options::events`, `EventOptions`; SPEC.md § 18): the stream
     at `<base>/v1/events` (`Body::Stream`: a reader that waits, read by a
-    thread of its own, which `axum_adapter` does; `retry`, `ready`, `id`s that
+    thread of its own; `axum_adapter` waits in the event loop instead; `retry`, `ready`, `id`s that
     are tokens of `changes`, as those of `changes` start a stream, `Last-Event-ID` or `?since=`, a heartbeat, an end
     at the lifetime or when the token is revoked or the account frozen) and
     the long poll (`changes?since=&wait=`). `library` events come from the
     library (`Library::on_change`, which `MemoryLibrary` calls; a library that
     does not calls `Server::library_changed`), `request`, `save`,
-    `message` (ids and counts, never the text) and `pairing` events from the server itself, each told only to the callers
+    `message` (ids, level and counts, never the text) and `pairing` events from the server itself, each told only to the callers
     that may see it (scope, account, platform, rating cap).
     `Server::shutdown` tells the streams and ends them. A client that is gone
     frees its slot at once (`Body::Stream::close`). The event `sync` tells
-    an account's streams of a collection that changed.
+    an account's streams of a collection that changed. The last
+    `EventOptions::keep` events are kept in memory, or by `EventOptions::store`.
   - **Peers** (`Options::peers`, `PeersOptions`; SPEC.md § 19.3): the grant
     key (an Ed25519 key of its own, never a device's), its public part in the
     handshake's `peers.key`, the same for every caller, and
     `GET <base>/v1/grants/sha256/{hex}`: a grant, `peers.lifetime` seconds
     long (300 by default, 900 at most), for an app or a homebrew package the
     caller may read (its platform, its rating cap), `404` for any other file.
-    The library names its mirrors itself, in `mirrors`.
-  - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`; SPEC.md § 20,
+    The library names its public mirrors itself, in `mirrors`; those that ask
+    for a grant (§ 19.7) are named by `PeersOptions::with_sources`, a function
+    asked for each grant (`SourceQuery`: the file, its size, the platform, the
+    caller's address and account). Name only a mirror that holds the file and
+    checked it (L-19.7-2), and go on serving the file: a mirror is a hint.
+    `spread` puts those that would do as well in an order that differs from one
+    caller to the next, the least busy first (L-19.7-19). An address or an
+    `spki` that is not one is left out, a private address is named to callers of
+    a private network alone (L-19.7-4), 8 at most, and a function that fails
+    costs no grant (`Options::on_error` is told).
+  - **A maintenance** (`Server::maintenance`, `PlannedMaintenance`; SPEC.md
+    § 4.4), planned or at once:
+
+    ```rust
+    let mut plan = PlannedMaintenance::default();
+    plan.start = Some(in_an_hour); // Unix seconds; now without it. Planned, it closes nothing yet
+    plan.end = Some(in_three_hours); // without it, it ends by itself after `longest` (a day)
+    plan.text = Text::from("The shelf moves to a larger disk."); // or one in each language
+    plan.open = vec!["events".into(), "saves".into()]; // the families that go on
+    plan.spread = 900; // over how long the consoles come back: 60 s for a few, 900 for a thousand
+    let planned = server.maintenance().plan(plan)?;
+    server.maintenance().stop(); // over, or called off
+    ```
+
+    The handshake says it, the streams of events hear of it, and what is closed
+    answers `503` with the code `maintenance` and a `Retry-After` drawn for each
+    answer. `peers` in `open` leaves the grants, and so the mirrors. It begins
+    and ends by itself, and:
+
+    - **the owner is never locked out**: everything goes on for the scope
+      `admin` (`admin: false` changes it), and `plan` and `stop` are calls of
+      your program, which needs no token;
+    - **the files begun before it go on** for `grace` (15 minutes; 0 for none);
+    - **`accounts: false`** says that the accounts cannot be read, while they are
+      restored: a token gets `503`, never a `401` that would have the consoles
+      forget it. Nobody is known as an administrator then;
+    - **a restart forgets it, unless you keep it**: `planned()` gives what to
+      write with `serde` (`None` once it is over), and `plan` takes it back at
+      the next start, with the end it had.
+
+    Each process of a server has a `Maintenance` of its own
+    (`Options::maintenance` takes one you made): plan it in every one, with the
+    same `start`. The library starts no thread: the time planned is looked at
+    with each request, and while a stream or a long poll is open; a host whose
+    own listener (`listen`) must hear of it with nobody there calls `follow`
+    from a timer. A host that adds routes, or serves the files itself, calls
+    `check_open(&request, "library", Some((sha256, size)))` and answers with
+    `problem_reply` when it gives a `Problem`.
+  - **What slows a file** (`Options::pace`, `Pacer`; SPEC.md § 6.7): a
+    function asked for each file (`PaceQuery`: its SHA-256, its size, the
+    caller's address and account) says what is true of these bytes, or nothing:
+
+    ```rust
+    options.pace = Some(Arc::new(move |query| {
+        Ok(if limits.slows(query.account.as_deref()) {
+            Some(Pace::Limited { on: Some(PaceOn::Account), ends_in: Some(limits.seconds_left()) })
+        } else {
+            downloads.many().then_some(Pace::Busy)
+        })
+    }));
+    ```
+
+    It is sent as `Lantern-Pace` with the bytes of a file, never with a `HEAD`,
+    is shown to the pages of `cors_origins`, and tells whose limit it is to a
+    caller with a token alone (L-6.7-3). It holds nothing back: the limit is
+    your server's. Slow the bytes rather than refuse them; to have a client come
+    back later all the same, answer `Problem::new(429, "slow_down", …)` with a
+    `Retry-After` in its `headers`.
+  - **A line for the files** (`Options::queue`, `FileLine`; SPEC.md § 25): the
+    crate decides nothing. It asks yours before the bytes of an app or of a
+    homebrew, and says what it was told:
+
+    ```rust
+    impl FileLine for Queue {
+        /// `None` when it is served now.
+        fn place(&self, caller: &LineCaller, file: &LineFile) -> Result<Option<QueuePlace>, StoreError> {
+            if self.take(&caller.key) {
+                return Ok(None);
+            }
+            Ok(Some(self.standing(&caller.key))) // its `state`: `line::WAITING`; `position`, `wait`, `retry`, `keep`
+        }
+        // …
+    }
+
+    options.queue = Some(Arc::new(queue));
+    server.turn_came(&key, 60)?; // a turn has come: its device hears the event `turn`, and need not ask often
+    ```
+
+    - `look` answers `GET /v1/queue` and takes no place, `leave` gives a place or
+      a turn back, and `use_pass` gives `None` when there is no place, or no pass
+      left (`409`).
+    - `LineCaller::key` names the device, whatever it opens, and holds no address
+      nor token; `account` is whose places are served in turn. A device has one
+      place.
+    - `LineFile::can_wait` is false for a client older than the line: it takes
+      its place like another, but its bytes are sent, with `Lantern-Pace: busy`.
+      Holding them back until its turn is your server's, around the answer's
+      body, as for the pace; so is knowing when an answer ends, which frees a
+      turn.
+    - What is refused anyway takes no place, a maintenance included; its time
+      does not count in `keep`: `Server::maintenance` says when there is one.
+    - A line that fails goes to `Options::on_error`, and the file is sent.
+      `Server::set_queue` sets it, or removes it, while the server runs.
+  - **Permits for when the server is away** (`Options::offline`, `OfflineStore`,
+    `MemoryOffline`, `SqliteOffline`; SPEC.md § 27): they need accounts
+    (`Options::auth`) and `Options::peers`, whose key signs them too.
+
+    ```rust
+    // What it signed, to take it back: never in memory on a real server
+    let mut offline = OfflineOptions::new(Arc::new(SqliteOffline::open("offline.sqlite3")?));
+    offline.settings.lifetime = 7 * 86_400;
+    offline.mirrors = Some(Arc::new(|asked| Ok(north(asked)))); // the mirrors that take permits, each with its spki
+    options.offline = Some(offline);
+
+    let mut settings = server.offline_settings(); // its owner's switches, while it runs
+    settings.peers = true;
+    server.set_offline(settings)?;
+    ```
+
+    - A permit cannot be called back from a holder that is cut off too:
+      `lifetime` (an hour to 30 days) is the longest that a right taken away can
+      last there. Say so where the owner sets it (L-27.7-1).
+    - What is withdrawn needs no call of yours. At each request of the family,
+      the lists it signed are compared with what each device may read now: a
+      device revoked, an account frozen or deleted, a scope or a rating cap, a
+      file hidden or removed are found there, and mirrors learn of them within a
+      minute.
+    - `OfflineOptions::away` gives the SHA-256 of the files that are away for a
+      moment (a disk unplugged), which are not withdrawn for that; it fails while
+      the library is being read, rather than withdraw everything.
+    - Who gives on permits, a mirror or a console that shares, asks a
+      `server::Holder` before each file. The crate has no peer server: the route
+      is yours.
+
+      ```rust
+      let mut options = HolderOptions::new(&hello.uid, &grant_key, Arc::new(move || client.lock().unwrap().ask_withdrawn()));
+      options.spki = Some(spki);
+      options.account = Some(kept.says().account.clone()); // a console: the devices of its own account alone
+      (options.kept, options.save) = (state, Some(keep_state)); // to start again while its server is away
+      let holder = Holder::new(options)?;
+      holder.watch(); // asks each minute what was withdrawn
+
+      // GET <base>/v1/blobs/sha256/{sha}, with `Lantern-Permit`
+      match holder.admit(&request, sha) {
+          Ok(()) => give(sha, holder.date()), // this `Date`, for a client whose clock is wrong
+          Err(refused) => refused, // 403, the same whatever the reason
+      }
+      ```
+
+    - A console that shares needs HTTPS and its server's card
+      (`Client::share_card`, asked each day, given at `/v1/offline/cards/{uid}`);
+      it stops when its server refuses one, or says in its handshake that
+      consoles give no more (L-27.5-9), and says so with `Client::drop_card`.
+    - A mirror behind a proxy of the same device that holds the certificate
+      listens on loopback, with its name in `HolderOptions::hosts`.
+  - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are
     gone), written by § 20.4's rule (`sync::sync_merge`, the one the client
@@ -418,7 +1140,8 @@ README says what is there.
     bytes `chunks` gives the size and SHA-256 of, cached for good. A
     `MemoryLibrary` that is asked for `with_deltas` cuts each file as it takes
     it (`lantern-cdc-1`, at the size given or the one the file's length
-    suits; none for a file shorter than a chunk), sets the app's or package's
+    suits, or `lantern-fixed-1` of 4 MiB `with_chunker(Chunker::Fixed)`, for
+    files that mirrors serve and no update shares; none for a file shorter than a chunk), sets the app's or package's
     `chunks` and drops the index with the app. The handshake's `deltas` is
     the index's `schema`.
   - **The generator of static libraries** (`server::static_export`; SPEC.md

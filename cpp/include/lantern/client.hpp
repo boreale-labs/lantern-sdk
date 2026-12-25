@@ -10,9 +10,11 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -25,18 +27,27 @@
 #include <lantern/error.hpp>
 #include <lantern/events.hpp>
 #include <lantern/http_signature.hpp>
+#include <lantern/line.hpp>
+#include <lantern/maintenance.hpp>
 #include <lantern/memory.hpp>
+#include <lantern/nearby.hpp>
+#include <lantern/offline.hpp>
 #include <lantern/peer_trust.hpp>
 #include <lantern/peers.hpp>
+#include <lantern/sources.hpp>
 #include <lantern/sync.hpp>
 #include <lantern/system.hpp>
+#include <lantern/telemetry.hpp>
 #include <lantern/tls.hpp>
+#include <lantern/transfers.hpp>
 #include <lantern/transport.hpp>
 #include <lantern/types.hpp>
 #include <lantern/url.hpp>
 
 namespace lantern
 {
+
+class SaveKey; // encrypted_save.hpp
 
 // § 3.4: a route, a parameter or a schema going away.
 class DeprecationLog
@@ -102,6 +113,22 @@ struct ClientConfig
     // Told of it (system.hpp); without one, an exact version is refused
     // (Category::refused) and a floor goes on (L-6.1-9).
     SystemDecider* system_decide = nullptr;
+    // Hears what a server or a mirror says that slows a file (transfers.hpp,
+    // § 6.7). With one, a download waits for a server that asks to come back
+    // later (429, or 503 with Retry-After: Annex B.2), `longest_wait` in all
+    // without a byte; without one, or past it, the call fails with its status
+    // and Error::retry_after(), since nobody could cancel the wait. A mirror
+    // that asks for it is passed by until then in both cases.
+    PaceWatch* pace = nullptr;
+    std::chrono::seconds longest_wait { 600 };
+    // What the clients of one server, with the same token, share of its maintenance (maintenance.hpp, § 4.4),
+    // so that they wait together. It must outlive them. Null: the client has its own.
+    ServerMaintenance* maintenance = nullptr;
+    // What the clients of one server, with the same token, share of its line for files (line.hpp, § 25): with
+    // one, and `pace`, the server is told that they can wait, and a download waits for its turn, however long
+    // (`longest_wait` does not count). It must outlive them. Null: the server sends the bytes, slowly while
+    // others wait.
+    ServerLine* line = nullptr;
 };
 
 // § 5.2: how a device asks to pair.
@@ -131,6 +158,8 @@ struct Pairing
     std::array<char, 19> fingerprint {};
     // Seconds to wait before the next poll (`interval`, more after a 429).
     std::uint32_t wait = 5;
+    // `wait` as it was before a maintenance made it longer (§ 4.4), and will be again.
+    std::optional<std::uint32_t> usual_wait;
 
     explicit Pairing(const allocator_type& allocator = {})
         : code(allocator)
@@ -161,26 +190,6 @@ struct SaveInfo
     // save key's id, sent as Lantern-Save-Encryption. Leave `profile` and
     // `note` out unless the user wants them shown (L-9.4-6).
     std::string_view encryption_key_id;
-};
-
-// Where a resumable upload reads the archive from (§ 9.3). It is read more than
-// once (the digest, the sending, each resumption): of an encrypted backup the
-// bytes must stay the same, byte for byte, through all of them (§ 9.4,
-// L-9.4-10), as a chunk's nonce is its index alone. Give a snapshot, or a
-// file nothing writes; EncryptingSource refuses a chunk that changed.
-class UploadSource
-{
-  public:
-    UploadSource()                               = default;
-    UploadSource(const UploadSource&)            = default;
-    UploadSource(UploadSource&&)                 = default;
-    UploadSource& operator=(const UploadSource&) = default;
-    UploadSource& operator=(UploadSource&&)      = default;
-    virtual ~UploadSource()                      = default;
-
-    // Fills `out` with the bytes from `offset` on; `out` is never past the
-    // archive's end.
-    [[nodiscard]] virtual Result<void> read(std::uint64_t offset, std::span<std::byte> out) = 0;
 };
 
 // An upload in progress: the app keeps it to resume after a restart.
@@ -236,6 +245,9 @@ struct DeltaOptions
     // ask refuses (L-19.6-5).
     PeerTrust* peer_trust = nullptr;
     std::span<const Mirror> mirrors;
+    // § 19.7: the file's sources (Client::find_sources()), asked before any
+    // of those.
+    FileSources* sources = nullptr;
     // Chunks to read are joined into one range when at most this many bytes
     // of chunks found in a seed lie between them (Annex B.13).
     std::uint64_t gap = 16384;
@@ -246,6 +258,20 @@ struct PageQuery
 {
     std::optional<std::uint32_t> page_size;
     std::string_view cursor;
+};
+
+// Client::pickups(). `console`: a console's id, or "current" for this one. `state`: "open", or one of the
+// states of pickups.hpp. Empty: every one.
+struct PickupsQuery
+{
+    // `{}`: GCC warns of a member left out of a designated initialiser otherwise
+    // NOLINTBEGIN(readability-redundant-member-init)
+    std::string_view console {};
+    std::string_view state {};
+    std::string_view platform {}; // overrides Lantern-Platform
+    std::optional<std::uint32_t> page_size {};
+    std::string_view cursor {};
+    // NOLINTEND(readability-redundant-member-init)
 };
 
 struct AppsQuery
@@ -277,6 +303,15 @@ struct CheatsQuery
     std::string_view build_id;
 };
 
+// § 9.5's list of an account's own backups of its apps.
+struct AppBackupsQuery
+{
+    std::string_view homebrew; // its id: that homebrew's alone
+    std::string_view platform; // overrides Lantern-Platform
+    std::optional<std::uint32_t> page_size;
+    std::string_view cursor;
+};
+
 // The families of § 4.2, for Client::offers().
 enum class Family : std::uint8_t
 {
@@ -298,6 +333,11 @@ enum class Family : std::uint8_t
     deltas,
     account,
     messages,
+    app_backups,
+    telemetry,
+    pickups,
+    queue,
+    offline,
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -353,6 +393,25 @@ class Client
     // The schema the server writes for a family, 0 when it does not offer
     // it to this caller (or before the handshake).
     [[nodiscard]] std::uint64_t offers(Family family) const noexcept;
+
+    // § 4.4: the server's maintenance, planned or under way, as it last said; nothing without one. Its fields
+    // are checked: show `text` as plain text, and `end` as no promise. While one is under way, the calls of
+    // the families it closes fail with Code::maintenance without asking the server, until it is time to ask
+    // again; one then reads the handshake first by itself. When the user asks to try again, call handshake().
+    [[nodiscard]] std::optional<Maintenance> maintenance() const;
+    // In how long an app that shows it calls handshake() again: 0 when it is time, nothing when nothing asks
+    // for it. The event `maintenance` draws it at random over the time the server gives.
+    [[nodiscard]] std::optional<std::chrono::milliseconds> handshake_due() const;
+
+    // § 25.2: where this device stands in the line for the server's files, before a download or during one:
+    // `free`, `full` (a file asked now would wait, about `wait` seconds), `waiting` or `turn`. It takes no
+    // place. Absent for a state this library does not know.
+    [[nodiscard]] Read<QueuePlace> queue_place();
+    // Gives its place, or its turn, back: its downloads were cancelled, or came from elsewhere (L-25.5-6).
+    [[nodiscard]] Result<void> leave_queue();
+    // Has it go before the others, for one of the account's `passes`: only when its user just asked for it,
+    // for this wait (L-25.5-8). Code::conflict without a place, or without a pass left.
+    [[nodiscard]] Read<QueuePlace> use_queue_pass();
 
     // The server's icon (§ 4.2, `about.icon`), checked before anything decodes it: its size, its SHA-256, a
     // PNG or a JPEG that is not animated and is as said (L-4.2-15). Nothing when the server has none, or one
@@ -421,6 +480,40 @@ class Client
         UploadSource& source, UploadProgress& progress, std::size_t max_chunk = std::size_t { 1024 } * 1024,
         std::string_view platform = {});
 
+    // § 9.5: what an app holds of its user (a play history, its settings), encrypted on the device
+    // (encrypted_save.hpp, with the homebrew's id) and kept where the server cannot read it. An app asks its
+    // user before the first one, naming the server (L-9.5-12), puts no token and no key in it (L-9.5-13), and
+    // asks again before a restored one replaces what the device holds (L-9.5-18).
+    //
+    // The account's, the newest first.
+    [[nodiscard]] Read<AppBackups> app_backups(const AppBackupsQuery& query = {});
+    // Whether the server takes new ones from this caller: false where it does not offer them, and where it is
+    // closed to new ones (offers(Family::app_backups) is then above 0: those it has are still read and
+    // erased).
+    [[nodiscard]] bool app_backups_open() const noexcept;
+    // Sends one, already encrypted: this never takes the content nor the key. After a cut, send the same
+    // bytes again, never a new encryption: the server answers with the entry it has (L-9.5-9). Nothing leaves
+    // when the server takes none (Category::unsupported), when the bytes are not an app's encrypted backup
+    // (unsupported), or above limits.app_backup_size (Category::limit).
+    [[nodiscard]] Read<AppBackup> send_app_backup(
+        std::string_view homebrew, std::span<const std::byte> sealed, std::string_view platform = {});
+    // The same read a piece at a time, such as from an EncryptingSource made with the homebrew's id: with an
+    // adapter that streams bodies (the three of adapters/ do), neither the content nor its encryption is
+    // whole in memory. To send the same bytes again, make the source again from the header kept and the same
+    // content.
+    [[nodiscard]] Read<AppBackup> send_app_backup(
+        std::string_view homebrew, UploadSource& sealed, std::uint64_t size, std::string_view platform = {});
+    // Downloads a backup of `homebrew` and hands what it holds to `out`, a chunk at a time. A backup of
+    // another homebrew, scheme or key is refused before anything is downloaded (L-9.5-15; Category::refused).
+    // Only a success says that `out` holds the content: on an error, `out` is told to restart() and nothing
+    // of it is to be used (L-9.4-1).
+    [[nodiscard]] Result<void> open_app_backup(
+        std::string_view homebrew, const AppBackup& backup, const SaveKey& key, DownloadSink& out);
+    [[nodiscard]] Result<void> delete_app_backup(const AppBackup& backup);
+    // Erases all the account has of a homebrew, from every device: on `platform` (or the configuration's), or
+    // on all when neither is given. No error when there was none.
+    [[nodiscard]] Result<void> delete_app_backups(std::string_view homebrew, std::string_view platform = {});
+
     // § 11.
     [[nodiscard]] Read<TitleRequests> requests(std::string_view platform = {});
     // 201 for a new request, 200 for the open one of the same title.
@@ -430,6 +523,11 @@ class Client
     // § 5.8: the account this device is of, and the device itself, for any active token, with the counts and
     // the scopes its scopes let it read.
     [[nodiscard]] Read<AccountDetails> account();
+    // Agrees, for the whole account, that the administrators know which of their messages were seen, or takes
+    // it back, which erases what was kept of it (L-5.9-55, scope messages). `account().views` says it, and
+    // has no value where the server does not keep it: ask nothing then. Ask the user first, `false` by
+    // default.
+    [[nodiscard]] Read<AccountDetails> share_views(bool share);
     // The account's devices, the last paired first; `current` is true on this one alone (scope account).
     [[nodiscard]] Read<AccountDevices> account_devices(const PageQuery& page = {});
     // Renames this device, says which app it runs now, or both; its token stays.
@@ -458,10 +556,91 @@ class Client
     [[nodiscard]] Result<void> mark_messages_read(std::string_view up_to);
     // Removes a message from the account's view, on every device; the administrators keep theirs.
     [[nodiscard]] Result<void> remove_message(std::string_view id);
+    // Answers a message whose button is `answer`: the id of one of its choices. The last answer is the
+    // account's, on every device, and the administrators see it (L-5.9-46, L-5.9-47).
+    [[nodiscard]] Result<void> answer_message(std::string_view id, std::string_view choice);
+    // A message's image, checked before anything decodes it: from this server's origin alone, no redirect
+    // followed, its size, its SHA-256, its type and its dimensions as said (L-5.9-38). Nothing when anything
+    // differs: show the message without it, and no error. 512 KiB at most, held in memory once.
+    [[nodiscard]] std::optional<Vector<std::byte>> message_image(const MessageImage& image);
+    // Says that these messages were seen: their whole text was on the screen, opened and read to its end, or
+    // in a poster; never one that was a notice, a banner or a line of the list, or that was seen before its
+    // user agreed (L-5.9-52, L-5.9-56). The account's `views` is read again first: false when it does not
+    // share them, and nothing was sent: erase those you kept.
+    [[nodiscard]] Result<bool> say_seen(std::span<const std::string_view> ids);
     // Scope admin: every conversation and the announcements, the newest first, or that of `user` alone; and
-    // writing as the administrators, to the account `user` or to `everyone`.
+    // writing as the administrators, to the account `user` or to `everyone`. rich_messages.hpp makes what a
+    // message holds beyond its text; what the server does not announce is refused here, because an older one
+    // would drop it in silence (L-5.9-27).
     [[nodiscard]] Read<AdminMessages> admin_messages(std::string_view user = {}, const PageQuery& page = {});
     [[nodiscard]] Read<Message> send_admin_message(const AdminMessageCreate& message);
+    // Sends an image for the messages to come and gives its SHA-256, by which AdminMessageCreate::image names
+    // it: a PNG or a JPEG, not animated, of 64x64 to 1280x720 pixels, `limits.message_image` bytes at most.
+    // The server keeps it for a day at least.
+    [[nodiscard]] Result<Digest> keep_message_image(std::span<const std::byte> data);
+    // Whom a message of the server went to, by name, with their answers. `views` false says that the account
+    // does not share what it saw, never that it did not see the message (L-5.9-59).
+    [[nodiscard]] Read<AdminMessageRecipients> admin_message_recipients(
+        std::string_view id, const PageQuery& page = {});
+
+    // § 23: games left for a console (scopes pickups and library; pickups.hpp says what a console does with
+    // one).
+    //
+    // The account's consoles that said what they do with one. One whose `accept` is "none" takes none; show
+    // `last_used`: a console takes a game at its next visit (L-23.2-6).
+    [[nodiscard]] Read<PickupConsoles> pickup_consoles(
+        std::string_view platform = {}, const PageQuery& page = {});
+    // Says what this console does with a game left for it: "none", "ask" (where an app starts, L-23.1-1) or
+    // "auto", which only its user chooses, on this console, told that the server learns what becomes of each
+    // game (L-23.1-2, L-23.1-3). It needs a platform, the configuration's or this one. 403 forbidden for
+    // "auto" with a rating cap. Once its user stops, say "none" as soon as the server answers (L-23.4-6).
+    [[nodiscard]] Read<PickupConsole> say_what_pickups_do(
+        std::string_view accept, std::string_view platform = {});
+    // The games left for the account's consoles, the newest first. A console reads `{ .console = "current",
+    // .state = "open" }` and acts on no other (L-23.4-1): when the app opens, when the console wakes and at
+    // the event `pickup`. Those that name no game this library can read are left out (L-23.3-7).
+    [[nodiscard]] Read<Pickups> pickups(const PickupsQuery& query = {});
+    // Leaves 1 to 8 games for 1 to 32 consoles (`consoles`), or for every one that takes some (`all`, true).
+    // `items` are those left, `refused` the others with why: no error for them. `client_id` is drawn once per
+    // press, with new_client_id(): after a cut, send again with the same one, and the games are left once.
+    [[nodiscard]] Read<PickupCreated> leave_pickups(const PickupCreate& games);
+    // Says what became of a game left for this console: "seen", "queued", "installed", "declined", or
+    // "failed" with a `reason` of pickup_failures. 409 conflict for a step its state does not allow, 404
+    // not_found once it was withdrawn: drop it then.
+    [[nodiscard]] Read<Pickup> say_pickup(
+        std::string_view id, std::string_view state, std::string_view reason = {});
+    // Withdraws a game left for a console, whatever its state, from any device of the account.
+    [[nodiscard]] Result<void> withdraw_pickup(std::string_view id);
+
+    // § 5.10: what this console tells the server of itself, once its user agreed (telemetry.hpp says what to
+    // ask them and prepares the document). Scope account.
+    //
+    // What to ask the user and what may be sent, by what the server announced and the agreement the app kept.
+    // Neither where it does not offer the family. Needs the handshake.
+    [[nodiscard]] Result<TelemetryPlan> plan_telemetry(const TelemetryAgreement& agreed = {}) const;
+    // Sends a document that prepare_telemetry() completed, in place of the last one: once a day at most,
+    // unless the user changed a choice (L-5.10-24). Nothing leaves where the server does not announce
+    // telemetry (Category::unsupported), for more than `agreed` holds (refused), of another form than
+    // § 5.10's (usage), or above limits.telemetry_size (limit).
+    //
+    // Then keep `agreed` after agreed.take(entry): what the user stopped elsewhere is their choice here too.
+    // An error whose effective_code() is Code::gone says that they stopped it all: agreed.stop_all(), and
+    // nothing asks again (L-5.10-32).
+    [[nodiscard]] Read<TelemetryEntry> send_telemetry(std::string_view console, std::string_view homebrew,
+        const Telemetry& document, const TelemetryAgreement& agreed, std::string_view platform = {});
+    // What the server keeps of the account's consoles, the last received first, without the documents; and
+    // one of them with its document (404 not_found when there is none).
+    [[nodiscard]] Read<TelemetryEntries> telemetry(const PageQuery& page = {});
+    [[nodiscard]] Read<TelemetryEntry> telemetry_entry(std::string_view console, std::string_view homebrew);
+    // Stops one use or one section of a console for an app (404 without such an entry), or all of it, and
+    // erases what the server kept. Send nothing before the server was told (L-5.10-12).
+    [[nodiscard]] Result<void> stop_telemetry(
+        std::string_view console, std::string_view homebrew, TelemetryUse use);
+    [[nodiscard]] Result<void> stop_telemetry(
+        std::string_view console, std::string_view homebrew, TelemetrySection section);
+    [[nodiscard]] Result<void> stop_telemetry(std::string_view console, std::string_view homebrew);
+    // The same for every console and every app of the account.
+    [[nodiscard]] Result<void> stop_all_telemetry();
 
     // § 5.7, scope admin.
     [[nodiscard]] Read<AdminUsers> admin_users(const PageQuery& page = {});
@@ -515,6 +694,30 @@ class Client
     // its check is dropped, and the next source tried (L-19.1-3).
     [[nodiscard]] Result<void> download_with_mirrors(std::span<const Mirror> mirrors,
         const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // § 19.7: finds where `file` may be read before it is: its chunk index,
+    // when the app or package gives one (`chunks`), and a grant with the
+    // mirrors its server names. Neither is needed: what the server does not
+    // give, or answers with an error, is passed by, and the file then comes
+    // from the server alone.
+    void find_sources(FileSources& file, const AppChunks* chunks);
+    // The file whole into `sink`, from `state.received` on, as download():
+    // from the sources, each chunk checked by its SHA-256 before it is
+    // written (§ 22.5), then from the server, which is asked last and alone
+    // may fail. The first sources are measured for a file of 100 MB or more
+    // (L-19.7-20). Without an index the bytes are written as they come and
+    // the whole file is checked; it starts again (restart()) when a source
+    // lied. `stop`, once true, ends it with Category::usage.
+    [[nodiscard]] Result<void> download_with_sources(
+        FileSources& file, DownloadState& state, DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
+    // The `count` chunks of the index from `first` on (FileSources::chunks_of()
+    // for a range), each written whole and checked, in their order: what an
+    // installer that reads as it installs asks (§ 22.5), from several clients
+    // and threads at once if it wants. It takes the memory of one chunk. An
+    // error is the server's, or the sink's: the chunks written before it are
+    // good. An installer that read every chunk still checks the whole file's
+    // SHA-256 before it makes anything final (L-22.5-3).
+    [[nodiscard]] Result<void> read_chunks(FileSources& file, std::size_t first, std::size_t count,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
     // § 19.4: whether a peer holds the file (HEAD), and the file from it,
     // with the grant alone; checked by `target`'s size and SHA-256.
     //
@@ -529,6 +732,44 @@ class Client
     [[nodiscard]] Result<bool> peer_holds(const PeerEndpoint& peer, const Grant& grant, PeerTrust& trust);
     [[nodiscard]] Result<void> download_from_peer(const PeerEndpoint& peer, const Grant& grant,
         const DownloadTarget& target, DownloadState& state, DownloadSink& sink, PeerTrust& trust);
+
+    // § 27: permits, for when the server is away (offline.hpp, nearby.hpp).
+    //
+    // What to keep for that time: the server's permit for this device, whose
+    // token is bound to its key, with the list of files it stands for and the
+    // mirrors that take it. Call it when an app starts and gets its catalogue,
+    // with what is `kept` (null for nothing), which comes back unchanged for a
+    // day; the list is read again only when it changed. Nothing when the server
+    // gives no permits, or no more: erase what is kept. Erase it too when this
+    // or another call fails with an error for which offline_erases() is true
+    // (L-27.6-2); keep it when the server is only away.
+    [[nodiscard]] Result<std::optional<KeptPermit>> permit(
+        const KeptPermit* kept, std::string_view platform = {});
+    // What an OfflineHolder asks its server (§ 27.3), for
+    // OfflineHome::ask_withdrawn(): it takes ten seconds at most.
+    [[nodiscard]] WithdrawnAnswer ask_withdrawn();
+    // The card of this console, which shares (§ 27.5), for
+    // OfflineHolder::set_card(): its server's word that the peer `peer` (its
+    // uid) shows the certificate `spki`. Ask the console's user before it
+    // shares, and for a card once a day while it does. 403: the server lets no
+    // console give files on a permit; 409: this uid has another console's card.
+    // Stop serving on both (L-27.5-9).
+    [[nodiscard]] Result<String> share_card(std::string_view peer, const Digest& spki);
+    // Tells the server that this console shares no more.
+    [[nodiscard]] Result<void> drop_card();
+    // The server's time, in Unix seconds, as its last Date says it.
+    [[nodiscard]] std::int64_t server_time() const { return clock_->unix_seconds() + clock_offset_; }
+    // The chunk index of `file`, from its server or a holder of the permit: as
+    // find_sources() does. Without one the file is only checked whole.
+    void find_index(NearbyFile& file, const AppChunks* chunks);
+    // The file whole into `sink`, from `state.received` on, while its server may
+    // be away (§ 27.6): as download_with_sources(), the server first. An error
+    // is the server's.
+    [[nodiscard]] Result<void> download_without_server(
+        NearbyFile& file, DownloadState& state, DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
+    // Chunks of it, as of a FileSources.
+    [[nodiscard]] Result<void> read_chunks(NearbyFile& file, std::size_t first, std::size_t count,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
 
     // § 20: nothing of sync before the user's consent (L-20.1-1). The app
     // gives what it kept for this profile and server: the consent and the
@@ -560,9 +801,12 @@ class Client
     // is there and its SHA-256 is the target's. A transport error leaves
     // `state` at what was received: call again to resume. A digest or size
     // that does not match is Category::integrity: the sink holds nothing to
-    // install, and `state` is reset.
-    [[nodiscard]] Result<void> download(
-        const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // install, and `state` is reset. With ClientConfig::line, and `pace`, it
+    // waits for its turn first (§ 25); `stop`, set by another thread, ends
+    // that wait and keeps the place: the app closes, and goes on later.
+    // PaceWatch::queued() or pause() gives the place back.
+    [[nodiscard]] Result<void> download(const DownloadTarget& target, DownloadState& state,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
 
     // § 6.6: reads `range` of `target`'s file (a signed Range request) into
     // `out`, which must hold range.length() bytes; the number of bytes
@@ -570,8 +814,9 @@ class Client
     // SHA-256 is the caller's to check if it reads the file whole, or it
     // checks what it reads by its own means (an installer that verifies each
     // piece it parses). The range must lie inside the file: `target.size`.
-    [[nodiscard]] Result<std::size_t> read_range(
-        const DownloadTarget& target, const ByteRange& range, std::span<std::byte> out);
+    // It waits for its turn as download() does; any other wait is the caller's.
+    [[nodiscard]] Result<std::size_t> read_range(const DownloadTarget& target, const ByteRange& range,
+        std::span<std::byte> out, const std::atomic<bool>* stop = nullptr);
 
     // § 22.1: the chunk index `chunks` points to (an app's or a package's),
     // read within 8 MiB and checked as L-22.3-1 asks against `chunks` and
@@ -616,6 +861,7 @@ class Client
     struct Response;
     struct SystemScope;
     struct Call;
+    struct Asker;
     class Collector;
     class Retry;
     class EventReceiver;
@@ -632,10 +878,18 @@ class Client
     template <class T, class Reader> [[nodiscard]] Read<T> read(const Call& call, Reader reader);
     // A call whose answer is a status alone (204): an error for anything but 2xx.
     [[nodiscard]] Result<Response> expect(const Call& call);
+    // `whole`: the same bytes as `sealed`, when they are in memory already.
+    [[nodiscard]] Read<AppBackup> post_app_backup(std::string_view homebrew, UploadSource& sealed,
+        std::uint64_t size, std::span<const std::byte> whole, std::string_view platform);
+    // One of a homebrew's backups, or all of them.
+    [[nodiscard]] Result<void> erase_app_backups(
+        std::string_view homebrew, std::optional<std::string_view> backup_id, std::string_view platform);
+    [[nodiscard]] Result<void> erase_telemetry(
+        std::string_view console, std::string_view homebrew, std::string_view choice);
     [[nodiscard]] Result<void> check_message(std::string_view body, std::string_view client_id) const;
-    [[nodiscard]] Error problem(const Response& response) const;
+    [[nodiscard]] Error problem(const Response& response);
     [[nodiscard]] Error problem(
-        std::uint16_t status, std::string_view body, std::string_view retry_after) const;
+        std::uint16_t status, std::string_view body, std::string_view retry_after, bool untrusted = false);
     void refine_signature_error(Error& error) const;
     void take_server_date(std::string_view date);
     void update_accept_schema();
@@ -643,14 +897,74 @@ class Client
     [[nodiscard]] Result<void> use_key(const DeviceKey& key);
     [[nodiscard]] Result<void> sync_ready(std::string_view collection, bool writing) const;
     [[nodiscard]] Result<void> sync_generation_seen(std::string_view generation);
-    [[nodiscard]] Result<void> transfer(
+    [[nodiscard]] Result<void> transfer(const Call& base, const DownloadTarget& target, DownloadState& state,
+        DownloadSink& sink, const std::atomic<bool>* stop = nullptr);
+    [[nodiscard]] Result<void> transfer_once(
         const Call& base, const DownloadTarget& target, DownloadState& state, DownloadSink& sink);
+    // Waits as `said` asks, the watch told of it; false once the app gives up.
+    [[nodiscard]] bool wait_for(PaceHeard said, const std::atomic<bool>* stop = nullptr);
+    // § 4.4 (maintenance.cpp). The family of an address, "" for one that no maintenance closes.
+    [[nodiscard]] std::string_view family_at(std::string_view url, bool file) const;
+    [[nodiscard]] Error in_maintenance() const;
+    [[nodiscard]] Result<void> enter(std::string_view family, std::optional<std::uint64_t> seen = {});
+    // `device`: whether the server takes this client for another one than before.
+    void another_caller(bool device) noexcept;
+    void maintenance_seen(const std::optional<Maintenance>& said);
+    [[nodiscard]] std::uint32_t maintenance_refused(
+        const std::optional<Maintenance>& said, std::uint32_t retry_after);
+    void maintenance_event(std::string_view data);
+    void maintenance_announced(std::optional<std::uint64_t> spread);
+    [[nodiscard]] Result<void> wait_over(Error error, std::string_view family, const Digest& file,
+        const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
+    // § 25 (line.cpp).
+    [[nodiscard]] Read<QueuePlace> ask_queue(Method method, std::string_view path);
+    [[nodiscard]] bool queues() const noexcept;
+    [[nodiscard]] std::uint32_t queued_refused(
+        const std::optional<QueuePlace>& said, std::uint32_t retry_after);
+    [[nodiscard]] Result<bool> wait_turn(const Asker& asker, const Digest& file,
+        const std::atomic<bool>* stop = nullptr, std::optional<std::chrono::milliseconds> at_most = {});
+    void turn_answered(const void* who, std::uint16_t status);
+    // chunk_index(), a maintenance waited for when the watch says so.
+    [[nodiscard]] Read<ChunkIndex> chunk_index(
+        const AppChunks& chunks, const DownloadTarget& target, std::chrono::milliseconds patience);
+    // handshake(), given up after `within`, 0 for the transport's own time.
+    [[nodiscard]] Read<Handshake> handshake(std::chrono::milliseconds within);
+    [[nodiscard]] Result<KeptPermit> permit_once(const GrantKey& server, const HandshakeOffline& said,
+        const KeptPermit* kept, std::string_view platform);
+    [[nodiscard]] Read<ChunkIndex> index_of(const AppChunks& chunks, const DownloadTarget& target);
+    [[nodiscard]] Result<std::size_t> read_range_once(
+        const Call& call, const DownloadTarget& target, const ByteRange& range, std::span<std::byte> out);
     struct RangeSource;
     class RangeHandler;
     [[nodiscard]] Result<void> fetch_range(DeltaAssembler& assembler, const ByteRange& range,
         const DownloadTarget& target, const RangeSource& source);
     [[nodiscard]] Result<void> read_range(DeltaAssembler& assembler, const ByteRange& range,
-        const DownloadTarget& target, Vector<RangeSource>& sources, DeltaReport& report);
+        const DownloadTarget& target, Vector<RangeSource>& sources, DeltaReport& report, FileSources* file);
+    class SourceFeed;
+    class SourceHandler;
+    // Asks the sources, then the server when `server`, for the bytes from
+    // `feed`'s place to `end`.
+    [[nodiscard]] std::optional<Error> failure_of(
+        SourceHandler& handler, const Result<void>& sent, bool untrusted);
+    [[nodiscard]] Result<void> read_sources(FileSources& file, SourceFeed& feed, bool server);
+    [[nodiscard]] Result<void> read_whole(FileSources& file, DownloadState& state, DownloadSink& sink,
+        const std::atomic<bool>* stop, bool server);
+    // Reads `file` whole: `read` asks for what a feed wants, `blame` tells who
+    // gave bytes that are not the server's (sourced_reads_internal.hpp).
+    template <class File, class ReadFeed, class Blame>
+    [[nodiscard]] Result<void> read_whole(File& file, DownloadState& state, DownloadSink& sink,
+        const std::atomic<bool>* stop, ReadFeed read, Blame blame);
+    struct PermitHeaders;
+    // Checks who a holder is, once, before anything of the permit goes to it.
+    [[nodiscard]] Result<void> meet(NearbyFile& file, NearbyFile::Turn& turn);
+    [[nodiscard]] Result<void> sign_permit(const NearbyFile& file, const NearbyFile::Turn& turn,
+        std::string_view url, std::string_view proof, PermitHeaders& out);
+    [[nodiscard]] Result<void> read_nearby(NearbyFile& file, SourceFeed& feed);
+    [[nodiscard]] Read<ChunkIndex> index_from(
+        NearbyFile& file, NearbyFile::Turn& turn, const AppChunks& chunks);
+    // What signs its grants and permits, as the handshake says it.
+    [[nodiscard]] Result<GrantKey> grant_key() const;
+    void ask_grant(FileSources& file);
     [[nodiscard]] Result<void> download_whole(
         const DownloadTarget& target, DownloadSink& sink, const DeltaOptions& options);
 
@@ -673,6 +987,12 @@ class Client
     String system_;
     SystemDecider* system_decide_ = nullptr;
     unsigned system_depth_        = 0;
+    PaceWatch* watch_             = nullptr;
+    std::chrono::seconds longest_wait_ { 0 };
+    std::optional<Pace> last_pace_; // of the last answer
+    std::shared_ptr<ServerMaintenance> own_maintenance_; // what copies of this client share too
+    ServerMaintenance* maintenance_ = nullptr;
+    ServerLine* line_               = nullptr;
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

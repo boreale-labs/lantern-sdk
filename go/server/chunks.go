@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 
@@ -70,8 +71,18 @@ func (s *Server) handleChunkIndex(w http.ResponseWriter, r *http.Request) *Probl
 // each file once. It offers the family `deltas`.
 func WithChunks(size int64) MemoryOption {
 	return func(m *MemoryLibrary) {
-		m.chunkSize, m.chunks = size, map[string][]byte{}
+		m.chunkSize, m.chunkFixed, m.chunks = size, false, map[string][]byte{}
 		m.families["deltas"] = true
+	}
+}
+
+// WithFixedChunks is WithChunks cutting by lantern-fixed-1 (SPEC.md § 22.4) instead, in chunks of size bytes (0: 4 MiB):
+// in one read of each file and none of it held, whatever its size. It serves to check a file as it comes from a mirror;
+// two versions of a file share few of these chunks, so WithChunks does better for updates.
+func WithFixedChunks(size int64) MemoryOption {
+	return func(m *MemoryLibrary) {
+		WithChunks(size)(m)
+		m.chunkFixed = true
 	}
 }
 
@@ -92,13 +103,21 @@ func (m *MemoryLibrary) chunked(file File) (*lantern.ChunksRef, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(f)
+	var list *lantern.ChunkList
+	var raw []byte
+	if m.chunkFixed {
+		list, raw, err = lantern.BuildFixedIndex(f, m.chunkSize)
+	} else {
+		var data []byte
+		if data, err = io.ReadAll(f); err == nil {
+			list, raw, err = lantern.BuildChunkIndex(data, m.chunkSize)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
-	_, raw, err := lantern.BuildChunkIndex(data, m.chunkSize)
-	if err != nil {
-		return nil, err
+	if list.SHA256 != file.SHA256 || list.Size != file.Size {
+		return nil, fmt.Errorf("lantern: the file read is not the one of SHA-256 %s", file.SHA256)
 	}
 	ref := lantern.ChunksRefFor(ChunkURL(m.base, file.SHA256), raw)
 	m.mu.Lock()

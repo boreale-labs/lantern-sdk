@@ -154,6 +154,32 @@ func (c *Client) HomebrewUpdates(ctx context.Context, platform string, installed
 // in Consent need their agreement) and to pin the key (lantern.KeyChanged) before it installs.
 // The file is the download of Download: resumed, and kept only when its size and SHA-256 are right.
 func (c *Client) DownloadPackage(ctx context.Context, entry *lantern.Homebrew, pkg lantern.Package, path string, progress func(done, total int64)) (*lantern.InstallPlan, error) {
+	plan, err := planOf(entry, pkg)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.Download(ctx, packageFile(pkg), path, progress); err != nil {
+		return nil, err
+	}
+	return plan, nil
+}
+
+// DownloadPackageVia is DownloadPackage reading where DownloadVia reads: the mirrors the server names in the package's
+// grant (SPEC.md § 19.7), src's peers, and last the server. It gives where the package came from, as DownloadVia does.
+func (c *Client) DownloadPackageVia(ctx context.Context, entry *lantern.Homebrew, pkg lantern.Package, path string, src Sources, progress func(done, total int64)) (*lantern.InstallPlan, string, error) {
+	plan, err := planOf(entry, pkg)
+	if err != nil {
+		return nil, "", err
+	}
+	from, err := c.DownloadVia(ctx, packageFile(pkg), path, src, progress)
+	if err != nil {
+		return nil, "", err
+	}
+	return plan, from, nil
+}
+
+// planOf is what installing a package will do, once its signature, if it has one, was checked.
+func planOf(entry *lantern.Homebrew, pkg lantern.Package) (*lantern.InstallPlan, error) {
 	plan, err := lantern.PlanInstall(entry, pkg)
 	if err != nil {
 		return nil, err
@@ -161,8 +187,10 @@ func (c *Client) DownloadPackage(ctx context.Context, entry *lantern.Homebrew, p
 	if valid, signed := lantern.VerifySignature(entry, pkg); signed && !valid {
 		return nil, fmt.Errorf("%w: the signature of %s does not verify", lantern.ErrRefused, entry.ID)
 	}
-	if err := c.Download(ctx, &lantern.App{File: pkg.File, Size: pkg.Size, SHA256: pkg.SHA256}, path, progress); err != nil {
-		return nil, err
-	}
 	return plan, nil
+}
+
+// packageFile is a package's file, as the App the downloads take.
+func packageFile(pkg lantern.Package) *lantern.App {
+	return &lantern.App{File: pkg.File, Size: pkg.Size, SHA256: pkg.SHA256, Chunks: pkg.Chunks}
 }

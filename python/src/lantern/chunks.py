@@ -9,7 +9,9 @@ The pieces, all standard library and no I/O of their own but a seed file's:
 
 - cut() and cut_file(): lantern-cdc-1, the chunker of § 22.2 (a gear table
   from SHA-256; a chunk ends where the top bits of the rolling hash are
-  clear), `size_for()` the chunker's size a server picks for a file;
+  clear), or lantern-fixed-1, that of § 22.4 (every chunk of the same size:
+  it costs a server no more than the file's SHA-256, and serves to check a
+  file as it comes, § 22.5); `size_for()` the chunker's size a server picks;
 - build_index() and ref(): a file's chunk index, in canonical JSON (§ 2.3),
   and the `chunks` of its app or package (§ 22.1), what a server writes;
   index_file(), a file on disk's SHA-256 and index from a single read;
@@ -28,7 +30,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -40,6 +42,11 @@ from lantern.errors import IntegrityError
 
 #: The chunker of § 22.2.
 ALG = "lantern-cdc-1"
+#: The fixed chunker of § 22.4, and the chunkers this library knows.
+FIXED = "lantern-fixed-1"
+ALGS: tuple[str, ...] = (ALG, FIXED)
+#: The chunk's size the fixed chunker is best given for a large file (§ 22.4).
+FIXED_SIZE = 4 << 20
 #: A chunker's size: a power of two from 64 KiB to 4 MiB.
 SIZES: tuple[int, ...] = tuple(1 << b for b in range(16, 23))
 #: Chunks in an index, and an index's bytes (SPEC.md § 13).
@@ -73,6 +80,14 @@ def bounds(size: int) -> tuple[int, int, int]:
     return size >> 2, size << 2, ((1 << bits) - 1) << (64 - bits)
 
 
+def longest(alg: str, size: int) -> int:
+    """The `max` of a chunker: the bytes of its longest chunk (SPEC.md § 22.2, § 22.4)."""
+    if alg not in ALGS:
+        raise ValueError(f"not a chunker this library knows: {alg}")
+    high = bounds(size)[1]
+    return size if alg == FIXED else high
+
+
 def _end(view: memoryview, low: int, high: int, mask: int) -> int:
     """The length of the first chunk of `view`, which holds `high` bytes at most of a chunk's start: all of them
     when `low` or fewer, else up to the first byte (from the `low`-th on) after which the hash AND `mask` is 0."""
@@ -89,25 +104,33 @@ def _end(view: memoryview, low: int, high: int, mask: int) -> int:
     return end
 
 
-def cut(data: bytes | bytearray | memoryview, size: int) -> list[tuple[int, int]]:
-    """lantern-cdc-1 (SPEC.md § 22.2): the (offset, length) of each chunk of `data`, for a chunker of `size`. A
-    chunk ends at the end of the data, or after the first byte from its `min`-th on whose gear hash has its
-    top bits clear, or at its `max`-th."""
+def _next(alg: str, size: int) -> Callable[[memoryview], int]:
+    """The length of the first chunk of the bytes given (all the rest of the file, or longest() bytes of it)."""
+    if longest(alg, size) == size:
+        return lambda view: min(len(view), size)
     low, high, mask = bounds(size)
+    return lambda view: _end(view, low, high, mask)
+
+
+def cut(data: bytes | bytearray | memoryview, size: int, alg: str = ALG) -> list[tuple[int, int]]:
+    """The (offset, length) of each chunk of `data`, for a chunker of `size`. With lantern-cdc-1 (SPEC.md § 22.2)
+    a chunk ends at the end of the data, or after the first byte from its `min`-th on whose gear hash has its
+    top bits clear, or at its `max`-th; with lantern-fixed-1 (§ 22.4) after `size` bytes."""
+    high, first = longest(alg, size), _next(alg, size)
     view = memoryview(data)
     out: list[tuple[int, int]] = []
     start, n = 0, len(view)
     while start < n:
-        length = _end(view[start : start + high], low, high, mask)
+        length = first(view[start : start + high])
         out.append((start, length))
         start += length
     return out
 
 
-def cut_file(path: str | os.PathLike[str], size: int) -> Iterator[tuple[int, int, str]]:
+def cut_file(path: str | os.PathLike[str], size: int, alg: str = ALG) -> Iterator[tuple[int, int, str]]:
     """(offset, length, sha256) of each chunk of the file at `path`, read a chunk at a time (16 MiB at most in
     memory), for a chunker of `size`."""
-    low, high, mask = bounds(size)
+    high, first = longest(alg, size), _next(alg, size)
     with Path(path).open("rb") as f:
         start = 0
         while True:
@@ -116,14 +139,17 @@ def cut_file(path: str | os.PathLike[str], size: int) -> Iterator[tuple[int, int
             if not buf:
                 return
             view = memoryview(buf)
-            length = _end(view, low, high, mask)
+            length = first(view)
             yield start, length, hashlib.sha256(view[:length]).hexdigest()
             start += length
 
 
-def size_for(length: int) -> int | None:
+def size_for(length: int, alg: str = ALG) -> int | None:
     """The chunker's size a server may choose for a file of `length` bytes: the smallest from 64 KiB whose chunks
-    stay about 16,384 and, whatever the bytes, within the limit of 100,000; None for a file too large for any."""
+    stay about 16,384 and, whatever the bytes, within the limit of 100,000; None for a file too large for any.
+    With lantern-fixed-1, FIXED_SIZE (4 MiB), the chunk § 22.4 advises, for any file of 400 GB at most."""
+    if alg == FIXED:
+        return FIXED_SIZE if length <= FIXED_SIZE * CHUNKS_LIMIT else None
     for size in SIZES:
         if length // ((size >> 2) + 1) + 1 <= CHUNKS_LIMIT and length <= size * 16384:
             return size
@@ -131,19 +157,21 @@ def size_for(length: int) -> int | None:
     return last if length // ((last >> 2) + 1) + 1 <= CHUNKS_LIMIT else None
 
 
-def build_index(data: bytes | bytearray | memoryview, size: int | None = None) -> tuple[JSONObject, bytes]:
+def build_index(
+    data: bytes | bytearray | memoryview, size: int | None = None, alg: str = ALG
+) -> tuple[JSONObject, bytes]:
     """(the document, its canonical bytes) of the chunk index of a file (SPEC.md § 22.1). `size`: the chunker's,
     by default size_for()'s; ValueError for a file too large for any."""
-    chunker = size or size_for(len(data))
+    chunker = size or size_for(len(data), alg)
     if chunker is None:
         raise ValueError("a file too large for a chunk index")
     view = memoryview(data)
-    chunks: list[JSONValue] = [[n, hashlib.sha256(view[o : o + n]).hexdigest()] for o, n in cut(view, chunker)]
+    chunks: list[JSONValue] = [[n, hashlib.sha256(view[o : o + n]).hexdigest()] for o, n in cut(view, chunker, alg)]
     doc: JSONObject = {
         "schema": 1,
         "sha256": hashlib.sha256(view).hexdigest(),
         "size": len(view),
-        "chunker": {"alg": ALG, "size": chunker},
+        "chunker": {"alg": alg, "size": chunker},
         "chunks": chunks,
     }
     return doc, canonical(doc)
@@ -151,7 +179,7 @@ def build_index(data: bytes | bytearray | memoryview, size: int | None = None) -
 
 class FileDigest(NamedTuple):
     """What index_file() learns of a file in one read: its SHA-256 and size, and, unless the file is too large
-    for any chunker, its chunk index, `cdc` (the document and its canonical bytes)."""
+    for any chunker, its chunk index, `cdc` (whichever chunker cut it) (the document and its canonical bytes)."""
 
     sha256: str
     size: int
@@ -164,13 +192,16 @@ def index_file(
     *,
     progress: Callable[[int], None] | None = None,
     chunk_index: bool = True,
+    alg: str = ALG,
 ) -> FileDigest:
     """The SHA-256 of the file at `path` and its chunk index (SPEC.md § 22.1), from one read of it: what a server
     needs before it lists a file, whatever its size, without reading a file of many gigabytes twice. Memory holds
-    16 MiB at most. `size`: the chunker's, by default size_for()'s; `progress`: called with the bytes read so far;
+    16 MiB at most. `alg`: the chunker, ALG for updates by differences, or FIXED, which makes the index of a file
+    clients only check as it comes (§ 22.4) at the cost of its SHA-256; `size`: the chunker's, by default
+    size_for()'s; `progress`: called with the bytes read so far;
     `chunk_index=False`: only the SHA-256 (FileDigest.cdc is None). The file is not to change meanwhile."""
     length = Path(path).stat().st_size
-    chunker = (size or size_for(length)) if chunk_index else None
+    chunker = (size or size_for(length, alg)) if chunk_index else None
     whole = hashlib.sha256()
     chunks: list[JSONValue] = []
     done = 0
@@ -182,7 +213,7 @@ def index_file(
                 if progress:
                     progress(done)
             return FileDigest(whole.hexdigest(), done, None)
-        low, high, mask = bounds(chunker)
+        high, first = longest(alg, chunker), _next(alg, chunker)
         buf = bytearray()
         eof = False
         while True:
@@ -195,7 +226,7 @@ def index_file(
             if not buf:
                 break
             with memoryview(buf) as view:
-                n = _end(view[:high], low, high, mask)
+                n = first(view[:high])
                 piece = bytes(view[:n])
             del buf[:n]
             whole.update(piece)
@@ -207,7 +238,7 @@ def index_file(
         "schema": 1,
         "sha256": whole.hexdigest(),
         "size": done,
-        "chunker": {"alg": ALG, "size": chunker},
+        "chunker": {"alg": alg, "size": chunker},
         "chunks": chunks,
     }
     return FileDigest(whole.hexdigest(), done, (doc, canonical(doc)))
@@ -221,12 +252,13 @@ def ref(url: str, raw: bytes) -> JSONObject:
 @dataclass(frozen=True, slots=True)
 class Index:
     """A chunk index a client may use: the file it describes, its chunker's `size`, and each chunk as (length,
-    sha256), in the file's order."""
+    sha256), in the file's order. `alg` is the chunker that cut it: ALG or FIXED."""
 
     sha256: str
     size: int
     chunker_size: int
     chunks: tuple[tuple[int, str], ...]
+    alg: str = ALG
 
 
 def read_index(raw: bytes, *, sha256: str, size: int, ref: ChunksRef | None = None) -> Index:
@@ -234,7 +266,8 @@ def read_index(raw: bytes, *, sha256: str, size: int, ref: ChunksRef | None = No
     of its app or package (SPEC.md § 22.3, L-22.3-1). `ref` is that `chunks`
     (lantern.models.ChunksRef): the bytes' size and SHA-256 must be its. Raises UnusableIndex unless the
     document is of schema 1 (a later one is absent, § 3.2), names that file, a chunker this library knows, and
-    chunks of 1 byte to the chunker's max, in lower-case hex, 100,000 at most, whose sizes add up to the file's."""
+    chunks of 1 byte to the chunker's max (with lantern-fixed-1, all of its size but the last, L-22.4-1), in
+    lower-case hex, 100,000 at most, whose sizes add up to the file's."""
     if ref is not None:
         if len(raw) != ref.size:
             raise UnusableIndex(f"{len(raw)} bytes, not the {ref.size} the document gives")
@@ -253,7 +286,7 @@ def read_index(raw: bytes, *, sha256: str, size: int, ref: ChunksRef | None = No
     chunker = doc.get("chunker")
     if not (
         isinstance(chunker, dict)
-        and chunker.get("alg") == ALG
+        and chunker.get("alg") in ALGS
         and type(chunker.get("size")) is int
         and chunker["size"] in SIZES
     ):
@@ -261,7 +294,7 @@ def read_index(raw: bytes, *, sha256: str, size: int, ref: ChunksRef | None = No
     if doc.get("sha256") != sha256 or type(doc.get("size")) is not int or doc["size"] != size:
         raise UnusableIndex("the index of another file")
     chunks = doc.get("chunks")
-    high = bounds(chunker["size"])[1]
+    high = longest(chunker["alg"], chunker["size"])
     if not isinstance(chunks, list) or len(chunks) > CHUNKS_LIMIT:
         raise UnusableIndex(f"chunks: a list of {CHUNKS_LIMIT} at most")
     total = 0
@@ -280,19 +313,36 @@ def read_index(raw: bytes, *, sha256: str, size: int, ref: ChunksRef | None = No
         out.append((c[0], c[1]))
     if total != size:
         raise UnusableIndex(f"its chunks add up to {total} bytes, not the file's {size}")
-    return Index(sha256, size, chunker["size"], tuple(out))
+    if chunker["alg"] == FIXED and any(n != high for n, _ in out[:-1]):
+        raise UnusableIndex(f"{FIXED}: a chunk before the last of another size than {high}")
+    return Index(sha256, size, chunker["size"], tuple(out), chunker["alg"])
 
 
-def seed_chunks(seed: Seed, size: int) -> dict[str, tuple[int, int]]:
+def checked(index: Index, data: Iterable[bytes]) -> Iterator[bytes]:
+    """The chunks of the file an index describes, from its bytes as a source gives them, each held whole and
+    given only once its SHA-256 was checked (SPEC.md § 22.5, L-22.5-2): an installer may take them as they
+    come. Refused for a chunk that fails, of which nothing is given (L-22.5-4), for more bytes than the file's or
+    fewer, and at the end when the whole file is not the index's: what was installed is then undone (L-22.5-3)."""
+    collector, whole = Collector(plan(index, ())), hashlib.sha256()
+    for block in data:
+        for _, body in collector.feed(block):
+            whole.update(body)
+            yield body
+    collector.finish()
+    if whole.hexdigest() != index.sha256:
+        raise Refused("the file its chunks make does not match its sha256")
+
+
+def seed_chunks(seed: Seed, size: int, alg: str = ALG) -> dict[str, tuple[int, int]]:
     """{sha256: (offset, length)} of the chunks of `seed`, cut by the chunker of the index it reads (SPEC.md
     § 22.3); the first of the chunks that are the same bytes."""
     out: dict[str, tuple[int, int]] = {}
     if isinstance(seed, bytes | bytearray | memoryview):
         view = memoryview(seed)
-        for o, n in cut(view, size):
+        for o, n in cut(view, size, alg):
             out.setdefault(hashlib.sha256(view[o : o + n]).hexdigest(), (o, n))
     else:
-        for o, n, digest in cut_file(seed, size):
+        for o, n, digest in cut_file(seed, size, alg):
             out.setdefault(digest, (o, n))
     return out
 
@@ -319,7 +369,7 @@ class Piece(NamedTuple):
 def plan(index: Index, seeds: Sequence[Seed]) -> list[Piece]:
     """What a client takes from where (SPEC.md § 22.3): a Piece for each chunk of the index, from the first seed
     that holds a chunk of the same size and SHA-256, else to read."""
-    found = [seed_chunks(s, index.chunker_size) for s in seeds]
+    found = [seed_chunks(s, index.chunker_size, index.alg) for s in seeds]
     out: list[Piece] = []
     offset = 0
     for length, digest in index.chunks:
@@ -434,7 +484,10 @@ def assemble(
 
 __all__ = [
     "ALG",
+    "ALGS",
     "CHUNKS_LIMIT",
+    "FIXED",
+    "FIXED_SIZE",
     "GEAR",
     "INDEX_LIMIT",
     "SIZES",
@@ -447,8 +500,11 @@ __all__ = [
     "assemble",
     "bounds",
     "build_index",
+    "checked",
     "cut",
     "cut_file",
+    "index_file",
+    "longest",
     "plan",
     "ranges_of",
     "read_index",

@@ -52,6 +52,8 @@ export class ServerRequest {
   readonly scheme: string;
   readonly target: string;
   readonly remote: string;
+  /** Whether `remote` is known to be a proxy's address, which many clients share (proxies.ts). */
+  readonly remoteShared: boolean;
 
   constructor(init: {
     method: string;
@@ -62,6 +64,7 @@ export class ServerRequest {
     scheme?: string;
     target?: string;
     remote?: string;
+    remoteShared?: boolean;
   }) {
     this.method = init.method.toUpperCase();
     this.path = init.path;
@@ -71,13 +74,20 @@ export class ServerRequest {
     this.scheme = init.scheme ?? "https";
     this.target = init.target ?? "";
     this.remote = init.remote ?? "";
+    this.remoteShared = init.remoteShared ?? false;
   }
 
   /** A request from a target as sent (`/api/lantern/v1/apps?page_size=5`). */
   static fromTarget(
     method: string,
     target: string,
-    init: { headers?: Headers | Record<string, string>; body?: Uint8Array; scheme?: string; remote?: string } = {},
+    init: {
+      headers?: Headers | Record<string, string>;
+      body?: Uint8Array;
+      scheme?: string;
+      remote?: string;
+      remoteShared?: boolean;
+    } = {},
   ): ServerRequest {
     const q = target.indexOf("?");
     const rawPath = q < 0 ? target : target.slice(0, q);
@@ -153,12 +163,20 @@ export class HttpProblem extends Error {
   readonly detail: string | undefined;
   readonly title: string;
   readonly headers: Record<string, string>;
+  readonly language: string;
+  readonly members: Readonly<Record<string, unknown>>;
 
+  /** `language`: the detail's, the toolkit's own (English) without one; `members`: those the code adds. */
   constructor(
     status: number,
     code: string,
     detail?: string,
-    options: { title?: string; headers?: Record<string, string> } = {},
+    options: {
+      title?: string;
+      headers?: Record<string, string>;
+      language?: string | undefined;
+      members?: Readonly<Record<string, unknown>>;
+    } = {},
   ) {
     super(`${status} ${code}: ${detail ?? ""}`);
     this.status = status;
@@ -166,6 +184,8 @@ export class HttpProblem extends Error {
     this.detail = detail;
     this.title = options.title ?? TITLES[status] ?? "Error";
     this.headers = options.headers ?? {};
+    this.language = options.language ?? LANGUAGE;
+    this.members = options.members ?? {};
   }
 
   document(): Record<string, unknown> {
@@ -177,8 +197,8 @@ export class HttpProblem extends Error {
       code: this.code,
     };
     if (this.detail) doc["detail"] = this.detail;
-    doc["language"] = LANGUAGE;
-    return doc;
+    doc["language"] = this.language;
+    return Object.assign(doc, this.members);
   }
 }
 
@@ -228,7 +248,7 @@ export function problemResponse(request: ServerRequest, error: HttpProblem): Ser
   const headers = cachingHeaders(request);
   for (const [k, v] of Object.entries(error.headers)) headers.set(k, v);
   headers.set("Content-Type", PROBLEM_JSON);
-  headers.set("Content-Language", LANGUAGE);
+  headers.set("Content-Language", error.language);
   headers.set("Content-Length", String(body.length));
   return { status: error.status, headers, body: request.method === "HEAD" ? new Uint8Array() : body };
 }

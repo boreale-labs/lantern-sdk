@@ -193,3 +193,30 @@ String quote(String value) {
   }
   return (start, end, total);
 }
+
+/// An HTTP date (`Sun, 06 Nov 1994 08:49:37 GMT`) as Unix seconds.
+double? parseHttpDate(String text) {
+  final parts = text.trim().split(RegExp(r'\s+'));
+  if (parts.length != 6 || parts[5] != 'GMT') {
+    return null;
+  }
+  const months = <String>[
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+  final month = months.indexOf(parts[2]);
+  final clock = parts[4].split(':');
+  final day = int.tryParse(parts[1]);
+  final year = int.tryParse(parts[3]);
+  if (month < 0 || clock.length != 3 || day == null || year == null) {
+    return null;
+  }
+  final h = int.tryParse(clock[0]);
+  final m = int.tryParse(clock[1]);
+  final s = int.tryParse(clock[2]);
+  if (h == null || m == null || s == null) {
+    return null;
+  }
+  final when = DateTime.utc(year, month + 1, day, h, m, s);
+  return when.millisecondsSinceEpoch / 1000;
+}

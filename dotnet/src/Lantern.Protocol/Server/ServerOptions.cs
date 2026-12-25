@@ -44,8 +44,9 @@ public sealed record ServerOptions
     public int DefaultPageSize { get; init; } = 100;
 
     /// <summary>
-    /// The secret that seals cursors; random bytes by default, so a cursor given before a restart is then refused
-    /// as one the server never gave. Keep one for cursors that survive restarts.
+    /// The secret that seals cursors, <c>since</c> tokens and the ids of events; random bytes by default, so one given before
+    /// a restart is then refused as one the server never gave. Keep one, as secret as a password, for those that survive
+    /// restarts, and with an <see cref="EventOptions.Store"/> or an <see cref="IChangeLog"/> that does.
     /// </summary>
     public byte[]? Secret { get; init; }
 
@@ -76,6 +77,13 @@ public sealed record ServerOptions
     /// </summary>
     public SaveOptions? Saves { get; init; }
 
+    /// <summary>
+    /// The apps' own backups (SPEC.md § 9.5), which this server cannot read: it takes none in clear. <c>null</c> offers
+    /// none, and so does their <see cref="AppBackupOptions.Mode"/> until the server's owner changes it. They belong to the
+    /// accounts that hold the scope <c>app_backups</c>, so <see cref="Auth"/> is needed.
+    /// </summary>
+    public AppBackupOptions? AppBackups { get; init; }
+
     /// <summary>Where the requests for games (SPEC.md § 11) are kept. They belong to accounts, so <see cref="Auth"/> is needed.</summary>
     public IRequestStore? Requests { get; init; }
 
@@ -99,6 +107,29 @@ public sealed record ServerOptions
     public MessageLimits MessageLimits { get; init; } = new();
 
     /// <summary>
+    /// What the administrators' messages may hold beyond a text (levels, displays, blocks, an image, buttons), and whether the
+    /// accounts that agree may say which they saw (SPEC.md § 5.9): <c>new MessageParts()</c> for all of it; <c>null</c>, the
+    /// default, for a text alone. They need <see cref="Messages"/>; <see cref="LanternServer.SetMessagePartsAsync"/> changes them.
+    /// </summary>
+    public MessageParts? MessageParts { get; init; }
+
+    /// <summary>
+    /// Telemetry (SPEC.md § 5.10): where what the accounts' consoles say of themselves is kept; <c>null</c> takes none. It is
+    /// off until <see cref="TelemetrySettings"/> names a use, and needs <see cref="Auth"/>. Keep the store out of the server's
+    /// own backups, which would bring back what a person erased (L-5.10-40).
+    /// </summary>
+    public ITelemetryStore? Telemetry { get; init; }
+
+    /// <summary>What the server wants of <see cref="Telemetry"/>, does with it and keeps; <see cref="TelemetryRecords.SetSettingsAsync"/> changes it.</summary>
+    public TelemetrySettings? TelemetrySettings { get; init; }
+
+    /// <summary>
+    /// What the sections of the rankings are called (SPEC.md § 6.5), by their kind (<see cref="TelemetryRules.Rankings"/>), in place
+    /// of the English of this library: neither who nor how many (L-5.10-53).
+    /// </summary>
+    public IReadOnlyDictionary<string, ServerText> RankingTitles { get; init; } = new Dictionary<string, ServerText>();
+
+    /// <summary>
     /// Events (SPEC.md § 18): the stream and the long poll, with these limits; <c>null</c>, the default, offers none.
     /// </summary>
     public EventOptions? Events { get; init; }
@@ -112,6 +143,29 @@ public sealed record ServerOptions
     /// <summary>Grants (SPEC.md § 19.3), with these options; <c>null</c> offers none: the family <c>peers</c> needs them.</summary>
     public PeersOptions? Peers { get; init; }
 
+    /// <summary>
+    /// What the server says of the files it sends slower than it could (<c>Lantern-Pace</c>, SPEC.md § 6.7); <c>null</c> says
+    /// nothing. It says, and slows nothing: holding the bytes back is the application's. Whose limit it is goes to a caller with
+    /// a token alone (L-6.7-3); a function that fails is told to <see cref="OnError"/> and costs no file.
+    /// </summary>
+    public Pacer? Pace { get; init; }
+
+    /// <summary>
+    /// What the server's owner plans, starts and ends (SPEC.md § 4.4), <see cref="LanternServer.Maintenance"/> in any case. While
+    /// it lasts, the handshake says so, the routes it closes answer 503 <c>maintenance</c>, and the files begun go on for a
+    /// while; every stream hears when it begins, changes and ends. An application that adds routes of its own asks
+    /// <see cref="LanternServer.CheckOpenAsync"/> first.
+    /// </summary>
+    public ServerMaintenance? Maintenance { get; init; }
+
+    /// <summary>
+    /// The application's line for the files of the library, which offers <c>queue</c> (SPEC.md § 25): asked before the bytes of an
+    /// app or of a homebrew are sent, it says who waits. <see cref="LanternServer.TurnCame"/> tells a device that its turn has
+    /// come, and <see cref="LanternServer.Queue"/> changes the line while the server runs. A server without one sends the files
+    /// as they are asked.
+    /// </summary>
+    public IFileLine? Queue { get; init; }
+
     /// <summary>Told of what fails in the server (a library's error), before it answers 500.</summary>
     public ErrorHook? OnError { get; init; }
 
@@ -122,7 +176,39 @@ public sealed record ServerOptions
     public Action<Span<byte>> Entropy { get; init; } = RandomNumberGenerator.Fill;
 }
 
-/// <summary>How a server signs grants (SPEC.md § 19.3): the key, and how long a grant lives.</summary>
+/// <summary>Who asks for a grant, and for which file (<see cref="SourceNamer"/>).</summary>
+/// <param name="Sha256">The file's SHA-256, lower-case hex.</param>
+/// <param name="Size">Its size.</param>
+/// <param name="Platform">The platform the caller named, <c>null</c> when it named none.</param>
+/// <param name="Address">The caller's network address, as the application gave it (<see cref="ServerRequest.Remote"/>).</param>
+/// <param name="Account">The caller's account, <c>null</c> for an anonymous one.</param>
+/// <param name="DeviceId">The caller's device, <c>null</c> for an anonymous one.</param>
+public sealed record SourceQuery(string Sha256, long Size, string? Platform, string? Address, string? Account, string? DeviceId);
+
+/// <summary>
+/// Names the mirrors that hold a file, in the order to try them (SPEC.md § 19.7). Name only one that was checked to hold
+/// these bytes (L-19.7-2), and <see cref="LanternServer.Spread"/> them, so that a thousand devices that ask at once do not
+/// all go to the first.
+/// </summary>
+public delegate Task<IReadOnlyList<GrantSource>> SourceNamer(SourceQuery query, CancellationToken cancellationToken);
+
+/// <summary>Who is about to get the bytes of which file (<see cref="Pacer"/>).</summary>
+/// <param name="Sha256">The file's SHA-256, lower-case hex.</param>
+/// <param name="Size">Its size.</param>
+/// <param name="Address">The caller's network address, as the application gave it (<see cref="ServerRequest.Remote"/>).</param>
+/// <param name="Account">The caller's account, <c>null</c> for an anonymous one.</param>
+/// <param name="DeviceId">The caller's device, <c>null</c> for an anonymous one.</param>
+public sealed record PaceQuery(string Sha256, long Size, string? Address, string? Account, string? DeviceId);
+
+/// <summary>
+/// Says what slows the bytes a caller is about to get, <c>null</c> for nothing: only what is true of them (L-6.7-2), so that a
+/// limit that is not reached slows nobody. To have the client come back later instead, throw
+/// <see cref="ServerProblemException.SlowDown"/>: it waits, and does not count it as a failure (Annex B.2). Slowing the bytes and
+/// keeping some coming is better (L-6.7-5).
+/// </summary>
+public delegate Task<Pace?> Pacer(PaceQuery query, CancellationToken cancellationToken);
+
+/// <summary>How a server signs grants (SPEC.md § 19.3): the key, how long a grant lives, and the mirrors it names.</summary>
 public sealed record PeersOptions
 {
     /// <summary>
@@ -133,4 +219,12 @@ public sealed record PeersOptions
 
     /// <summary>A grant's lifetime in seconds: 900 at most (600 by default).</summary>
     public int Lifetime { get; init; } = 600;
+
+    /// <summary>
+    /// The mirrors that hold a file (SPEC.md § 19.7), named in the answer to its grant; <c>null</c> names none. The server keeps
+    /// those a client may use (L-19.7-1), 8 at most, and names one at a private address to a caller of a private network alone
+    /// (L-19.7-4). They are a hint: the server goes on serving every file (L-19.7-3), and one that cannot be used, or this
+    /// function failing, is told to <see cref="ServerOptions.OnError"/> and costs no grant.
+    /// </summary>
+    public SourceNamer? Sources { get; init; }
 }

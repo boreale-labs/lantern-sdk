@@ -421,3 +421,38 @@ fn a_peers_key_is_read_before_anything_is_sent_and_the_request_goes_over_it() {
     .unwrap();
     assert_eq!(peers.presented_key(&plain, timeout).unwrap(), None);
 }
+
+#[test]
+// L-19.7-6 L-19.7-18: the server's `spki` stands in for the CA store, and nothing goes over another key.
+fn a_grants_mirror_is_checked_before_anything_is_sent() {
+    use lantern_protocol::client::SourceTransport;
+    use lantern_protocol::http_transport::HttpMirrors;
+    let (port, spki, requests) = tls_server();
+    let mirrors = HttpMirrors::default();
+    let send = |url: String, spki: Option<&str>| {
+        let request = Request {
+            method: "GET".to_owned(),
+            url,
+            headers: Headers::new(),
+            body: Vec::new(),
+        };
+        mirrors
+            .send(&request, Duration::from_secs(5), spki)
+            .map(|r| r.status)
+    };
+    // The certificate is for `localhost`: its key is what counts, not its name.
+    let url = format!("https://127.0.0.1:{port}/x");
+    let other = "ab".repeat(32);
+    assert!(matches!(send(url.clone(), None), Err(Error::Transport(_))));
+    assert!(matches!(
+        send(url.clone(), Some(&other)),
+        Err(Error::PinMismatch { .. })
+    ));
+    let plain = format!("http://127.0.0.1:{port}/x");
+    assert!(matches!(send(plain, Some(&spki)), Err(Error::Transport(_))));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+    assert_eq!(send(url.clone(), Some(&spki)).unwrap(), 200);
+    assert_eq!(send(url, Some(&spki)).unwrap(), 200);
+    assert_eq!(requests.load(Ordering::SeqCst), 2);
+}

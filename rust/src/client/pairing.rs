@@ -23,9 +23,7 @@ impl<T: Transport> Client<T> {
         invitation: Option<&str>,
         app: Option<&ClientApp>,
     ) -> Result<Pairing> {
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         if device.trim().is_empty() || device.len() > 512 {
             return Err(Error::field(
                 "device is the device's name, 512 bytes at most",

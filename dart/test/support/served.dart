@@ -16,6 +16,7 @@ import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol/server_io.dart';
 
 import '../../example/_demo_library.dart';
+import '../../example/_demo_line.dart';
 
 /// A running server and what it was made with.
 final class Running {
@@ -44,7 +45,8 @@ final class Running {
 }
 
 /// Starts the demo library: private or public, paired by [auth], or served to
-/// everyone without it. [clock] is the server's.
+/// everyone without it. [clock] is the server's. Accounts and tokens kept
+/// elsewhere than in memory come in [auth], which [tune] is then given too.
 Future<Running> start({
   bool pairs = false,
   bool public = false,
@@ -55,18 +57,37 @@ Future<Running> start({
   List<String> corsOrigins = const [demoOrigin],
   void Function(ServerAuth)? tune,
   ErrorHook? onError,
-  MemoryLibrary? library,
+  LanternLibrary? library,
   bool backups = false,
+  SaveStore? saveStore,
   SaveLimits saveLimits = const SaveLimits(),
   bool encrypted = true,
+  AppBackupOptions? appBackups,
   EventOptions? events,
+  Uint8List? secret,
+  // A cursor says when it was made, to a sixtieth of its lifetime: a page the
+  // conformance suite reads twice would differ, and its ETag, when that time
+  // passes in between. One that lasts for ever says nothing.
+  int cursorLifetime = 1 << 40,
   bool sync = false,
+  ServerAuth? auth,
+  RequestStore? requests,
+  SyncStore? syncStore,
   PeersOptions? peers,
+  Pacer? pace,
+  ServerMaintenance? maintenance,
+  FileLine? queue,
   ServerAbout? about,
   ActivityStore? activity,
   int activityDays = 30,
   MessageStore? messages,
   MessageLimits messageLimits = const MessageLimits(),
+  MessageParts messageParts = const MessageParts(),
+  TelemetryStore? telemetry,
+  TelemetrySettings telemetrySettings = const TelemetrySettings(
+    uses: telemetryUses,
+  ),
+  Map<String, Map<String, String>> rankingTitles = const {},
 }) async {
   final accounts = MemoryAccounts()
     ..insert(
@@ -81,13 +102,15 @@ Future<Running> start({
           'sync.write',
           'account',
           'messages',
+          'app_backups',
         ],
       ]),
     );
   final tokens = MemoryTokens();
-  ServerAuth? auth;
-  if (pairs) {
-    auth = ServerAuth(
+  if (!pairs) {
+    auth = null;
+  } else {
+    auth ??= ServerAuth(
       accounts,
       tokens,
       public: public,
@@ -96,7 +119,7 @@ Future<Running> start({
       pairInterval: 1,
     );
     if (backups) {
-      auth.admin = accounts;
+      auth.admin ??= accounts;
     }
     tune?.call(auth);
   }
@@ -109,24 +132,50 @@ Future<Running> start({
       corsOrigins: corsOrigins,
       auth: auth,
       saves: backups && pairs
-          ? SaveOptions(MemorySaves(), limits: saveLimits, encrypted: encrypted)
+          ? SaveOptions(
+              saveStore ?? MemorySaves(),
+              limits: saveLimits,
+              encrypted: encrypted,
+            )
           : null,
+      appBackups:
+          appBackups ??
+          (backups && pairs
+              ? AppBackupOptions(MemoryAppBackups(), mode: AppBackupsMode.open)
+              : null),
       about: about ?? demoAbout(),
       activity: activity ?? (backups && pairs ? MemoryActivity() : null),
       activityDays: activityDays,
       messages: messages ?? (backups && pairs ? MemoryMessages() : null),
       messageLimits: messageLimits,
-      requests: backups && pairs ? MemoryRequests() : null,
+      messageParts: messageParts,
+      telemetry: telemetry ?? (backups && pairs ? MemoryTelemetry() : null),
+      telemetrySettings: backups && pairs
+          ? telemetrySettings
+          : const TelemetrySettings(),
+      rankingTitles: rankingTitles,
+      requests: backups && pairs ? requests ?? MemoryRequests() : null,
       sync: sync && backups && pairs
-          ? MemorySyncStore(clock: clock == null ? null : () => clock() * 1000)
+          ? syncStore ??
+                MemorySyncStore(
+                  clock: clock == null ? null : () => clock() * 1000,
+                )
           : null,
       events: events,
+      secret: secret,
+      cursorLifetime: cursorLifetime,
       peers: peers,
+      pace: pace,
+      maintenance: maintenance,
+      queue: queue,
       clock: clock,
       pageLimit: pageLimit,
       onError: onError,
     ),
   );
+  if (queue is DemoLine) {
+    queue.tell = server.turnCame;
+  }
   final http = await serve(server);
   return Running(server, http, accounts, tokens, auth);
 }
@@ -197,3 +246,45 @@ Client clientOf(Running running, {String platform = 'switch'}) => Client(
   IoTransport(),
   ClientOptions(platform: platform, userAgent: 'ServerTest/1.0'),
 );
+
+/// The seed of the grant key of a server whose mirror [grantedBlobs] is.
+final Uint8List grantSeed = Uint8List.fromList(List.filled(32, 9));
+
+/// A mirror that asks for a grant (SPEC.md § 19.7) of the server [grantSeed]
+/// signs for: the files of [library] at `/blobs/sha256/{hex}`. Gives where they
+/// are.
+Future<(HttpServer, String)> grantedBlobs(LanternLibrary library) async {
+  final key = toBase64((await SigningKey.fromSeed(grantSeed)).publicKey);
+  final http = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  Future<void> answer(HttpRequest request) async {
+    final sha = request.uri.pathSegments.last;
+    final reply = request.response;
+    final grant = await verifyGrant(request.headers.value(grantHeader) ?? '', {
+      demoUid: key,
+    }, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+    if (grant == null || grant.sha256 != sha) {
+      reply
+        ..statusCode = 403
+        ..headers.set('Content-Type', 'application/problem+json')
+        ..write(
+          '{"schema":1,"status":403,"code":"forbidden",'
+          '"title":"This file needs a grant"}',
+        );
+      return reply.close();
+    }
+    for (final app in await library.apps()) {
+      if (app.sha256 == sha) {
+        final file = await library.file(app.file.split('/').last);
+        reply.headers.set('Repr-Digest', formatDigest(sha)!);
+        reply.contentLength = file.size;
+        await reply.addStream(file.open(0, file.size));
+        return reply.close();
+      }
+    }
+    reply.statusCode = 404;
+    return reply.close();
+  }
+
+  http.listen((request) => answer(request).onError((_, _) {}));
+  return (http, 'http://127.0.0.1:${http.port}/blobs/sha256');
+}

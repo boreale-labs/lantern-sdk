@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from lantern import chunks
 from lantern.server.file_index import (
     NAMED,
     Entry,
@@ -170,3 +171,22 @@ def test_it_survives_a_restart_and_refuses_a_newer_schema(tmp_path: Path) -> Non
             SqliteIndex(path)
     finally:
         db.close()
+
+
+def test_the_chunk_index_is_made_in_the_same_read(tmp_path: Path) -> None:
+    """The index of a hashed file is given before its hash is recorded, by either chunker (SPEC.md § 22.4)."""
+    write(tmp_path / "a.nsp", b"a" * 100_000)
+    for chunker in chunks.ALGS:
+        with SqliteIndex(":memory:") as index:
+            index.sync("s", scan(tmp_path))
+            made: dict[str, bytes] = {}
+
+            def keep(sha256: str, raw: bytes, made: dict[str, bytes] = made, index: SqliteIndex = index) -> None:
+                assert index.hashed() == []
+                made[sha256] = raw
+
+            assert hash_pending(index, {"s": tmp_path}, on_index=keep, chunker=chunker) == 1
+            [row] = index.hashed()
+            assert row.sha256 is not None
+            read = chunks.read_index(made[row.sha256], sha256=row.sha256, size=row.size)
+            assert read.alg == chunker

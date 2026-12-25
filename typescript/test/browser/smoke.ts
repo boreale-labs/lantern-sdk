@@ -8,7 +8,8 @@
  * signed requests with it; holds an event stream over fetch() (the library
  * event of an app the server adds) and long-polls; and decrypts an encrypted
  * backup of the specification's vectors (XChaCha20-Poly1305 in TypeScript,
- * HKDF by WebCrypto), then encrypts and decrypts one of its own.
+ * HKDF by WebCrypto), then encrypts and decrypts one of its own; the same of
+ * an app's own backup (§ 9.5), which it sends to the server and opens again.
  *
  *     npm run build && node test/browser/smoke.ts
  *
@@ -24,7 +25,7 @@ import { makeLantern } from "../demo.ts";
 import { PACKAGE } from "../helpers.ts";
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
-<title>Lantern smoke</title></head><body><script type="module">
+<link rel="icon" href="data:,"><title>Lantern smoke</title></head><body><script type="module">
 import { DeviceKey, LanternClient, MemorySink, SaveKey, bytes, e2e, ed25519, homebrew } from "/dist/index.js";
 const out = {};
 try {
@@ -44,7 +45,7 @@ try {
   out.ed25519 = await ed25519.available();
   const key = await DeviceKey.generate();
   out.extractable = key.extractable;
-  const pairing = await c.pair("A browser's tab", ["library"], { key });
+  const pairing = await c.pair("A browser's tab", ["library", "app_backups"], { key });
   document.title = "code " + pairing.code;
   await c.waitForPairing(pairing, { sleep: (s) => new Promise((r) => setTimeout(r, Math.min(s, 1.05) * 1000)) });
   const hello = await c.handshake();
@@ -68,6 +69,17 @@ try {
   const again = SaveKey.fromPhrase(mine.phrase());
   const sealed = await e2e.encryptBytes(mine, new TextEncoder().encode("Frostline Tales, chapter 7"));
   out.roundTrip = new TextDecoder().decode(await e2e.decryptBytes(again, sealed));
+  // An app's own backup: the vectors', then one of the tab's own, sent, listed, opened and erased.
+  const app1 = "org.example.frostline";
+  const known = await e2e.decryptBytes(saveKey, bytes.fromHex("4c544e415050303115d65cfba86a1bce969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacad5b9691ef6508fc9fb1e38a9d24c049c26e1fd2fed0ed0a525ba2c5f59f9348a8204be9dc21ba13523e977209cf8dd812297633544b3c8409305419bc026fda10c5564c259dc94c061a2518b268b54546a32d0e8bdd101a89c0fa3eb833cbea1f730673f1587920b80833f25f5a5fc304b81c8fe1094a9e0fc03434c742e40ca509cea277d62d23f9dcace34c2770964de474093b3855"), { homebrew: app1 });
+  out.appDecrypted = bytes.toHex(known) === "7b22736368656d61223a312c226d616465223a22323032362d31322d32325431393a33303a30305a222c22636f6e736f6c65223a224c6976696e6720726f6f6d20537769746368222c22656e7472696573223a5b5d7d";
+  const mineSealed = await e2e.encryptBytes(mine, new TextEncoder().encode("Mira's lists"), { homebrew: app1 });
+  const kept = await c.sendAppBackup(app1, mineSealed);
+  const listed = (await c.appBackups({ homebrew: app1 })).items;
+  out.appBackup = [listed.length, listed[0].backup_id === kept.backup_id, new TextDecoder().decode(await c.openAppBackup(app1, kept, again))];
+  out.otherApp = await e2e.decryptBytes(again, mineSealed, { homebrew: "org.example.lamp" }).then(() => "opened", (e) => e.name);
+  await c.deleteAppBackup(kept);
+  out.appBackupsLeft = (await c.appBackups()).total;
 } catch (e) {
   out.error = String(e && e.stack || e);
 }
@@ -159,6 +171,10 @@ async function main(): Promise<void> {
       decrypted: true,
       keyId: "15d65cfba86a1bce",
       roundTrip: "Frostline Tales, chapter 7",
+      appDecrypted: true,
+      appBackup: [1, true, "Mira's lists"],
+      otherApp: "DecryptionError",
+      appBackupsLeft: 0,
     });
     assert.deepEqual(errors, []);
     console.warn(

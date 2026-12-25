@@ -69,6 +69,7 @@ Result<void> Client::download_from_mirror(
     Call call;
     call.url       = mirror;
     call.untrusted = true;
+    call.from      = BytesFrom::mirror;
     return transfer(call, target, state, sink);
 }
 
@@ -162,6 +163,7 @@ Result<void> Client::download_from_peer(const PeerEndpoint& peer, const Grant& g
     Call call;
     call.url       = *url;
     call.untrusted = true;
+    call.from      = BytesFrom::peer;
     call.extra     = extra;
     if (const auto admitted = admit_plain(peer, trust); !admitted)
     {

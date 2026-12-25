@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -26,19 +27,23 @@ import (
 // either serves is checked by its hash. Neither shares the server's transport, whose pin is the
 // server's.
 func newSourceClients() (mirror, peer *http.Client) {
-	refuse := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	m := &http.Transport{
-		Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true, MaxIdleConns: 8,
-		IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
-		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
-	}
 	// a peer is on the local network: no proxy, and a dial that gives up
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	p := &http.Transport{
 		DialContext: dialer.DialContext, MaxIdleConns: 8, IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
 		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
 	}
-	return &http.Client{Transport: m, CheckRedirect: refuse}, &http.Client{Transport: p, CheckRedirect: refuse}
+	return &http.Client{Transport: newMirrorTransport(), CheckRedirect: noRedirect}, &http.Client{Transport: p, CheckRedirect: noRedirect}
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func newMirrorTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment, ForceAttemptHTTP2: true, MaxIdleConns: 8,
+		IdleConnTimeout: 60 * time.Second, TLSHandshakeTimeout: 15 * time.Second,
+		TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12},
+	}
 }
 
 // Grant asks the server for a grant to read a file from a peer (SPEC.md § 19.3), by its SHA-256.
@@ -98,17 +103,42 @@ func (c *Client) openSource(ctx context.Context, hc *http.Client, target, what s
 	if offset > 0 {
 		rng = "bytes=" + strconv.FormatInt(offset, 10) + "-"
 	}
-	resp, err := c.sourceStream(ctx, hc, target, what, extra, rng)
+	resp, err := c.sourceStream(ctx, hc, target, what, extra, rng, c.timeout, 0)
 	if err != nil {
 		return nil, err
 	}
-	return c.newFile(resp, size, sha, offset, prefix, false)
+	f, err := c.newFile(resp, size, sha, offset, prefix, false)
+	if err == nil {
+		c.hear(sha, what, resp.Header)
+	}
+	return f, err
 }
+
+// askSource asks a mirror or a peer for the bytes start to end of a file: a source that says nothing for ten seconds,
+// before its answer or during it, is given up (Annex B.19).
+func (c *Client) askSource(ctx context.Context, hc *http.Client, target, what string, extra http.Header, start, end int64) (*http.Response, error) {
+	silence := c.pace.silence
+	return c.sourceStream(ctx, hc, target, what, extra, byteRange(start, end), min(c.timeout, silence), silence)
+}
+
+// sourceStatusError is a mirror's or a peer's refusal: an ErrUnexpectedResponse whose status is known.
+type sourceStatusError struct {
+	what   string
+	status int
+	answer *lantern.ProblemError // what its headers say
+}
+
+func (e *sourceStatusError) Error() string {
+	return fmt.Sprintf("%v: %s: status %d", lantern.ErrUnexpectedResponse, e.what, e.status)
+}
+
+func (e *sourceStatusError) Unwrap() error { return lantern.ErrUnexpectedResponse }
 
 // sourceStream asks an address that is not the server's for rng (a Range header's value, "" for the
 // whole file): no credential of the server goes, a redirect is not followed, and only an answer of
-// a success status is given, its body closing what it started.
-func (c *Client) sourceStream(ctx context.Context, hc *http.Client, target, what string, extra http.Header, rng string) (*http.Response, error) {
+// a success status is given, its body closing what it started. timeout bounds the wait for the
+// answer; a read of its body that waits longer than silence fails (0: ctx alone ends it).
+func (c *Client) sourceStream(ctx context.Context, hc *http.Client, target, what string, extra http.Header, rng string, timeout, silence time.Duration) (*http.Response, error) {
 	sctx, cancel := context.WithCancel(ctx)
 	req, err := http.NewRequestWithContext(sctx, http.MethodGet, target, nil)
 	if err != nil {
@@ -123,12 +153,12 @@ func (c *Client) sourceStream(ctx context.Context, hc *http.Client, target, what
 	for k, v := range extra {
 		req.Header[k] = v
 	}
-	timer := time.AfterFunc(c.timeout, cancel)
+	timer := time.AfterFunc(timeout, cancel)
 	resp, err := hc.Do(req)
 	if !timer.Stop() && err == nil {
 		resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("%w: no answer in %s", lantern.ErrTransport, c.timeout)
+		return nil, fmt.Errorf("%w: no answer in %s", lantern.ErrTransport, timeout)
 	}
 	if err != nil {
 		cancel()
@@ -137,10 +167,26 @@ func (c *Client) sourceStream(ctx context.Context, hc *http.Client, target, what
 	if resp.StatusCode >= 300 {
 		resp.Body.Close()
 		cancel()
-		return nil, fmt.Errorf("%w: %s: status %d", lantern.ErrUnexpectedResponse, what, resp.StatusCode)
+		return nil, &sourceStatusError{what, resp.StatusCode, lantern.NewProblemError(resp.StatusCode, nil, flat(resp.Header))}
 	}
 	resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	if silence > 0 {
+		resp.Body = &impatientBody{ReadCloser: resp.Body, silence: silence, cancel: cancel}
+	}
 	return resp, nil
+}
+
+// impatientBody is a body whose Read gives up on a source that says nothing for silence.
+type impatientBody struct {
+	io.ReadCloser
+	silence time.Duration
+	cancel  context.CancelFunc
+}
+
+func (b *impatientBody) Read(p []byte) (int, error) {
+	timer := time.AfterFunc(b.silence, b.cancel)
+	defer timer.Stop()
+	return b.ReadCloser.Read(p)
 }
 
 // OpenMirror opens a file at one of its mirrors (SPEC.md § 19.2), from byte offset like OpenFile.
@@ -193,61 +239,101 @@ func checkPeerURL(raw string) error {
 	return nil
 }
 
-// Sources are where DownloadVia looks for a file before it asks the server.
+// Sources are where DownloadVia looks for a file before it asks the server. The mirrors that the
+// server names in the file's grant come first (SPEC.md § 19.7), once the handshake of a server that
+// gives grants was read; then the peers, then the file's own mirrors.
 type Sources struct {
-	// Peers are tried first, in order: those that take this server's grants (see
-	// discovery.PeersOf). A grant is asked of the server once, for the first.
+	// Peers are tried in order: those that take this server's grants (see discovery.PeersOf). A
+	// grant is asked of the server once, for all.
 	Peers []lantern.Peer
 	// Mirrors says whether the file's own mirrors (SPEC.md § 19.2) are tried, after the peers.
 	Mirrors bool
+	// SkipNamed leaves out the mirrors the server names in the file's grant (SPEC.md § 19.7).
+	SkipNamed bool
 }
 
 // DownloadVia saves an app's file at path as Download does, from a peer or a mirror when it can, and
 // from the server when none gives the file (L-19.1-3): a source that fails, or whose bytes fail the
-// check, is passed by. A copy a source left half done is resumed from the next one. It gives the
-// source the file came from: "peer", "mirror" or "server".
+// check, is passed by. It gives where the file came from: "source" (a mirror the grant names),
+// "peer", "mirror" or "server"; the last that served, when there were several.
+//
+// When the server names mirrors for the file (SPEC.md § 19.7), it is read as ranges of 64 MiB: each
+// chunk is checked by the server's index before it is kept, when the file has one, and what an
+// interrupted call left at path+".part" is taken again. A source that lies, refuses, stalls for ten
+// seconds or slows down is left for the next one, then for the server, from the last chunk checked:
+// the only error is what the server itself answers. A file of 100 MB or more with an index is read
+// from the fastest of the first three when it is twice as fast as the first, measured with bytes it
+// needs anyway. One that asks to come back later (429, or 503 with Retry-After) is passed by until then, and asked
+// again; the server is waited for (Options.LongestWait). What was learnt of the mirrors is kept in Options.MirrorMemory.
+//
+// A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are; what only the server gives is waited for as
+// Options.OnMaintenance says. Without it the error is lantern.ErrInMaintenance, and the next call goes on from what is
+// kept. The bytes that the server itself gives wait for this device's turn (§ 25) as Options.OnQueue says.
 func (c *Client) DownloadVia(ctx context.Context, app *lantern.App, path string, src Sources, progress func(done, total int64)) (string, error) {
 	if err := c.checkSystem(ctx, app); err != nil {
 		return "", err
 	}
+	return c.downloadVia(ctx, app, path, src, progress)
+}
+
+// downloadVia is DownloadVia without the system check, for the callers that did it.
+func (c *Client) downloadVia(ctx context.Context, app *lantern.App, path string, src Sources, progress func(done, total int64)) (string, error) {
+	r := c.routeOf(ctx, app, src)
+	defer r.close()
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	for r.unanswered && len(r.origins()) == 0 {
+		if _, held := c.waiting.holds("library"); !held {
+			break
+		}
+		if err := c.waitOver(ctx, app.SHA256, app.File, c.heldBack()); err != nil {
+			return "", err
+		}
+		r.renew(ctx) // its mirrors spare a server that has just come back
+	}
+	if app.Size > 0 && len(r.sources()) > 0 {
+		from, err := c.save(ctx, r, path, progress)
+		if err == nil || !errors.Is(err, lantern.ErrIntegrity) {
+			return from, err
+		}
+		// the server's index does not agree with its document: the whole file from it (L-22.3-4)
+		if err := c.downloadAll(ctx, app, path, progress); err != nil {
+			return "", err
+		}
+		return fromServer, nil
+	}
 	try := func(open func(offset int64, prefix *lantern.Sha256) (*File, error)) error {
 		return download(ctx, app.Size, app.SHA256, path, progress, open)
 	}
-	if len(src.Peers) > 0 {
-		if g, err := c.Grant(ctx, app.SHA256); err == nil && g.Size == app.Size {
-			for i := range src.Peers {
-				peer := &src.Peers[i]
-				err := try(func(offset int64, prefix *lantern.Sha256) (*File, error) {
-					return c.OpenPeer(ctx, peer, g.Grant, app.Size, app.SHA256, offset, prefix)
-				})
-				if err == nil {
-					return "peer", nil
-				}
-				if ctx.Err() != nil {
-					return "", ctx.Err()
-				}
-			}
-		} else if ctx.Err() != nil {
-			return "", ctx.Err()
-		}
-	}
-	if src.Mirrors {
-		for _, address := range lantern.UsableMirrors(app.Mirrors) {
+	if r.grant != nil {
+		for i := range src.Peers {
 			err := try(func(offset int64, prefix *lantern.Sha256) (*File, error) {
-				return c.OpenMirror(ctx, address, app.Size, app.SHA256, offset, prefix)
+				return c.OpenPeer(ctx, &src.Peers[i], r.grant.Grant, app.Size, app.SHA256, offset, prefix)
 			})
 			if err == nil {
-				return "mirror", nil
+				return fromPeer, nil
 			}
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
 		}
 	}
+	for _, address := range r.mirrors {
+		err := try(func(offset int64, prefix *lantern.Sha256) (*File, error) {
+			return c.OpenMirror(ctx, address, app.Size, app.SHA256, offset, prefix)
+		})
+		if err == nil {
+			return fromMirror, nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+	}
 	if err := c.downloadAll(ctx, app, path, progress); err != nil {
 		return "", err
 	}
-	return "server", nil
+	return fromServer, nil
 }
 
 // grantSlack is the seconds a grant may live beyond peers.grant_lifetime before it is refused: the

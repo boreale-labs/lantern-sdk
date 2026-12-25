@@ -1,9 +1,10 @@
 // The server's sync data (§ 20): the C++ SyncStore (cpp/include/lantern/sync_store.hpp) over the app's
-// callbacks, or the library's own in memory.
+// callbacks, or the library's own, in memory or over the app's blobs.
 #include "callbacks.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -166,11 +167,14 @@ bool complete(const lantern_sync_callbacks& c) noexcept
         && c.forget != nullptr && c.item_limit <= most_limit;
 }
 
-// A store from `impl`, a box of its own
-template <class Impl> lantern_sync_store* give_store(Resource* resource, Impl* impl)
+// A store from `impl`, in `object`, a box of its own; `durable` the same store when it is over blobs
+template <class Object>
+lantern_sync_store* give_store(
+    Resource* resource, lantern::SyncStore* impl, lantern::DurableSyncStore* durable, Object* object)
 {
     return box_new<lantern_sync_store>(resource,
-        lantern_sync_store { impl, impl, [](void* object) noexcept { unbox(static_cast<Impl*>(object)); } });
+        lantern_sync_store {
+            impl, durable, object, [](void* held) noexcept { unbox(static_cast<Object*>(held)); } });
 }
 
 } // namespace
@@ -240,7 +244,7 @@ LANTERN_API lantern_status lantern_sync_store_create(const lantern_sync_callback
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<CallbackSyncStore>(resource.get(), resource.get(), copy);
-    *out       = give_store(resource.get(), impl);
+    *out       = give_store(resource.get(), impl, nullptr, impl);
     return ok(error);
 }
 
@@ -260,8 +264,43 @@ LANTERN_API lantern_status lantern_sync_store_create_memory(lantern_random* rand
     auto* impl = box_new<lantern::MemorySyncStore>(resource.get(), *random,
         item_limit == 0 ? default_limit : item_limit, lantern::sync_tombstone_days * 86400,
         Allocator(resource.get()));
-    *out       = give_store(resource.get(), impl);
+    *out       = give_store(resource.get(), impl, nullptr, impl);
     return ok(error);
+}
+
+LANTERN_API lantern_status lantern_sync_store_create_durable(lantern_blob_store* blobs, const char* name,
+    lantern_random* random, uint32_t item_limit, const lantern_allocator* allocator, lantern_sync_store** out,
+    lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (blobs == nullptr || random == nullptr)
+        return usage(error, "blobs and random are required");
+    if (!blobs->removes())
+        return usage(error, "blobs has no remove, which forgetting an account needs");
+    if (item_limit > most_limit)
+        return usage(error, "item_limit is 1 to 100000 (0: 10000)");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto opened = lantern::DurableSyncStore::open(*blobs, *random,
+        name == nullptr ? "sync" : std::string_view(name), item_limit == 0 ? default_limit : item_limit,
+        lantern::sync_tombstone_days * 86400, Allocator(resource.get()));
+    if (!opened)
+        return fail(error, opened.error());
+    auto* held = box_new<std::unique_ptr<lantern::DurableSyncStore>>(resource.get(), std::move(*opened));
+    *out       = give_store(resource.get(), held->get(), held->get(), held);
+    return ok(error);
+}
+
+LANTERN_API lantern_durable_state lantern_sync_store_state(
+    const lantern_sync_store* store, lantern_str account)
+{
+    if (store == nullptr || store->durable == nullptr || account.data == nullptr)
+        return LANTERN_DURABLE_NOTHING;
+    return store->durable->newer(std::string_view(account.data, account.size)) ? LANTERN_DURABLE_NEWER
+                                                                               : LANTERN_DURABLE_NOTHING;
 }
 
 LANTERN_API void lantern_sync_store_free(lantern_sync_store* store)

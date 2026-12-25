@@ -17,10 +17,15 @@ document as the server sent it.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 
 from lantern._base import DocumentError, LanternError
-from lantern._generated.models import ERROR_CODES, Problem
+from lantern._generated.models import ERROR_CODES, Maintenance, Problem, QueuePlace
 from lantern.limits import load_json, printable
+from lantern.line import RETRY as QUEUE_RETRY
+from lantern.line import read_place
+from lantern.maintenance import RETRY, RETRY_LIMIT, read_maintenance
 from lantern.signatures import parse_accept_signature
 from lantern.spki import short
 from lantern.vocabulary import decimal_text
@@ -32,6 +37,7 @@ __all__ = [
     "DocumentError",
     "Forbidden",
     "Gone",
+    "InMaintenance",
     "InsecureTransport",
     "IntegrityError",
     "LanternError",
@@ -40,6 +46,7 @@ __all__ = [
     "PinMismatch",
     "PreconditionFailed",
     "ProblemError",
+    "Queued",
     "ServerError",
     "SignatureExpired",
     "SignatureInvalid",
@@ -167,7 +174,42 @@ class ServerError(ProblemError):
 
 
 class Unavailable(ServerError):
-    """503: scanning or maintenance; `retry_after` says when to come back."""
+    """503: the server is busy (scanning, say); `retry_after` says when to come back. See InMaintenance and Queued."""
+
+
+class InMaintenance(ProblemError):
+    """503 `maintenance` (SPEC.md § 4.4): what was asked waits for the end of the server's `maintenance`. It is no
+    failure, and not shown as one: keep the token, the pinned key, the queue and the library kept (L-4.4-15).
+    `retry_after` is in how many seconds the client asks again. A client that knows of a maintenance raises it
+    without asking the server (L-4.4-16)."""
+
+    retry_after: int
+
+    def __init__(self, status: int, problem: Problem | None = None, headers: Mapping[str, str] | None = None) -> None:
+        super().__init__(status, problem, headers)
+        said = read_maintenance(problem.maintenance, _date(self.headers)) if problem is not None else None
+        if said is None or not said.active:  # the code alone: one under way, and Retry-After
+            after = self.retry_after or 0
+            said = Maintenance(active=True, open=[], retry=after if 1 <= after <= RETRY_LIMIT else RETRY)
+        self.maintenance: Maintenance = said
+        self.retry_after = said.retry or RETRY
+
+
+class Queued(ProblemError):
+    """503 `queued` (SPEC.md § 25): a file waits for its turn, and `place` says where this device stands. It is no
+    failure (L-25.5-1): a client with `on_queue` waits by itself, and raises it only when that says to stop (`left`);
+    what is already there is kept, and the next call goes on from it."""
+
+    retry_after: int
+    #: The app chose not to wait.
+    left: bool = False
+
+    def __init__(self, status: int, problem: Problem | None = None, headers: Mapping[str, str] | None = None) -> None:
+        super().__init__(status, problem, headers)
+        said = problem.queue if problem is not None else None
+        place = read_place(said, queued=True, retry_after=self.retry_after)
+        self.place: QueuePlace = place or QueuePlace(state="waiting", retry=QUEUE_RETRY, keep=2 * QUEUE_RETRY)
+        self.retry_after = self.place.retry or QUEUE_RETRY
 
 
 _BY_STATUS: dict[int, type[ProblemError]] = {
@@ -245,6 +287,15 @@ def _seconds(value: str | None) -> int | None:
     return int(value.strip())
 
 
+def _date(headers: Mapping[str, str]) -> datetime:
+    """The server's time, by its Date; this device's without one."""
+    try:
+        when = parsedate_to_datetime(_header(headers, "Date") or "")
+    except (TypeError, ValueError, IndexError):
+        return datetime.now(UTC)
+    return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+
+
 def problem_error(status: int, body: bytes, headers: Mapping[str, str] | None = None) -> ProblemError:
     """The exception for an error answer: its class by status, its problem
     document when the body is one (an unreadable body still gives the status)."""
@@ -258,4 +309,8 @@ def problem_error(status: int, body: bytes, headers: Mapping[str, str] | None = 
         cls = AccountFrozen
     if cls is Unauthorized and problem is not None and problem.code in _SIGNATURE_ERRORS:
         cls = _SIGNATURE_ERRORS[problem.code]
+    if cls is Unavailable and problem is not None and problem.code == "maintenance":
+        cls = InMaintenance
+    if cls is Unavailable and problem is not None and problem.code == "queued":
+        cls = Queued
     return cls(status, problem, headers)

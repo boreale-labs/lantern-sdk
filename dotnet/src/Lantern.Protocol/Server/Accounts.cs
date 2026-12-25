@@ -328,6 +328,12 @@ public sealed record TokenRecord
     /// <summary>When a request last came with it, Unix seconds, to the minute (SPEC.md § 5.8, L-5.8-4); <c>null</c> before the first.</summary>
     public long? LastUsed { get; init; }
 
+    /// <summary>
+    /// Whether the device is held back: it stays paired, and is answered 403 <c>account_frozen</c>, as every device of a frozen
+    /// account is.
+    /// </summary>
+    public bool Suspended { get; init; }
+
     /// <summary>The id of the invitation (<c>i_…</c>) the device paired with, or <c>null</c> when someone approved it (SPEC.md § 5.5, § 5.7).</summary>
     public string? Invitation { get; init; }
 }
@@ -505,10 +511,17 @@ public sealed class ServerAuth
     public (int Count, int Window) PairAttempts { get; init; } = (10, 600);
 
     /// <summary>
-    /// How many live nonces the server keeps (200 000 by default): past it a new nonce is refused with a 429
-    /// <c>slow_down</c>, never one forgotten before its time (SPEC.md § 5.4).
+    /// How many live nonces the server keeps (200 000 by default), one device a tenth of them at most: past it a new
+    /// nonce is refused with a 429 <c>slow_down</c>, never one forgotten before its time (SPEC.md § 5.4).
     /// </summary>
     public int NonceLimit { get; init; } = 200000;
+
+    /// <summary>
+    /// How many of them one network holds (an IPv4 address, an IPv6 /64): a quarter of <see cref="NonceLimit"/> when
+    /// <c>null</c>. Raise it where many devices come by one address; behind a proxy, name it instead
+    /// (<see cref="TrustedProxies"/>). An address known to be a proxy's has no such limit.
+    /// </summary>
+    public int? NonceNetworkLimit { get; init; }
 
     /// <summary>Who may approve on the pairing page; <c>null</c> has the application approve by <see cref="LanternServer.ApprovePairingAsync"/>.</summary>
     public IApprover? Approver { get; init; }

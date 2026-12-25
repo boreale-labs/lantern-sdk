@@ -4,7 +4,8 @@ holders of a grant of its server.
 
     python -m lantern.peer --folder DIR --server https://shelf.example.org/ \\
         [--token T --key-file FILE] [--pin SPKI] [--host 192.168.1.20] [--port 47116] \\
-        [--slots 2] [--name NAME] [--discovery] [--dns-sd] [--tls-cert C --tls-key K]
+        [--slots 2] [--name NAME] [--mirror] [--discovery] [--dns-sd] [--tls-cert C --tls-key K] \\
+        [--offline own|all|mirror --state FILE]
 
 It reads its server's handshake (the server's uid, and `peers.key`, the key
 its grants verify by) and its listings of apps and homebrew, as the client
@@ -23,7 +24,21 @@ from one address (L-19.4-4); problems as § 12 says, without
 WWW-Authenticate (L-19.4-5). It answers its own networks only (L-19.4-3):
 loopback and § 19.2's private ones. With --discovery it answers the
 discovery datagram that asks for peers (§ 19.5); with --dns-sd it
-advertises `_lantern-peer._tcp` (the `dnssd` extra).
+advertises `_lantern-peer._tcp` (the `dnssd` extra). With --mirror it is
+instead a mirror its server names in its grants (§ 19.7): the same files,
+to whoever holds a grant, on any network.
+
+With --offline it also takes the permits that its server signed in advance, and so gives its files while that
+server is away (SPEC.md § 27): `own`, a console that shares with the devices of its own account; `all`, with
+those of the whole server; `mirror`, a mirror. It then answers besides:
+
+    GET <base>/v1/blobs/sha256/<hex>       Lantern-Permit, Lantern-Proof, Lantern-Holder and a signature
+    GET <base>/v1/chunks/sha256/<hex>      the file's chunk index, on a permit or on its grant
+    GET <base>/v1/offline/cards/<uid>      a console's card: its server's word for its certificate
+
+A permit never goes over plain HTTP: give --tls-cert and --tls-key (loopback apart, for tests). It asks its
+server each minute what was withdrawn, and serves nobody on a permit once that server refuses it. --state keeps
+what it learnt, so that it starts, and serves, while its server is away.
 
 Plain HTTP only on a loopback or private address (§ 19.4); give
 --tls-cert and --tls-key elsewhere. It is off unless its user turns it on:
@@ -33,8 +48,10 @@ an app starts a Peer when its user asks (Annex B.11), and stops it.
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import json
+import logging
 import math
 import re
 import socket
@@ -44,28 +61,47 @@ import threading
 from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from lantern._base import SCHEMA, JSONValue
+from lantern._base import SCHEMA, JSONObject, JSONValue, LanternError
+from lantern._files import replace_file
+from lantern._generated.models import ChunksRef
 from lantern._net import LAN_PREFIX, UdpListeners
-from lantern.digest import sha256_file
+from lantern.chunks import INDEX_LIMIT
+from lantern.digest import sha256_file, sha256_hex
 from lantern.discovery import PEER_SERVICE, PORT, IPVersion, dnssd_addresses, open_zeroconf
+from lantern.errors import PinMismatch, TransportError
+from lantern.errors import ProblemError as ServerProblem
 from lantern.grants import grant_key, is_private, read_grant
 from lantern.homebrew import packages_of
-from lantern.http import Headers
+from lantern.http import JSON, Headers
 from lantern.limits import DATAGRAM, NAME, clip
+from lantern.offline import ASK_TIMEOUT, Asked, Holder, awake_and_asleep, is_loopback
 from lantern.server.files import FileRef, file_response
 from lantern.server.http import ProblemError, ServerRequest, ServerResponse, problem_response
 from lantern.server.pairing import Limiter
+from lantern.signatures import NonceCacheFull, received_uri
 from lantern.spki import SHA256_HEX, short, spki_sha256
-from lantern.uid import check_uid, new_uid
+from lantern.store import read_strict, save_document
+from lantern.uid import check_uid, is_valid_uid, new_uid
 
+if TYPE_CHECKING:
+    from lantern.client import LanternClient
+
+_LOG = logging.getLogger("lantern")
 BASE = "/lantern"
 PEER_PORT = 47116
 SLOTS = 2
+#: What a mirror may serve at once.
+MIRROR_SLOTS = 256
 #: Requests per address, per second (SPEC.md § 19.4: a few).
 RATE = (10, 1.0)
-_PATH = re.compile(r"/v1/blobs/sha256/([0-9a-f]{64})")
+_PATH = re.compile(r"/v1/(blobs|chunks)/sha256/([0-9a-f]{64})")
+_CARD_PATH = re.compile(r"/v1/offline/cards/([0-9a-f-]{36})")
+#: Seconds between two questions for a console's card, or half of what it is good for when that is less (§ 27.5).
+CARD_EVERY = 86400.0
+#: Seconds between two readings of the handshake, which says whether consoles may still give (L-27.5-9).
+HANDSHAKE_EVERY = 600.0
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -80,6 +116,11 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         if not self.server.quiet:
             super().log_message(fmt, *args)
+
+    def date_time_string(self, timestamp: float | None = None) -> str:
+        """The Date of an answer: the time that this holder goes by (SPEC.md § 27.4, L-27.4-3)."""
+        holder = self.server.holder
+        return super().date_time_string(holder.now() if holder is not None and timestamp is None else timestamp)
 
     def do_GET(self) -> None:
         self._serve()
@@ -146,8 +187,18 @@ class Peer(ThreadingHTTPServer):
         uid: str | None = None,
         quiet: bool = True,
         rate: tuple[int, float] = RATE,
+        mirror: bool = False,
+        holder: Holder | None = None,
+        card: Callable[[], str | None] | None = None,
+        indexes: Mapping[str, bytes] | None = None,
     ) -> None:
-        host = address[0]
+        """`holder`: it takes permits too (SPEC.md § 27.4), which this Holder checks: ask the user first (L-27.5-5).
+        `card()`: the card that its server gave this console, None without one. `indexes`: the chunk index of files,
+        {the file's SHA-256: the very bytes that the server gives}.
+
+        `mirror`: serve as a mirror its server names in its grants (SPEC.md § 19.7) instead of a peer of the LAN:
+        whoever holds a grant is answered, on any network, and `slots` may be up to MIRROR_SLOTS. Behind a reverse
+        proxy every request comes from one address: raise `rate` with it."""
         if tls is not None and (spki is None or not SHA256_HEX.match(spki)):
             raise ValueError(
                 "a peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's key (SPEC.md § 19.5)"
@@ -157,8 +208,9 @@ class Peer(ThreadingHTTPServer):
         host = address[0]
         if tls is None and host not in ("0.0.0.0", "::") and not is_private(host):  # noqa: S104 - its networks
             raise ValueError("plain HTTP only on a loopback or private address: give a TLS context")
-        if not 1 <= slots <= 8:
-            raise ValueError("slots is 1 to 8 (SPEC.md § 19.5)")
+        if not 1 <= slots <= (MIRROR_SLOTS if mirror else 8):
+            raise ValueError(f"slots is 1 to 8 (SPEC.md § 19.5), to {MIRROR_SLOTS} for a mirror")
+        self.mirror = mirror
         if ":" in host:
             self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
@@ -169,6 +221,9 @@ class Peer(ThreadingHTTPServer):
             if only_tls13:
                 tls.minimum_version = ssl.TLSVersion.TLSv1_3
             self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+        if holder is not None and holder.spki != spki:
+            raise ValueError("a holder checks that a request is for the certificate it serves: give it the same `spki`")
+        self.holder, self.card, self.indexes = holder, card, dict(indexes or {})
         self.files, self.keys = dict(files), dict(keys)
         self.slots, self.name, self.base, self.tls = slots, name, base.rstrip("/"), tls is not None
         #: The fingerprint of the certificate it serves (§ 19.6), announced in its reply and its TXT record.
@@ -186,7 +241,7 @@ class Peer(ThreadingHTTPServer):
 
     def answer(self, request: ServerRequest) -> ServerResponse:
         """The answer to a request; ProblemError for a refusal."""
-        if not is_private(request.remote):
+        if not self.mirror and not is_private(request.remote):
             raise ProblemError(403, "forbidden", "A peer answers its own networks only.")
         wait = self.limiter.hit(request.remote)
         if wait:
@@ -195,24 +250,26 @@ class Peer(ThreadingHTTPServer):
             )
         if request.method not in ("GET", "HEAD"):
             raise ProblemError(405, "bad_request", "A peer serves GET and HEAD.", headers={"Allow": "GET, HEAD"})
-        m = _PATH.fullmatch(request.path[len(self.base) :]) if request.path.startswith(self.base + "/") else None
+        path = request.path[len(self.base) :] if request.path.startswith(self.base + "/") else ""
+        if (named := _CARD_PATH.fullmatch(path)) is not None:
+            return self._card(named.group(1))
+        m = _PATH.fullmatch(path)
         if m is None:
             raise ProblemError(404, "not_found", "A peer serves <base>/v1/blobs/sha256/<hex> alone.")
-        sha = m.group(1)
-        found = read_grant(request.header("Lantern-Grant") or "", self.keys)
-        if found is None or found.sha256 != sha:
-            raise ProblemError(
-                403,
-                "forbidden",
-                "A grant of a server this peer paired with, for this file, not expired (SPEC.md § 19.4).",
-            )
+        kind, sha = m.group(1), m.group(2)
+        size = self._allowed(request, sha)
+        if kind == "chunks":
+            index = self.indexes.get(sha)
+            if index is None:
+                raise ProblemError(404, "not_found", "This peer has no chunk index of that file.")
+            if request.method == "HEAD":
+                return _document(index)
+            self._slot()
+            return _Releasing(_document(index), self._release)
         held = self.files.get(sha)
-        if held is None or held.size != found.size:
+        if held is None or size not in (None, held.size):
             raise ProblemError(404, "not_found", "This peer does not hold that file.")
-        if not self._take():
-            raise ProblemError(
-                429, "slow_down", f"{self.slots} downloads at once at most.", headers={"Retry-After": "5"}
-            )
+        self._slot()
         try:
             response = file_response(request, held)
         except BaseException:
@@ -228,12 +285,62 @@ class Peer(ThreadingHTTPServer):
             self.served += 1
         return _Releasing(response, self._release)
 
-    def _take(self) -> bool:
+    def _allowed(self, request: ServerRequest, sha: str) -> int | None:
+        """The size of the file that the request's grant names, None for one on a permit, which names none. ProblemError
+        for a request that has neither."""
+        if self.holder is not None and request.header("Lantern-Permit") and not request.header("Lantern-Grant"):
+            self._permitted(self.holder, request, sha)
+            return None
+        found = read_grant(request.header("Lantern-Grant") or "", self.keys)
+        if found is None or found.sha256 != sha:
+            raise ProblemError(
+                403,
+                "forbidden",
+                "A grant of a server this peer paired with, for this file, not expired (SPEC.md § 19.4).",
+            )
+        return found.size
+
+    def _permitted(self, holder: Holder, request: ServerRequest, sha: str) -> None:
+        """Lets a request on a permit through (SPEC.md § 27.4), or refuses it without a word of why (L-27.4-8)."""
+        why: str | None
+        try:
+            host = (request.header("Host") or "").strip()
+            # The address it came from, and not the Host it names, says whether it stayed on this device (L-27.4-9)
+            plain = not self.tls and not is_loopback(request.remote.removeprefix("::ffff:"))
+            # A mirror's proxy, on this device, which holds the certificate for that name (L-27.4-11)
+            proxied = not self.tls and host.lower() in holder.hosts
+            uri = received_uri("https" if proxied else request.scheme, host, request.target)
+            why = "plain" if plain else holder.why_not(request.method, uri, request.headers, sha)
+        except NonceCacheFull:
+            raise ProblemError(
+                429, "slow_down", "Too many requests on this permit.", headers={"Retry-After": "60"}
+            ) from None
+        except ValueError:
+            why = "signature"
+        if why is not None:
+            _LOG.debug("a permit is refused: %s", why)
+            raise ProblemError(
+                403,
+                "forbidden",
+                "A permit of this holder's server that lists this file, with its proof, signed by its device for this "
+                "holder (SPEC.md § 27.4).",
+            )
+
+    def _card(self, uid: str) -> ServerResponse:
+        """The card of this console, to whoever asks: it names nobody (SPEC.md § 27.5)."""
+        card = self.card() if self.card is not None and self.holder is not None and self.holder.uid == uid else None
+        if card is None:
+            raise ProblemError(404, "not_found", "This peer has no card of that server.")
+        return _document(json.dumps({"schema": SCHEMA, "card": card}, separators=(",", ":")).encode())
+
+    def _slot(self) -> None:
+        """Takes one of the downloads at once (L-19.4-4), a chunk index too."""
         with self._lock:
             if self.active >= self.slots:
-                return False
+                raise ProblemError(
+                    429, "slow_down", f"{self.slots} downloads at once at most.", headers={"Retry-After": "5"}
+                )
             self.active += 1
-            return True
 
     def _release(self) -> None:
         with self._lock:
@@ -241,7 +348,9 @@ class Peer(ThreadingHTTPServer):
 
     def reply(self, data: bytes, address: str, limiter: Limiter) -> bytes | None:
         """The reply to a discovery datagram (SPEC.md § 19.5): only to one that asks for peers, from this
-        device's networks; None otherwise."""
+        device's networks; None otherwise, and from a mirror, which its server names."""
+        if self.mirror:
+            return None
         if len(data) > DATAGRAM or not is_private(address):
             return None
         try:
@@ -318,6 +427,11 @@ class Peer(ThreadingHTTPServer):
         return zc
 
 
+def _document(raw: bytes) -> ServerResponse:
+    headers = {"Content-Type": JSON, "Content-Length": str(len(raw)), "Cache-Control": "no-store"}
+    return ServerResponse(200, Headers(headers), raw)
+
+
 class _Releasing(ServerResponse):
     """A response whose download slot is freed once it was sent."""
 
@@ -358,20 +472,135 @@ def held_files(folder: str | Path, wanted: Iterable[tuple[str, int]]) -> dict[st
     return out
 
 
-def server_files(client: Any) -> tuple[str, bytes, set[tuple[str, int]]]:
-    """(uid, grant key, {(sha256, size)} of every app and homebrew package) of a server, read with a
-    LanternClient: what a peer may serve of it."""
+def _server_files(client: LanternClient) -> tuple[str, bytes, dict[tuple[str, int], ChunksRef | None]]:
     hello = client.handshake()
     key = grant_key(hello.peers.key) if hello.peers is not None else None
     if key is None:
         raise SystemExit("peer: the server gives no peers.key: it offers no grants (SPEC.md § 19.3)")
-    wanted: set[tuple[str, int]] = set()
+    wanted: dict[tuple[str, int], ChunksRef | None] = {}
     if client.offers("library"):
-        wanted |= {(a.sha256, a.size) for a in client.iter_apps(page_size=500)}
+        wanted |= {(a.sha256, a.size): a.chunks for a in client.iter_apps(page_size=500)}
     if client.offers("homebrew"):
         for e in client.iter_homebrew(page_size=500):
-            wanted |= {(p.sha256, p.size) for p in packages_of(e)}
+            wanted |= {(p.sha256, p.size): p.chunks for p in packages_of(e)}
     return hello.uid, key, wanted
+
+
+def server_files(client: LanternClient) -> tuple[str, bytes, set[tuple[str, int]]]:
+    """(uid, grant key, {(sha256, size)} of every app and homebrew package) of a server, read with a
+    LanternClient: what a peer may serve of it."""
+    uid, key, wanted = _server_files(client)
+    return uid, key, set(wanted)
+
+
+class _State:
+    """What `python -m lantern.peer --offline` keeps in its --state FILE, to start while its server is away
+    (L-27.4-7): the server, its key and its files, this peer's own uid and card, and what its Holder learnt."""
+
+    def __init__(self, path: str | None) -> None:
+        self.path = Path(path) if path else None
+        self.doc: JSONObject = (read_strict(self.path) if self.path is not None else None) or {}
+
+    def save(self, more: Mapping[str, JSONValue] | None = None) -> None:
+        self.doc.update(more or {})
+        if self.path is not None:
+            save_document(self.path, dict(self.doc))
+
+    def server(self) -> tuple[str, bytes, dict[tuple[str, int], ChunksRef | None]] | None:
+        """What it knew of its server; None when nothing usable was kept."""
+        uid, key, files = self.doc.get("uid"), self.doc.get("key"), self.doc.get("files")
+        raw = grant_key(key) if isinstance(key, str) else None
+        if raw is None or not isinstance(uid, str) or not isinstance(files, list):
+            return None
+        wanted: dict[tuple[str, int], ChunksRef | None] = {}
+        for f in files:
+            if isinstance(f, list) and len(f) == 3 and isinstance(f[0], str) and isinstance(f[1], int):
+                wanted[f[0], f[1]] = ChunksRef.from_json(f[2]) if isinstance(f[2], dict) else None
+        return uid, raw, wanted
+
+    def learnt(self, uid: str, key: bytes, wanted: Mapping[tuple[str, int], ChunksRef | None]) -> None:
+        """What the server just said. Nothing is kept of another one, that was at this address before."""
+        if self.doc.get("uid") != uid:
+            self.doc = {}
+        files: list[JSONValue] = [[sha, size, ref.to_json() if ref else None] for (sha, size), ref in wanted.items()]
+        self.save({"uid": uid, "key": base64.b64encode(key).decode(), "files": files})
+
+
+class OfflineLink:
+    """What a holder keeps asking its server, through the LanternClient `client` (SPEC.md § 27): `ask()` is what a
+    lantern.offline.Holder calls, `card()` what a Peer gives. With a `peer` and its `spki`, it is a console, whose
+    card is asked for once a day, and which reads in the handshake every 10 minutes whether consoles may still give;
+    without a card it serves nobody on a permit (L-27.5-9). `card`: the one kept."""
+
+    def __init__(
+        self,
+        client: LanternClient,
+        *,
+        peer: str | None = None,
+        spki: str | None = None,
+        card: str | None = None,
+        elapsed: Callable[[], float] = awake_and_asleep,
+    ) -> None:
+        self.client, self.peer, self.spki, self._card, self._elapsed = client, peer, spki, card, elapsed
+        self._due = self._read = float("-inf")
+
+    def card(self) -> str | None:
+        return self._card
+
+    def ask(self) -> Asked:
+        if self.peer is not None and self.spki is not None and self._elapsed() >= min(self._due, self._read):
+            try:
+                offline = self.client.handshake().offline
+                if offline is None or offline.peers is not True:
+                    self._card, self._due = None, float("-inf")
+                    return 403, None, None
+                self._read = self._elapsed() + HANDSHAKE_EVERY
+                if self._elapsed() >= self._due:
+                    self._card = self.client.share_card(self.peer, self.spki)
+                    self._due = self._elapsed() + self._lasts()
+            except ServerProblem as e:
+                if e.status < 500 and e.status not in (408, 429):  # its owner, or its server, no longer wants it
+                    self._card = None
+                    return e.status, None, None
+                return None, None, None
+            except LanternError:
+                return None, None, None  # away: the same question once is enough
+        return self.client.ask_withdrawn()
+
+    def _lasts(self) -> float:
+        hello = self.client.hello
+        offline = hello.offline if hello is not None else None
+        return min(CARD_EVERY, offline.lifetime / 2) if offline is not None else CARD_EVERY
+
+
+def held_indexes(
+    client: LanternClient | None, held: Iterable[str], refs: Mapping[str, ChunksRef], folder: Path | None
+) -> dict[str, bytes]:
+    """{sha256: bytes} of the chunk index of each file `held` that has one (SPEC.md § 27.4): those kept in `folder`,
+    the others read from the server, unless it is away (`client` None), and kept there. Each is checked by its
+    SHA-256; those of files no longer held go."""
+    out: dict[str, bytes] = {}
+    for sha in held:
+        ref = refs.get(sha)
+        if ref is None:
+            continue
+        kept = folder / f"{sha}.json" if folder is not None else None
+        if kept is not None and kept.is_file() and kept.stat().st_size == ref.size:
+            raw = kept.read_bytes()
+            if sha256_hex(raw) == ref.sha256:
+                out[sha] = raw
+                continue
+        if client is None or not 0 < ref.size <= INDEX_LIMIT:
+            continue
+        with contextlib.suppress(LanternError, ValueError):  # the file is shared without it
+            out[sha] = client.fetch(ref.url, sha256=ref.sha256, size=ref.size)
+            if kept is not None:
+                replace_file(kept, out[sha])
+    if folder is not None and folder.is_dir():
+        for old in folder.glob("*.json"):
+            if SHA256_HEX.match(old.stem) and old.stem not in out:
+                old.unlink(missing_ok=True)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -386,10 +615,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--pin", help="the SHA-256 of the server's key, pinned at pairing (SPEC.md § 5.3)")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=PEER_PORT)
-    p.add_argument("--slots", type=int, default=SLOTS, help="downloads at once, 1 to 8")
+    p.add_argument("--slots", type=int, default=SLOTS, help="downloads at once, 1 to 8 (256 with --mirror)")
     p.add_argument("--name", default=(socket.gethostname()[:64] or "Lantern peer"))
     p.add_argument("--tls-cert")
     p.add_argument("--tls-key")
+    p.add_argument(
+        "--mirror",
+        action="store_true",
+        help="serve any network, as a mirror the server names in its grants (SPEC.md § 19.7)",
+    )
     p.add_argument("--discovery", action="store_true", help="answer discovery datagrams that ask for peers")
     p.add_argument("--discovery-port", type=int, default=PORT)
     p.add_argument(
@@ -398,14 +632,53 @@ def main(argv: list[str] | None = None) -> int:
         help="where discovery listens: the LAN interface by default, 0.0.0.0 for every interface",
     )
     p.add_argument("--dns-sd", action="store_true", help="advertise _lantern-peer._tcp (the dnssd extra)")
+    p.add_argument(
+        "--offline",
+        choices=("own", "all", "mirror"),
+        help="serve on the permits of a server that is away (SPEC.md § 27): a console, to the devices of its own "
+        "account or to all those of the server; or a mirror",
+    )
+    p.add_argument("--state", help="with --offline, the file that keeps what this peer learnt of its server")
+    p.add_argument(
+        "--proxied-host",
+        action="append",
+        default=[],
+        help="with --offline mirror, the name (north.example.org) whose certificate a proxy on this device holds",
+    )
     p.add_argument("--quiet", action="store_true")
     args = p.parse_args(argv)
-    if not 1 <= args.slots <= 8:
-        p.error("--slots is 1 to 8")
+    if not 1 <= args.slots <= (MIRROR_SLOTS if args.mirror else 8):
+        p.error(f"--slots is 1 to 8, to {MIRROR_SLOTS} with --mirror")
+    if args.mirror and (args.discovery or args.dns_sd):
+        p.error("a mirror is named by its server, not found on the network: no --discovery nor --dns-sd")
+    if args.offline and not (args.tls_cert or is_loopback(args.host)):
+        p.error("--offline needs --tls-cert and --tls-key: a permit never goes over plain HTTP (SPEC.md § 27.4)")
+    if (args.offline == "mirror") != args.mirror and args.offline:
+        p.error("--offline mirror goes with --mirror, and own or all without it")
+    if args.offline and not args.key_file:
+        p.error("--offline needs --key-file: what was withdrawn is told to a device whose token is bound to its key")
+    if (args.state or args.proxied_host) and not args.offline:
+        p.error("--state and --proxied-host go with --offline")
     key = DeviceKey.from_b64(Path(args.key_file).read_text(encoding="ascii").strip()) if args.key_file else None
-    with LanternClient(args.server, user_agent="LanternPythonPeer/1.0", token=args.token, key=key, pin=args.pin) as c:
-        uid, grant, wanted = server_files(c)
-    files = held_files(args.folder, wanted)
+    client = LanternClient(
+        args.server, user_agent="LanternPythonPeer/1.0", token=args.token, key=key, pin=args.pin, timeout=30.0
+    )
+    state = _State(args.state)
+    away = False
+    try:
+        uid, grant, listed = _server_files(client)
+        state.learnt(uid, grant, listed)
+    except LanternError as e:
+        known = state.server() if args.offline else None
+        gone = isinstance(e, TransportError) and not isinstance(e, PinMismatch)
+        if known is None or not (gone or (isinstance(e, ServerProblem) and e.status >= 500)):
+            raise
+        away, (uid, grant, listed) = True, known
+        print("peer: its server is away, it starts with what it kept", file=sys.stderr, flush=True)
+    files = held_files(args.folder, listed)
+    refs = {sha: ref for (sha, _), ref in listed.items() if ref is not None}
+    folder = state.path.with_name(state.path.name + ".indexes") if state.path is not None else None
+    indexes = held_indexes(None if away else client, files, refs, folder) if args.offline else {}
     tls = None
     spki = None
     if args.tls_cert:
@@ -420,6 +693,39 @@ def main(argv: list[str] | None = None) -> int:
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         tls.minimum_version = ssl.TLSVersion.TLSv1_2  # SPEC.md § 2, L-2-10
         tls.load_cert_chain(args.tls_cert, args.tls_key)
+    link = holder = None
+    own_uid = new_uid()
+    if args.offline:
+        if state.doc.get("base") is not None:
+            client.core.base = str(state.doc["base"])
+        client.timeout = ASK_TIMEOUT
+        account = None
+        if args.offline == "own":  # the value of its own account, from its own permit (L-27.5-6)
+            if not away:
+                mine = client.permit()
+                state.doc["account"] = mine.account if mine is not None else None
+            value = state.doc.get("account")
+            account = value if isinstance(value, str) else None
+            if account is None:
+                p.error("--offline own takes its account from its own permit, and its server gave none")
+        kept_uid, kept_card = state.doc.get("peer"), state.doc.get("card")
+        own_uid = kept_uid if isinstance(kept_uid, str) and is_valid_uid(kept_uid) else own_uid
+        console = args.offline != "mirror"
+        link = OfflineLink(
+            client,
+            peer=own_uid if console and spki else None,
+            spki=spki if console else None,
+            card=kept_card if console and isinstance(kept_card, str) else None,
+        )
+
+        def save(learnt: JSONObject) -> None:
+            assert link is not None
+            state.save({**learnt, "peer": own_uid, "card": link.card(), "base": client.core.base})
+
+        holder = Holder(
+            uid, grant, link.ask, kept=state.doc, save=save, account=account, spki=spki, hosts=args.proxied_host
+        )
+        holder.follow()
     try:
         peer = Peer(
             (args.host, args.port),
@@ -430,6 +736,11 @@ def main(argv: list[str] | None = None) -> int:
             tls=tls,
             spki=spki,
             quiet=args.quiet,
+            mirror=args.mirror,
+            uid=own_uid,
+            holder=holder,
+            card=link.card if link is not None else None,
+            indexes=indexes,
         )
     except ValueError as e:
         p.error(str(e))
@@ -444,14 +755,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     if spki is not None:  # L-19.6-8: for the user to compare with the one a client shows
         print(f"peer: certificate fingerprint {short(spki)}", file=sys.stderr, flush=True)
+    stop = threading.Event()
+    if holder is not None:
+        holder.watch(stop)
+        said = "serves" if holder.serves else "does not serve, until its server answers,"
+        print(f"peer: {said} on the permits of its server", file=sys.stderr, flush=True)
     try:
         peer.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        stop.set()
         if zc is not None:
             zc.close()
         peer.server_close()
+        client.close()
     return 0
 
 

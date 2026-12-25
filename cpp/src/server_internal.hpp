@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <deque>
 #include <expected>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -18,32 +19,54 @@
 #include <unordered_set>
 
 #include "compression_cache.hpp"
+#include "message_parts_internal.hpp"
+#include "underway.hpp"
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backups.hpp>
 #include <lantern/document.hpp>
 #include <lantern/error.hpp>
+#include <lantern/file_line.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
+#include <lantern/rankings.hpp>
 #include <lantern/requests.hpp>
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
 #include <lantern/sync_store.hpp>
+#include <lantern/telemetry_store.hpp>
 
 namespace lantern::detail
 {
+
+// An address, or a network of them: `bits` of `base`, whose addresses have `size` bits (32 or 128).
+struct Network
+{
+    std::array<std::uint8_t, 16> base {};
+    std::uint32_t bits = 0;
+    std::uint32_t size = 0;
+};
 
 // What a request changes in the server itself, behind one mutex: the nonces
 // taken (§ 5.4) and the requests per address (§ 5.2). Time is the injected
 // Clock's, in Unix seconds.
 struct AuthRuntime
 {
-    // "<keyid> <nonce>" -> when it may be forgotten
-    std::pmr::unordered_map<String, std::int64_t> nonces;
-    // keyid -> how many of `nonces` are its
-    std::pmr::unordered_map<String, std::uint32_t> nonce_counts;
-    std::int64_t next_prune = 0;
+    using Count = std::pair<const String, std::uint32_t>;
+    // When a nonce may be forgotten, and who it counts for: entries of the tables below, which stay in place
+    struct NonceEnd
+    {
+        std::int64_t until  = 0;
+        const String* nonce = nullptr;
+        Count* of_key       = nullptr;
+        Count* of_network   = nullptr; // null: an address that many clients share
+    };
+    std::pmr::unordered_set<String> nonces; // "<keyid> <nonce>"
+    std::pmr::unordered_map<String, std::uint32_t> nonce_counts; // keyid -> how many of `nonces` are its
+    std::pmr::unordered_map<String, std::uint32_t> nonce_networks; // limiter_key() -> how many are its
+    Vector<NonceEnd> nonce_ends; // a heap, the first to forget in front
     // address -> the seconds its recent events happened at
     std::pmr::unordered_map<String, Vector<std::int64_t>> pairing_hits;
     std::pmr::unordered_map<String, Vector<std::int64_t>> invitation_hits;
@@ -55,6 +78,8 @@ struct AuthRuntime
     explicit AuthRuntime(const Allocator& memory)
         : nonces(memory)
         , nonce_counts(memory)
+        , nonce_networks(memory)
+        , nonce_ends(memory)
         , pairing_hits(memory)
         , invitation_hits(memory)
     {
@@ -130,6 +155,72 @@ struct ServerText
     ServerText& operator=(const ServerText&) = default;
     ServerText& operator=(ServerText&&)      = default;
     ~ServerText()                            = default;
+
+    friend bool operator==(const ServerText&, const ServerText&) = default;
+};
+
+// A maintenance as the server keeps it (§ 4.4): PlannedMaintenance checked, with its start and the time it is
+// over.
+struct MaintenancePlan
+{
+    std::int64_t start = 0;
+    std::int64_t ends  = 0;
+    std::optional<std::int64_t> end;
+    Vector<ServerText> texts;
+    Vector<String> open;
+    std::uint32_t grace   = 0;
+    std::uint32_t spread  = 0;
+    std::uint32_t longest = 0;
+    bool admin            = false;
+    bool accounts         = false;
+
+    explicit MaintenancePlan(const Allocator& memory)
+        : texts(memory)
+        , open(memory)
+    {
+    }
+
+    friend bool operator==(const MaintenancePlan&, const MaintenancePlan&) = default;
+};
+
+enum class MaintenancePhase : std::uint8_t
+{
+    none,
+    planned,
+    active,
+};
+
+// The server's maintenance, which changes while it runs, and the files read lately, which may go on when one
+// starts (L-4.4-10).
+struct MaintenanceRuntime
+{
+    struct Reading
+    {
+        std::int64_t until = 0;
+        std::uint64_t turn = 0;
+    };
+
+    // Nothing planned, nothing left to tell: what every request looks at first.
+    std::atomic<bool> idle { true };
+    std::shared_ptr<const MaintenancePlan> planned;
+    std::uint64_t version       = 0; // one more for each change
+    std::uint64_t told_version  = 0; // the version and the phase last told
+    MaintenancePhase told_phase = MaintenancePhase::none;
+    std::uint32_t spread        = 60;
+    // Until when each file is being read, by who reads it, and their turns, the oldest first: they point to
+    // the keys, which stay in place.
+    std::pmr::unordered_map<String, Reading> readings;
+    std::pmr::map<std::uint64_t, const String*> turns;
+    std::uint64_t turn = 0;
+    std::mutex mutex;
+    // Held while the streams and the app are told, and taken before `mutex`
+    std::mutex telling;
+
+    explicit MaintenanceRuntime(const Allocator& memory)
+        : readings(memory)
+        , turns(memory)
+    {
+    }
 };
 
 // The handshake's `about` (§ 4.2), as kept.
@@ -161,6 +252,7 @@ struct UnreadCount
 
     String user;
     std::uint64_t unread = 0;
+    std::optional<std::uint64_t> quiet; // of these, those of the level `quiet`, on a server that has it
 
     explicit UnreadCount(const allocator_type& allocator)
         : user(allocator)
@@ -169,11 +261,13 @@ struct UnreadCount
     UnreadCount(const UnreadCount& other, const allocator_type& allocator)
         : user(other.user, allocator)
         , unread(other.unread)
+        , quiet(other.quiet)
     {
     }
     UnreadCount(UnreadCount&& other, const allocator_type& allocator)
         : user(std::move(other.user), allocator)
         , unread(other.unread)
+        , quiet(other.quiet)
     {
     }
     UnreadCount(const UnreadCount&)            = default;
@@ -287,6 +381,7 @@ struct EventHub
     std::uint64_t floor = 0; // the ids at or below it are gone
     std::size_t keep    = 0;
     bool stopping       = false;
+    bool log_behind     = false; // the event log still has what forget_events() erased here
     std::pmr::deque<EventRecord> events;
     std::pmr::unordered_map<String, std::uint32_t> streams;
     // Changes with each event and when the server stops: what an adapter waits on.
@@ -316,20 +411,23 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     String software_version;
     String language; // of a text of the server's that has one alone
     Vector<ServerText> motd;
+    Vector<std::pair<Ranking, Vector<ServerText>>> ranking_titles; // those the server's owner chose
     std::optional<AboutState> about;
     Vector<String> cors_origins;
-    bool cors_any                   = false;
-    bool hsts                       = false;
-    bool compression                = false;
-    std::uint32_t compression_min   = 0;
-    std::uint32_t hsts_max_age      = 0;
-    std::uint32_t page_limit        = 0;
-    std::uint32_t default_page_size = 0;
-    std::uint32_t cursor_lifetime   = 0;
-    bool require_auth               = false;
-    bool bound_only                 = false;
-    std::uint32_t skew              = 0;
-    std::uint32_t nonce_limit       = 0;
+    bool cors_any                     = false;
+    bool hsts                         = false;
+    bool compression                  = false;
+    std::uint32_t compression_min     = 0;
+    std::uint32_t hsts_max_age        = 0;
+    std::uint32_t page_limit          = 0;
+    std::uint32_t default_page_size   = 0;
+    std::uint32_t cursor_lifetime     = 0;
+    bool require_auth                 = false;
+    bool bound_only                   = false;
+    std::uint32_t skew                = 0;
+    std::uint32_t nonce_limit         = 0;
+    std::uint32_t nonce_network_limit = 0;
+    Vector<Network> trusted_proxies; // the reverse proxies whose X-Forwarded-For is believed
     String verify; // a path of this server (starting with /), or an absolute URL
     std::optional<Digest> spki;
     std::uint32_t token_lifetime      = 0;
@@ -342,6 +440,10 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     // Seals the cursors (HMAC-SHA-256); wiped with the server.
     std::array<std::uint8_t, 32> secret {};
     mutable AuthRuntime runtime;
+    // What reads an account then writes for it: a request from before its token is read, the messages of the
+    // server's own pages, the activity. An account's deletion waits for it, and holds none of the mutexes
+    // below.
+    mutable Underway underway;
     // The cheat sets are read and written one request at a time (§ 10: a set
     // that exists answers 409, which two writes at once would miss).
     mutable std::mutex cheats_mutex;
@@ -354,6 +456,12 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     bool encrypted_saves = false;
     mutable std::mutex saves_mutex;
     mutable Vector<String> writing;
+    // The apps' own backups (§ 9.5) and their store; the mode changes while the server runs, and this mutex
+    // makes a backup's checks (sent before, the oldest, the account's room) and its keeping one step.
+    AppBackupStore* app_backups = nullptr;
+    AppBackupLimits app_backup_limits;
+    mutable std::atomic<AppBackupsMode> app_backups_mode { AppBackupsMode::off };
+    mutable std::mutex app_backups_mutex;
     // The requests for games (§ 11) and their store; this mutex makes the check (an open request for the
     // title already?) and the change it leads to one step.
     RequestStore* requests = nullptr;
@@ -372,6 +480,19 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     MessageLimits message_limits;
     mutable std::mutex messages_mutex;
     mutable MessageRuntime message_runtime;
+    // What the administrators' messages may hold beyond a text, which changes while the server runs: read
+    // with parts_now(). Taken after `messages_mutex` when both are.
+    mutable OfferedParts message_parts;
+    mutable std::mutex parts_mutex;
+    // The telemetry (§ 5.10) and its store. This mutex makes an entry's checks and the change they lead to
+    // one step, and guards what follows: the owner's settings, which change while the server runs, when
+    // everything was last swept, and whether the settings changed since. Taken before `messages_mutex` when
+    // both are.
+    TelemetryStore* telemetry = nullptr;
+    mutable TelemetrySettings telemetry_settings;
+    mutable std::optional<std::int64_t> telemetry_swept;
+    mutable bool telemetry_changed = true;
+    mutable std::mutex telemetry_mutex;
     // The sync data (§ 20) and its store; this mutex makes a write's checks (generation, If-Match, the
     // limit) and the changes they lead to one step.
     SyncStore* sync = nullptr;
@@ -381,6 +502,13 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     std::array<std::uint8_t, 32> grant_seed {};
     std::array<std::uint8_t, 32> grant_public {};
     std::uint32_t grant_lifetime = 0;
+    SourceNamer* sources         = nullptr; // the mirrors a grant names (§ 19.7)
+    PaceTeller* pace             = nullptr; // what slows a file, said with its bytes (§ 6.7)
+    // The line for the files (§ 25), which the app may change while the server runs; null: none.
+    mutable std::atomic<FileLine*> line { nullptr };
+    // The maintenance (§ 4.4), and whom the app has told of it.
+    mutable MaintenanceRuntime maintenance;
+    MaintenanceObserver* maintenance_observer = nullptr;
     // Differential updates (§ 22): the chunk indexes are served.
     bool deltas = false;
     // The administration API (§ 5.7) and the invitations (§ 5.5): the account store keeps what they need.
@@ -410,12 +538,16 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
         , software_version(memory)
         , language(memory)
         , motd(memory)
+        , ranking_titles(memory)
         , cors_origins(memory)
+        , trusted_proxies(memory)
         , verify(memory)
         , runtime(memory)
         , writing(memory)
         , usage(memory)
         , message_runtime(memory)
+        , telemetry_settings { .uses = {}, .unranked = Vector<RankedGame>(memory) }
+        , maintenance(memory)
         , hub(memory)
         , compressed(memory)
     {
@@ -427,6 +559,20 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     ~ServerState();
 };
 
+// `maintenance` as one caller reads it (§ 4.4).
+struct SaidMaintenance
+{
+    Maintenance document;
+    String language; // of its text
+    bool little = false; // that one is under way and when to come back, and nothing else (L-4.4-6)
+
+    explicit SaidMaintenance(const Allocator& allocator)
+        : document(allocator)
+        , language(allocator)
+    {
+    }
+};
+
 // An error a handler answers with (§ 12). `title` is a static text.
 struct ProblemError
 {
@@ -434,10 +580,14 @@ struct ProblemError
     Code code            = Code::internal;
     std::string_view title;
     String detail;
+    String language; // of `detail`; empty: the server's own words
     ResponseHeaders headers;
+    std::optional<SaidMaintenance> maintenance; // with Code::maintenance (L-4.4-3)
+    std::optional<QueuePlace> queue; // with Code::queued (L-25.1-2)
 
     explicit ProblemError(const Allocator& allocator)
         : detail(allocator)
+        , language(allocator)
         , headers(allocator)
     {
     }
@@ -774,6 +924,103 @@ inline constexpr std::size_t cheat_body  = std::size_t { 3 } << 20U;
 [[nodiscard]] Answer save_route(const ServerState& state, const ServerRequest& request, const Caller& caller,
     std::string_view title_id, std::string_view save_id);
 
+// What the save backups and the apps' own share. A key id of § 9.4: 16 hex digits, lower case.
+[[nodiscard]] bool is_key_id(std::string_view text) noexcept;
+// `Lantern-Save-Encryption: <scheme>; key_id=<id>`, as written: what is missing is empty.
+[[nodiscard]] SaveEncryption encryption_field(std::string_view text, const Allocator& allocator);
+// Whether an encrypted backup begins with `magic` then the bytes of `key_id` (one is_key_id() takes).
+[[nodiscard]] bool begins_with_key(
+    std::span<const std::byte> bytes, std::string_view magic, std::string_view key_id) noexcept;
+// `prefix` ("s_", "u_", "b_") and a random token of `bytes` bytes, 18 at most (letters, digits, `_` and `-`).
+[[nodiscard]] std::expected<String, ProblemError> new_id(
+    const ServerState& state, std::string_view prefix, std::size_t bytes);
+// The sha-256 a Content-Digest announces: 400 for one this server cannot read.
+[[nodiscard]] std::expected<Digest, ProblemError> announced_digest(
+    const ServerState& state, std::string_view header);
+// 422 `digest_mismatch`.
+[[nodiscard]] ProblemError digest_problem(const ServerState& state);
+
+// The pieces a streamed body is read in.
+inline constexpr std::size_t piece_size = std::size_t { 32 } * 1024;
+
+enum class Pumped : std::uint8_t
+{
+    done,
+    cut, // the body ended before its length
+    refused, // the sink failed
+};
+
+// Hands the request's body to `sink` (a bool(span) that says whether to go on), whole when the adapter
+// buffered it, in pieces when it did not.
+template <class Sink> Pumped pump(const ServerState& state, const ServerRequest& request, const Sink& sink)
+{
+    if (request.stream == nullptr)
+        return request.body.empty() || sink(request.body) ? Pumped::done : Pumped::refused;
+    Vector<std::byte> buffer(piece_size, std::byte {}, state.allocator);
+    std::uint64_t left = request.stream_length;
+    while (left != 0)
+    {
+        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buffer.size()));
+        const auto got         = request.stream->read(std::span(buffer.data(), want));
+        if (!got || *got == 0 || *got > want)
+            return Pumped::cut;
+        if (!sink(std::span<const std::byte>(buffer.data(), *got)))
+            return Pumped::refused;
+        left -= *got;
+    }
+    return Pumped::done;
+}
+
+// The apps' own backups (§ 9.5), for a caller with the scope `app_backups`: each 404 while the server's owner
+// has not turned them on.
+[[nodiscard]] inline bool offers_app_backups(const ServerState& state) noexcept
+{
+    return state.app_backups != nullptr && state.app_backups_mode.load() != AppBackupsMode::off;
+}
+[[nodiscard]] Answer app_backups_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer app_backup_post_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view homebrew);
+[[nodiscard]] Answer app_backups_erase_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view homebrew);
+[[nodiscard]] Answer app_backup_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view homebrew, std::string_view backup_id);
+
+// Telemetry (§ 5.10), for a caller with the scope `account`: what its owner decided, whether the family is
+// offered (turned off, it still is while something is kept), and how many entries an account has.
+[[nodiscard]] TelemetrySettings telemetry_now(const ServerState& state);
+[[nodiscard]] Result<bool> offers_telemetry(const ServerState& state);
+[[nodiscard]] Result<std::size_t> telemetry_count(const ServerState& state, std::string_view user);
+// Whether the server ranks its games, and the week's rankings of those of `names`, as the settings show
+// them; nothing when it does not.
+[[nodiscard]] bool ranks_games(const ServerState& state);
+[[nodiscard]] Read<GameRankings> week_rankings(
+    const ServerState& state, const std::pmr::map<RankedGame, String>& names);
+// What a caller with an account gets of them among the sections: those of enough apps it may see (L-6.5-3).
+[[nodiscard]] Result<Vector<Section>> ranking_sections(const ServerState& state, const ServerRequest& request,
+    const CapFilter& cap, std::optional<std::string_view> platform);
+// Erases what is to go of an account's entries, or, once a minute at most, of everyone's when `user` is
+// empty: for what depends on it. Nothing without a store. Never called with `messages_mutex` held.
+[[nodiscard]] Result<void> settle_telemetry(const ServerState& state, std::string_view user);
+// Those of an account's entries (`asked`) that a message may still be chosen by; none stops while `lock`, the
+// telemetry's, is held.
+struct ChosenConsoles
+{
+    std::unique_lock<std::mutex> lock;
+    Vector<StoredTelemetry> entries;
+};
+[[nodiscard]] Result<ChosenConsoles> chosen_consoles(
+    const ServerState& state, std::string_view user, std::span<const StoredTelemetry> asked);
+// What a device signed out or revoked sent last, and all of an account deleted.
+[[nodiscard]] Result<void> telemetry_device_gone(const ServerState& state, std::string_view device_id);
+[[nodiscard]] Result<void> forget_telemetry(const ServerState& state, std::string_view user);
+[[nodiscard]] Answer telemetry_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer telemetry_one_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view console, std::string_view homebrew);
+[[nodiscard]] Answer telemetry_choice_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view console, std::string_view homebrew, std::string_view choice);
+
 // Who calls (§ 4.2, § 5.1): no token (anonymous), a token of an account, or
 // of an account that is frozen. A token is checked against the store; its
 // scopes are the device's, cut back to the account's.
@@ -819,6 +1066,12 @@ struct Caller
 [[nodiscard]] std::optional<ProblemError> check_library(const ServerState& state, const Caller& caller);
 // The same for another scope of § 4.2: anonymous callers hold `library` and
 // `cheats` on a server that asks for no token, nothing else.
+// After a body that came at the client's pace, during which no work was open (Underway): opens `work`, then
+// reads the token again. Whoever it was no longer is, their token revoked or their account deleted, writes
+// nothing (§ 5.7). Nothing to do for a body the adapter held whole: the request's own work is still open.
+[[nodiscard]] std::optional<ProblemError> check_again(const ServerState& state, const ServerRequest& request,
+    std::string_view scope, std::optional<Underway::Work>& work);
+
 [[nodiscard]] std::optional<ProblemError> check_scope(
     const ServerState& state, const Caller& caller, std::string_view scope);
 
@@ -842,6 +1095,60 @@ struct Caller
 void write_client_app(json::Writer& w, const ClientApp& app);
 void write_scopes(json::Writer& w, const Vector<String>& scopes);
 
+// The families of the handshake's `features` that this server knows (§ 4.2), and those a caller is offered.
+inline constexpr std::array served_families { std::string_view { "library" }, std::string_view { "titles" },
+    std::string_view { "changes" }, std::string_view { "sections" }, std::string_view { "homebrew" },
+    std::string_view { "saves" }, std::string_view { "cheats" }, std::string_view { "requests" },
+    std::string_view { "pairing" }, std::string_view { "signatures" }, std::string_view { "admin" },
+    std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
+    std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
+    std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" },
+    std::string_view { "queue" } };
+struct Offered
+{
+    std::array<bool, served_families.size()> on {}; // in the order of `served_families`
+    // One reading of the mode, which may change meanwhile
+    AppBackupsMode backups_mode = AppBackupsMode::off;
+
+    [[nodiscard]] bool has(std::string_view family) const noexcept;
+};
+[[nodiscard]] std::expected<Offered, ProblemError> offered_to(const ServerState& state, const Caller& caller);
+
+// A maintenance (§ 4.4). What began, ended or changed since the streams and the app were last told is told
+// now: at each request, and at each step of a stream.
+void follow_maintenance(const ServerState& state);
+// In how long a held request looks again, because one begins or ends then.
+[[nodiscard]] std::optional<std::uint32_t> next_maintenance_ms(const ServerState& state);
+// Whether one under way closes `family` to the caller.
+[[nodiscard]] bool maintenance_closes(
+    const ServerState& state, const Caller& caller, std::string_view family);
+// The 503 of a token while the accounts cannot be read: nobody can say what it is worth (L-4.4-5).
+[[nodiscard]] std::optional<ProblemError> accounts_unread(const ServerState& state);
+// The handshake's `maintenance` as the caller reads it, in the best of the languages it wants.
+[[nodiscard]] std::optional<SaidMaintenance> maintenance_for(const ServerState& state, const Caller& caller,
+    const Offered& offered, std::span<const std::string_view> wanted);
+void write_maintenance(json::Writer& w, const SaidMaintenance& said);
+// The 503 of one that closes `family` to the caller (L-4.4-3); `sent` is a file about to be sent, which goes
+// on for a while when it was begun before (L-4.4-10), and is noted as begun otherwise.
+[[nodiscard]] std::optional<ProblemError> check_maintenance(const ServerState& state,
+    const ServerRequest& request, const Caller& caller, std::string_view family,
+    std::optional<SentFile> sent = std::nullopt);
+
+// The line for the files (§ 25). Who it knows a caller by: its device, else its token, else its address.
+[[nodiscard]] String line_key(const ServerState& state, const ServerRequest& request, const Caller& caller);
+// The members of a place, in an object the caller has opened.
+void write_place(json::Writer& w, const QueuePlace& said);
+// Asked before the bytes of `file`, which `response` carries: the 503 that says its place to a client that
+// can wait. One that cannot gets them, and is told that the server is busy (L-25.1-5).
+[[nodiscard]] std::optional<ProblemError> check_line(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, const LibraryFile& file, ServerResponse& response);
+[[nodiscard]] Answer queue_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer queue_pass_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller);
+// The event `turn`, for the caller that line_key() names `key` and nobody else (L-25.2-5).
+void record_turn(const ServerState& state, std::string_view key, std::uint32_t hold);
+
 // What the server says of itself (§ 4.2): `about`, `motd` and `language` of the handshake, checked at
 // create(), and the icon, for whoever reaches the server.
 // about_of() checks `about` alone, its icon without an address, and write_about() writes it in `language`.
@@ -849,7 +1156,16 @@ void write_scopes(json::Writer& w, const Vector<String>& scopes);
     const ServerAbout& given, std::string_view language, const Allocator& allocator);
 void write_about(json::Writer& w, const AboutState& about, std::string_view language);
 [[nodiscard]] Result<void> take_presentation(ServerState& state, const ServerOptions& options);
-void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request);
+// A ranking's title, in the best language for the caller.
+[[nodiscard]] std::string_view ranking_title(
+    const ServerState& state, const ServerRequest& request, Ranking ranking);
+// The languages a caller accepts, the best first; the one its text is given in (L-2.2-1), and that text.
+[[nodiscard]] Vector<std::string_view> wanted_languages(std::string_view header, const Allocator& allocator);
+[[nodiscard]] std::string_view language_of(
+    const Vector<ServerText>& texts, std::span<const std::string_view> wanted, std::string_view server);
+[[nodiscard]] std::string_view in_language(const Vector<ServerText>& texts, std::string_view language);
+void write_presentation(json::Writer& w, const ServerState& state, const ServerRequest& request,
+    const Caller& caller, const Offered& offered);
 [[nodiscard]] Answer icon_route(
     const ServerState& state, const ServerRequest& request, std::string_view name);
 
@@ -885,16 +1201,37 @@ void note_download(const ServerState& state, const Caller& caller, std::string_v
     const ServerState& state, const ServerRequest& request, const Caller& caller);
 [[nodiscard]] Answer message_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view id);
-// The administrators' side of them, for a caller with the scope `admin`.
+// The account's answer to one, and the image one holds.
+[[nodiscard]] Answer message_answer_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view id);
+[[nodiscard]] Answer message_image_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view sha256);
+// The administrators' side of them, for a caller with the scope `admin`: the messages, whom one was written
+// to, and the images to come.
 [[nodiscard]] Answer admin_messages_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller);
+[[nodiscard]] Answer message_recipients_route(
+    const ServerState& state, const ServerRequest& request, std::string_view id);
+[[nodiscard]] Answer admin_message_image_route(
+    const ServerState& state, const ServerRequest& request, std::string_view sha256);
+// What the administrators' messages may hold now; nothing beyond a text on a server without messages.
+[[nodiscard]] OfferedParts parts_now(const ServerState& state);
+// Whether the account says which messages it saw (L-5.9-53); nothing on a server that does not keep them.
+[[nodiscard]] Result<std::optional<bool>> shares_views(const ServerState& state, std::string_view user);
+// The account agrees, or stops; 403 where they are not kept.
+[[nodiscard]] std::optional<ProblemError> share_views(
+    const ServerState& state, std::string_view user, bool share);
 // The messages an account sees, and those of the server it has not read.
 struct MessageCounts
 {
     std::uint64_t seen   = 0;
     std::uint64_t unread = 0;
+    std::optional<std::uint64_t> quiet; // the unread ones of the level `quiet`, on a server that has it
 };
 [[nodiscard]] Result<MessageCounts> message_counts(const ServerState& state, std::string_view user);
+// Erases the images whose last message is gone, and those no message named within a day (L-5.9-36). The
+// caller holds the messages' mutex.
+[[nodiscard]] Result<void> sweep_message_images(const ServerState& state);
 // Erases an account's activity and messages (§ 5.7).
 [[nodiscard]] Result<void> forget_account_data(const ServerState& state, std::string_view user);
 
@@ -913,7 +1250,10 @@ void record_request_event(const ServerState& state, const StoredRequest& request
 // each account's own count, given to it alone.
 void record_message_event(
     const ServerState& state, const StoredMessage* message, std::span<const UnreadCount> counts);
-// Makes the streams look at their token again.
+// Erases what the events say of an account that is deleted (L-5.7-7), in the event log too; the other
+// accounts' events and every id stay good.
+[[nodiscard]] Result<void> forget_events(const ServerState& state, std::string_view user);
+// Makes the streams and the held long polls look at their token again.
 void wake_streams(const ServerState& state);
 // An event as a line of the event log (persist.hpp).
 [[nodiscard]] String event_line(const EventRecord& record, const Allocator& allocator);
@@ -927,6 +1267,13 @@ void settle_if_pending(const ServerState& state);
 // epoch, floor and events are then those of the log.
 [[nodiscard]] Result<void> open_event_log(ServerState& state, RandomSource& random);
 void record_pairing_event(const ServerState& state, const PendingPairing& pairing);
+// "10.0.0.0/8", "192.0.2.7", "::1"; none for anything else.
+[[nodiscard]] std::optional<Network> parse_network(std::string_view text);
+// The request with `remote` the address of who asks: the caller's behind a trusted proxy, and `remote_shared`
+// when it is known to be a proxy's, or nobody's.
+[[nodiscard]] ServerRequest seen_by(const ServerState& state, const ServerRequest& request);
+// The address as text, an IPv4-mapped IPv6 one as its IPv4 address.
+[[nodiscard]] String plain_address(std::string_view remote, const Allocator& allocator);
 // The address a limit counts: an IPv4-mapped IPv6 address as its IPv4 one, any other IPv6 address as its /64
 // (a network hands a host a whole /64, so a count per full address is one a client walks around), an IPv4
 // address as it is. Text that is not an address is its own key.
@@ -936,6 +1283,8 @@ void record_sync_event(
     const ServerState& state, std::string_view user, std::string_view collection, std::uint64_t rev);
 // Whether the caller may read any kind of event (§ 18.2): nothing, or the problem.
 [[nodiscard]] std::optional<ProblemError> check_events(const ServerState& state, const Caller& caller);
+// Who a caller is to what counts by caller: its token (a hash of its header), or its address (§ 18.4).
+[[nodiscard]] String slot_key(const ServerState& state, const ServerRequest& request);
 // The stream (§ 18.1) and the long poll of `changes` (§ 18.3).
 [[nodiscard]] Answer events_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller);

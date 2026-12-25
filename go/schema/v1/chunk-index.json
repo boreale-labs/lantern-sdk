@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/chunk-index.json",
   "title": "A chunk index",
-  "description": "GET <base>/v1/chunks/sha256/{hex}, or a static library's v1/chunks/sha256/<hex>.json (SPEC.md § 22.1): the file whose SHA-256 and size it gives, cut into chunks by the chunker it names, each chunk its size and SHA-256, in the file's order. Written in canonical JSON (SPEC.md § 2.3), its bytes those whose size and SHA-256 the app's or package's chunks gives. A chunk is at most 4 times the chunker's size.",
+  "description": "GET <base>/v1/chunks/sha256/{hex}, or a static library's v1/chunks/sha256/<hex>.json (SPEC.md § 22.1): the file whose SHA-256 and size it gives, cut into chunks by the chunker it names, each chunk its size and SHA-256, in the file's order. Written in canonical JSON (SPEC.md § 2.3), its bytes those whose size and SHA-256 the app's or package's chunks gives. A chunk is at most 4 times the chunker's size, or that size with lantern-fixed-1.",
   "type": "object",
   "properties": {
     "schema": {
@@ -17,7 +17,7 @@
       "description": "The file's size: its chunks' sizes add up to it."
     },
     "chunker": {
-      "description": "How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it. A later version may add chunkers: a client that does not know one reads the file whole.",
+      "description": "How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two. A later version may add chunkers: a client that does not know one reads the file whole.",
       "type": "object",
       "properties": {
         "alg": {
@@ -37,7 +37,10 @@
           "if": {
             "properties": {
               "alg": {
-                "const": "lantern-cdc-1"
+                "enum": [
+                  "lantern-cdc-1",
+                  "lantern-fixed-1"
+                ]
               }
             }
           },
@@ -305,6 +308,258 @@
               "prefixItems": [
                 {
                   "maximum": 16777216
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 65536
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 65536
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 131072
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 131072
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 262144
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 262144
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 524288
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 524288
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 1048576
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 1048576
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 2097152
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 2097152
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 4194304
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 4194304
                 }
               ]
             }

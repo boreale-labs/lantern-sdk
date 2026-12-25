@@ -1,8 +1,12 @@
 // A sketch of a Swift binding over the C API: the app's HTTP stack as the
 // transport (URLSession, called synchronously from the client's thread),
 // errors as Swift errors, a client freed with its object. The rest of the
-// API follows the same pattern: the handshake and a page of apps are
-// written, and the CI builds the package and runs its tests.
+// API follows the same pattern. This file has the handshake with the server's
+// icon, a page of apps with the console each is for, the account and the
+// messages; Messages.swift what a message holds beyond its text, Saves.swift the
+// encrypted saves, Sections.swift the lists of games, Sources.swift the
+// downloads, from the server and its mirrors, and Telemetry.swift the
+// telemetry. The CI builds the package and runs its tests.
 import CLantern
 import Foundation
 
@@ -68,11 +72,15 @@ public struct HTTPResponse {
     public var status: Int
     public var headers: [(String, String)]
     public var body: Data
+    /// A file's bytes are better given piece by piece, after `body` (empty then): called until it answers nil.
+    /// One that throws is a connection that was cut.
+    public var next: (() throws -> Data?)?
 
-    public init(status: Int, headers: [(String, String)], body: Data) {
+    public init(status: Int, headers: [(String, String)], body: Data, next: (() throws -> Data?)? = nil) {
         self.status = status
         self.headers = headers
         self.body = body
+        self.next = next
     }
 }
 
@@ -83,12 +91,24 @@ public protocol Transport: AnyObject {
     func send(method: String, url: String, headers: [(String, String)], body: Data) throws -> HTTPResponse
 }
 
-/// The C callbacks' `user`: the Swift transport.
+/// The C callbacks' `user`: the Swift transports.
 final class TransportBox {
     let transport: Transport
+    let mirrors: MirrorTransport?
 
-    init(_ transport: Transport) {
+    init(_ transport: Transport, _ mirrors: MirrorTransport?) {
         self.transport = transport
+        self.mirrors = mirrors
+    }
+
+    private func answer(_ r: lantern_request, _ headers: [(String, String)]) throws -> HTTPResponse {
+        if let mirrors, r.by_ca || r.check != nil {
+            let request = MirrorRequest(url: string(r.url), headers: headers, patience: r.patience_ms, check: r.check)
+            defer { request.forget() }
+            return try mirrors.send(request)
+        }
+        let body = r.body_size == 0 ? Data() : Data(bytes: r.body, count: r.body_size)
+        return try transport.send(method: string(r.method_name), url: string(r.url), headers: headers, body: body)
     }
 
     func send(_ request: UnsafePointer<lantern_request>, _ response: OpaquePointer,
@@ -98,29 +118,35 @@ final class TransportBox {
         for i in 0..<r.header_count {
             headers.append((string(r.headers[i].name), string(r.headers[i].value)))
         }
-        let body = r.body_size == 0 ? Data() : Data(bytes: r.body, count: r.body_size)
-        let answer: HTTPResponse
         do {
-            answer = try transport.send(method: string(r.method_name), url: string(r.url), headers: headers, body: body)
+            try give(try answer(r, headers), response)
         } catch {
             lantern_error_set(failure, lantern_status(LANTERN_ERROR_TRANSPORT), "\(error)")
             return lantern_status(LANTERN_ERROR_TRANSPORT)
         }
+        return lantern_status(LANTERN_OK)
+    }
+
+    /// Until the client wants no more of it.
+    private func give(_ answer: HTTPResponse, _ response: OpaquePointer) throws {
         if !lantern_response_status(response, UInt16(clamping: answer.status)) {
-            return lantern_status(LANTERN_OK)
+            return
         }
         for (name, value) in answer.headers {
             let goOn = name.withCString { n in
                 value.withCString { v in lantern_response_header(response, n, strlen(n), v, strlen(v)) }
             }
             if !goOn {
-                return lantern_status(LANTERN_OK)
+                return
             }
         }
-        _ = answer.body.withUnsafeBytes { raw in
-            lantern_response_body(response, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+        var piece: Data? = answer.body
+        while let bytes = piece {
+            let goOn = bytes.withUnsafeBytes { raw in
+                lantern_response_body(response, raw.bindMemory(to: UInt8.self).baseAddress, raw.count)
+            }
+            piece = goOn ? try answer.next?() : nil
         }
-        return lantern_status(LANTERN_OK)
     }
 }
 
@@ -131,12 +157,25 @@ public struct Server {
     public let base: String
 }
 
+/// Whether a package is made for the console that asks (SPEC.md 6.1).
+public enum ConsoleCheck: Int32 {
+    /// Nothing to say: it names no console, or the app does not know its own.
+    case unsaid = 0
+    /// Made for this console.
+    case listed = 1
+    /// Made for another one: say so before downloading it, then refuse it or leave the choice to the user.
+    case other = 2
+}
+
 /// One app of the library (SPEC.md 6.2); the rest of its fields follow the same pattern.
 public struct App: Equatable {
     public let id: String
     public let appId: String
     public let name: String
     public let versionCode: UInt64
+    public var console = ConsoleCheck.unsaid
+    /// Its file, for `Client.open(_:memory:resume:)`.
+    public var file: AppFile?
 }
 
 /// A page of apps; pass `next` as the next query's cursor, nil on the last page.
@@ -154,8 +193,20 @@ public struct AppsQuery {
     public var sort: String?
     public var pageSize: UInt32 = 0
     public var cursor: String?
+    /// No filter, and not sent: the console the app runs on ("switch1", "switch2"), which `App.console` is
+    /// checked against.
+    public var console: String?
 
     public init() {}
+}
+
+/// The account this device is of (SPEC.md 5.8); `unread` is nil when the server does not count them.
+public struct Account {
+    public let name: String
+    public let state: String
+    public let device: String
+    public let unread: UInt64?
+    public let scopes: [String]
 }
 
 /// `body` with each string as a C string (nil stays NULL), all alive during the call.
@@ -170,14 +221,27 @@ func withCStrings<R>(_ strings: [String?], _ body: ([UnsafePointer<CChar>?]) -> 
     return go(strings[...], [])
 }
 
-/// A lantern_client: one thread at a time.
+/// A lantern_client: one thread at a time. `mirrors` asks the mirrors that a grant names (SPEC.md 19.7); without
+/// it every file comes from the server. `pace` hears what slows a file (Transfers.swift), and lets a download wait
+/// for a server that asks to come back later, `longestWait` seconds in all without a byte; without it such an
+/// answer is thrown at once. With a `line` as well, a file may wait for its turn (`ServerLine`).
 public final class Client {
     private let box: TransportBox
+    private let paceBox: PaceBox?
+    private let line: ServerLine?
     private var transport: OpaquePointer?
-    private var client: OpaquePointer?
+    private var watch: OpaquePointer?
+    /// The native client and its random, for the extensions of the other files.
+    private(set) var random: OpaquePointer?
+    private(set) var client: OpaquePointer?
 
-    public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport) throws {
-        box = TransportBox(transport)
+    public init(origin: String, userAgent: String, platform: String? = nil, transport: Transport,
+                mirrors: MirrorTransport? = nil, pace: PaceWatch? = nil, longestWait: UInt32 = 600,
+                line: ServerLine? = nil) throws {
+        precondition(longestWait > 0, "a wait lasts a second at least")
+        box = TransportBox(transport, mirrors)
+        paceBox = pace.map { PaceBox($0) }
+        self.line = line
         var callbacks = lantern_transport_callbacks()
         callbacks.struct_size = MemoryLayout<lantern_transport_callbacks>.size
         callbacks.user = Unmanaged.passUnretained(box).toOpaque()
@@ -185,11 +249,22 @@ public final class Client {
             let box = Unmanaged<TransportBox>.fromOpaque(user!).takeUnretainedValue()
             return box.send(request!, response!, error)
         }
+        // Without a MirrorTransport no mirror is asked: files come from the server
+        callbacks.checks_peers = mirrors != nil
+        callbacks.judges_mirrors = mirrors != nil
         var error = newError()
         try check(lantern_transport_create(&callbacks, nil, &self.transport, &error), error)
+        try check(lantern_random_create_system(nil, &random, &error), error)
+        if let paceBox {
+            watch = try paceBox.create()
+        }
         var config = lantern_client_config()
         config.struct_size = MemoryLayout<lantern_client_config>.size
         config.transport = self.transport
+        config.random = random
+        config.pace = watch
+        config.longest_wait_s = longestWait
+        config.line = line?.line
         // The client copies the strings
         let status: lantern_status = origin.withCString { o in
             userAgent.withCString { u in
@@ -203,14 +278,16 @@ public final class Client {
         }
         if status < 0 {
             // Every stored property is set, so deinit runs after this throw:
-            // it frees the transport (and a null client), once
+            // it frees the transport, the watch and the random (and a null client), once
             throw LanternError(error)
         }
     }
 
     deinit {
         lantern_client_free(client)
+        lantern_pace_watch_free(watch)
         lantern_transport_free(transport)
+        lantern_random_free(random)
     }
 
     /// GET /.well-known/lantern; nil for a handshake of a newer schema (SPEC.md 3.2).
@@ -256,7 +333,10 @@ public final class Client {
             var code: UInt64 = 0
             _ = lantern_app_get_version_code(app, &code)
             items.append(App(id: string(lantern_app_get_id(app)), appId: string(lantern_app_get_app_id(app)),
-                             name: string(lantern_app_get_name(app)), versionCode: code))
+                             name: string(lantern_app_get_name(app)), versionCode: code,
+                             console: ConsoleCheck(rawValue: withCStrings([query.console]) { mine in
+                                 lantern_app_console_check(app, mine[0], nil)
+                             }) ?? .unsaid, file: AppFile(app)))
         }
         let next = string(lantern_apps_page_get_next(page))
         return AppsPage(items: items, next: next.isEmpty ? nil : next)
@@ -265,5 +345,115 @@ public final class Client {
     /// The schema the server writes for a family, 0 when it does not offer it.
     public func offers(_ family: lantern_family) -> UInt64 {
         lantern_client_offers(client, family)
+    }
+
+    /// The server's icon, a PNG or a JPEG checked before anything decodes it (SPEC.md 4.2); nil when there is
+    /// none, or a bad one: show your own. It proves nothing of who the server is.
+    public func serverIcon() throws -> Data? {
+        var error = newError()
+        var icon: OpaquePointer?
+        let status = lantern_client_server_icon(client, &icon, &error)
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        return take(icon)
+    }
+
+    /// The token of this device, sent to the server's origin alone.
+    public func setToken(_ token: String) throws {
+        var error = newError()
+        try check(lantern_client_set_bearer_token(client, token, &error), error)
+    }
+
+    /// The account of the token (SPEC.md 5.8); nil for a document of a newer schema.
+    public func account() throws -> Account? {
+        var error = newError()
+        var account: OpaquePointer?
+        let status = lantern_client_account(client, &account, &error)
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_account_details_free(account) }
+        var unread: UInt64 = 0
+        let counted = lantern_account_totals_get_unread(lantern_account_details_get_totals(account), &unread)
+        return Account(name: string(lantern_account_details_get_name(account)),
+                       state: string(lantern_account_details_get_state(account)),
+                       device: string(lantern_account_device_get_device(lantern_account_details_get_device(account))),
+                       unread: counted ? unread : nil,
+                       scopes: (0..<lantern_account_details_get_scopes_count(account)).map {
+                           string(lantern_account_details_get_scopes_at(account, $0))
+                       })
+    }
+
+    /// Signs this device out. The client forgets the token whatever the server answers; false when the server
+    /// did not confirm: tell the user that the access may still exist there. An app that keeps the token
+    /// itself (the keychain) erases it too.
+    public func signOut() throws -> Bool {
+        var error = newError()
+        var revoked = false
+        try check(lantern_client_sign_out(client, nil, &revoked, &error), error)
+        return revoked
+    }
+
+    /// A page of the conversation with the administrators; nil for a document of a newer schema.
+    public func messages(cursor: String? = nil) throws -> MessagesPage? {
+        var error = newError()
+        var page: OpaquePointer?
+        let status: lantern_status = withCStrings([cursor]) { texts in
+            var query = lantern_page_query()
+            query.struct_size = MemoryLayout<lantern_page_query>.size
+            query.cursor = texts[0]
+            return lantern_client_messages(client, &query, &page, &error)
+        }
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        let list = page
+        let owner = Owned { lantern_messages_free(list) }
+        var unread: UInt64 = 0
+        _ = lantern_messages_get_unread(page, &unread)
+        let next = string(lantern_messages_get_next(page))
+        return MessagesPage(items: (0..<lantern_messages_get_items_count(page)).map {
+            Message(lantern_messages_get_items_at(page, $0), owner: owner)
+        }, unread: unread, next: next.isEmpty ? nil : next)
+    }
+
+    /// What `sendMessage` sends with a message: draw it once per message, and keep it with the draft.
+    public func newClientId() throws -> String {
+        var error = newError()
+        var id = [CChar](repeating: 0, count: Int(LANTERN_CLIENT_ID_SIZE))
+        try check(lantern_client_new_client_id(client, &id, &error), error)
+        return String(cString: id)
+    }
+
+    /// Writes to the administrators. After a cut, call again with the same `clientId`: the server keeps one
+    /// message. Nil when it was sent but the answer is of a newer schema.
+    public func sendMessage(clientId: String, body: String, replyTo: String? = nil) throws -> Message? {
+        precondition(!body.utf8.contains(0), "a message holds no NUL")
+        var error = newError()
+        var sent: OpaquePointer?
+        let status: lantern_status = withCStrings([clientId, body, replyTo]) { texts in
+            var draft = lantern_message_create()
+            draft.struct_size = MemoryLayout<lantern_message_create>.size
+            draft.client_id = texts[0]
+            draft.body = texts[1]
+            draft.reply_to = texts[2]
+            return lantern_client_send_message(client, &draft, &sent, &error)
+        }
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        let message = sent
+        return Message(message, owner: Owned { lantern_message_free(message) })
+    }
+
+    /// Marks as read the message `upTo` and all before it, on every device of the account.
+    public func markMessagesRead(upTo: String) throws {
+        var error = newError()
+        try check(lantern_client_mark_messages_read(client, upTo, &error), error)
     }
 }

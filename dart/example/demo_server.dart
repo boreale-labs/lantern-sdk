@@ -7,16 +7,20 @@
 // It speaks plain HTTP on a loopback address only (SPEC.md § 2): TLS is the
 // application's, and this demo has none. `--pairing public` (or `private`,
 // which asks for a token) also pairs devices (SPEC.md § 5.2) and takes tokens
-// bound to a key (§ 5.4), keeps save backups (§ 9), requests (§ 11), what the
-// devices did (§ 5.8) and messages (§ 5.9), and offers the administration (§ 5.7). A demo has no sign-in, so it approves nothing: an
-// application's own page calls `LanternServer.approvePairing`, as the tests do.
+// bound to a key (§ 5.4), keeps save backups (§ 9), the apps' own ones, which it
+// cannot read (§ 9.5), requests (§ 11), what the devices did (§ 5.8), messages (§ 5.9) and the telemetry their users agreed to
+// (§ 5.10), and offers the administration (§ 5.7). A demo has no sign-in, so it
+// approves nothing: an application's own page calls
+// `LanternServer.approvePairing`, as the tests do.
 
 import 'dart:io';
 
+import 'package:lantern_protocol/lantern_protocol.dart' show telemetryUses;
 import 'package:lantern_protocol/server.dart';
 import 'package:lantern_protocol/server_io.dart';
 
 import '_demo_library.dart';
+import '_demo_line.dart';
 
 String? _argument(List<String> arguments, String name) {
   final at = arguments.indexOf(name);
@@ -55,6 +59,7 @@ Future<void> main(List<String> arguments) async {
           'sync.write',
           'account',
           'messages',
+          'app_backups',
         ]),
       );
     auth = ServerAuth(
@@ -64,6 +69,7 @@ Future<void> main(List<String> arguments) async {
       admin: accounts,
     );
   }
+  final line = DemoLine(1000);
   final server = LanternServer(
     await demoLibrary(),
     ServerOptions(
@@ -76,15 +82,25 @@ Future<void> main(List<String> arguments) async {
       corsOrigins: const [demoOrigin],
       auth: auth,
       saves: auth == null ? null : SaveOptions(MemorySaves()),
+      appBackups: auth == null
+          ? null
+          : AppBackupOptions(MemoryAppBackups(), mode: AppBackupsMode.open),
       about: demoAbout(),
       activity: auth == null ? null : MemoryActivity(),
       messages: auth == null ? null : MemoryMessages(),
+      messageParts: const MessageParts(),
+      telemetry: auth == null ? null : MemoryTelemetry(),
+      telemetrySettings: auth == null
+          ? const TelemetrySettings()
+          : const TelemetrySettings(uses: telemetryUses),
       requests: auth == null ? null : MemoryRequests(),
       sync: auth == null ? null : MemorySyncStore(),
       events: const EventOptions(),
       peers: const PeersOptions(),
+      queue: line,
     ),
   );
+  line.tell = server.turnCame;
   final http = await serve(server, address: host, port: port);
   final shown = host.contains(':') ? '[$host]' : host;
   stderr.writeln('demo: serving on http://$shown:${http.port}$demoBase/v1');

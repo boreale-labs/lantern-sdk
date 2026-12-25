@@ -11,14 +11,14 @@ public sealed partial class LanternServer
 
     private const string CorsExposed =
         "Date, ETag, Content-Range, Accept-Ranges, Repr-Digest, Retry-After, WWW-Authenticate, Accept-Signature, " +
-        "Upload-Offset, Upload-Length, Lantern-Chunk-Size, Allow, Deprecation, Sunset, Link";
+        "Upload-Offset, Upload-Length, Lantern-Chunk-Size, Allow, Deprecation, Sunset, Link, Lantern-Pace";
 
     private static readonly string[] CorsHeaders =
     [
         "Authorization", "Content-Type", "Content-Digest", "Signature", "Signature-Input", "Accept-Schema",
         "Lantern-Platform", "Lantern-Save-Kind", "Lantern-Save-Slot", "Lantern-Game-Version", "Lantern-Profile",
         "Lantern-Note", "Lantern-Save-Encryption", "Upload-Offset", "If-Match", "If-None-Match", "If-Range", "Range",
-        "Last-Event-ID",
+        "Last-Event-ID", QueueRules.Header,
     ];
 
     private static readonly Regex OriginForm = OriginPattern();

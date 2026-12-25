@@ -5,6 +5,7 @@ use serde_json::Map;
 
 use super::admin::{no_content, typed_document};
 use super::auth::{AccountInfo, Caller, State, TokenRecord};
+use super::offline::needs_a_key;
 use super::paging::{Key, scope};
 use super::pairing::{client_app, device_name};
 use super::respond::{json_reply, query};
@@ -13,7 +14,7 @@ use super::{Problem, Reply, Request, Server};
 use crate::documents::SCHEMA;
 use crate::generated::models::{
     AccountActivity, AccountDetails, AccountDevice, AccountDeviceUpdate, AccountDevices,
-    AccountTotals, SCOPES,
+    AccountTotals, AccountUpdate, SCOPES,
 };
 use crate::ratings::{hidden_by_cap, stricter_cap};
 
@@ -27,28 +28,36 @@ fn gone() -> Problem {
 
 impl Server {
     /// The caller's account and device, as they are now.
-    fn me(&self, caller: &Caller) -> Result<(AccountInfo, TokenRecord), Problem> {
+    fn me(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<(AccountInfo, TokenRecord), Problem> {
         let gate = self.pairing_gate()?;
         let account = caller
             .name
             .as_deref()
-            .and_then(|name| gate.auth.accounts.account(name))
+            .map(|name| gate.auth.accounts.account(name))
+            .transpose()
+            .map_err(|e| self.store_error(request, &e))?
+            .flatten()
             .ok_or_else(gone)?;
         let device = self
-            .devices_of(&account.name)?
+            .devices_of(request, &account.name)?
             .into_iter()
             .find(|d| Some(&d.id) == caller.device_id.as_ref())
             .ok_or_else(gone)?;
         Ok((account, device))
     }
 
-    fn devices_of(&self, account: &str) -> Result<Vec<TokenRecord>, Problem> {
+    fn devices_of(&self, request: &Request, account: &str) -> Result<Vec<TokenRecord>, Problem> {
         let gate = self.pairing_gate()?;
         let now = self.now();
         Ok(gate
             .auth
             .tokens
             .list()
+            .map_err(|e| self.store_error(request, &e))?
             .into_iter()
             .map(|(_, record)| record)
             .filter(|r| r.account == account && r.expires.is_none_or(|expires| now < expires))
@@ -87,7 +96,7 @@ impl Server {
         caller: &Caller,
     ) -> Result<Reply, Problem> {
         query(request)?;
-        let (account, device) = self.me(caller)?;
+        let (account, device) = self.me(request, caller)?;
         let may = |family: &str| self.offers(family) && Self::permit(caller, family).is_ok();
         let mut totals = AccountTotals::default();
         let mut scopes = None;
@@ -99,18 +108,27 @@ impl Server {
                     .map(|s| (*s).to_owned())
                     .collect(),
             );
-            totals.devices = Some(count(self.devices_of(&account.name)?.len()));
+            totals.devices = Some(count(self.devices_of(request, &account.name)?.len()));
         }
         if may("saves") {
             totals.saves = Some(count(self.count_saves(request, &account.name)?));
         }
+        if may("app_backups") {
+            totals.app_backups = Some(count(self.count_app_backups(request, &account.name)?));
+        }
         if may("requests") {
             totals.requests = Some(count(self.count_requests(request, &account.name)?));
         }
+        if may("telemetry") {
+            totals.telemetry = Some(count(self.count_telemetry(request, &account.name)?));
+        }
+        let mut views = None;
         if may("messages") {
-            let (messages, unread) = self.message_counts(request, &account.name)?;
-            totals.messages = Some(messages);
-            totals.unread = Some(unread);
+            let found = self.message_totals(request, &account.name)?;
+            totals.messages = Some(found.messages);
+            totals.unread = Some(found.unread);
+            totals.unread_quiet = found.quiet;
+            views = self.shares_views(request, &account.name)?;
         }
         json_reply(
             request,
@@ -123,9 +141,23 @@ impl Server {
                 scopes,
                 device: Self::own_device(caller, &account, device),
                 totals,
+                views,
                 ..AccountDetails::default()
             },
         )
+    }
+
+    /// `PATCH <base>/v1/account`: `views`, whether the account says which messages
+    /// it saw (SPEC.md § 5.9), which it alone sets (L-5.9-53).
+    pub(super) fn handle_account_update(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> Result<Reply, Problem> {
+        query(request)?;
+        let change: AccountUpdate = typed_document(request, "A change is {schema, views}.")?;
+        self.share_views(request, Self::owner_of(caller)?, change.views)?;
+        self.handle_account(request, caller)
     }
 
     /// `GET <base>/v1/account/devices`: the account's own, and no other's (L-5.8-3).
@@ -134,9 +166,9 @@ impl Server {
         request: &Request,
         caller: &Caller,
     ) -> Result<Reply, Problem> {
-        let (account, _) = self.me(caller)?;
+        let (account, _) = self.me(request, caller)?;
         let docs: Vec<AccountDevice> = self
-            .devices_of(&account.name)?
+            .devices_of(request, &account.name)?
             .into_iter()
             .map(|d| Self::own_device(caller, &account, d))
             .collect();
@@ -179,13 +211,13 @@ impl Server {
                 "Give device (the device's new name), app, or both.",
             ));
         }
-        let (account, before) = self.me(caller)?;
+        let (account, before) = self.me(request, caller)?;
         let after = self
             .pairing_gate()?
             .auth
             .tokens
             .update_device(&before.id, device.as_deref(), app.as_ref())
-            .map_err(|e| self.failed(request, &e.to_string()))?
+            .map_err(|e| self.store_error(request, &e))?
             .ok_or_else(gone)?;
         let mut doc = Self::own_device(caller, &account, after);
         doc.schema = Some(SCHEMA);
@@ -200,7 +232,7 @@ impl Server {
         caller: &Caller,
     ) -> Result<Reply, Problem> {
         query(request)?;
-        self.revoke_device(caller.device_id.as_deref().unwrap_or(""));
+        self.revoke_device(caller.device_id.as_deref().unwrap_or(""))?;
         Ok(no_content(request))
     }
 
@@ -269,6 +301,11 @@ impl Server {
     pub(super) fn permit(caller: &Caller, family: &str) -> Result<(), Problem> {
         match family {
             "events" => Self::allow_events(caller),
+            // Who may see a message with it (L-5.9-37).
+            "messages.image" if caller.scopes.iter().any(|s| s == "admin") => {
+                Self::allow(caller, "admin")
+            }
+            "messages.image" => Self::allow(caller, "messages"),
             "account" | "sign_out" => match caller.state {
                 State::Active => Ok(()),
                 State::Frozen if family == "sign_out" => Ok(()),
@@ -277,5 +314,21 @@ impl Server {
             },
             other => Self::allow(caller, super::families::scope_of(other)),
         }
+    }
+
+    /// As [`Server::permit`], on this server: the rankings are for the accounts,
+    /// even where the library is public (L-5.10-55).
+    pub(super) fn admit(&self, caller: &Caller, family: &str) -> Result<(), Problem> {
+        if family == "sections" && caller.state == State::Anonymous && !self.curates() {
+            return Err(Problem::unauthorized(
+                "This asks for a token: pair this device first.",
+                false,
+            ));
+        }
+        Self::permit(caller, family)?;
+        if family == "offline" && caller.key.is_none() {
+            return Err(needs_a_key());
+        }
+        Ok(())
     }
 }

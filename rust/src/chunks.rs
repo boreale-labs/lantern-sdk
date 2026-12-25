@@ -1,7 +1,9 @@
-//! Differential updates (SPEC.md § 22): the chunker `lantern-cdc-1` (§ 22.2),
-//! a file's chunk index (§ 22.1), the checks a client makes before it uses one
-//! (§ 22.3, L-22.3-1), and the plan of what to take from the bytes the client
-//! holds (its seeds) and what to read.
+//! Differential updates and files checked as they come (SPEC.md § 22): the
+//! chunkers `lantern-cdc-1` (§ 22.2) and `lantern-fixed-1` (§ 22.4), a file's
+//! chunk index (§ 22.1), the checks a client makes before it uses one (§ 22.3,
+//! L-22.3-1), the plan of what to take from the bytes the client holds (its
+//! seeds) and what to read, and [`CheckedChunks`], which gives a file chunk by
+//! chunk, each once its SHA-256 was checked (§ 22.5).
 //!
 //! The library does no input or output: a client reads the ranges through
 //! [`Client::download_with_seeds`](crate::client::Client::download_with_seeds),
@@ -14,6 +16,7 @@
 //! ```
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::sync::OnceLock;
 
 use serde_json::{Value, json};
@@ -28,8 +31,13 @@ use crate::generated::models::ChunksRef;
 use crate::limits::{CHUNK_INDEX, CHUNKS, load_json};
 use crate::peers::lower_hex;
 
-/// The chunker this library knows (SPEC.md § 22.2).
+/// The chunker of SPEC.md § 22.2, whose chunks an update finds again in an
+/// older version of the file.
 pub const CHUNKER_ALGORITHM: &str = "lantern-cdc-1";
+/// The fixed chunker of SPEC.md § 22.4: every chunk is of its size but the last.
+pub const FIXED_ALGORITHM: &str = "lantern-fixed-1";
+/// The size the fixed chunker is best given (SPEC.md § 22.4): 4 MiB.
+pub const FIXED_SIZE: u64 = 4 << 20;
 /// The `schema` of the chunk indexes this library reads and writes.
 pub const CHUNK_INDEX_SCHEMA: i64 = 1;
 /// The sizes a chunker may have: the powers of two from 64 KiB to 4 MiB.
@@ -93,6 +101,108 @@ pub fn chunk_bounds(size: u64) -> Result<(u64, u64, u32)> {
     Ok((size / 4, size * 4, size.trailing_zeros()))
 }
 
+/// How a file is cut into chunks: the chunkers this library knows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Chunker {
+    /// `lantern-cdc-1` (SPEC.md § 22.2): it reads each byte, and an update
+    /// finds its chunks in the older version.
+    #[default]
+    Cdc,
+    /// `lantern-fixed-1` (SPEC.md § 22.4): it costs no more than the file's
+    /// SHA-256, and serves to check a file as it comes (§ 22.5).
+    Fixed,
+}
+
+impl Chunker {
+    /// Its name in an index (`chunker.alg`).
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cdc => CHUNKER_ALGORITHM,
+            Self::Fixed => FIXED_ALGORITHM,
+        }
+    }
+
+    /// The chunker of that name; `None` for one this library does not know.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Cdc, Self::Fixed]
+            .into_iter()
+            .find(|c| c.name() == name)
+    }
+
+    /// Its longest chunk, for a chunker of `size`: 4 times it, or it with
+    /// `lantern-fixed-1`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Document`] for a `size` the chunker does not have.
+    pub fn longest(self, size: u64) -> Result<u64> {
+        let (_, max, _) = chunk_bounds(size)?;
+        Ok(match self {
+            Self::Cdc => max,
+            Self::Fixed => size,
+        })
+    }
+
+    /// The size a server may choose for a file of `length` bytes (SPEC.md
+    /// § 22.1): [`chunk_size_for`]'s, or [`FIXED_SIZE`] with
+    /// `lantern-fixed-1`; `None` for a file too large for any.
+    #[must_use]
+    pub fn size_for(self, length: u64) -> Option<u64> {
+        match self {
+            Self::Cdc => chunk_size_for(length),
+            Self::Fixed => (length <= FIXED_SIZE * CHUNKS as u64).then_some(FIXED_SIZE),
+        }
+    }
+
+    /// The chunks of `data` for a chunker of `size`.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Document`] for a `size` the chunker does not have.
+    pub fn cut(self, data: &[u8], size: u64) -> Result<Vec<Cut>> {
+        let mut out = Vec::new();
+        let mut start = 0usize;
+        while let Some(rest) = data.get(start..).filter(|rest| !rest.is_empty()) {
+            let length = self.first(rest, size)?;
+            out.push(Cut {
+                offset: start as u64,
+                length: length as u64,
+            });
+            start += length;
+        }
+        if out.is_empty() {
+            chunk_bounds(size)?;
+        }
+        Ok(out)
+    }
+
+    /// The length of the first chunk of `data`: the rest of the file, or the
+    /// longest chunk's bytes of it at least.
+    fn first(self, data: &[u8], size: u64) -> Result<usize> {
+        let (min, _, bits) = chunk_bounds(size)?;
+        let max = usize::try_from(self.longest(size)?).unwrap_or(usize::MAX);
+        let min = usize::try_from(min).unwrap_or(usize::MAX);
+        let end = data.len().min(max);
+        if self == Self::Fixed || data.len() <= min {
+            return Ok(end);
+        }
+        let table = gear();
+        let mask = u64::MAX << (64 - bits);
+        let mut h = 0u64;
+        let window = data.get(min..end).unwrap_or(&[]);
+        for (i, byte) in window.iter().enumerate() {
+            h = (h << 1).wrapping_add(table.get(usize::from(*byte)).copied().unwrap_or(0));
+            if h & mask == 0 {
+                return Ok(min + i + 1);
+            }
+        }
+        Ok(end)
+    }
+}
+
 /// A chunk of a file: where it starts and how long it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cut {
@@ -118,42 +228,7 @@ fn span(data: &[u8], offset: u64, length: u64) -> Option<&[u8]> {
 ///
 /// [`Error::Document`] for a `size` the chunker does not have.
 pub fn cut_file(data: &[u8], size: u64) -> Result<Vec<Cut>> {
-    let (min, max, bits) = chunk_bounds(size)?;
-    let (min, max) = (
-        usize::try_from(min).unwrap_or(usize::MAX),
-        usize::try_from(max).unwrap_or(usize::MAX),
-    );
-    let table = gear();
-    let mask = u64::MAX << (64 - bits);
-    let mut out = Vec::new();
-    let mut start = 0usize;
-    while start < data.len() {
-        let left = data.len() - start;
-        if left <= min {
-            out.push(Cut {
-                offset: start as u64,
-                length: left as u64,
-            });
-            break;
-        }
-        let end = start + max.min(left);
-        let mut at = end;
-        let mut h = 0u64;
-        let window = data.get(start + min..end).unwrap_or(&[]);
-        for (i, byte) in window.iter().enumerate() {
-            h = (h << 1).wrapping_add(table.get(usize::from(*byte)).copied().unwrap_or(0));
-            if h & mask == 0 {
-                at = start + min + i + 1;
-                break;
-            }
-        }
-        out.push(Cut {
-            offset: start as u64,
-            length: (at - start) as u64,
-        });
-        start = at;
-    }
-    Ok(out)
+    Chunker::Cdc.cut(data, size)
 }
 
 /// The chunker's size a server may choose for a file of `length` bytes (SPEC.md
@@ -186,6 +261,8 @@ pub struct ChunkList {
     pub sha256: String,
     /// The file's size.
     pub size: u64,
+    /// The chunker that cut it.
+    pub chunker: Chunker,
     /// The chunker's size.
     pub chunker_size: u64,
     /// The chunks, in the file's order.
@@ -201,24 +278,64 @@ pub struct ChunkList {
 /// [`Error::Document`] for a file too large for an index, or a `size` the
 /// chunker does not have.
 pub fn build_chunk_index(data: &[u8], size: Option<u64>) -> Result<(ChunkList, Vec<u8>)> {
-    let size = match size {
-        Some(size) => size,
-        None => chunk_size_for(data.len() as u64)
-            .ok_or_else(|| Error::document("a file too large for a chunk index"))?,
-    };
-    let mut list = ChunkList {
-        sha256: sha256_hex(data),
-        size: data.len() as u64,
-        chunker_size: size,
-        chunks: Vec::new(),
-    };
-    for cut in cut_file(data, size)? {
-        let piece = span(data, cut.offset, cut.length).unwrap_or(&[]);
-        list.chunks.push(ChunkEntry {
-            size: cut.length,
+    index_file(&mut &*data, data.len() as u64, Chunker::Cdc, size)
+}
+
+/// The chunk index of the file of `length` bytes that `file` gives, from one
+/// read of it, with the longest chunk in memory: its SHA-256 is the list's
+/// `sha256`, so that a server needs no other read before it lists the file.
+/// `size` is the chunker's, [`Chunker::size_for`]'s when `None`.
+///
+/// # Errors
+///
+/// [`Error::Document`] for a file too large for an index, a `size` the
+/// chunker does not have, or another length than `length`; [`Error::Io`] when
+/// the file cannot be read.
+pub fn index_file(
+    file: &mut dyn Read,
+    length: u64,
+    chunker: Chunker,
+    size: Option<u64>,
+) -> Result<(ChunkList, Vec<u8>)> {
+    let size = size
+        .or_else(|| chunker.size_for(length))
+        .ok_or_else(|| Error::document("a file too large for a chunk index"))?;
+    let longest = chunker.longest(size)?;
+    let mut file = file.take(length.saturating_add(1));
+    let mut whole = Sha256::new();
+    let mut held = Vec::new();
+    let mut total = 0u64;
+    let mut chunks = Vec::new();
+    loop {
+        (&mut file)
+            .take(longest - held.len() as u64)
+            .read_to_end(&mut held)
+            .map_err(|e| Error::Io(format!("the file to index: {e}")))?;
+        if held.is_empty() {
+            break;
+        }
+        let n = chunker.first(&held, size)?;
+        let piece = held.get(..n).unwrap_or(&[]);
+        whole.update(piece);
+        chunks.push(ChunkEntry {
+            size: n as u64,
             sha256: sha256_hex(piece),
         });
+        total += n as u64;
+        held.drain(..n);
     }
+    if total != length {
+        return Err(Error::document(format!(
+            "the file to index is not of the {length} bytes said"
+        )));
+    }
+    let list = ChunkList {
+        sha256: to_hex(&whole.finalize()),
+        size: total,
+        chunker,
+        chunker_size: size,
+        chunks,
+    };
     let chunks: Vec<Value> = list
         .chunks
         .iter()
@@ -228,7 +345,7 @@ pub fn build_chunk_index(data: &[u8], size: Option<u64>) -> Result<(ChunkList, V
         "schema": CHUNK_INDEX_SCHEMA,
         "sha256": list.sha256,
         "size": list.size,
-        "chunker": {"alg": CHUNKER_ALGORITHM, "size": size},
+        "chunker": {"alg": chunker.name(), "size": size},
         "chunks": chunks,
     }))?;
     Ok((list, raw))
@@ -250,8 +367,9 @@ pub fn chunks_ref_for(url: &str, index: &[u8]) -> ChunksRef {
 /// bytes `raw` it read at `reference.url` (SPEC.md § 22.3, L-22.3-1): their
 /// size and SHA-256 those of `reference`, a document of `schema` 1 (above it:
 /// absent), naming that file, by a chunker it knows, with chunks of 1 byte to
-/// the chunker's `max` whose sizes add up to the file's, 100,000 at most, their
-/// SHA-256 in lower case.
+/// the chunker's `max` (with `lantern-fixed-1`, of its very size but the last,
+/// L-22.4-1) whose sizes add up to the file's, 100,000 at most, their SHA-256
+/// in lower case.
 ///
 /// # Errors
 ///
@@ -284,12 +402,15 @@ pub fn read_chunk_index(
         )));
     }
     let chunker = doc.get("chunker");
-    let alg = chunker.and_then(|c| c.get("alg")).and_then(Value::as_str);
+    let alg = chunker
+        .and_then(|c| c.get("alg"))
+        .and_then(Value::as_str)
+        .and_then(Chunker::from_name);
     let chunker_size = chunker
         .and_then(|c| c.get("size"))
         .and_then(Value::as_u64)
         .filter(|s| valid_chunker_size(*s));
-    let (Some(CHUNKER_ALGORITHM), Some(chunker_size)) = (alg, chunker_size) else {
+    let (Some(chunker), Some(chunker_size)) = (alg, chunker_size) else {
         return Err(unusable("a chunker this client does not know"));
     };
     if doc.get("sha256").and_then(Value::as_str) != Some(sha256)
@@ -302,7 +423,7 @@ pub fn read_chunk_index(
         .and_then(Value::as_array)
         .filter(|c| c.len() <= CHUNKS)
         .ok_or_else(|| unusable(format!("chunks: a list of {CHUNKS} at most")))?;
-    let (_, max, _) = chunk_bounds(chunker_size)?;
+    let max = chunker.longest(chunker_size)?;
     let mut chunks = Vec::with_capacity(entries.len());
     let mut total = 0u64;
     for entry in entries {
@@ -330,9 +451,16 @@ pub fn read_chunk_index(
             "its chunks add up to {total} bytes, not the file's {size}"
         )));
     }
+    let last = chunks.len().saturating_sub(1);
+    if chunker == Chunker::Fixed && chunks.iter().take(last).any(|c| c.size != max) {
+        return Err(unusable(format!(
+            "{FIXED_ALGORITHM}: a chunk before the last of another size than {max}"
+        )));
+    }
     Ok(ChunkList {
         sha256: sha256.to_owned(),
         size,
+        chunker,
         chunker_size,
         chunks,
     })
@@ -366,14 +494,18 @@ pub struct PlanEntry {
     pub piece: Piece,
 }
 
-/// Where each chunk of a seed is: SHA-256 to the first place of those bytes.
+/// Where each chunk `lantern-cdc-1` cuts of a seed is: SHA-256 to the first place of those bytes.
 ///
 /// # Errors
 ///
 /// [`Error::Document`] for a `size` the chunker does not have.
 pub fn seed_chunks(seed: &[u8], size: u64) -> Result<HashMap<String, Cut>> {
+    seed_cuts(seed, Chunker::Cdc, size)
+}
+
+fn seed_cuts(seed: &[u8], chunker: Chunker, size: u64) -> Result<HashMap<String, Cut>> {
     let mut out = HashMap::new();
-    for cut in cut_file(seed, size)? {
+    for cut in chunker.cut(seed, size)? {
         let hash = sha256_hex(span(seed, cut.offset, cut.length).unwrap_or(&[]));
         out.entry(hash).or_insert(cut);
     }
@@ -390,7 +522,7 @@ pub fn seed_chunks(seed: &[u8], size: u64) -> Result<HashMap<String, Cut>> {
 pub fn delta_plan(index: &ChunkList, seeds: &[&[u8]]) -> Result<Vec<PlanEntry>> {
     let found = seeds
         .iter()
-        .map(|seed| seed_chunks(seed, index.chunker_size))
+        .map(|seed| seed_cuts(seed, index.chunker, index.chunker_size))
         .collect::<Result<Vec<_>>>()?;
     let mut plan = Vec::with_capacity(index.chunks.len());
     let mut offset = 0u64;
@@ -554,4 +686,143 @@ pub fn assemble(
         )));
     }
     Ok(())
+}
+
+/// The file an index describes, checked as it comes (SPEC.md § 22.5): it takes
+/// the file's bytes from its first one, in pieces of any length, and gives
+/// whole chunks, each once its SHA-256 was checked (L-22.5-2), so that an
+/// installer may use them at once. It holds one chunk in memory.
+///
+/// Nothing is final before [`finish`](Self::finish): only then was the whole
+/// file checked too (L-22.5-3).
+#[derive(Debug, Clone)]
+pub struct CheckedChunks {
+    chunks: Vec<ChunkEntry>,
+    sha256: String,
+    /// The chunk that comes, what is held of it, and what was given before it.
+    at: usize,
+    held: Vec<u8>,
+    given: u64,
+    whole: Sha256,
+}
+
+impl CheckedChunks {
+    /// A check of the file `index` describes.
+    #[must_use]
+    pub fn new(index: &ChunkList) -> Self {
+        Self {
+            chunks: index.chunks.clone(),
+            sha256: index.sha256.clone(),
+            at: 0,
+            held: Vec::new(),
+            given: 0,
+            whole: Sha256::new(),
+        }
+    }
+
+    /// A check of the bytes `start` to `end` alone, inclusive, which are whole
+    /// chunks: [`finish`](Self::finish) says nothing of them.
+    pub(crate) fn part(index: &ChunkList, start: u64, end: u64) -> Self {
+        let mut part = Self::new(index);
+        let mut offset = 0;
+        part.chunks.retain(|chunk| {
+            let kept = (start..=end).contains(&offset);
+            offset += chunk.size;
+            kept
+        });
+        part.given = start;
+        part
+    }
+
+    /// The bytes given so far, each checked: where to read on after a source
+    /// failed.
+    #[must_use]
+    pub fn offset(&self) -> u64 {
+        self.given
+    }
+
+    /// Takes the file's next bytes, and gives `write` each chunk they complete.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Integrity`] for a chunk that does not match, of which nothing
+    /// is given (L-22.5-4), and for more bytes than the file's: read on from
+    /// [`offset`](Self::offset), elsewhere. Any error of `write`.
+    pub fn feed(
+        &mut self,
+        mut data: &[u8],
+        write: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
+        while !data.is_empty() {
+            if let Some(chunk) = self.take(&mut data)? {
+                write(&chunk)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Takes from `data` what the chunk that comes lacks, and gives the chunk
+    /// once it is whole and matches.
+    pub(crate) fn take(&mut self, data: &mut &[u8]) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = self.chunks.get(self.at) else {
+            return Err(refused("more bytes than the file's size"));
+        };
+        let size = usize::try_from(entry.size).unwrap_or(usize::MAX);
+        let n = data.len().min(size - self.held.len());
+        let (now, rest) = data.split_at(n);
+        self.held.extend_from_slice(now);
+        *data = rest;
+        if self.held.len() < size {
+            return Ok(None);
+        }
+        let chunk = std::mem::take(&mut self.held);
+        if sha256_hex(&chunk) != entry.sha256 {
+            return Err(refused(format!(
+                "the chunk at {} does not match its SHA-256",
+                self.given
+            )));
+        }
+        self.whole.update(&chunk);
+        self.given += entry.size;
+        self.at += 1;
+        Ok(Some(chunk))
+    }
+
+    /// Forgets what is held of a chunk that did not come whole.
+    pub(crate) fn forget(&mut self) {
+        self.held.clear();
+    }
+
+    /// Where the chunks that hold the next `limit` bytes end, one chunk at least.
+    pub(crate) fn end_of(&self, limit: u64) -> u64 {
+        let mut end = self.given;
+        for chunk in self.chunks.iter().skip(self.at) {
+            if end - self.given >= limit {
+                break;
+            }
+            end += chunk.size;
+        }
+        end
+    }
+
+    /// Whether the whole file came and is the index's.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Integrity`] when it is not: what was installed of it is to be
+    /// undone (L-22.5-3).
+    pub fn finish(&self) -> Result<()> {
+        if self.at < self.chunks.len() || !self.held.is_empty() {
+            return Err(refused(format!(
+                "the file stops after {} bytes",
+                self.given
+            )));
+        }
+        if to_hex(&self.whole.clone().finalize()) != self.sha256 {
+            return Err(refused(
+                "the file its chunks make does not match its sha256",
+            ));
+        }
+        Ok(())
+    }
 }

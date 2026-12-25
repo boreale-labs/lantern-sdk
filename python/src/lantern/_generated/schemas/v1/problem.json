@@ -42,17 +42,87 @@
         "digest_mismatch",
         "slow_down",
         "internal",
-        "unavailable"
+        "unavailable",
+        "maintenance",
+        "queued"
       ]
     },
     "language": {
       "$ref": "common.json#/$defs/language",
       "description": "The language of title and detail (SPEC.md § 2.2)."
+    },
+    "maintenance": {
+      "$ref": "common.json#/$defs/maintenance",
+      "description": "With the code maintenance: what the handshake gives this caller (SPEC.md § 4.4)."
+    },
+    "queue": {
+      "$ref": "common.json#/$defs/queue",
+      "description": "With the code queued: where the device stands in the line (SPEC.md § 25)."
     }
   },
   "required": [
     "schema",
     "status",
     "code"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "maintenance"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "maintenance": {
+            "properties": {
+              "active": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "maintenance"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "queued"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "queue": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            }
+          }
+        },
+        "required": [
+          "queue"
+        ]
+      }
+    }
   ]
 }

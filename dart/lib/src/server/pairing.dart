@@ -58,13 +58,20 @@ final class _Waiting extends _Phase {
 }
 
 final class _Approved extends _Phase {
+  final String account;
   final String token;
   final List<String> granted;
   final RatingCap? ratingCap;
 
   /// The token is kept: a poll answers once it is.
   final Future<void> stored;
-  const _Approved(this.token, this.granted, this.ratingCap, this.stored);
+  const _Approved(
+    this.account,
+    this.token,
+    this.granted,
+    this.ratingCap,
+    this.stored,
+  );
 }
 
 final class _Refused extends _Phase {
@@ -183,7 +190,12 @@ final class _Gate {
   }
 
   _Gate(this.auth)
-    : nonces = NonceCache(keep: 2.0 * auth.skew, limit: auth.nonceLimit),
+    : nonces = NonceCache(
+        keep: 2.0 * auth.skew,
+        limit: auth.nonceLimit,
+        perKey: auth.nonceLimit ~/ 10,
+        perNetwork: auth.nonceNetworkLimit ?? auth.nonceLimit ~/ 4,
+      ),
       pairings = _Pairings(auth);
 }
 
@@ -212,6 +224,9 @@ final class _Gate {
   }
   if (auth.nonceLimit < 1) {
     return ('auth.nonce_limit', 'at least one nonce');
+  }
+  if ((auth.nonceNetworkLimit ?? 1) < 1) {
+    return ('auth.nonce_network_limit', 'at least one nonce');
   }
   final spki = auth.spki;
   if (spki != null && !RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(spki)) {
@@ -264,7 +279,7 @@ String _htmlEscape(String text) => text
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
 
-/// The address as the limits on pairing know it: an IPv4 address that came
+/// The address as the limits know it: an IPv4 address that came
 /// as an IPv6 one is the IPv4 address, and an IPv6 address is its /64, the
 /// network one subscriber holds whole (a caller changes address inside it for
 /// free, so a limit on the full address limits nothing).
@@ -345,7 +360,15 @@ List<int>? _v6Groups(String text) {
 
 /// What only an account has: a public library's anonymous caller is asked for a
 /// token there.
-const Set<String> _accountsOnly = {_anyToken, _ownToken, 'account', 'messages'};
+const Set<String> _accountsOnly = {
+  _anyToken,
+  _ownToken,
+  'account',
+  'messages',
+  'app_backups',
+  _messagesOrAdmin,
+  _accountLibrary,
+};
 
 /// Who calls (SPEC.md § 5.1, § 5.4), and what they may do.
 mixin _AuthPart on _Core {
@@ -391,6 +414,13 @@ mixin _AuthPart on _Core {
       'Unknown, revoked or expired token.',
       invalidToken: true,
     );
+    final unread = maintenance.document();
+    if (unread != null && !unread.planned.accounts && unread.said.active) {
+      // Never 401: nobody can say what the token is worth (L-4.4-5)
+      throw ServerProblem.inMaintenance(
+        Maintenance(active: true, retry: unread.said.retry),
+      );
+    }
     final hash = tokenHash(token);
     final record = await gate.auth.tokens.find(hash);
     if (record == null) {
@@ -427,7 +457,9 @@ mixin _AuthPart on _Core {
       }
     }
     return Caller(
-      state: account.frozen ? CallerState.frozen : CallerState.active,
+      state: account.frozen || record.suspended
+          ? CallerState.frozen
+          : CallerState.active,
       name: account.name,
       scopes: [
         for (final s in record.scopes)
@@ -512,6 +544,7 @@ mixin _AuthPart on _Core {
         withToken: withToken,
         withBody: request.body.isNotEmpty,
         nonces: gate.nonces,
+        network: request.remoteShared ? null : _unmap(request.remote),
         skew: gate.auth.skew,
         now: _now().toDouble(),
       );
@@ -571,6 +604,15 @@ mixin _AuthPart on _Core {
         );
       }
       return;
+    }
+    if (family == _messagesOrAdmin) {
+      if (caller.scopes.contains('admin')) {
+        return;
+      }
+      family = 'messages';
+    }
+    if (family == _accountLibrary) {
+      family = 'library';
     }
     if (!caller.scopes.contains(family)) {
       throw ServerProblem(
@@ -708,7 +750,7 @@ mixin _PairingPart on _AuthPart {
     );
     // The phase changes before anything is awaited: a second approval of the
     // same pairing finds it no longer waiting.
-    entry.phase = _Approved(token, granted, ratingCap, stored);
+    entry.phase = _Approved(holder.name, token, granted, ratingCap, stored);
     try {
       await stored;
     } on Object catch (error) {
@@ -897,7 +939,13 @@ mixin _PairingPart on _AuthPart {
       );
       await stored;
       await _signedIn(redeemed.account, deviceId, device);
-      phase = _Approved(token, redeemed.scopes, redeemed.ratingCap, stored);
+      phase = _Approved(
+        redeemed.account,
+        token,
+        redeemed.scopes,
+        redeemed.ratingCap,
+        stored,
+      );
     }
     table.entries[poll] = _Entry(
       id: id,

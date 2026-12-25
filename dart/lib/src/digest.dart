@@ -6,15 +6,16 @@
 /// § 9.2), both `sha-256=:<base64>:`.
 library;
 
+import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:cryptography/dart.dart';
+import 'package:crypto/crypto.dart' as crypto;
 
 import 'bytes.dart';
 
 /// The SHA-256 of [data].
 Uint8List sha256(List<int> data) =>
-    Uint8List.fromList(const DartSha256().hashSync(data).bytes);
+    Uint8List.fromList(crypto.sha256.convert(data).bytes);
 
 /// The SHA-256 of [data], lower-case hex.
 String sha256Hex(List<int> data) => toHex(sha256(data));
@@ -22,7 +23,11 @@ String sha256Hex(List<int> data) => toHex(sha256(data));
 /// A SHA-256 computed as the bytes come (a download's, a chunk's): [add] the
 /// parts, then [close] for the digest once.
 final class Sha256Sink {
-  final DartHashSink _sink = const DartSha256().newHashSink();
+  late final Sink<List<int>> _sink = crypto.sha256.startChunkedConversion(
+    ChunkedConversionSink.withCallback(
+      (digests) => _digest = Uint8List.fromList(digests.single.bytes),
+    ),
+  );
   Uint8List? _digest;
 
   /// Takes the next part.
@@ -35,12 +40,10 @@ final class Sha256Sink {
 
   /// The digest of everything added; the sink takes nothing after it.
   Uint8List close() {
-    final done = _digest;
-    if (done != null) {
-      return done;
+    if (_digest == null) {
+      _sink.close(); // gives the digest
     }
-    _sink.close();
-    return _digest = Uint8List.fromList(_sink.hashSync().bytes);
+    return _digest!;
   }
 
   /// [close], as lower-case hex.

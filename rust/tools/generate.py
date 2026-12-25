@@ -55,6 +55,9 @@ _spec.loader.exec_module(py)
 # says nothing, and the app installs as it would without the field), and so for
 # the others: the Python generator's list.
 LENIENT = py.IGNORED
+# Fields a reader of the library's own takes item by item: a grant's sources, of which those a client cannot use are
+# left out and the others kept (SPEC.md § 19.7, L-19.7-5).
+OWN_READERS = {("Grant", "sources"): "crate::sources::lenient"}
 
 KEYWORDS = {
     "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn", "for", "if", "impl",
@@ -221,7 +224,9 @@ class RustGenerator(py.Generator):  # type: ignore[misc]
                 out.append(f"    pub {name}: Option<Option<{inner}>>,")
             else:
                 parts = ["default", 'skip_serializing_if = "Option::is_none"']
-                if (model.name, f.key) in LENIENT:
+                if (model.name, f.key) in OWN_READERS:
+                    parts.insert(1, f'deserialize_with = "{OWN_READERS[model.name, f.key]}"')
+                elif (model.name, f.key) in LENIENT:
                     parts.insert(1, 'deserialize_with = "crate::lenient"')
                 if rename:
                     parts.insert(0, rename)

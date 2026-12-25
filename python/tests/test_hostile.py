@@ -11,13 +11,15 @@ import pytest
 
 import lantern
 from fakes import FakeTransport
-from hostile_server import FILE, FILE_SHA256, SCENARIOS, HostileServer
+from hostile_server import FILE, FILE_SHA256, SCENARIOS, HostileServer, message_picture, scenarios
 from lantern import homebrew as hb
 from lantern.client import LanternClient
 from lantern.discovery import FoundPeer
-from lantern.models import App
+from lantern.models import App, QueuePlace
+from lantern.pickups import pickup_action
 from lantern.signatures import DeviceKey
 from lantern.static import StaticLibrary
+from lantern.transfers import read_pace
 
 AGENT = "LanternHostileTest/1.0"
 KEY = DeviceKey(bytes(range(32)))  # a fictional device's
@@ -68,6 +70,10 @@ COVERED = {
     "pairing-elsewhere",
     "pairing-interval",
     "redirect",
+    "later-for-ever",
+    "maintenance-hostile",
+    "queue-hostile",
+    "pickups-hostile",
     "forged-grant",
     "expired-grant",
     "oversized-event",
@@ -77,11 +83,16 @@ COVERED = {
     "static-newer-schema",
     "public-peer",
     "upload-chunk-size",
+    "message-image",
+    "sources-hostile",
 }
 
 
 def test_every_scenario_is_tested() -> None:
     assert set(SCENARIOS) == COVERED
+    # What `--list` gives runs in every library; a scenario some do not have yet is left out of it.
+    listed, every = ({s["name"] for s in scenarios(every=e)} for e in (False, True))
+    assert every == COVERED and every - listed == {s.name for s in SCENARIOS.values() if s.awaited}
 
 
 @pytest.mark.parametrize("hostile", ["spki-wrong"], indirect=True)
@@ -159,6 +170,55 @@ def test_a_download_that_is_not_its_document(hostile: HostileServer, tmp_path: P
         with pytest.raises(lantern.IntegrityError):
             c.fetch(app.file, sha256=app.sha256, size=app.size)
     assert not dest.exists() and not (tmp_path / "frost.nsp.part").exists()
+
+
+@pytest.mark.parametrize("hostile", ["later-for-ever"], indirect=True)
+def test_a_wait_of_years(hostile: HostileServer, tmp_path: Path) -> None:
+    with client(hostile) as c:
+        app = the_app(c)
+        with pytest.raises(lantern.SlowDown) as e:
+            c.download_from(app, tmp_path / "frost.nsp")
+    assert e.value.retry_after == 999999999
+    assert read_pace(e.value.headers["Lantern-Pace"]) is None
+    assert sum("/files/" in r["path"] for r in hostile.requests) == 1
+
+
+@pytest.mark.parametrize("hostile", ["maintenance-hostile"], indirect=True)
+def test_a_maintenance_that_is_wrong_everywhere(hostile: HostileServer, tmp_path: Path) -> None:
+    with client(hostile) as c:
+        app = the_app(c)
+        for _ in range(3):
+            with pytest.raises(lantern.InMaintenance) as e:
+                c.download_from(app, tmp_path / "frost.nsp")
+            said = e.value.maintenance
+            assert (said.active, said.end, said.text, said.open) == (True, None, None, [])
+            assert 598 <= e.value.retry_after <= 600
+        c.handshake()  # the user asks: it says nothing of a maintenance, so that calls go on, with the token
+        assert the_app(c) == app
+    assert sum("/files/" in r["path"] for r in hostile.requests) == 1
+    assert all(r["authorization"] for r in hostile.requests)
+
+
+@pytest.mark.parametrize("hostile", ["queue-hostile"], indirect=True)
+def test_a_place_that_is_wrong_everywhere(hostile: HostileServer, tmp_path: Path) -> None:
+    told: list[QueuePlace] = []
+    clock = [1000.0]
+
+    def place(at: QueuePlace) -> bool:
+        told.append(at)
+        return len(told) < 3
+
+    def sleep(seconds: float) -> None:
+        clock[0] += seconds
+
+    with client(hostile, on_queue=place, sleep=sleep) as c:
+        c.core.clock = lambda: clock[0]
+        app = the_app(c)
+        with pytest.raises(lantern.Queued) as e:
+            c.download_app(app, tmp_path / "frost.nsp")
+        assert told == [QueuePlace(state="waiting", retry=60, keep=120, priority=False)] * 3 and e.value.left
+    assert clock[0] == 1120.0
+    assert sum("/files/" in r["path"] for r in hostile.requests) == 3
 
 
 @pytest.mark.parametrize("hostile", ["truncated"], indirect=True)
@@ -283,6 +343,21 @@ def test_a_mirror_of_other_bytes(hostile: HostileServer, tmp_path: Path) -> None
     assert not (tmp_path / "frost.nsp.part").exists()
 
 
+@pytest.mark.parametrize("hostile", ["sources-hostile"], indirect=True)
+def test_sources_that_lie_or_lead_elsewhere(hostile: HostileServer, tmp_path: Path) -> None:
+    """[L-19.7-5] [L-19.7-7] [L-19.7-8] [L-19.7-9] [L-19.7-11]"""
+    with client(hostile) as c:
+        app = the_app(c)
+        got = c.download_from(app, tmp_path / "frost.nsp")
+    assert hashlib.sha256(got.read_bytes()).hexdigest() == app.sha256
+    asked = [r for r in hostile.requests if r["path"].startswith("/source/")]
+    assert [r["path"] for r in asked] == ["/source/moved", "/source/half", "/source/other"]
+    assert all(r["grant"] and r["authorization"] is None for r in asked)
+    assert not any(r["path"].startswith("/elsewhere/") for r in hostile.requests)
+    assert hostile.requests[-1]["path"] == "/api/lantern/v1/files/f_frost" and hostile.requests[-1]["grant"] is None
+    assert not (tmp_path / "frost.nsp.part").exists()
+
+
 @pytest.mark.parametrize("hostile", ["mirror-url-injection"], indirect=True)
 def test_a_mirror_url_with_a_control_character(hostile: HostileServer, tmp_path: Path) -> None:
     dest = tmp_path / "frost.nsp"
@@ -331,3 +406,25 @@ def test_a_chunk_size_beyond_the_bound(hostile: HostileServer, tmp_path: Path) -
         with pytest.raises(lantern.UnexpectedResponse):
             c.upload_save("0100ABCD00010000", source, resume=hostile.url + "api/lantern/v1/uploads/u_hostile")
     assert not [r for r in hostile.requests if r["method"] == "PATCH"]
+
+
+@pytest.mark.parametrize("hostile", ["pickups-hostile"], indirect=True)
+def test_games_left_that_are_not_for_this_console(hostile: HostileServer) -> None:
+    """L-23.3-7, L-23.4-1: they are skipped, and no error."""
+    with client(hostile) as c:
+        found = list(c.iter_pickups(console="current", state="open"))
+        does = {p.id: pickup_action(p, "d_me", "ask") for p in found}
+    assert does.pop("pk_right") == "ask" and set(does.values()) == {"skip"}
+    assert sum("/pickups" in r["path"] for r in hostile.requests) == 1
+
+
+@pytest.mark.parametrize("hostile", ["message-image"], indirect=True)
+def test_a_message_whose_image_is_not_the_one_said(hostile: HostileServer) -> None:
+    """L-5.9-38: the message is shown without it, and no error."""
+    with client(hostile) as c:
+        found = c.messages().items
+        assert len(found) == 6 and all(m.body and m.image is not None for m in found)
+        shown = {m.id: c.message_image(m.image) for m in found if m.image is not None}
+    assert shown.pop("m_right") == message_picture()
+    assert set(shown.values()) == {None}
+    assert not any(r["path"].startswith("/elsewhere/") for r in hostile.requests)

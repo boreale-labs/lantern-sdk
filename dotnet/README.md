@@ -3,15 +3,53 @@
 [Lantern](https://lantern.boreale.dev/?utm_source=github&utm_medium=readme) on .NET: the documents of the protocol as typed values, and (being built, a family at a time) a client and a server that mounts on ASP.NET Core.
 
 > [!NOTE]
-> **The core and most of the client, not all of it.** There: the documents of the protocol as typed classes generated from the specification's JSON Schemas (each keeps the fields it does not know, and writes them back), a validator of those schemas, the limits of SPEC.md § 13 and a JSON reader that keeps to them, canonical JSON (RFC 8785), the digests (`Repr-Digest`), error answers, rating caps and platform profiles; the device keys and signed requests (Ed25519, RFC 9421, with the strict equation of SPEC.md § 8.4); and a client that finds a server on the LAN, reads its handshake, pairs with it, keeps its token and signs what it sends, over a transport that pins the server's key; and the library's reads (apps page by page as `IAsyncEnumerable`, what is missing, titles, what changed, the shelves) with downloads that resume with a `Range` and are kept only once their size and SHA-256 are right; homebrew (device paths, manifests, the author's signature and its pinned key, where a package writes, what a device can run), cheats, requests, saves (in one request or in resumable chunks, and end-to-end encrypted backups), one's own account (its devices, what they did, signing out), messages with the administrators and the administration; and the rest of the client: events (`Events`, a Server-Sent Events stream that reconnects from the last id, and `PollEventsAsync`), mirrors and peers with the grants that open them (`GrantAsync`, `DownloadViaAsync`), sync of wishes and installed titles (`Syncer`: merge, consent, generations, `If-Match`) differential downloads (`DownloadWithSeedsAsync`, § 22) and static libraries (§ 21: read from a folder or a web host, and written from a library), all of it run in CI against the specification's vectors and against the malicious test server. And the server: the `library` family (apps, what is missing, files with `Range` and `Repr-Digest`) with its titles, changes (a journal of what was added and removed, with a token to resume from), sections, homebrew (entries, packages, manifests, updates) and cheats (read, and written with the `cheats.write` scope), saves (in one request or in resumable chunks, with their limits; end-to-end encrypted ones too), requests, each account's devices and activity, messages, and the administration (users, devices, pairings, invitations, requests, with the rating cap), events (the stream, with its heartbeat, resume and `shutdown`, and the long poll of `changes?wait=`), grants for peers, sync (`ISyncStore`, `MemorySyncStore`) and chunk indexes, with br, zstd and gzip, written without a web framework (`LanternServer`) and mounted on ASP.NET Core by `Lantern.Server.AspNetCore` (`MapLantern`), with accounts and tokens kept as hashes, pairing (the code, the poll that gives the token once, an approval the application makes or its page makes, with the limits on an address), invitations, tokens bound to a device key and the signed requests that check them (§ 5.4), the datagram and DNS-SD announcement of SPEC.md § 4.1 and a demo that reaches Lantern Core +titles +homebrew +cheats without a token and, with a device's token and key, also +saves +requests +account +messages +admin +events +peers +sync +encrypted_saves +deltas in the conformance suite.
+> **The core and most of the client, not all of it.** There: the documents of the protocol as typed classes generated from the specification's JSON Schemas (each keeps the fields it does not know, and writes them back), a validator of those schemas, the limits of SPEC.md § 13 and a JSON reader that keeps to them, canonical JSON (RFC 8785), the digests (`Repr-Digest`), error answers, rating caps and platform profiles; the device keys and signed requests (Ed25519, RFC 9421, with the strict equation of SPEC.md § 8.4); and a client that finds a server on the LAN, reads its handshake, pairs with it, keeps its token and signs what it sends, over a transport that pins the server's key; and the library's reads (apps page by page as `IAsyncEnumerable`, what is missing, titles, what changed, the shelves) with downloads that resume with a `Range` and are kept only once their size and SHA-256 are right; homebrew (device paths, manifests, the author's signature and its pinned key, where a package writes, what a device can run), cheats, requests, saves (in one request or in resumable chunks, and end-to-end encrypted backups), an app's own encrypted backups, one's own account (its devices, what they did, signing out), telemetry (once its user agreed), messages with the administrators and the administration; and the rest of the client: events (`Events`, a Server-Sent Events stream that reconnects from the last id, and `PollEventsAsync`), mirrors (those a grant names included) and peers with the grants that open them (`GrantAsync`, `DownloadViaAsync`), sync of wishes and installed titles (`Syncer`: merge, consent, generations, `If-Match`) differential downloads (`DownloadWithSeedsAsync`, § 22) and static libraries (§ 21: read from a folder or a web host, and written from a library), all of it run in CI against the specification's vectors and against the malicious test server. And the server: the `library` family (apps, what is missing, files with `Range` and `Repr-Digest`) with its titles, changes (a journal of what was added and removed, with a token to resume from), sections, homebrew (entries, packages, manifests, updates) and cheats (read, and written with the `cheats.write` scope), saves (in one request or in resumable chunks, with their limits; end-to-end encrypted ones too), the apps' own encrypted backups, requests, each account's devices and activity, messages, telemetry, and the administration (users, devices, pairings, invitations, requests, with the rating cap), events (the stream, with its heartbeat, resume and `shutdown`, and the long poll of `changes?wait=`), grants for peers and the mirrors they name, sync (`ISyncStore`) and chunk indexes, with br, zstd and gzip, written without a web framework (`LanternServer`) and mounted on ASP.NET Core by `Lantern.Server.AspNetCore` (`MapLantern`), with stores in memory or on the disk (accounts, tokens, requests, sync, events, the journal of `changes`, activity, messages and telemetry in SQLite files, saves and the apps' backups in folders), accounts and tokens kept as hashes, pairing (the code, the poll that gives the token once, an approval the application makes or its page makes, with the limits on an address), invitations, tokens bound to a device key and the signed requests that check them (§ 5.4), the datagram and DNS-SD announcement of SPEC.md § 4.1 and a demo that reaches Lantern Core +titles +homebrew +cheats without a token and, with a device's token and key, also +saves +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas in the conformance suite.
+
+The packages are not on nuget.org yet. Download the `.nupkg` files from [the releases page](https://github.com/boreale-labs/lantern-sdk/releases) into a folder, and add that folder as a source:
 
 ```sh
+dotnet nuget add source <folder> --name lantern
 dotnet add package Lantern.Protocol
 ```
 
-Published with each release of the SDK, one version for every language ([RELEASING.md](../RELEASING.md)); the same packages, `Lantern.Protocol`, `Lantern.Server.AspNetCore` and `Lantern.Server.Sqlite`, are attached to the release on GitHub, attested, with their SBOMs.
+One version for every language ([RELEASING.md](../RELEASING.md)); each package is attached to its release, attested, with its SBOM. Version 0.5.0 has `Lantern.Protocol` and `Lantern.Server.AspNetCore`; `Lantern.Server.Sqlite` is newer and is not in it.
 
 .NET 10 or later (the LTS). Two dependencies, for what the base class library does not have: `BouncyCastle.Cryptography` (MIT), for Ed25519 and XChaCha20-Poly1305, and `ZstdSharp.Port` (MIT), for zstd. A program that adds `Lantern.Server.Sqlite`, and only that one, also gets `Microsoft.Data.Sqlite` (MIT) and the SQLite it carries ([notices](THIRD_PARTY_NOTICES.md)).
+
+## Families
+
+The families of the specification (SPEC.md § 4.2) this library reads as a client, and serves:
+✓ yes, ◐ in part, – not yet. CI checks the table
+([`tools/check_matrix.py`](../tools/check_matrix.py)).
+
+<!-- families:start -->
+| Family | Client | Server |
+|---|---|---|
+| `library` | ✓ | ✓ |
+| `titles` | ✓ | ✓ |
+| `changes` | ✓ | ✓ |
+| `sections` | ✓ | ✓ |
+| `homebrew` | ✓ | ✓ |
+| `saves` | ✓ | ✓ |
+| `cheats` | ✓ | ✓ |
+| `requests` | ✓ | ✓ |
+| `pairing` | ✓ | ✓ |
+| `signatures` | ✓ | ✓ |
+| `admin` | ✓ | ✓ |
+| `events` | ✓ | ✓ |
+| `peers` | ✓ | ✓ |
+| `sync` | ✓ | ✓ |
+| `encrypted_saves` | ✓ | ✓ |
+| `deltas` | ✓ | ✓ |
+| `account` | ✓ | ✓ |
+| `messages` | ✓ | ✓ |
+| `app_backups` | ✓ | ✓ |
+| `telemetry` | ✓ | ✓ |
+| `pickups` | – | – |
+| `queue` | ✓ | ✓ |
+| `companions` | – | – |
+| `offline` | – | – |
+<!-- families:end -->
 
 ## What is there
 
@@ -32,10 +70,16 @@ Published with each release of the SDK, one version for every language ([RELEASI
 | `Lantern.Text` | What a client shows of a server's text: `Clip` to a number of UTF-8 bytes, `Printable` without control characters |
 | `Lantern.LanternClient` | A client of one server: `HandshakeAsync`, `OffersAsync`, `SetToken(token, key)`, `PairAsync`, `PollPairingAsync` and `WaitForPairingAsync`, then `AppsPageAsync`, `AppsAsync`, `MissingPageAsync`, `MissingAsync`, `TitleAsync`, `TitlesAsync`, `ChangesAsync`, `TitleChangesAsync`, `SectionsAsync`, `DownloadAsync` and `DownloadAppAsync` (into an `IDownloadSink`: `MemorySink`, or `FileSink`, which keeps a `.part` for the next try). It does no input or output of its own (bytes go through the `ITransport` it is given; the clock and the random bytes are `ClientOptions`), refuses plain HTTP to anything but a loopback address, sends the token and the signature to the server's own origin alone, signs again once with the server's `Date` after `signature_expired` (SPEC.md § 5.4), and notes the deprecations a server announces (`Deprecations`) |
 | `Lantern.LanternClient` (contents) | `HomebrewPageAsync`, `HomebrewAsync`, `HomebrewEntryAsync`, `HomebrewUpdatesPageAsync`, `HomebrewUpdatesAsync` and `DownloadPackageAsync` (it checks the manifest and the author's signature before a byte is fetched); `CheatSetsAsync`, `CheatTextAsync`, `CheatAddAsync`, `CheatReplaceAsync`, `CheatDeleteAsync`; `RequestsAsync`, `RequestTitleAsync`, `RequestWithdrawAsync`; `SavesAsync`, `SaveDownloadAsync`, `SaveUploadAsync`, `SaveDeleteAsync` and the resumable upload (`SaveUploadResumableAsync`, or `UploadStartAsync`, `UploadStateAsync`, `UploadChunkAsync`, `UploadAbandonAsync`); `SaveUploadEncryptedAsync`, `SaveUploadEncryptedResumableAsync` (also from a seekable `Stream`, sealed one chunk at a time; the stream is read for the digest, then to send, and must give the same bytes each time, SPEC.md § 9.4 L-9.4-10, as a chunk's nonce is its index alone: `E2e.SealedSource` keeps each chunk's 16-byte tag and throws a `RefusedBackupException` when a chunk seals to another, L-9.4-11), `SaveDownloadEncryptedAsync` (also into a sink and an output `Stream`, a chunk at a time, for large backups); the administration (`AdminUsersAsync`, `AdminDevicesAsync`, `AdminPairingsAsync`, `AdminInvitationsAsync`, `AdminRequestsAsync`, each with its `AllAdmin…Async` and the calls that create, change, approve, decline or revoke) |
-| `Lantern.LanternClient` (account and messages) | `AccountAsync`, `AccountDevicesAsync`, `UpdateCurrentDeviceAsync`, `SignOutAsync`, `AccountActivityAsync` and `EraseActivityAsync` (SPEC.md § 5.8); `NewClientId`, `SendMessageAsync`, `MessagesAsync`, `MarkMessagesReadAsync`, `RemoveMessageAsync`, and for an administrator `AdminMessagesAsync` and `SendAdminMessageAsync` (§ 5.9); `All…Async` reads every page. `ServerIconAsync` gives the server's icon once checked, or `null` |
+| `Lantern.LanternClient` (account and messages) | `AccountAsync`, `AccountDevicesAsync`, `UpdateCurrentDeviceAsync`, `SignOutAsync`, `AccountActivityAsync` and `EraseActivityAsync` (SPEC.md § 5.8); `NewClientId`, `SendMessageAsync`, `MessagesAsync`, `MarkMessagesReadAsync`, `RemoveMessageAsync`, `AnswerMessageAsync`, `MessageImageAsync`, `ShareViewsAsync`, `SaySeenAsync`, and for an administrator `AdminMessagesAsync`, `SendAdminMessageAsync`, `KeepMessageImageAsync` and `AdminMessageRecipientsAsync` (§ 5.9); `All…Async` reads every page. `ServerIconAsync` gives the server's icon once checked, or `null` |
+| `Lantern.LanternClient` (an app's own backups) | What a homebrew holds of its user, always encrypted (SPEC.md § 9.5, below): `AppBackupsOpenAsync`, `SendAppBackupAsync`, `AppBackupsAsync`, `AllAppBackupsAsync`, `OpenAppBackupAsync`, `DeleteAppBackupAsync`, `DeleteAppBackupsAsync` |
+| `Lantern.RichMessages`, `Abilities`, `MessageButton`, `TextBlock` | What a message of the server holds beyond its text (SPEC.md § 5.9, below), without input or output: `Abilities.Show` says what to show of it, `ReadRich` and `PlainRich` read its blocks, `MessageButton.Read` a button, `LinkHost` the host of a link, `CheckImage` its image before anything decodes it |
+| `Lantern.Transfers`, `Pace`, `PaceHeard`, `MeasuredDownload` | What slows a download (SPEC.md § 6.7, § 5.10, [below](#what-slows-a-download)): `ReadPace` reads a `Lantern-Pace`, `Section` makes the telemetry section `transfers` |
+| `LanternClient.Maintenance`, `HandshakeDue`, `MaintenanceRules`, `Lantern.Server.ServerMaintenance`, `PlannedMaintenance` | A maintenance of the server, on both sides (SPEC.md § 4.4, [below](#a-maintenance)): what is closed is not asked for, a file waits and goes on where it stopped, and a server plans, says and ends it |
+| `LanternClient.Place`, `QueuePlaceAsync`, `UseQueuePassAsync`, `LeaveQueueAsync`, `QueueRules`, `Lantern.Server.IFileLine` | A line for the files of a server whose bytes are too few for all, on both sides (SPEC.md § 25, [below](#waiting-ones-turn)): a file waits for its turn and begins by itself |
+| `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
-| `Lantern.SaveKey`, `E2e` | End-to-end encrypted backups (SPEC.md § 9.4): a save key (its id, recovery phrase and QR text), and `E2e.Encrypt`, `E2e.Decrypt` (every chunk must open and the last must be marked last; a `RefusedBackupException` otherwise), over HKDF-SHA-256 and XChaCha20-Poly1305 |
+| `Lantern.SaveKey`, `E2e` | End-to-end encrypted backups (SPEC.md § 9.4): a save key (its id, recovery phrase and QR text), and `E2e.Encrypt`, `E2e.Decrypt` (every chunk must open and the last must be marked last; a `RefusedBackupException` otherwise), over HKDF-SHA-256 and XChaCha20-Poly1305; given a `homebrew`, the same calls seal and open that app's own backups (§ 9.5) |
 | `Lantern.HttpTransport` | The `ITransport` over `HttpClient`: no redirect, no content coding, the key of the connection reported with each answer (`Spki`). A key pinned by its SHA-256 (`pin`) replaces the chain, so a changed key fails (`PinMismatchException`) whatever certificate carries it; `verify: false` takes any key and lets the client pin the one it saw at pairing (SPEC.md § 5.3) |
 | `Lantern.Pairing`, `Pairings` | A pairing under way (SPEC.md § 5.2): the code, the address to open, the QR text and the short fingerprint of the server's key to show next to them; `Pairings.CheckCode` makes the checks a client makes before it shows anything, `ParseInvitationLink` reads an invitation's link (SPEC.md § 5.5) |
 | `Lantern.PeerPinning`, `PinningPeerTransport`, `PeerDiscovery` | Peers' connections (SPEC.md § 19.5, § 19.6): `PeerPinning.Classify` puts a peer in one of six states (`Known`, `FirstSight`, `Unpinnable`, `Changed`, `Downgraded`, `Unprotected`) from its pin (`IPeerPinStore`, `MemoryPeerPinStore`, by the peer's `uid`), its announced `spki` and the certificate it presents; `PinningPeerTransport` (give it as `Sources.PeerTransport`, one per transfer) reads that certificate first, asks through a `PeerPrompt` (trust once, pin, refuse; refuse by default, and with no prompt) and sends a peer nothing, the grant included, until it is allowed. `PeerDiscovery` reads a peer's reply and DNS-SD record (`ReadReply`, `FromTxt`) and writes them for a peer (`MakeReply`, `MakeTxt`), with `uid=` (a lower-case UUID) and, when it speaks HTTPS, `spki`. A peer's `uid` is its reply's or the record's `uid=`, never the instance name, `name` or the address (`PeerDiscovery.Identify`, `FromTxt(…, replyUid)`; L-19.5-4 to 6): a record whose `uid` is not a UUID, or that a reply from the same address contradicts, leaves `Peer.Uid` `null`. A peer with no `uid` has no pin (the store is never asked, nothing is kept), is `Unpinnable` (HTTPS) or `Unprotected` (plain HTTP) whatever it announces, and the `PeerPrompt` is offered trust once and refuse only (`PeerQuestion.Offered`; an answer of pin is a refusal, L-19.6-10) |
@@ -43,18 +87,21 @@ Published with each release of the SDK, one version for every language ([RELEASI
 | `Lantern.ServerRecord`, `IServerStore` | What a client keeps of a server it paired with: its `uid`, the key it pinned, the token and the device key. `MemoryServerStore`, and `FileServerStore`, a JSON file only its owner reads, which keeps the keys it does not know and never writes over a file of a newer `schema` |
 | `Lantern.SigningKey`, `Signatures` | A device's Ed25519 key (`Generate`, `FromSeed`, `Sign`, `SignRequest`), the signature base, `Ed25519Verify` (a key or an R of small order, or an S of L or more, never verifies), and what a server checks (`VerifyRequest`, `NonceCache`, `ParseAcceptSignature`) |
 | `Lantern.Spki` | A server's key (SPEC.md § 5.3): the SHA-256 of a certificate's `SubjectPublicKeyInfo`, whole and short, read with a small DER reader of its own |
-| `Lantern.LanternClient` (network) | `Events` (an `EventSubscription`: read it with `ReadAsync`, which reconnects from the last id, gives up at a refused stream and keeps a `410` resumable) and `PollEventsAsync`; `GrantAsync` (checked against the server's grant key before it is given), `DownloadViaAsync` and `DownloadAppViaAsync` (peers, then the file's mirrors, then the server, each checked by size and SHA-256 and given none of the server's credentials, in `Sources`); `Syncer(state)`, with `InfoAsync`, `PullAsync`, `PushAsync` and `DeleteAsync` (nothing leaves the device without the user's consent kept in `SyncState`); `DownloadWithSeedsAsync`, `DownloadAppWithSeedsAsync` and `DownloadPackageWithSeedsAsync` (the chunks the device already holds are reused, the others read as ranges, and the file is read whole when anything fails) |
+| `Lantern.LanternClient` (network) | `Events` (an `EventSubscription`: read it with `ReadAsync`, which reconnects from the last id, gives up at a refused stream and keeps a `410` resumable) and `PollEventsAsync`; `GrantAsync` (checked against the server's grant key before it is given), `DownloadViaAsync`, `DownloadAppViaAsync` and `DownloadPackageViaAsync` (the mirrors the grant names, then peers, then the file's own mirrors, then the server, each checked by size and SHA-256 and given none of the server's credentials, in `Sources`; [below](#mirrors-that-ask-for-a-grant)); `ReadAppCheckedAsync`, for an installer that takes a file as it comes (§ 22.5); `Syncer(state)`, with `InfoAsync`, `PullAsync`, `PushAsync` and `DeleteAsync` (nothing leaves the device without the user's consent kept in `SyncState`); `DownloadWithSeedsAsync`, `DownloadAppWithSeedsAsync` and `DownloadPackageWithSeedsAsync` (the chunks the device already holds are reused, the others read as ranges, from the same places when given `Sources`, and the file is read whole when anything fails) |
 | `Lantern.StaticLibrary`, `StaticLayout`, `FolderSource`, `HttpStaticSource` | A static library (SPEC.md § 21): a library served as files, with no server. `StaticLibrary.OpenAsync(source)` reads its handshake; `AppsAsync`, `TitlesAsync`, `TitleAsync`, `HomebrewAsync`, `HomebrewEntryAsync`, `CheatsAsync` and `CheatTextAsync` read its pages (a chain that does not run `1, 2, 3…`, a `file` that leaves the root or a newer `schema` is refused); `MissingAsync` and `HomebrewUpdatesAsync` compute what a server would answer (L-21.3-2); `DownloadAsync`, `DownloadAppAsync`, `DownloadPackageAsync` and the `…WithSeedsAsync` ones check size and SHA-256 before a sink commits. `FolderSource` (a link out of the folder is refused) and `HttpStaticSource` (no credential, no redirect, `Accept-Encoding: identity`) are the sources; `StaticLibrary.FindLibraryAsync(address, transport)` tells a server from a static library (L-21.3-3) |
 | `Lantern.Server.StaticExport`, `StaticWriter` | `ExportStaticAsync(library, folder, uid, name)` writes a `LanternLibrary` as a static library: pages, titles, homebrew with manifests, cheats, files named by their SHA-256 and chunk indexes, the handshake last; it replaces the earlier export's `lantern.json` and `v1/` and nothing else |
 | `Lantern.ServerDiscovery` | Finding servers on the LAN (SPEC.md § 4.1): the datagram (`DiscoverAsync`), a reply (`ReadReply`), a DNS-SD record (`FromTxt`, the program's own mDNS library browses `_lantern._tcp`), `DirectedBroadcast`. A hint only: trust comes from TLS and pairing |
 | `Lantern.Server.LanternServer` | A server of one library, with no web framework: `HandleAsync(ServerRequest)` gives a `ServerReply` (handshake, `apps`, `apps/missing`, `files/{id}` with `Range`), with ETag and `304`, gzip, CORS, HSTS, cursors sealed by HMAC and errors as `application/problem+json`. `ServerOptions` carries its identity, limits, clock and random bytes; `LanternLibrary` is what it serves (`MemoryLibrary` keeps apps in memory) |
-| `Lantern.Server.ServerAuth` | How the server knows who calls (`ServerOptions.Auth`, none by default: the library is then served to everyone and a token is a `401`): `IAccounts` and `ITokens` (`MemoryAccounts`, `MemoryTokens`; a token is kept by its SHA-256, `TokenStore.Hash`), `Public`, `BearerOnly` (`false` asks every token to be bound to a device key), `Skew`, `TokenLifetime`, the limits on pairing (`PairRate`, `PairAttempts`, `PairInterval`, `PairExpires`), `Admin` (`IAccountAdmin`: the invitations a device pairs with, SPEC.md § 5.5) and `Approver` (`IApprover`: who is signed in on the pairing page, `PairPath`) |
+| `Lantern.Server.ServerAuth` | How the server knows who calls (`ServerOptions.Auth`, none by default: the library is then served to everyone and a token is a `401`): `IAccounts` and `ITokens` (`MemoryAccounts` and `MemoryTokens`, or `SqliteAccounts` for both; a token is kept by its SHA-256, `TokenStore.Hash`; `TokenRecord.Suspended` holds a device back as if its account were frozen), `Public`, `BearerOnly` (`false` asks every token to be bound to a device key), `Skew`, `TokenLifetime`, the limits on pairing (`PairRate`, `PairAttempts`, `PairInterval`, `PairExpires`), `Admin` (`IAccountAdmin`: the invitations a device pairs with, SPEC.md § 5.5) and `Approver` (`IApprover`: who is signed in on the pairing page, `PairPath`) |
 | `LanternServer` (pairing) | `PendingPairings`, `PairingByCode` (a wrong code counts against the address), `ApprovePairingAsync` (narrowed by what the device asked, what the approver gives and what the account holds) and `RefusePairing`: no password goes through the server's routes, the application approves, or its `IApprover` lets the page do it |
-| `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
+| `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators, and `MessageParts` what these may put beyond a text. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `SetMessagePartsAsync`, `KeepMessageImageAsync`, `MessageRecipientsAsync`, `WriteToConsolesAsync` (to those chosen by telemetry, below), `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
+| `LanternServer` (saves, requests and sync) | `ServerOptions.Saves` (`SaveOptions`: an `ISaveStore`, `MemorySaves` or `FileSaves`, and `SaveLimits`), `ServerOptions.Requests` (`IRequestStore`, `MemoryRequests` or `SqliteRequests`) and `ServerOptions.Sync` (`ISyncStore`, `MemorySyncStore` or `SqliteSync`) each open their family to the accounts that hold its scope |
+| `LanternServer` (the apps' own backups) | `ServerOptions.AppBackups` (`AppBackupOptions`: an `IAppBackupStore`, `MemoryAppBackups` or `FileAppBackups`, a mode and `AppBackupLimits`) keeps what the server cannot read; `LanternServer.AppBackupsMode` changes the mode while it runs (below) |
+| `LanternServer` (telemetry) | `ServerOptions.Telemetry` (`ITelemetryStore`, `MemoryTelemetry`) and `TelemetrySettings` keep what the accounts' consoles say, for the uses the server's owner names; `LanternServer.Telemetry` (`TelemetryRecords`) reads it by use, changes the settings and erases (below); `RankingsAsync` gives the week's rankings of the server's games, which are sections for its accounts |
 | `Lantern.Server.ServerAbout`, `ServerText` | What the server says of itself (SPEC.md § 4.2, `ServerOptions.About`): who provides it, a text in one or several languages, a square icon, a website, the page of the accounts; checked when the server is made |
 | `Lantern.Server.DiscoveryResponder`, `DnssdAdvertiser` | The server's announcement (SPEC.md § 4.1): the UDP datagram on port 47115 (it answers local addresses only, and not more than five a second), and the DNS-SD records of `_lantern._tcp` (probe, announce, conflict, goodbye) written to the wire by hand |
-| `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent |
-| `Lantern.Server.Sqlite` | What an account's devices did and its messages, kept in SQLite files that survive a restart: `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages` (below) |
+| `Lantern.Server.AspNetCore` | `app.MapLantern(server)` mounts the server on `/.well-known/lantern` and `<base>/v1/`; the raw request target is read from Kestrel so a percent-encoded id reaches the server as it was sent; `trustedProxies` and `secure` are for a server [behind a reverse proxy](#behind-a-reverse-proxy) |
+| `Lantern.Server.Sqlite` | What a server holds, kept in SQLite files that survive a restart: `SqliteAccounts` (the accounts, their devices and the invitations) for `ServerAuth`, `SqliteRequests` for `ServerOptions.Requests`, `SqliteSync` for `ServerOptions.Sync`, `SqliteEvents` for `EventOptions.Store`, `SqliteJournal` for the changes of a library, `SqliteActivity` for `ServerOptions.Activity`, `SqliteMessages` for `ServerOptions.Messages`, `SqliteTelemetry` for `ServerOptions.Telemetry` (below) |
 
 ```csharp
 using Lantern;
@@ -90,6 +137,25 @@ bool gone = await client.SignOutAsync();   // false: the access may still exist 
 
 A message's size is counted in bytes of UTF-8 (`Handshake.Limits.MessageSize`). Show `Body` and `Author` as plain text, open nothing in them by itself and do nothing because of them (L-5.9-21 to L-5.9-23). `SignOutAsync` forgets the token and the key whatever the answer; erase the `ServerRecord` too, the store is the application's.
 
+A message of the server may hold more than its text: a level, a display, blocks, an image, buttons. `Abilities.Show` says what to show of it from what your app can do: the level, whether it counts in the badge, the display, its blocks or its `Body`, the buttons. A part it does not know is never an error, and the text is always enough:
+
+```csharp
+var able = new Abilities { Actions = ["open_title", "link", "answer"] };
+await foreach (Message message in client.AllMessagesAsync())
+{
+    Shown shown = able.Show(message);   // shown.Rich: RichMessages.ReadRich(message.Rich!) gives the blocks
+    byte[]? picture = message.Image is { } image ? await client.MessageImageAsync(image) : null;   // checked before anything decodes it; null: show the message without it
+    foreach (int i in shown.Actions)
+    {
+        MessageButton button = MessageButton.Read(message.Actions![i]);
+    }
+}
+
+await client.AnswerMessageAsync(id, "yes");   // a choice of its button `answer`
+```
+
+Before a link opens, ask, with its host (`RichMessages.LinkHost`). `ShareViewsAsync(true)`, only when the user says so, lets the administrators see when a message was seen; `SaySeenAsync` then says it, and sends nothing while the account did not agree. An administrator's app writes the same parts in `AdminMessageCreate` (`Rich`, of which `RichMessages.PlainRich` gives the text of the body, `Display`, `Actions`, and `Image`, which `KeepMessageImageAsync` sends first): they are refused before they are sent when the server does not announce them in `Limits`. `AdminMessageRecipientsAsync` gives whom a message went to and their answers: an account whose `Views` is false does not share what it saw, never show it as "not seen".
+
 On the server, the stores make the families:
 
 ```csharp
@@ -105,13 +171,440 @@ var server = new LanternServer(library, new ServerOptions
     ActivityDays = 30,                 // 0 to 90; its account erases it at any time
     Messages = messages,               // or new MemoryMessages(), or your own IMessageStore
     MessageLimits = new MessageLimits { Size = 2048, PerMinute = 10, PerDay = 100, Kept = 500, Days = 90 },
+    MessageParts = new MessageParts(),   // what the administrators may put beyond a text (below)
 });
 await server.WriteMessageAsync(new AdminMessageCreate { Schema = 1, ClientId = client.NewClientId(), Body = "It arrives on Friday.", User = "lea", Author = "Ada" });
 ```
 
-**What survives a restart.** `SqliteActivity` and `SqliteMessages` keep the activity and the messages in a file each, made readable by its owner alone (on Unix), the same files as the Python, TypeScript, Rust and Go stores: a server written again in another language keeps its own. A link in the file's place is refused, and so is a file written by a newer version (`StoreSchemaException`), which is left as it is. Several processes may open a new file at the same moment: each waits for the others, about 5 seconds at most. Dispose the stores once the server no longer uses them. Everything named `Memory…` forgets at a restart.
+`ServerOptions.MessageParts` says what the administrators may put in a message beyond a text: `new MessageParts()` is everything (the level `quiet`, displays, text in blocks, an image, buttons, who saw it), `MessageParts.None`, or nothing given, a text alone. `SetMessagePartsAsync` changes it while the server runs: a part turned off leaves every message, those written before included, and turning `Views` off erases what was seen. An `IMessageStore` of your own has these methods to add (`AnswerAsync`, `SawAsync`, `RecipientsAsync`, `KeepImageAsync`, `TargetsAsync`, `UntargetAsync`…, and what `AddAsync` is given).
 
-Accounts, tokens, requests, saves and sync have no such store here: a server that must keep them implements the interfaces over its own. Every record they hold (`TokenRecord`, `StoredRequest`, `UploadSession`, `AccountInvitation`…) can be made again from what it reads there. An `ITokens` of your own also has `UpdateAsync` (the device's name and app) and `UsedAsync` (when it last came, once a minute at most).
+**What survives a restart.** A server that remembers everything has a store on the disk for each family:
+
+```csharp
+using var accounts = new SqliteAccounts("accounts.sqlite3");   // the accounts, their devices' tokens and the invitations
+using var requests = new SqliteRequests("requests.sqlite3");
+using var sync = new SqliteSync("sync.sqlite3");               // deletions kept 30 days, or more: retentionDays
+using var events = new SqliteEvents("events.sqlite3");
+var options = new ServerOptions
+{
+    Uid = uid,
+    Name = "Lea's shelf",
+    Auth = new ServerAuth(accounts, accounts) { Admin = accounts },
+    Requests = requests,
+    Sync = sync,
+    Events = new EventOptions { Store = events },
+    Secret = secret,                                           // seals the ids of the events: 32 random bytes, kept with the files
+    Saves = new SaveOptions(new FileSaves("saves")),           // a folder, in Lantern.Protocol itself
+    AppBackups = new AppBackupOptions(new FileAppBackups("app-backups")) { Mode = AppBackupsMode.Open },
+    // Activity, Messages and Telemetry as above and below
+};
+```
+
+- **The files** are those of the Python stores, and of the other languages' where they have the same one: a server written again in another language keeps its own. Each is made readable by its owner alone (on Unix). A link in its place is refused, and so is a file written by a newer version (`StoreSchemaException`), which is left as it is; one of an earlier version gains what it lacks. Several processes may open a new file at the same moment: each waits for the others, about 5 seconds at most. Dispose the stores once the server no longer uses them.
+- **`SqliteAccounts`** keeps a token by its hash, never itself; an invitation's code is there as it was shown, since an administrator may see it again. A device goes with its account, and the scopes taken from an account are taken from its devices, for good. `SetRatingCap` gives an account the most it may see, `SetSuspended` holds one device back without unpairing it.
+- **`FileSaves` and `FileAppBackups`** keep a folder each, for one process and one store at a time: an `index.json` and the bytes, those of an upload under way included, which goes on after a restart. The folders are those of the Python library (and, for the apps' backups, of the Dart one). An index of a newer `schema` reads as empty and is never written over: what would be kept is answered `503`. What a rewritten index holds that this version does not know stays there.
+- **`SqliteEvents`** keeps the last `EventOptions.Keep` events: a device that comes back with the last id it read gets what it missed. Give `ServerOptions.Secret` the same bytes each time, or the ids from before are refused. Several processes may serve over one file, with the same secret: each sends what the others write, within `poll` (200 ms). The events of a deleted account are erased with it, from the file too.
+- **`SqliteJournal`** keeps what `changes` answers from. A library that is a database of its own records each change there (`Record`) and reads them back (`Since`) for its `IJournal`; a `MemoryLibrary` takes it as `journal`. It knows only what is recorded: in a library filled again at each start, give each app the same id every time, and record as `removed` the ones that left meanwhile, or devices keep them listed. Without that, leave the journal in memory: a `since` token from before the restart then gets `410`, from `changes` and from the long poll, and the device reads the library again, once. The stream goes on all the same. Processes that share their events share this file too.
+- **What does not**: everything named `Memory…`, which is what a server and a `MemoryLibrary` use unless they are given another.
+
+An application that already has a database implements the interfaces over its own. Every record they hold (`TokenRecord`, `StoredRequest`, `StoredEvent`, `UploadSession`, `AccountInvitation`…) can be made again from what it reads there. `IEventStore` and `IChangeLog` answer at once, without a `Task`, and from any thread. An `ITokens` of your own also has `UpdateAsync` (the device's name and app) and `UsedAsync` (when it last came, once a minute at most).
+
+### An app's own backups
+
+What a homebrew holds of its user (lists, settings), under the same `SaveKey` as the saves, always encrypted on the device and never read by the server (SPEC.md § 9.5, scope `app_backups`).
+
+```csharp
+const string App = "org.example.frostline-notes";   // the app's own homebrew id
+if (await client.AppBackupsOpenAsync())   // offered, and not closed to new ones
+{
+    var header = E2e.NewHeader(key, RandomNumberGenerator.Fill, App);   // drawn anew for each backup
+    await client.SendAppBackupAsync(App, E2e.Encrypt(key, content, header, App));
+}
+
+var page = await client.AppBackupsAsync(new AppBackupsOptions { Homebrew = App });   // the newest first
+byte[] back = await client.OpenAppBackupAsync(App, page.Items[0], key);
+```
+
+- `SendAppBackupAsync` takes bytes already sealed, never the content nor the key. It refuses, before anything leaves, what is not sealed so, what is above the server's limit, and a server that offers none or is closed to new ones. After a cut, send the same bytes again, not a new encryption: the server answers with the backup it has.
+- `OpenAppBackupAsync` downloads nothing that `key` cannot open, and a backup made for one homebrew opens for no other.
+- What only the app can do is the app's: asking its user before the first one and before a restore, and keeping tokens and keys out of it. A device paired before must be paired again to hold the scope.
+
+On the server, `ServerOptions.AppBackups` keeps them for the accounts that hold the scope:
+
+```csharp
+AppBackups = new AppBackupOptions(new FileAppBackups("app-backups")) { Mode = AppBackupsMode.Open },
+```
+
+`Off` is the default; `Closed` takes no new one, and still lists, gives and erases those kept. `AppBackupLimits` says the largest one (`Size`, 8 MiB; up to 64), how many are kept for one homebrew, platform and device (`Kept`, 10, the oldest dropped) and what one account keeps in all (`Total`, 256 MiB, refused beyond). Erasing an account erases them. `FileAppBackups` keeps them in a folder, `MemoryAppBackups` until the server stops.
+
+### Telemetry
+
+What a console says of itself (its system, its installed apps, its homebrew, its play time, how fast it downloads), to a server that asks for it and once its user agreed, each section and each use on its own (SPEC.md § 5.10). `TelemetryRules`, `TelemetryAgreement` and `TelemetryPlan` hold the rules, with no input or output; the client sends nothing outside of them.
+
+```csharp
+const string App = "org.example.shelf";   // the app's own homebrew id
+kept.Console ??= TelemetryRules.NewConsoleId();   // drawn at random, never from the hardware: keep it
+TelemetryAgreement? agreed = kept.Agreement;   // kept as JSON (ToJson, FromJson); null when never asked
+var plan = await client.PlanTelemetryAsync(agreed);
+if (plan.Ask is { } ask)   // name the server, each section, each use, how long a history is kept, from how many accounts a game is ranked; nothing is ticked beforehand
+{
+    var (sections, uses) = MyScreen(ask);   // what they accepted; both empty: refused, for good
+    agreed = plan.Answered(sections, uses);
+    Keep(agreed);
+    plan = await client.PlanTelemetryAsync(agreed);
+}
+
+if (plan.Send is not null)   // once a day at most
+{
+    string week = TelemetryRules.WeekOf(new DateOnly(2026, 12, 14));
+    var document = plan.Document(new ClientApp { Name = "Paper Shelf", Version = "2.7.0" }, new TelemetryContent
+    {
+        System = new TelemetrySystem { Model = "switch-oled", Version = "23.0.1" },   // leaves only if its user agreed to it
+        Play = new TelemetryPlay
+        {
+            FirstWeek = week,
+            LastWeek = week,
+            Titles = [new TelemetryPlayTitles { TitleId = "0100ABCD00010000", Weeks = new Dictionary<string, long> { [week] = 95 } }],
+        },
+    });
+    try
+    {
+        agreed = agreed!.Taking(await client.SendTelemetryAsync(kept.Console, App, document!, agreed, "switch"));
+    }
+    catch (ProblemException gone) when (gone.Status == 410)   // stopped from elsewhere: their choice here too, and nothing asks again
+    {
+        agreed = agreed!.Ended();
+    }
+
+    Keep(agreed);
+}
+
+await client.StopTelemetryAsync(kept.Console, App, "play");   // one section or use; without it, all of the app's; StopAllTelemetryAsync: everything
+agreed = agreed?.Without("play");
+```
+
+- `PlanTelemetryAsync` asks for what is new only: a refused section is not asked again, and a longer history than the one agreed to is asked once (`HistoryDays` is `null` for one without a limit). So are rankings of fewer accounts (`RankingsAccounts`), which leave what is sent until they answer: say that every user of the server sees the lists, and at 1 or 2 that others may guess who plays (L-5.10-58). A server that does not announce telemetry gets nothing: `Ask` and `Send` are `null`.
+- `Document` leaves out what was not agreed to, says what was refused, and throws a `DocumentException` for what a server would not take. A section left `null` is not known, which is not the same as an empty one; `TelemetryRules.MinutesPlayed` keeps the two apart when reading.
+- All of it asks for the scope `account`, sending included: ask for it when pairing. `TelemetryAsync`, `AllTelemetryAsync` and `TelemetryEntryAsync` give back what the server keeps.
+- With the use `rankings` alone, only the installed apps and the play time leave. The lists come back in `SectionsAsync`: `TelemetryRules.RankingOf(section)` says which one a section is, for an app that shows it under its own words, and `null` for any other shelf.
+- The section `transfers` is [what slows a console's downloads](#what-slows-a-download): a server asks for it with the others unless `TelemetrySettings.Sections` leaves it out, and no history holds it (L-5.10-64).
+- What only the app can do is the app's: the screen (L-5.10-6 to L-5.10-8), forgetting the agreement at sign-out, and keeping telemetry out of its own backups.
+
+On the server:
+
+```csharp
+using var telemetry = new SqliteTelemetry("telemetry.sqlite3");   // or new MemoryTelemetry(), or your own ITelemetryStore
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "Lea's shelf",
+    Auth = new ServerAuth(accounts, tokens),
+    Telemetry = telemetry,
+    TelemetrySettings = new TelemetrySettings
+    {
+        Uses = ["view", "statistics", "history"],   // none by default: off until the owner says what it is for
+        Days = 180,
+        HistoryDays = null,                         // no limit; 365 by default
+    },
+});
+foreach (var entry in await server.Telemetry!.EntriesAsync(use: "statistics"))   // of the accounts that agreed to that use, and no other
+{
+    Telemetry? document = await server.Telemetry.DocumentAsync(entry.Key, "statistics");
+}
+
+await server.Telemetry.SetSettingsAsync(new TelemetrySettings { Uses = ["view"] });   // later, from the server's own settings
+await server.Telemetry.SweepAsync();   // once a day
+```
+
+- A document is kept only for the uses and the sections both announced and agreed to; one entry by account, console and app, the last document in place of the one before. The server's own pages read it with a use, which gives nothing to one that is not in effect; without a use is for the account itself.
+- `history` keeps what changed from a document to the next, and the play time of the weeks that are over, for the shorter of the owner's days and the days its user agreed to; `StoredTelemetry.HistorySize` says what it weighs.
+- Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. `SqliteTelemetry` overwrites what it erases, in its file and in its journal.
+- What is older than `Days` goes when something is read or sent, and at `SweepAsync`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
+- Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
+- With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
+
+  ```csharp
+  var old = new List<StoredTelemetry>();
+  foreach (var entry in await server.Telemetry.EntriesAsync(use: "messages"))
+  {
+      if (await server.Telemetry.DocumentAsync(entry.Key, "messages") is { System.Version: "22.5.0" })   // your own condition
+      {
+          old.Add(entry);
+      }
+  }
+
+  var draft = new AdminMessageCreate { Schema = 1, ClientId = keptWithTheDraft, Body = "System 23.0.1 is out." };
+  var sent = await server.WriteToConsolesAsync(draft, old);   // one an account
+  ```
+
+  Each message says that it was chosen, and for which consoles of its account. A console that stopped since it was chosen, or agreed anew, is left out: compare what was sent with what was asked. The same `ClientId` again finishes a send that failed midway, and writes nothing twice. Whenever the use stops, by its user, by a sign-out, by its age or by the owner, the messages kept name the console no more (L-5.9-51). A message posted to the route with `targeted` or `targets` is refused (L-5.9-49).
+
+### Rankings
+
+The most played, rising, most installed and most downloaded games, as sections of the library (SPEC.md § 5.10, § 6.5):
+
+```csharp
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "Lea's shelf",
+    Auth = new ServerAuth(accounts, tokens),
+    Activity = activity,   // for the most downloaded; without it, the three others
+    Telemetry = telemetry,
+    TelemetrySettings = new TelemetrySettings
+    {
+        Uses = ["view", "rankings", "downloads"],   // downloads: for the most downloaded, of who agreed to it too
+        RankingsAccounts = 5,                       // from how many accounts a game is ranked: 1 or more, 5 by default
+        Rankings = ["most-played", "rising", "most-installed", "most-downloaded"],   // those the owner wants: all by default
+        Unranked = [new RankedGame("switch", "0100ABCD00010000")],                   // games the owner leaves out
+    },
+    RankingTitles = new Dictionary<string, ServerText> { ["most-played"] = "Les plus joués" },   // in English by default
+});
+Rankings? week = await server.RankingsAsync();   // every Monday (UTC), and for the server's own pages: the lists, whole
+```
+
+- A game counts the accounts that agreed to `rankings`, one each whatever their consoles, over the four weeks that are over; it is ranked from `RankingsAccounts` of them. No list, page or error says how many, or who.
+- The count is kept with the telemetry (`ITelemetryStore.RankingsAsync`, `KeepRankingsAsync`) and made once a week, by whoever asks first: call `RankingsAsync` on Mondays, or the activity, kept for `ActivityDays`, may no longer hold what the most downloaded need. Raising the number counts again at once; lowering it asks the users again, and counts only those who agreed to it.
+- A list has 3 to 20 games of the library, and a caller gets those it may see; under 3, it has none. Only accounts get them, even where the library is public. A section that a library gives with the `kind` of a ranking is left out.
+- Turning the use off erases the lists. What a person stops is out of the next count.
+- A `SqliteTelemetry` file made before the rankings gains what they need when it is opened.
+
+### Mirrors that ask for a grant
+
+A server may name, in the answer to a file's grant, mirrors that serve it to whoever holds the grant (§ 19.7). With a `SourceTransport`, once the handshake is read, `DownloadAppViaAsync` asks for a grant and tries those first; the server is always the last source, so its own answer is the only error:
+
+```csharp
+using var mirrors = new HttpSourceTransport();
+var memory = new MirrorMemory(); // what is learnt of the mirrors, for an hour: share one between the clients of a server
+await client.HandshakeAsync();
+var from = await client.DownloadAppViaAsync(
+    app, new FileSink("frostline.nsz"), new Sources { SourceTransport = mirrors, Memory = memory }); // Source.Named, Peer, Mirror or Server
+```
+
+- The file is read as ranges of 64 MiB, and each chunk checked by the server's index (`App.Chunks`) before it is written: a mirror that fails costs one chunk, and the next one goes on from there. After a cut, the next call checks the `.part` and reads the rest. A file without an index is checked at its end, and read again without the mirrors that gave it when it is wrong.
+- A sink of your own implements `ITruncatingSink` to keep what was checked of a file cut in the middle of a chunk; one that does not is started again.
+- A mirror that lies is left at once, and for an hour for other files; one that refuses, redirects, stops, says nothing for 10 seconds or slows down is left for this file. After a `403`, another grant is asked for, once.
+- From 100 MB, the first three are measured with bytes the file needs anyway, and another than the first is kept only when it is twice as fast.
+- One that asks to come back later (`429`, or `503` with `Retry-After`) is passed by until then, while the next one serves, and is asked again (Annex B.2).
+- A mirror gets the grant and nothing else. When the server gives its `spki`, that key is what its certificate must have; otherwise the CA store decides, and nobody is asked.
+- Without a `SourceTransport` they are left out. The `…WithSeedsAsync` methods that take `Sources` and `DownloadPackageViaAsync` read from the same places.
+
+An installer that takes a file as it comes (§ 22.5) uses `ReadAppCheckedAsync`: whole chunks, each checked before it is given. What it installs becomes final only once the loop ended without an exception:
+
+```csharp
+try
+{
+    await foreach (var chunk in client.ReadAppCheckedAsync(app, sources))
+    {
+        await install.WriteAsync(chunk); // valid until the next one
+    }
+
+    await install.CommitAsync();
+}
+catch (Exception)
+{
+    await install.UndoAsync(); // IntegrityException: the whole file is not the document's
+    throw;                     // DocumentException, before any chunk: no usable index, use DownloadAppViaAsync
+}
+```
+
+On the server's side, `PeersOptions.Sources` names them:
+
+```csharp
+var server = new LanternServer(library, new ServerOptions
+{
+    Uid = uid,
+    Name = "My shelf",
+    Peers = new PeersOptions
+    {
+        Seed = seed, // a key for grants alone
+        Sources = (query, _) => Task.FromResult(LanternServer.Spread( // the least busy first, and not the same one for everybody
+            mirrors
+                .Where(m => m.Checked.Contains(query.Sha256)) // only a mirror that holds these bytes and checked them
+                .Select(m => new GrantSource { Url = $"{m.Url}/v1/blobs/sha256/{query.Sha256}", Spki = m.Spki, Load = m.Load }),
+            query)),
+    },
+});
+```
+
+The server keeps eight at most, leaves out (and tells `OnError`) an address or an `spki` that is not one, and names a private address to a caller of a private network alone: behind a proxy, [name it](#behind-a-reverse-proxy). A function that fails costs no grant. This library has no mirror program; `python -m lantern.peer --mirror` is one.
+
+`MemoryLibrary.AddFixedChunkIndexAsync` gives a file an index by `lantern-fixed-1` (§ 22.4), chunks of 4 MiB made in one read of the file, and `ChunkRules.BuildFixedIndexAsync` makes one from any `Stream`. It is enough to check what a mirror sends; for updates, `AddChunkIndexAsync` (`lantern-cdc-1`) finds far more of what a device already holds. `ChunkRules.CheckedChunksAsync` checks a stream by an index, with no network.
+
+### What slows a download
+
+A server that asks to come back later (`429`, or `503` with `Retry-After`) has not failed: a download waits the time it says or longer (Annex B.2), ten minutes in all without a byte unless `ClientOptions.Patience` says otherwise. Past that its `ProblemException` comes at once, with `RetryAfter`, for your application to say when to try again. Cancelling the call ends a wait.
+
+`ClientOptions.OnPace` hears those waits, and what the server and its mirrors say of their own pace (`Lantern-Pace`, § 6.7):
+
+```csharp
+var client = new LanternClient(url, transport, new ClientOptions
+{
+    OnPace = new Progress<PaceHeard>(heard =>
+    {
+        if (heard.Wait > TimeSpan.Zero)
+        {
+            screen.Later(heard.Wait); // every second of a wait
+        }
+        else
+        {
+            screen.Pace = heard.Pace; // new Pace("limited", "account", 3600), "busy", "cold"; null when it says nothing
+        }
+    }),
+});
+```
+
+It is a hint for people: show it only once your application saw for itself that the download waits for the network, and not for its own work or the storage.
+
+An application that measures its downloads has the cause of each, for its own advice, and the section `transfers` of telemetry, for a user who agreed to it. It says how fast the console downloads and what slows it, without a game, a network or a day:
+
+```csharp
+var done = new MeasuredDownload
+{
+    Bytes = 4_200_000_000,               // what this server and its mirrors gave, never a peer (PaceHeard.Source says which)
+    Lasted = TimeSpan.FromSeconds(512),  // without the pauses, the console's sleep and the waits the server asked for
+    Spent = new Dictionary<string, TimeSpan> // by Transfers.Causes; waiting for bytes is "network" when no pace was said
+    {
+        ["limited"] = TimeSpan.FromSeconds(430),
+        ["storage"] = TimeSpan.FromSeconds(60),
+    },
+    Week = TelemetryRules.WeekOf(today), // the console's own time zone
+    Link = "wifi",
+    Bars = 2,
+    Storage = "card",
+};
+string? cause = done.SlowedBy;           // "limited": 70 % of the time or more
+if (done.Counts)                         // 200 MB and 60 s at least
+{
+    kept.Add(done);                      // four weeks of them, on the device
+}
+
+var content = new TelemetryContent { Transfers = Transfers.Section(kept, today) }; // for TelemetryPlan.Document
+```
+
+On the server's side, `ServerOptions.Pace` says what is true of the bytes a caller is about to get, or nothing:
+
+```csharp
+Pace = (query, _) => Task.FromResult( // the file's SHA-256 and size, the caller's address, account and device
+    limits.Slows(query.Account) ? new Pace("limited", "account", limits.SecondsLeft(query.Account))
+    : downloads.Many ? new Pace("busy")
+    : null),
+```
+
+The header goes with the bytes of a file, never with a `HEAD`, is shown to the pages of `CorsOrigins`, and names whose limit it is to a caller with a token alone. It holds nothing back: the limit is your server's. Slow the bytes rather than refuse them; to have a client come back later all the same, throw `ServerProblemException.SlowDown(30, "…")` in the function. A function that fails is told to `OnError` and costs no file.
+
+### A maintenance
+
+A server may say that it is in maintenance (SPEC.md § 4.4): it still answers, and closes some families for a while. The client:
+
+```csharp
+try
+{
+    apps = await client.AppsPageAsync();
+}
+catch (ProblemException said) when (said.Kind == ProblemKind.InMaintenance)
+{
+    // neither ServerError nor Unauthorized: keep the catalogue, the token and the files
+    screen.Pause(said.Maintenance!, said.RetryAfter);
+}
+
+if (client.Maintenance is { } now) // planned or under way, as the server last said
+{
+    screen.Banner(now.Text, now.Active, now.End); // plain text; End is a hope, not a promise
+}
+```
+
+- What is closed is not asked for: after a first refusal the calls of those families throw `InMaintenance` at once, and those of the families in `Open` go on.
+- Once `Retry` seconds have passed, the next call reads the handshake first, once for all that waits. An application that shows the maintenance does it by itself: `HandshakeDue` says when. The event `maintenance`, on the stream or in a long poll, sets it at random over the time the server gives, so that a thousand consoles do not come back together. A stream that a maintenance closes waits for its end.
+- A user who presses "try again" is never held back: call `HandshakeAsync`.
+- A file keeps what arrived of it. `ClientOptions.OnMaintenance` has downloads wait for the end and go on where they stopped, however long it takes (`Patience` does not count here); without it they throw `InMaintenance`, and the next call resumes. A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+```csharp
+var client = new LanternClient(url, transport, new ClientOptions
+{
+    OnMaintenance = (now, _) =>
+    {
+        screen.Pause(now, null); // each time it is still there; OnPace hears the time left
+        return Task.FromResult(!cancelled);
+    },
+});
+```
+
+The server:
+
+```csharp
+server.Maintenance.Plan(new()
+{
+    Start = DateTimeOffset.UtcNow.AddHours(1), // now without it; planned, it is announced and closes nothing yet
+    End = DateTimeOffset.UtcNow.AddHours(3), // without it, it ends by itself after Longest (a day)
+    Text = new(new Dictionary<string, string> { ["en"] = "The shelf moves to a larger disk.", ["fr"] = "Les jeux changent de disque." }),
+    Open = ["events", "saves"], // the families that go on; "peers" leaves the grants, and so the mirrors
+    Spread = TimeSpan.FromMinutes(15), // over how long the consoles come back: a minute for a few, 15 for a thousand
+});
+server.Maintenance.Stop(); // over, or called off
+```
+
+The handshake says it, the streams of events hear of it, and what is closed answers `503` with the code `maintenance` and a `Retry-After` drawn for each answer. It begins and ends by itself, and:
+
+- **the owner is never locked out**: everything goes on for the scope `admin` (`Admin = false` changes it), and `Plan` and `Stop` are calls of your program, which needs no token;
+- **the files begun before it go on** for `Grace` (15 minutes; `TimeSpan.Zero` for none);
+- **`Accounts = false`** says that the accounts cannot be read, while they are restored: a token gets `503`, never a `401` that would have the consoles forget it. Nobody is known as an administrator then;
+- **a restart forgets it, unless you keep it**: `Planned?.ToJson()` gives what to write (`null` once it is over), and `Plan(PlannedMaintenance.FromJson(…))` takes it back at the next start, with the end it had.
+
+Each process of a server has a `ServerMaintenance` of its own (`ServerOptions.Maintenance` takes one you made): plan it in every one, with the same `Start`. An application that adds endpoints, or serves the files itself, begins with `if (!await LanternEndpoints.CheckOpenAsync(server, context, "library", file, size)) return;`, which answers by itself what is closed (`LanternServer.CheckOpenAsync` without ASP.NET Core).
+
+### Waiting one's turn
+
+A server whose bytes are too few for all may serve some while the others wait in a line (SPEC.md § 25). A file that waits has not failed: it begins by itself when its turn comes. An application that shows it gives `ClientOptions.OnQueue`:
+
+```csharp
+var client = new LanternClient(url, transport, new ClientOptions
+{
+    OnQueue = (place, _) =>
+    {
+        screen.Waiting(place.Position, place.Wait, place.Priority); // "4th in line, about 6 minutes"
+        return Task.FromResult(!screen.Cancelled);
+    },
+});
+await client.DownloadAppAsync(app, sink); // waits however long: Patience does not count here
+```
+
+- `Position` and `Wait`, in seconds, are hints: either may be `null`, and both may grow. `client.Place` gives the last one, `null` when nothing waits.
+- The server is asked again after `Retry` seconds, or at once when the event `turn` comes to the client's stream or long poll; once for all the downloads of this client. Only files wait: the catalogue goes on.
+- `false` gives the place back, and the error is a `ProblemKind.Queued`, neither `ServerError` nor `Unavailable`, with the place in `Queue`; what arrived of the file is kept. A cancelled download keeps its place: `LeaveQueueAsync` gives it back.
+- **Without `OnQueue`** the server is not told that this client can wait: it sends the bytes, slowly while others wait.
+
+`QueuePlaceAsync` says where this device stands before it downloads, on a server that offers `queue`: `QueueRules.Free`, `Full` (a file asked now would wait, about `Wait` seconds), `Waiting` or `Turn`; it takes no place. `UseQueuePassAsync` has it go before the others for one of the account's `Passes`: only when the user presses the button, for this wait. `ProblemKind.Conflict` says that there is no place, or no pass left.
+
+The server's side is yours, and the library decides nothing: it asks your `IFileLine` before the bytes of an app or of a homebrew, and says what it was told.
+
+```csharp
+// PlaceAsync, one of the four methods of an IFileLine: null when it is served now
+public Task<QueuePlace?> PlaceAsync(LineCaller caller, LineFile file, CancellationToken cancellationToken) =>
+    Task.FromResult(Take(caller.Key) ? null : Standing(caller.Key)); // new QueuePlace { State = QueueRules.Waiting, Position = …, Wait = …, Retry = …, Keep = … }
+
+var server = new LanternServer(library, new ServerOptions { Uid = uid, Name = "Fleet shelf", Queue = line });
+server.TurnCame(callerKey, 60); // a turn has come: its device hears the event `turn`, and need not ask often
+```
+
+- `LookAsync` answers `GET /v1/queue` and takes no place, `LeaveAsync` gives a place or a turn back, and `UsePassAsync` gives `null` when there is no place, or no pass left (`409`).
+- `LineCaller.Key` names the device, whatever it opens, and holds no address nor token; `Account` is whose places are served in turn. A device has one place.
+- `LineFile.CanWait` is false for a client older than the line: it takes its place like another, but its bytes are sent, with `Lantern-Pace: busy`. Holding them back until its turn is your server's, around the answer's body, as for the pace; so is knowing when an answer ends, which frees a turn.
+- What is refused anyway takes no place, a maintenance included; its time does not count in `Keep`: `server.Maintenance` says when there is one.
+- A line that fails goes to `ServerOptions.OnError`, and the file is sent. `server.Queue` sets it, or removes it, while the server runs.
+
+### Behind a reverse proxy
+
+A server remembers `ServerAuth.NonceLimit` signed requests (200,000 unless told): one key may hold a tenth of them, and one network, an IPv4 address or an IPv6 /64, a quarter or `ServerAuth.NonceNetworkLimit`; past any, `429 slow_down`. The limits of pairing and of event streams count by address too, and behind a proxy every client has the proxy's. Name it, and they count a client by its `X-Forwarded-For` address, as far as these proxies vouch for it:
+
+```csharp
+app.MapLantern(
+    server,
+    trustedProxies: ["10.0.0.0/8"], // networks or addresses; none is trusted by default
+    secure: true);                  // when the proxy ends TLS
+```
+
+An application that already calls `UseForwardedHeaders` needs neither. Two cases have no limit by network, so that a fleet behind a proxy is never locked out: a proxy you did not name, when its address is local and it sends `X-Forwarded-For` or `Forwarded` (or speaks over a Unix socket), and a named one that does not say who its client is. A client's own header never picks its address. What mounts `LanternServer` in another way gives `ServerRequest.Remote` and `RemoteShared` itself, with `TrustedProxies.Caller`.
 
 ## Examples
 
@@ -157,7 +650,7 @@ app.MapLantern(server);
 await app.RunAsync();
 ```
 
-`src/Lantern.Demo` serves a fictional library this way (`dotnet run --project src/Lantern.Demo -- --addr 127.0.0.1:8090`), and CI runs the specification's conformance suite against it: it reaches Lantern Core +titles +homebrew +cheats without a token, and Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +encrypted_saves with a paired device's token and key (`--pairing`).
+`src/Lantern.Demo` serves a fictional library this way (`dotnet run --project src/Lantern.Demo -- --addr 127.0.0.1:8090`), and CI runs the specification's conformance suite against it: it reaches Lantern Core +titles +homebrew +cheats without a token, and Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas with a paired device's token and key (`--pairing`).
 
 The models are generated: `python3 tools/generate.py` writes them from the specification (the submodule), `--check` fails when what is committed is stale (CI runs it).
 

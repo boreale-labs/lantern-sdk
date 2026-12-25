@@ -18,8 +18,9 @@ use crate::signatures::{
 use super::admin::AccountAdmin;
 use super::{Problem, Request, Server};
 
-/// What a store of accounts or tokens fails with: the server answers 500
-/// `internal` after telling [`Options::on_error`](super::Options::on_error).
+/// What a store fails with: the server answers 500 `internal` after telling
+/// [`Options::on_error`](super::Options::on_error), or the [`Problem`] it is
+/// when it is one (a 503 for a while).
 pub type StoreError = Box<dyn StdError + Send + Sync>;
 
 /// An account: who it is, what it may do, whether it is frozen (SPEC.md § 4.2).
@@ -57,7 +58,12 @@ impl AccountInfo {
 pub trait Accounts: Send + Sync {
     /// The account `name`, or `None` when there is none (its tokens then
     /// give 401, as a revoked one does).
-    fn account(&self, name: &str) -> Option<AccountInfo>;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the server then answers 500, not the 401 that
+    /// would have the device forget its token.
+    fn account(&self, name: &str) -> Result<Option<AccountInfo>, StoreError>;
 }
 
 /// Accounts in memory, for tests, demos and small servers.
@@ -99,12 +105,13 @@ impl MemoryAccounts {
 }
 
 impl Accounts for MemoryAccounts {
-    fn account(&self, name: &str) -> Option<AccountInfo> {
-        self.table
+    fn account(&self, name: &str) -> Result<Option<AccountInfo>, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
-            .cloned()
+            .cloned())
     }
 }
 
@@ -136,6 +143,9 @@ pub struct TokenRecord {
     pub app: Option<ClientApp>,
     /// When a request last came with the token, Unix seconds, to the minute (SPEC.md § 5.8).
     pub last_used: Option<i64>,
+    /// The device alone is held back: it may do nothing, as one of a frozen
+    /// account, and keeps its token.
+    pub suspended: bool,
 }
 
 impl TokenRecord {
@@ -157,6 +167,7 @@ impl TokenRecord {
             invitation: None,
             app: None,
             last_used: None,
+            suspended: false,
         }
     }
 }
@@ -172,18 +183,35 @@ pub trait Tokens: Send + Sync {
     /// When the store fails: the pairing then fails with 500.
     fn insert(&self, hash: &str, record: TokenRecord) -> Result<(), StoreError>;
     /// The record under `hash`, when there is one (expired or not: the server decides).
-    fn find(&self, hash: &str) -> Option<TokenRecord>;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the server then answers 500, not the 401 that
+    /// would have the device forget its token.
+    fn find(&self, hash: &str) -> Result<Option<TokenRecord>, StoreError>;
     /// Every record, with its hash: the devices of an account's user, for
     /// listing and revoking them (SPEC.md § 5.1).
-    fn list(&self) -> Vec<(String, TokenRecord)>;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn list(&self) -> Result<Vec<(String, TokenRecord)>, StoreError>;
     /// Forgets the token under `hash`; false when there is none.
-    fn revoke(&self, hash: &str) -> bool;
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the token may then still work.
+    fn revoke(&self, hash: &str) -> Result<bool, StoreError>;
     /// Forgets the token of the device `id` (SPEC.md § 5.7); false when there is none.
-    fn revoke_device(&self, id: &str) -> bool {
-        self.list()
-            .into_iter()
-            .find(|(_, record)| record.id == id)
-            .is_some_and(|(hash, _)| self.revoke(&hash))
+    ///
+    /// # Errors
+    ///
+    /// As [`Tokens::revoke`].
+    fn revoke_device(&self, id: &str) -> Result<bool, StoreError> {
+        match self.list()?.into_iter().find(|(_, r)| r.id == id) {
+            Some((hash, _)) => self.revoke(&hash),
+            None => Ok(false),
+        }
     }
     /// Changes the device `id`'s name, the app it says it runs, or both (SPEC.md § 5.8):
     /// what is `None` stays as it is. The record after it; `None` when there is no such
@@ -232,29 +260,32 @@ impl Tokens for MemoryTokens {
         Ok(())
     }
 
-    fn find(&self, hash: &str) -> Option<TokenRecord> {
-        self.table
+    fn find(&self, hash: &str) -> Result<Option<TokenRecord>, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(hash)
-            .cloned()
+            .cloned())
     }
 
-    fn list(&self) -> Vec<(String, TokenRecord)> {
-        self.table
+    fn list(&self) -> Result<Vec<(String, TokenRecord)>, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(hash, record)| (hash.clone(), record.clone()))
-            .collect()
+            .collect())
     }
 
-    fn revoke(&self, hash: &str) -> bool {
-        self.table
+    fn revoke(&self, hash: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .table
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(hash)
-            .is_some()
+            .is_some())
     }
 
     fn update_device(
@@ -349,10 +380,18 @@ pub struct Auth {
     /// Failed attempts at a code one address may make: `(count, seconds)`
     /// (10 in ten minutes by default).
     pub pair_attempts: (usize, i64),
-    /// How many live nonces the server keeps (200 000 by default, at least 1):
-    /// past it a new nonce is refused with a 429 `slow_down`, never one
-    /// forgotten before its time (SPEC.md § 5.4).
+    /// How many live nonces the server keeps (200 000 by default, at least 1),
+    /// one device a tenth of them at most: past it a new nonce is refused with a
+    /// 429 `slow_down`, never one forgotten before its time (SPEC.md § 5.4).
+    /// Each signed request takes one for twice `skew`: a server of many devices
+    /// raises it.
     pub nonce_limit: usize,
+    /// How many of them one network holds (an IPv4 address, an IPv6 /64):
+    /// `None`, the default, is a quarter of `nonce_limit`. Raise it where many
+    /// devices come by one address; behind a proxy, name it instead
+    /// ([`Options::trusted_proxies`](super::Options::trusted_proxies)). An
+    /// address known to be a proxy's has no such limit.
+    pub nonce_network_limit: Option<usize>,
     /// Who signs in on the approval page; `None`, the default, leaves the page
     /// without a form (it approves nothing).
     pub approver: Option<Arc<dyn Approver>>,
@@ -397,6 +436,7 @@ impl Auth {
             pair_rate: (30, 60),
             pair_attempts: (10, 600),
             nonce_limit: 200_000,
+            nonce_network_limit: None,
             approver: None,
             admin: None,
             spki: None,
@@ -425,6 +465,9 @@ impl Auth {
         }
         if self.nonce_limit == 0 {
             return Err(("auth.nonce_limit", "at least one nonce"));
+        }
+        if self.nonce_network_limit == Some(0) {
+            return Err(("auth.nonce_network_limit", "at least one nonce"));
         }
         if self.pair_attempts.1 < 1 {
             return Err(("auth.pair_attempts", "a count and a window above zero"));
@@ -474,6 +517,14 @@ impl State {
     }
 }
 
+/// The scopes a token has now: those it was given that its account still has.
+pub(crate) fn granted(record: &TokenRecord, account: &AccountInfo) -> Vec<String> {
+    let held = record.scopes.iter();
+    held.filter(|s| account.scopes.contains(s))
+        .cloned()
+        .collect()
+}
+
 /// Who a request is from, once its token and its signature were checked.
 #[derive(Debug, Clone)]
 pub(crate) struct Caller {
@@ -481,11 +532,33 @@ pub(crate) struct Caller {
     pub(crate) name: Option<String>,
     pub(crate) scopes: Vec<String>,
     pub(crate) bound: bool,
+    /// The key that binds its token.
+    pub(crate) key: Option<[u8; 32]>,
     pub(crate) rating_cap: Option<RatingCap>,
     /// The name of the device the token belongs to.
     pub(crate) device: Option<String>,
     /// The device's id (`d_…`, SPEC.md § 5.7).
     pub(crate) device_id: Option<String>,
+}
+
+impl Caller {
+    /// Who sends no token, to a server whose library is `public` or not.
+    pub(crate) fn anonymous(public: bool) -> Self {
+        Self {
+            state: State::Anonymous,
+            name: None,
+            scopes: if public {
+                vec!["library".to_owned()]
+            } else {
+                Vec::new()
+            },
+            bound: false,
+            key: None,
+            rating_cap: None,
+            device: None,
+            device_id: None,
+        }
+    }
 }
 
 /// The shared state of a server that pairs: the nonces taken, the pairings
@@ -500,8 +573,12 @@ impl Gate {
     pub(crate) fn new(auth: Auth) -> Self {
         #[allow(clippy::cast_precision_loss)]
         let keep = 2.0 * auth.skew as f64;
+        let mut nonces = NonceCache::new(keep, auth.nonce_limit);
+        if let Some(limit) = auth.nonce_network_limit {
+            nonces = nonces.with_network_limit(limit);
+        }
         Self {
-            nonces: Mutex::new(NonceCache::new(keep, auth.nonce_limit)),
+            nonces: Mutex::new(nonces),
             pairings: super::pairing::Pairings::new(&auth),
             auth,
         }
@@ -524,19 +601,6 @@ impl Server {
     /// as it does a token it does not know (401 with the Bearer challenge,
     /// never one of Basic), the handshake's included (L-4.2-6).
     pub(crate) fn caller(&self, request: &Request) -> Result<Caller, Problem> {
-        let anonymous = |public: bool| Caller {
-            state: State::Anonymous,
-            name: None,
-            scopes: if public {
-                vec!["library".to_owned()]
-            } else {
-                Vec::new()
-            },
-            bound: false,
-            rating_cap: None,
-            device: None,
-            device_id: None,
-        };
         let header = request
             .headers
             .get("Authorization")
@@ -544,7 +608,7 @@ impl Server {
             .filter(|h| !h.is_empty());
         let Some(gate) = &self.gate else {
             let Some(header) = header else {
-                return Ok(anonymous(true));
+                return Ok(Caller::anonymous(true));
             };
             let (scheme, value) = header.split_once(' ').unwrap_or((header, ""));
             if !scheme.eq_ignore_ascii_case("bearer") || value.trim().is_empty() {
@@ -559,7 +623,7 @@ impl Server {
             ));
         };
         let Some(header) = header else {
-            return Ok(anonymous(gate.auth.public));
+            return Ok(Caller::anonymous(gate.auth.public));
         };
         let (scheme, value) = header.split_once(' ').unwrap_or((header, ""));
         let token = value.trim();
@@ -569,17 +633,22 @@ impl Server {
                 false,
             ));
         }
+        if let Some(problem) = self.maintenance.accounts_unread() {
+            return Err(problem);
+        }
         let invalid = || Problem::unauthorized("Unknown, revoked or expired token.", true);
         let record = gate
             .auth
             .tokens
             .find(&token_hash(token))
+            .map_err(|e| self.store_error(request, &e))?
             .filter(|r| r.expires.is_none_or(|expires| self.now() < expires))
             .ok_or_else(invalid)?;
         let account = gate
             .auth
             .accounts
             .account(&record.account)
+            .map_err(|e| self.store_error(request, &e))?
             .ok_or_else(invalid)?;
         match &record.key {
             Some(key) => self.check_signature(request, key, true)?,
@@ -595,14 +664,9 @@ impl Server {
             None => {}
         }
         check_digest(request, self.body_limit())?;
-        let scopes = record
-            .scopes
-            .iter()
-            .filter(|s| account.scopes.contains(s))
-            .cloned()
-            .collect();
+        let scopes = granted(&record, &account);
         Ok(Caller {
-            state: if account.frozen {
+            state: if account.frozen || record.suspended {
                 State::Frozen
             } else {
                 State::Active
@@ -610,6 +674,7 @@ impl Server {
             name: Some(account.name),
             scopes,
             bound: record.key.is_some(),
+            key: record.key.and_then(|key| key.try_into().ok()),
             rating_cap: stricter_cap(record.rating_cap, account.rating_cap),
             device_id: Some(record.id),
             device: Some(record.device),
@@ -678,6 +743,12 @@ impl Server {
             signature_input: request.headers.get("Signature-Input"),
             signature: request.headers.get("Signature"),
         };
+        // A proxy's address is many clients': no share is counted for it.
+        let from = self.address_of(request);
+        let network = from
+            .remote
+            .filter(|_| !from.shared)
+            .map(super::pairing::limiter_key);
         let mut nonces = gate.nonces.lock().unwrap_or_else(PoisonError::into_inner);
         #[allow(clippy::cast_precision_loss)]
         let now = self.now() as f64;
@@ -690,6 +761,7 @@ impl Server {
                 with_token,
                 with_body: !request.body.is_empty(),
                 nonces: &mut nonces,
+                network,
                 skew: gate.auth.skew,
                 now,
             },
@@ -713,8 +785,10 @@ impl Server {
     /// anonymous call to a server that asks for a token, 403 `account_frozen`
     /// for a frozen account, 403 `forbidden` without the scope.
     pub(crate) fn allow(caller: &Caller, family: &str) -> Result<(), Problem> {
-        // What belongs to an account asks for a token on a public server too (SPEC.md § 5.8, § 5.9).
-        if caller.state == State::Anonymous && matches!(family, "account" | "messages") {
+        // What belongs to an account asks for a token on a public server too (SPEC.md § 5.8, § 5.9, § 9.5).
+        if caller.state == State::Anonymous
+            && matches!(family, "account" | "messages" | "app_backups")
+        {
             return Err(Problem::unauthorized(
                 "This asks for a token: pair this device first.",
                 false,

@@ -30,8 +30,8 @@ namespace lantern
 {
 
 // The scopes of § 4.2, in the order the handshake and the stores list them.
-inline constexpr std::array<std::string_view, 10> known_scopes { "library", "saves", "cheats", "cheats.write",
-    "requests", "admin", "sync.read", "sync.write", "account", "messages" };
+inline constexpr std::array<std::string_view, 11> known_scopes { "library", "saves", "cheats", "cheats.write",
+    "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups" };
 
 [[nodiscard]] bool is_known_scope(std::string_view scope) noexcept;
 // The known scopes among `scopes`, in their order, each once.
@@ -444,7 +444,8 @@ class AccountStore
         return fail(Category::unsupported, "this store changes no account");
     }
     // Forgets an account at once and whole (§ 5.7): its devices, its
-    // invitations and the pairings approved for it. False when there is none.
+    // invitations and the pairings approved for it. False when there is none. The server erases the rest
+    // (its messages, backups, telemetry…): an app calls Server::delete_account(), not this.
     [[nodiscard]] virtual Result<bool> delete_account(std::string_view /*name*/)
     {
         return fail(Category::unsupported, "this store deletes no account");

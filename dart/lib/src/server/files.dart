@@ -60,6 +60,16 @@ _Asked _parseRange(String header, int size) {
   return _Bytes(start, end < size - 1 ? end : size - 1);
 }
 
+/// What a request asks of a file: the whole of it ([_Ignored]) without a range, or
+/// with an `If-Range` of another version.
+_Asked _rangeOf(ServerRequest request, LibraryFile file) {
+  final asked = request.headers['Range'];
+  final ifRange = (request.headers['If-Range'] ?? '').trim();
+  return asked != null && (ifRange.isEmpty || ifRange == file.etag)
+      ? _parseRange(asked, file.size)
+      : const _Ignored();
+}
+
 mixin _FilesPart on _Core {
   /// A file's bytes (SPEC.md § 6.6): a strong `ETag`, `Repr-Digest` (the whole
   /// file's SHA-256) on every answer, ranged or not and on HEAD,
@@ -85,28 +95,22 @@ mixin _FilesPart on _Core {
     var status = 200;
     var first = 0;
     var last = file.size > 0 ? file.size - 1 : 0;
-    final asked = request.headers['Range'];
-    if (asked != null) {
-      final ifRange = (request.headers['If-Range'] ?? '').trim();
-      if (ifRange.isEmpty || ifRange == file.etag) {
-        switch (_parseRange(asked, file.size)) {
-          case _Ignored():
-            break;
-          case _Unsatisfiable():
-            final problem = ServerProblem(
-              416,
-              'bad_request',
-              'The file is ${file.size} bytes.',
-            );
-            problem.headers.add(('Content-Range', 'bytes */${file.size}'));
-            throw problem;
-          case _Bytes(first: final a, last: final b):
-            status = 206;
-            first = a;
-            last = b;
-            headers.set('Content-Range', 'bytes $first-$last/${file.size}');
-        }
-      }
+    switch (_rangeOf(request, file)) {
+      case _Ignored():
+        break;
+      case _Unsatisfiable():
+        final problem = ServerProblem(
+          416,
+          'bad_request',
+          'The file is ${file.size} bytes.',
+        );
+        problem.headers.add(('Content-Range', 'bytes */${file.size}'));
+        throw problem;
+      case _Bytes(first: final a, last: final b):
+        status = 206;
+        first = a;
+        last = b;
+        headers.set('Content-Range', 'bytes $first-$last/${file.size}');
     }
     final length = file.size > 0 ? last - first + 1 : 0;
     headers.set('Content-Length', '$length');

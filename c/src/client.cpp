@@ -178,7 +178,12 @@ LANTERN_API lantern_status lantern_client_create(
     settings.deprecations  = c.deprecations;
     settings.system        = text(c.system);
     settings.system_decide = c.system_decide;
-    auto made              = lantern::Client::create(*c.transport->impl, settings);
+    settings.pace          = c.pace == nullptr ? nullptr : &c.pace->watch;
+    if (c.longest_wait_s != 0)
+        settings.longest_wait = std::chrono::seconds(c.longest_wait_s);
+    settings.maintenance = c.maintenance == nullptr ? nullptr : &c.maintenance->shared;
+    settings.line        = c.line == nullptr ? nullptr : &c.line->shared;
+    auto made            = lantern::Client::create(*c.transport->impl, settings);
     if (!made)
         return fail(error, made.error());
     *out = box_new<lantern_client>(resource.get(), resource.get(), std::move(*made));
@@ -204,9 +209,58 @@ LANTERN_API const lantern_handshake* lantern_client_server(const lantern_client*
     return client == nullptr ? nullptr : wrap(client->client.server());
 }
 
+LANTERN_API lantern_status lantern_client_maintenance(
+    const lantern_client* client, lantern_maintenance** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out      = nullptr;
+    auto said = client->client.maintenance();
+    ok(error);
+    if (!said)
+        return LANTERN_ABSENT;
+    *out = wrap_mutable(box_new<lantern::Maintenance>(client->resource.get(), std::move(*said)));
+    return LANTERN_OK;
+}
+
+LANTERN_API bool lantern_client_handshake_due(const lantern_client* client, uint64_t* milliseconds)
+{
+    if (client == nullptr)
+        return false;
+    const auto due = client->client.handshake_due();
+    if (due && milliseconds != nullptr)
+        *milliseconds = static_cast<std::uint64_t>(due->count());
+    return due.has_value();
+}
+
+LANTERN_API lantern_status lantern_client_queue_place(
+    lantern_client* client, lantern_queue_place** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.queue_place(), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_use_queue_pass(
+    lantern_client* client, lantern_queue_place** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.use_queue_pass(), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_leave_queue(lantern_client* client, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.leave_queue(), error);
+}
+
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family)
 {
-    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_MESSAGES)
+    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_OFFLINE)
         return 0;
     return client->client.offers(static_cast<lantern::Family>(family));
 }
@@ -668,6 +722,65 @@ LANTERN_API lantern_status lantern_client_upload_resumable(lantern_client* clien
         out, error);
 }
 
+LANTERN_API lantern_status lantern_client_app_backups(lantern_client* client,
+    const lantern_app_backups_query* query, lantern_app_backups** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out                              = nullptr;
+    const lantern_app_backups_query q = copy_struct(query);
+    lantern::AppBackupsQuery asked;
+    asked.homebrew = text(q.homebrew);
+    asked.platform = text(q.platform);
+    asked.cursor   = text(q.cursor);
+    if (q.page_size != 0)
+        asked.page_size = q.page_size;
+    return give(client, client->client.app_backups(asked), out, error);
+}
+
+LANTERN_API bool lantern_client_app_backups_open(const lantern_client* client)
+{
+    return client != nullptr && client->client.app_backups_open();
+}
+
+LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client, const char* homebrew,
+    lantern_upload_source* sealed, uint64_t size, const char* platform, lantern_app_backup** out,
+    lantern_error* error)
+{
+    if (client == nullptr || sealed == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.send_app_backup(text(homebrew), *sealed->impl, size, text(platform)),
+        out, error);
+}
+
+LANTERN_API lantern_status lantern_client_open_app_backup(lantern_client* client, const char* homebrew,
+    const lantern_app_backup* backup, const lantern_save_key* key, lantern_download_sink* out,
+    lantern_error* error)
+{
+    if (client == nullptr || homebrew == nullptr || backup == nullptr || key == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.open_app_backup(
+                    text(homebrew), *as(backup), *reinterpret_cast<const lantern::SaveKey*>(key), *out->impl),
+        error);
+}
+
+LANTERN_API lantern_status lantern_client_delete_app_backup(
+    lantern_client* client, const lantern_app_backup* backup, lantern_error* error)
+{
+    if (client == nullptr || backup == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.delete_app_backup(*as(backup)), error);
+}
+
+LANTERN_API lantern_status lantern_client_delete_app_backups(
+    lantern_client* client, const char* homebrew, const char* platform, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.delete_app_backups(text(homebrew), text(platform)), error);
+}
+
 LANTERN_API lantern_status lantern_client_requests(
     lantern_client* client, const char* platform, lantern_title_requests** out, lantern_error* error)
 {
@@ -1008,7 +1121,152 @@ LANTERN_API lantern_status lantern_client_send_admin_message(lantern_client* cli
     settings.level   = text(m.level);
     settings.expires = text(m.expires);
     settings.author  = text(m.author);
+    if (m.content != nullptr)
+    {
+        settings.display = m.content->display;
+        settings.rich    = m.content->rich;
+        settings.actions = m.content->actions;
+        if (m.content->image)
+            settings.image.emplace(allocator).sha256 = *m.content->image;
+        if (m.body == nullptr)
+            settings.body = m.content->text;
+    }
     return give(client, client->client.send_admin_message(settings), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_plan_telemetry(lantern_client* client,
+    const lantern_telemetry_agreement* agreed, lantern_telemetry_plan** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    const auto plan
+        = client->client.plan_telemetry(agreed != nullptr ? agreed->agreed : lantern::TelemetryAgreement {});
+    if (!plan)
+        return fail(error, plan.error());
+    *out = box_new<lantern_telemetry_plan>(resource_of(client), lantern_telemetry_plan { *plan });
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_send_telemetry(lantern_client* client, const char* console,
+    const char* homebrew, const lantern_telemetry* document, const lantern_telemetry_agreement* agreed,
+    const char* platform, lantern_telemetry_entry** out, lantern_error* error)
+{
+    if (client == nullptr || document == nullptr || agreed == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client,
+        client->client.send_telemetry(
+            text(console), text(homebrew), *as(document), agreed->agreed, text(platform)),
+        out, error);
+}
+
+LANTERN_API lantern_status lantern_client_telemetry(lantern_client* client, const lantern_page_query* page,
+    lantern_telemetry_entries** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.telemetry(page_query(page)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_telemetry_entry(lantern_client* client, const char* console,
+    const char* homebrew, lantern_telemetry_entry** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.telemetry_entry(text(console), text(homebrew)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_stop_telemetry(
+    lantern_client* client, const char* console, const char* homebrew, const char* word, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    if (word == nullptr)
+        return done(client->client.stop_telemetry(text(console), text(homebrew)), error);
+    if (const auto use = lantern::find_telemetry_use(word))
+        return done(client->client.stop_telemetry(text(console), text(homebrew), *use), error);
+    if (const auto section = lantern::find_telemetry_section(word))
+        return done(client->client.stop_telemetry(text(console), text(homebrew), *section), error);
+    // A word that names nothing never becomes "all of it"
+    return usage(error, "word names neither a use nor a section");
+}
+
+LANTERN_API lantern_status lantern_client_stop_all_telemetry(lantern_client* client, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.stop_all_telemetry(), error);
+}
+
+LANTERN_API lantern_status lantern_client_message_image(
+    lantern_client* client, const lantern_message_image* image, lantern_string** out, lantern_error* error)
+{
+    if (client == nullptr || image == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out             = nullptr;
+    const auto bytes = client->client.message_image(*as(image));
+    ok(error);
+    if (!bytes)
+        return LANTERN_ABSENT;
+    *out = give_string(
+        resource_of(client), std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()));
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_client_answer_message(
+    lantern_client* client, const char* id, const char* choice, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "client is NULL");
+    return done(client->client.answer_message(text(id), text(choice)), error);
+}
+
+LANTERN_API lantern_status lantern_client_share_views(
+    lantern_client* client, bool share, lantern_account_details** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.share_views(share), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_say_seen(
+    lantern_client* client, const char* const* ids, size_t count, bool* shared, lantern_error* error)
+{
+    if (shared != nullptr)
+        *shared = false;
+    if (client == nullptr || (ids == nullptr && count != 0))
+        return usage(error, "a NULL argument");
+    const auto said = client->client.say_seen(views(ids, count, lantern::Allocator(resource_of(client))));
+    if (!said)
+        return fail(error, said.error());
+    if (shared != nullptr)
+        *shared = *said;
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_keep_message_image(
+    lantern_client* client, const uint8_t* bytes, size_t size, uint8_t sha256[32], lantern_error* error)
+{
+    if (client == nullptr || bytes == nullptr || sha256 == nullptr)
+        return usage(error, "a NULL argument");
+    const auto kept = client->client.keep_message_image(std::as_bytes(std::span(bytes, size)));
+    if (!kept)
+        return fail(error, kept.error());
+    copy_digest(*kept, sha256);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_client_admin_message_recipients(lantern_client* client, const char* id,
+    const lantern_page_query* page, lantern_admin_message_recipients** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    return give(client, client->client.admin_message_recipients(text(id), page_query(page)), out, error);
 }
 
 } // extern "C"

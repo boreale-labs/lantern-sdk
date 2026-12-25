@@ -29,6 +29,15 @@ namespace lantern
 
 template <class T> using Read = Result<std::optional<T>>;
 
+// An integer that may be null, where null says what an absent member does not: a history kept `null` days is
+// kept without a limit (§ 5.10).
+struct U64OrNull
+{
+    std::optional<std::uint64_t> value;
+
+    friend bool operator==(const U64OrNull&, const U64OrNull&) = default;
+};
+
 struct DecodeOptions
 {
     json::Limits limits {};
@@ -76,6 +85,9 @@ class BindContext
     bool u64(std::uint64_t& out, std::uint64_t min, std::uint64_t max, std::string_view where) noexcept;
     bool u64(std::optional<std::uint64_t>& out, std::uint64_t min, std::uint64_t max,
         std::string_view where) noexcept;
+    bool u64_or_null(U64OrNull& out, std::uint64_t min, std::uint64_t max, std::string_view where) noexcept;
+    bool u64_or_null(
+        std::optional<U64OrNull>& out, std::uint64_t min, std::uint64_t max, std::string_view where) noexcept;
     bool i64(std::int64_t& out, std::int64_t min, std::int64_t max, std::string_view where) noexcept;
     bool i64(std::optional<std::int64_t>& out, std::int64_t min, std::int64_t max,
         std::string_view where) noexcept;
@@ -89,6 +101,10 @@ class BindContext
     bool strings(Vector<String>& out, std::size_t max_items, std::size_t max_bytes, std::string_view where);
     bool integers(Vector<std::uint64_t>& out, std::size_t max_items, std::uint64_t min, std::uint64_t max,
         std::string_view where);
+
+    // An object of integers, each by a key of its own.
+    bool counts(Vector<std::pair<String, std::uint64_t>>& out, std::size_t max_items, std::uint64_t min,
+        std::uint64_t max, std::string_view where);
 
     // An array of objects (or anything `element` binds): `element(T&)` binds
     // one item; the next event is its first.

@@ -9,9 +9,9 @@ sorts, pages and cursors, what a device is missing, and the files with their ran
 (`--accounts`, the library's store in memory: mira, noor and the demo console's token, as the C++ demo's), the tokens,
 the pairing, the invitations, the signed requests and the administration API of § 5, and the requests for games of § 11
 (the library's store in memory), which the administration API decides, the account's own page (§ 5.8),
-the messages with the administrators (§ 5.9) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
+the messages with the administrators (§ 5.9), the telemetry with its lists of games (§ 5.10, § 6.5), the apps' own backups (§ 9.5) and the sync data of § 20 (the library's stores in memory). The library also gives the differential updates (§ 22: the chunk
 indexes of the two updates of a game, cut at start) and the peers' grants (§ 19.3), and a second server of the same files, with no
-token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs four times,
+token, is the mirror of its android app (§ 19.2): `--fetch-mirrors` reads it. The suite runs nine times,
 each against a demo of its own (the pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, with no account store: the library alone;
@@ -20,7 +20,15 @@ each against a demo of its own (the pairing and invitation checks leave their ad
   suite makes an account of its own and deletes it, and decides the requests of every account);
 - with the same token against the private demo (`--private`), which asks for a token on the library;
 - with the same token against a demo that keeps no backup encrypted on the device (`--no-encrypted-saves`), which
-  must refuse one (L-9.4-5).
+  must refuse one (L-9.4-5), nor any app's own backup (`--app-backups off`) nor any telemetry
+  (`--telemetry off`), families it must then not offer;
+- with the same token against a demo closed to new backups of an app (`--app-backups closed`), which must refuse one
+  and still list those it has (L-9.5-22), and which asks for telemetry for the statistics and the lists of games alone,
+  ranked from one account: the console's token sends what it played first;
+- twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores, an event
+  log and a kept secret), the second started over what the first left;
+- twice against a demo in maintenance, closed to its administrators too (`--maintenance`, § 4.4), without accounts and
+  with the token: what the maintenance says and closes.
 
 This script fails when a check fails, when a check of what the server serves is not a pass, when an unexpected
 warning is raised, or when Lantern Core (and, with accounts, +admin) is not among the levels reached. The families
@@ -71,12 +79,12 @@ cpp = reference()
 TITLES_MORE = ["features.titles", "features.sections", "titles.known", "titles.unknown", "titles.bulk", "titles.bulk-limit", "titles.images",
                "titles.bad-token", "features.changes", "changes.token", "changes.bad-token", "titles.changes"] + cpp.HOMEBREW + cpp.CHEATS
 # The checks that must pass, not be skipped, by what the demo serves: the library alone...
-LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS
+LIBRARY_ONLY = cpp.LIBRARY + cpp.ABOUT + CORE_MORE + TITLES_MORE + cpp.DELTAS + cpp.QUEUE
 # ...and, with accounts: pairing, invitations and signatures (the C++ demo's, but for the cheats), the console's
-# token, the save backups (the encrypted ones too), the requests for games, the account and its messages, and the
-# administration API, which decides the requests
+# token, the save backups (the encrypted ones too), the requests for games, the account and its messages, the
+# telemetry where the demo asks for it, and the administration API, which decides the requests
 ACCOUNTS = LIBRARY_ONLY + cpp.PAIRING + cpp.WITH_TOKEN + cpp.SAVES + cpp.REQUESTS + cpp.ACCOUNT + cpp.MESSAGES \
-    + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
+    + cpp.MESSAGE_PARTS + cpp.ADMIN + cpp.PEERS + cpp.EVENTS + cpp.SYNC
 LEVELS = ("Lantern Core", "+homebrew", "+saves", "+cheats", "+requests", "+account", "+messages", "+admin",
           "+events", "+peers", "+sync", "+deltas")
 # What no demo can pass yet, and why
@@ -85,20 +93,39 @@ EXPECTED_FAILURES = {}
 RUNS = [
     ("anonymous", [], False, ("Lantern Core", "+homebrew", "+cheats", "+peers", "+deltas"),
      LIBRARY_ONLY + cpp.PEERS + cpp.ANONYMOUS),
-    ("accounts, with a token", ["--accounts"], True, LEVELS + ("+encrypted_saves",),
-     ACCOUNTS + cpp.ENCRYPTED_SAVES),
-    ("private, with a token", ["--private"], True, LEVELS + ("+encrypted_saves",),
-     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.PRIVATE),
-    ("without encrypted saves", ["--no-encrypted-saves"], True, LEVELS, ACCOUNTS + cpp.NO_ENCRYPTED),
+    ("accounts, with a token", ["--accounts"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY + cpp.RANKINGS),
+    ("private, with a token", ["--private", "--telemetry", "view,history"], True,
+     LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY + cpp.PRIVATE),
+    ("without encrypted saves, app backups nor telemetry",
+     ["--no-encrypted-saves", "--app-backups", "off", "--telemetry", "off"], True, LEVELS,
+     ACCOUNTS + cpp.NO_ENCRYPTED),
+    ("closed to new app backups, telemetry for statistics and rankings",
+     ["--app-backups", "closed", "--telemetry", "statistics,rankings", "--rankings-accounts", "1"], True,
+     LEVELS + ("+encrypted_saves", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.CLOSED_APP_BACKUPS
+     + [check for check in cpp.TELEMETRY if check != "telemetry.history"] + cpp.RANKINGS + ["sections.rankings"]),
+    # The first run writes, the second finds what it wrote over the same files
+    ("durable state, first start", ["--state", "{state}"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY),
+    ("durable state, restarted", ["--state", "{state}"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY),
+    ("in maintenance, without accounts", ["--maintenance"], False, (), cpp.IN_MAINTENANCE),
+    ("in maintenance, with a token", ["--accounts", "--maintenance"], True, (), cpp.IN_MAINTENANCE),
 ]
 
 
 def run_once(args, key_file, name, flags, token, levels_needed, required):
+    flags = [flag.replace("{state}", args.state) for flag in flags]
     demo = subprocess.Popen([args.demo, "0"] + flags, stdout=subprocess.PIPE, text=True)
     try:
         url = demo.stdout.readline().strip()
         if not url.startswith("http://127.0.0.1:"):
             print(f"the demo server did not say where it listens: {url!r}", file=sys.stderr)
+            return False
+        if "--rankings-accounts" in flags \
+                and not cpp.play(args, url, hashlib.sha256(cpp.KEY_PHRASE.encode()).digest()):
             return False
         # The mirror the demo announces (§ 19.2) is read too, with no token
         command = [sys.executable, args.suite, url, "--origin", args.origin, "--fetch-mirrors"]
@@ -136,9 +163,13 @@ def run_once(args, key_file, name, flags, token, levels_needed, required):
             break
     if token and "+encrypted_saves" not in levels_needed and "+encrypted_saves" in levels.group(1):
         problems.append(f"levels reached: {levels.group(1)}, but this server keeps no encrypted backup")
+    for flag, level in (("--app-backups", "+app_backups"), ("--telemetry", "+telemetry")):
+        if flag in flags and flags[flags.index(flag) + 1] == "off" and level in levels.group(1):
+            problems.append(f"levels reached: {levels.group(1)}, but this server runs with {flag} off")
     problems += [f"{check}: {status.get(check, 'absent')}, expected PASS" for check in required
                  if status.get(check) != "PASS"]
-    if args.compressed and status.get("compression.json") != "PASS":
+    # In a maintenance the suite looks at nothing else
+    if args.compressed and "--maintenance" not in flags and status.get("compression.json") != "PASS":
         problems.append(f"compression.json: {status.get('compression.json', 'absent')}, expected PASS (zstd or br)")
     problems += [f"{check}: an unexpected warning" for check, s in status.items()
                  if s == "WARN" and check not in cpp.WARNINGS]
@@ -164,6 +195,8 @@ def main():
         key_file = os.path.join(folder, "demo.key")
         with open(key_file, "w", encoding="ascii") as handle:
             handle.write(seed)
+        # What the runs with `--state` keep, from one start to the next
+        args.state = os.path.join(folder, "state")
         ok = True
         for name, flags, token, levels_needed, required in RUNS:
             ok = run_once(args, key_file, name, flags, token, levels_needed, required) and ok

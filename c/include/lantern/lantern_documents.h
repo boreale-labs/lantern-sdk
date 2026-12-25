@@ -30,6 +30,8 @@ typedef struct lantern_server_icon lantern_server_icon;
 typedef struct lantern_website lantern_website;
 typedef struct lantern_about lantern_about;
 typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
+typedef struct lantern_maintenance lantern_maintenance;
+typedef struct lantern_handshake_offline lantern_handshake_offline;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -40,6 +42,7 @@ typedef struct lantern_app lantern_app;
 typedef struct lantern_apps_page lantern_apps_page;
 typedef struct lantern_event lantern_event;
 typedef struct lantern_changes lantern_changes;
+typedef struct lantern_section_period lantern_section_period;
 typedef struct lantern_section lantern_section;
 typedef struct lantern_sections lantern_sections;
 typedef struct lantern_title_players lantern_title_players;
@@ -71,6 +74,7 @@ typedef struct lantern_save lantern_save;
 typedef struct lantern_saves lantern_saves;
 typedef struct lantern_cheat_set lantern_cheat_set;
 typedef struct lantern_cheat_sets lantern_cheat_sets;
+typedef struct lantern_queue_place lantern_queue_place;
 typedef struct lantern_problem lantern_problem;
 typedef struct lantern_pairing_code lantern_pairing_code;
 typedef struct lantern_pairing_token lantern_pairing_token;
@@ -94,14 +98,44 @@ typedef struct lantern_account_devices lantern_account_devices;
 typedef struct lantern_activity_item lantern_activity_item;
 typedef struct lantern_account_activity lantern_account_activity;
 typedef struct lantern_message_subject lantern_message_subject;
+typedef struct lantern_message_run lantern_message_run;
+typedef struct lantern_message_block_item lantern_message_block_item;
 typedef struct lantern_message_rich lantern_message_rich;
 typedef struct lantern_message_image lantern_message_image;
+typedef struct lantern_message_choice lantern_message_choice;
 typedef struct lantern_message_action lantern_message_action;
 typedef struct lantern_message_target lantern_message_target;
 typedef struct lantern_message lantern_message;
 typedef struct lantern_messages lantern_messages;
 typedef struct lantern_admin_messages lantern_admin_messages;
+typedef struct lantern_message_recipient_answer lantern_message_recipient_answer;
+typedef struct lantern_message_recipient lantern_message_recipient;
+typedef struct lantern_admin_message_recipients lantern_admin_message_recipients;
+typedef struct lantern_app_backup_encryption lantern_app_backup_encryption;
+typedef struct lantern_app_backup lantern_app_backup;
+typedef struct lantern_app_backups lantern_app_backups;
+typedef struct lantern_telemetry_system_custom lantern_telemetry_system_custom;
+typedef struct lantern_telemetry_module lantern_telemetry_module;
+typedef struct lantern_telemetry_system lantern_telemetry_system;
+typedef struct lantern_telemetry_app lantern_telemetry_app;
+typedef struct lantern_telemetry_homebrew lantern_telemetry_homebrew;
+typedef struct lantern_telemetry_play_title lantern_telemetry_play_title;
+typedef struct lantern_telemetry_play lantern_telemetry_play;
+typedef struct lantern_telemetry_slowed_by lantern_telemetry_slowed_by;
+typedef struct lantern_telemetry_transfer_group lantern_telemetry_transfer_group;
+typedef struct lantern_telemetry_transfers lantern_telemetry_transfers;
+typedef struct lantern_telemetry lantern_telemetry;
+typedef struct lantern_telemetry_entry_history lantern_telemetry_entry_history;
+typedef struct lantern_telemetry_entry lantern_telemetry_entry;
+typedef struct lantern_telemetry_entries lantern_telemetry_entries;
+typedef struct lantern_pickup lantern_pickup;
+typedef struct lantern_pickups lantern_pickups;
+typedef struct lantern_pickup_refusal lantern_pickup_refusal;
+typedef struct lantern_pickup_created lantern_pickup_created;
+typedef struct lantern_pickup_console lantern_pickup_console;
+typedef struct lantern_pickup_consoles lantern_pickup_consoles;
 typedef struct lantern_peer_reply lantern_peer_reply;
+typedef struct lantern_grant_source lantern_grant_source;
 typedef struct lantern_grant lantern_grant;
 typedef struct lantern_sync_state_collections lantern_sync_state_collections;
 typedef struct lantern_sync_state lantern_sync_state;
@@ -148,6 +182,10 @@ LANTERN_API bool lantern_handshake_features_get_account(const lantern_handshake_
 LANTERN_API bool lantern_handshake_features_get_messages(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_pickups(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_queue(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_companions(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_offline(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
 LANTERN_API bool lantern_handshake_features_get_extra_at(const lantern_handshake_features* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -181,6 +219,10 @@ LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_hand
 LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_history_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_rankings_accounts(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_pickup_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_pickups_per_console(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_pickups_per_account(const lantern_handshake_limits* value, uint64_t* out);
 
 /* HandshakeAuth: Signed requests. */
 LANTERN_API bool lantern_handshake_auth_get_bearer_only(const lantern_handshake_auth* value, bool* out);
@@ -218,6 +260,19 @@ LANTERN_API lantern_str lantern_handshake_telemetry_get_sections_at(const lanter
 LANTERN_API size_t lantern_handshake_telemetry_get_uses_count(const lantern_handshake_telemetry* value);
 LANTERN_API lantern_str lantern_handshake_telemetry_get_uses_at(const lantern_handshake_telemetry* value, size_t index);
 
+/* Maintenance: A server's maintenance, planned or under way. */
+LANTERN_API bool lantern_maintenance_get_active(const lantern_maintenance* value, bool* out);
+LANTERN_API lantern_str lantern_maintenance_get_start(const lantern_maintenance* value);
+LANTERN_API lantern_str lantern_maintenance_get_end(const lantern_maintenance* value);
+LANTERN_API lantern_str lantern_maintenance_get_text(const lantern_maintenance* value);
+LANTERN_API size_t lantern_maintenance_get_open_count(const lantern_maintenance* value);
+LANTERN_API lantern_str lantern_maintenance_get_open_at(const lantern_maintenance* value, size_t index);
+LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value, uint64_t* out);
+
+/* HandshakeOffline: Permits, for when the server is away. */
+LANTERN_API bool lantern_handshake_offline_get_lifetime(const lantern_handshake_offline* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_offline_get_peers(const lantern_handshake_offline* value, bool* out);
+
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_name(const lantern_handshake* value);
@@ -237,6 +292,10 @@ LANTERN_API const lantern_handshake_peers* lantern_handshake_get_peers(const lan
 LANTERN_API const lantern_handshake_static* lantern_handshake_get_static(const lantern_handshake* value);
 LANTERN_API const lantern_about* lantern_handshake_get_about(const lantern_handshake* value);
 LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(const lantern_handshake* value);
+LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const lantern_handshake* value);
+LANTERN_API size_t lantern_handshake_get_pages_count(const lantern_handshake* value);
+LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* value, size_t index);
+LANTERN_API const lantern_handshake_offline* lantern_handshake_get_offline(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);
@@ -310,11 +369,18 @@ LANTERN_API lantern_str lantern_changes_get_since(const lantern_changes* value);
 LANTERN_API size_t lantern_changes_get_events_count(const lantern_changes* value);
 LANTERN_API const lantern_event* lantern_changes_get_events_at(const lantern_changes* value, size_t index);
 
+/* SectionPeriod: The first and the last week counted. */
+LANTERN_API lantern_str lantern_section_period_get_first_week(const lantern_section_period* value);
+LANTERN_API lantern_str lantern_section_period_get_last_week(const lantern_section_period* value);
+
 /* Section. */
 LANTERN_API lantern_str lantern_section_get_id(const lantern_section* value);
 LANTERN_API lantern_str lantern_section_get_title(const lantern_section* value);
 LANTERN_API size_t lantern_section_get_apps_count(const lantern_section* value);
 LANTERN_API lantern_str lantern_section_get_apps_at(const lantern_section* value, size_t index);
+LANTERN_API lantern_str lantern_section_get_kind(const lantern_section* value);
+LANTERN_API const lantern_section_period* lantern_section_get_period(const lantern_section* value);
+LANTERN_API lantern_str lantern_section_get_calculated(const lantern_section* value);
 
 /* Sections: GET <base>/v1/sections. */
 LANTERN_API size_t lantern_sections_get_sections_count(const lantern_sections* value);
@@ -570,6 +636,15 @@ LANTERN_API bool lantern_cheat_set_get_sha256(const lantern_cheat_set* value, ui
 LANTERN_API size_t lantern_cheat_sets_get_cheats_count(const lantern_cheat_sets* value);
 LANTERN_API const lantern_cheat_set* lantern_cheat_sets_get_cheats_at(const lantern_cheat_sets* value, size_t index);
 
+/* QueuePlace: Where the calling device stands in the line for files. */
+LANTERN_API lantern_str lantern_queue_place_get_state(const lantern_queue_place* value);
+LANTERN_API bool lantern_queue_place_get_position(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_wait(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_retry(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_keep(const lantern_queue_place* value, uint64_t* out);
+LANTERN_API bool lantern_queue_place_get_priority(const lantern_queue_place* value, bool* out);
+LANTERN_API bool lantern_queue_place_get_passes(const lantern_queue_place* value, uint64_t* out);
+
 /* Problem: Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`. */
 LANTERN_API lantern_str lantern_problem_get_type(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_title(const lantern_problem* value);
@@ -577,6 +652,8 @@ LANTERN_API bool lantern_problem_get_status(const lantern_problem* value, uint64
 LANTERN_API lantern_str lantern_problem_get_detail(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_code(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_language(const lantern_problem* value);
+LANTERN_API const lantern_maintenance* lantern_problem_get_maintenance(const lantern_problem* value);
+LANTERN_API const lantern_queue_place* lantern_problem_get_queue(const lantern_problem* value);
 
 /* PairingCode: The answer to a pairing request. */
 LANTERN_API lantern_str lantern_pairing_code_get_code(const lantern_pairing_code* value);
@@ -759,8 +836,20 @@ LANTERN_API lantern_str lantern_message_subject_get_title_id(const lantern_messa
 LANTERN_API lantern_str lantern_message_subject_get_homebrew(const lantern_message_subject* value);
 LANTERN_API lantern_str lantern_message_subject_get_name(const lantern_message_subject* value);
 
-/* MessageRich: A block of a message's rich text. */
+/* MessageRun: A piece of a block's text. */
+LANTERN_API lantern_str lantern_message_run_get_text(const lantern_message_run* value);
+LANTERN_API bool lantern_message_run_get_bold(const lantern_message_run* value, bool* out);
+
+/* MessageBlockItem. */
+LANTERN_API size_t lantern_message_block_item_get_runs_count(const lantern_message_block_item* value);
+LANTERN_API const lantern_message_run* lantern_message_block_item_get_runs_at(const lantern_message_block_item* value, size_t index);
+
+/* MessageBlock: A block of a message's rich text. */
 LANTERN_API lantern_str lantern_message_rich_get_kind(const lantern_message_rich* value);
+LANTERN_API size_t lantern_message_rich_get_runs_count(const lantern_message_rich* value);
+LANTERN_API const lantern_message_run* lantern_message_rich_get_runs_at(const lantern_message_rich* value, size_t index);
+LANTERN_API size_t lantern_message_rich_get_items_count(const lantern_message_rich* value);
+LANTERN_API const lantern_message_block_item* lantern_message_rich_get_items_at(const lantern_message_rich* value, size_t index);
 
 /* MessageImage: A message's image. */
 LANTERN_API lantern_str lantern_message_image_get_url(const lantern_message_image* value);
@@ -770,9 +859,23 @@ LANTERN_API bool lantern_message_image_get_width(const lantern_message_image* va
 LANTERN_API bool lantern_message_image_get_height(const lantern_message_image* value, uint64_t* out);
 LANTERN_API bool lantern_message_image_get_size(const lantern_message_image* value, uint64_t* out);
 
+/* MessageChoice. */
+LANTERN_API lantern_str lantern_message_choice_get_id(const lantern_message_choice* value);
+LANTERN_API lantern_str lantern_message_choice_get_label(const lantern_message_choice* value);
+
 /* MessageAction: A button of a message. */
 LANTERN_API lantern_str lantern_message_action_get_kind(const lantern_message_action* value);
 LANTERN_API lantern_str lantern_message_action_get_name(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_platform(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_title_id(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_homebrew(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_app_id(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_screen(const lantern_message_action* value);
+LANTERN_API size_t lantern_message_action_get_choices_count(const lantern_message_action* value);
+LANTERN_API const lantern_message_choice* lantern_message_action_get_choices_at(const lantern_message_action* value, size_t index);
+LANTERN_API lantern_str lantern_message_action_get_chosen(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_url(const lantern_message_action* value);
+LANTERN_API lantern_str lantern_message_action_get_label(const lantern_message_action* value);
 
 /* MessageTarget: A console a message was chosen for by its telemetry. */
 LANTERN_API lantern_str lantern_message_target_get_console(const lantern_message_target* value);
@@ -817,6 +920,203 @@ LANTERN_API const lantern_message* lantern_admin_messages_get_items_at(const lan
 LANTERN_API bool lantern_admin_messages_get_total(const lantern_admin_messages* value, uint64_t* out);
 LANTERN_API lantern_str lantern_admin_messages_get_next(const lantern_admin_messages* value);
 
+/* MessageRecipientAnswer. */
+LANTERN_API lantern_str lantern_message_recipient_answer_get_choice(const lantern_message_recipient_answer* value);
+LANTERN_API lantern_str lantern_message_recipient_answer_get_time(const lantern_message_recipient_answer* value);
+
+/* MessageRecipient. */
+LANTERN_API lantern_str lantern_message_recipient_get_user(const lantern_message_recipient* value);
+LANTERN_API bool lantern_message_recipient_get_views(const lantern_message_recipient* value, bool* out);
+LANTERN_API lantern_str lantern_message_recipient_get_seen(const lantern_message_recipient* value);
+LANTERN_API const lantern_message_recipient_answer* lantern_message_recipient_get_answer(const lantern_message_recipient* value);
+
+/* AdminMessageRecipients: GET <base>/v1/admin/messages/{id}/recipients. */
+LANTERN_API size_t lantern_admin_message_recipients_get_items_count(const lantern_admin_message_recipients* value);
+LANTERN_API const lantern_message_recipient* lantern_admin_message_recipients_get_items_at(const lantern_admin_message_recipients* value, size_t index);
+LANTERN_API bool lantern_admin_message_recipients_get_total(const lantern_admin_message_recipients* value, uint64_t* out);
+LANTERN_API lantern_str lantern_admin_message_recipients_get_next(const lantern_admin_message_recipients* value);
+
+/* AppBackupEncryption: An app's own backup's metadata. */
+LANTERN_API lantern_str lantern_app_backup_encryption_get_scheme(const lantern_app_backup_encryption* value);
+LANTERN_API lantern_str lantern_app_backup_encryption_get_key_id(const lantern_app_backup_encryption* value);
+
+/* AppBackup: An app's own backup. */
+LANTERN_API lantern_str lantern_app_backup_get_platform(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_homebrew(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_backup_id(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_created(const lantern_app_backup* value);
+LANTERN_API bool lantern_app_backup_get_size(const lantern_app_backup* value, uint64_t* out);
+LANTERN_API bool lantern_app_backup_get_sha256(const lantern_app_backup* value, uint8_t out[32]);
+LANTERN_API lantern_str lantern_app_backup_get_device(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_device_id(const lantern_app_backup* value);
+LANTERN_API const lantern_app_backup_encryption* lantern_app_backup_get_encryption(const lantern_app_backup* value);
+
+/* AppBackups: GET <base>/v1/app-backups: the account's, newest first. */
+LANTERN_API size_t lantern_app_backups_get_items_count(const lantern_app_backups* value);
+LANTERN_API const lantern_app_backup* lantern_app_backups_get_items_at(const lantern_app_backups* value, size_t index);
+LANTERN_API bool lantern_app_backups_get_total(const lantern_app_backups* value, uint64_t* out);
+LANTERN_API lantern_str lantern_app_backups_get_next(const lantern_app_backups* value);
+
+/* TelemetrySystemCustom: The modified system, its name a word of the profile. */
+LANTERN_API lantern_str lantern_telemetry_system_custom_get_name(const lantern_telemetry_system_custom* value);
+LANTERN_API lantern_str lantern_telemetry_system_custom_get_version(const lantern_telemetry_system_custom* value);
+
+/* TelemetryModule: What runs in the background of a console. */
+LANTERN_API lantern_str lantern_telemetry_module_get_id(const lantern_telemetry_module* value);
+LANTERN_API lantern_str lantern_telemetry_module_get_name(const lantern_telemetry_module* value);
+LANTERN_API lantern_str lantern_telemetry_module_get_version(const lantern_telemetry_module* value);
+
+/* TelemetrySystem: A console's system. */
+LANTERN_API lantern_str lantern_telemetry_system_get_model(const lantern_telemetry_system* value);
+LANTERN_API lantern_str lantern_telemetry_system_get_version(const lantern_telemetry_system* value);
+LANTERN_API const lantern_telemetry_system_custom* lantern_telemetry_system_get_custom(const lantern_telemetry_system* value);
+LANTERN_API bool lantern_telemetry_system_has_modules(const lantern_telemetry_system* value);
+LANTERN_API size_t lantern_telemetry_system_get_modules_count(const lantern_telemetry_system* value);
+LANTERN_API const lantern_telemetry_module* lantern_telemetry_system_get_modules_at(const lantern_telemetry_system* value, size_t index);
+
+/* TelemetryApp: An app installed on a console. */
+LANTERN_API lantern_str lantern_telemetry_app_get_title_id(const lantern_telemetry_app* value);
+LANTERN_API lantern_str lantern_telemetry_app_get_app_id(const lantern_telemetry_app* value);
+LANTERN_API lantern_str lantern_telemetry_app_get_type(const lantern_telemetry_app* value);
+LANTERN_API bool lantern_telemetry_app_get_version_code(const lantern_telemetry_app* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_app_get_version_name(const lantern_telemetry_app* value);
+
+/* TelemetryHomebrew: A homebrew on a console. */
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_id(const lantern_telemetry_homebrew* value);
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_name(const lantern_telemetry_homebrew* value);
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_version(const lantern_telemetry_homebrew* value);
+LANTERN_API bool lantern_telemetry_homebrew_get_build(const lantern_telemetry_homebrew* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_homebrew_get_source(const lantern_telemetry_homebrew* value);
+
+/* TelemetryPlayTitle. */
+LANTERN_API lantern_str lantern_telemetry_play_title_get_title_id(const lantern_telemetry_play_title* value);
+LANTERN_API size_t lantern_telemetry_play_title_get_weeks_count(const lantern_telemetry_play_title* value);
+LANTERN_API bool lantern_telemetry_play_title_get_weeks_at(const lantern_telemetry_play_title* value, size_t index, lantern_str* key, uint64_t* out);
+
+/* TelemetryPlay: Minutes played, by game and by week. */
+LANTERN_API lantern_str lantern_telemetry_play_get_first_week(const lantern_telemetry_play* value);
+LANTERN_API lantern_str lantern_telemetry_play_get_last_week(const lantern_telemetry_play* value);
+LANTERN_API size_t lantern_telemetry_play_get_partial_count(const lantern_telemetry_play* value);
+LANTERN_API lantern_str lantern_telemetry_play_get_partial_at(const lantern_telemetry_play* value, size_t index);
+LANTERN_API size_t lantern_telemetry_play_get_titles_count(const lantern_telemetry_play* value);
+LANTERN_API const lantern_telemetry_play_title* lantern_telemetry_play_get_titles_at(const lantern_telemetry_play* value, size_t index);
+
+/* TelemetrySlowedBy: How many downloads each cause slowed: together, not more than there are. */
+LANTERN_API bool lantern_telemetry_slowed_by_get_network(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_limited(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_busy(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_cold(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_processing(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_slowed_by_get_storage(const lantern_telemetry_slowed_by* value, uint64_t* out);
+LANTERN_API size_t lantern_telemetry_slowed_by_get_extra_count(const lantern_telemetry_slowed_by* value);
+LANTERN_API bool lantern_telemetry_slowed_by_get_extra_at(const lantern_telemetry_slowed_by* value, size_t index, lantern_str* key, lantern_str* json);
+
+/* TelemetryTransferGroup: The downloads of one link and one storage, each pair once. */
+LANTERN_API lantern_str lantern_telemetry_transfer_group_get_link(const lantern_telemetry_transfer_group* value);
+LANTERN_API bool lantern_telemetry_transfer_group_get_bars(const lantern_telemetry_transfer_group* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_transfer_group_get_storage(const lantern_telemetry_transfer_group* value);
+LANTERN_API bool lantern_telemetry_transfer_group_get_downloads(const lantern_telemetry_transfer_group* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_transfer_group_get_rate(const lantern_telemetry_transfer_group* value, uint64_t* out);
+LANTERN_API const lantern_telemetry_slowed_by* lantern_telemetry_transfer_group_get_slowed_by(const lantern_telemetry_transfer_group* value);
+
+/* TelemetryTransfers: How fast a console downloads from this server, and what slows it. */
+LANTERN_API lantern_str lantern_telemetry_transfers_get_first_week(const lantern_telemetry_transfers* value);
+LANTERN_API lantern_str lantern_telemetry_transfers_get_last_week(const lantern_telemetry_transfers* value);
+LANTERN_API size_t lantern_telemetry_transfers_get_groups_count(const lantern_telemetry_transfers* value);
+LANTERN_API const lantern_telemetry_transfer_group* lantern_telemetry_transfers_get_groups_at(const lantern_telemetry_transfers* value, size_t index);
+
+/* Telemetry: What a console tells a server about itself. */
+LANTERN_API lantern_str lantern_telemetry_get_consent(const lantern_telemetry* value);
+LANTERN_API size_t lantern_telemetry_get_uses_count(const lantern_telemetry* value);
+LANTERN_API lantern_str lantern_telemetry_get_uses_at(const lantern_telemetry* value, size_t index);
+LANTERN_API bool lantern_telemetry_get_history_days(const lantern_telemetry* value, bool* is_null, uint64_t* out);
+LANTERN_API bool lantern_telemetry_get_rankings_accounts(const lantern_telemetry* value, uint64_t* out);
+LANTERN_API size_t lantern_telemetry_get_refused_count(const lantern_telemetry* value);
+LANTERN_API lantern_str lantern_telemetry_get_refused_at(const lantern_telemetry* value, size_t index);
+LANTERN_API const lantern_client_app* lantern_telemetry_get_app(const lantern_telemetry* value);
+LANTERN_API const lantern_telemetry_system* lantern_telemetry_get_system(const lantern_telemetry* value);
+LANTERN_API bool lantern_telemetry_has_apps(const lantern_telemetry* value);
+LANTERN_API size_t lantern_telemetry_get_apps_count(const lantern_telemetry* value);
+LANTERN_API const lantern_telemetry_app* lantern_telemetry_get_apps_at(const lantern_telemetry* value, size_t index);
+LANTERN_API bool lantern_telemetry_has_homebrew(const lantern_telemetry* value);
+LANTERN_API size_t lantern_telemetry_get_homebrew_count(const lantern_telemetry* value);
+LANTERN_API const lantern_telemetry_homebrew* lantern_telemetry_get_homebrew_at(const lantern_telemetry* value, size_t index);
+LANTERN_API const lantern_telemetry_play* lantern_telemetry_get_play(const lantern_telemetry* value);
+LANTERN_API const lantern_telemetry_transfers* lantern_telemetry_get_transfers(const lantern_telemetry* value);
+
+/* TelemetryEntryHistory. */
+LANTERN_API lantern_str lantern_telemetry_entry_history_get_since(const lantern_telemetry_entry_history* value);
+LANTERN_API bool lantern_telemetry_entry_history_get_days(const lantern_telemetry_entry_history* value, bool* is_null, uint64_t* out);
+
+/* TelemetryEntry: The answer to PUT <base>/v1/telemetry/{console}/{homebrew}, and to GET, which adds the document in telemetry. */
+LANTERN_API const lantern_telemetry* lantern_telemetry_entry_get_telemetry(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_platform(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_console(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_homebrew(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_received(const lantern_telemetry_entry* value);
+LANTERN_API bool lantern_telemetry_entry_get_size(const lantern_telemetry_entry* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_entry_get_device(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_device_id(const lantern_telemetry_entry* value);
+LANTERN_API size_t lantern_telemetry_entry_get_uses_count(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_uses_at(const lantern_telemetry_entry* value, size_t index);
+LANTERN_API size_t lantern_telemetry_entry_get_sections_count(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_sections_at(const lantern_telemetry_entry* value, size_t index);
+LANTERN_API size_t lantern_telemetry_entry_get_refused_count(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_refused_at(const lantern_telemetry_entry* value, size_t index);
+LANTERN_API size_t lantern_telemetry_entry_get_stopped_count(const lantern_telemetry_entry* value);
+LANTERN_API lantern_str lantern_telemetry_entry_get_stopped_at(const lantern_telemetry_entry* value, size_t index);
+LANTERN_API const lantern_telemetry_entry_history* lantern_telemetry_entry_get_history(const lantern_telemetry_entry* value);
+
+/* TelemetryEntries: GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first. */
+LANTERN_API size_t lantern_telemetry_entries_get_items_count(const lantern_telemetry_entries* value);
+LANTERN_API const lantern_telemetry_entry* lantern_telemetry_entries_get_items_at(const lantern_telemetry_entries* value, size_t index);
+LANTERN_API bool lantern_telemetry_entries_get_total(const lantern_telemetry_entries* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_entries_get_next(const lantern_telemetry_entries* value);
+
+/* Pickup: A game left for a console. */
+LANTERN_API lantern_str lantern_pickup_get_id(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_platform(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_title_id(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_name(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_console(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_state(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_reason(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_by(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_created(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_updated(const lantern_pickup* value);
+LANTERN_API lantern_str lantern_pickup_get_expires(const lantern_pickup* value);
+
+/* Pickups: GET <base>/v1/pickups: the account's, newest first. */
+LANTERN_API size_t lantern_pickups_get_items_count(const lantern_pickups* value);
+LANTERN_API const lantern_pickup* lantern_pickups_get_items_at(const lantern_pickups* value, size_t index);
+LANTERN_API bool lantern_pickups_get_total(const lantern_pickups* value, uint64_t* out);
+LANTERN_API lantern_str lantern_pickups_get_next(const lantern_pickups* value);
+
+/* PickupRefusal. */
+LANTERN_API lantern_str lantern_pickup_refusal_get_title_id(const lantern_pickup_refusal* value);
+LANTERN_API lantern_str lantern_pickup_refusal_get_console(const lantern_pickup_refusal* value);
+LANTERN_API lantern_str lantern_pickup_refusal_get_reason(const lantern_pickup_refusal* value);
+
+/* PickupCreated: The answer to POST <base>/v1/pickups. */
+LANTERN_API size_t lantern_pickup_created_get_items_count(const lantern_pickup_created* value);
+LANTERN_API const lantern_pickup* lantern_pickup_created_get_items_at(const lantern_pickup_created* value, size_t index);
+LANTERN_API size_t lantern_pickup_created_get_refused_count(const lantern_pickup_created* value);
+LANTERN_API const lantern_pickup_refusal* lantern_pickup_created_get_refused_at(const lantern_pickup_created* value, size_t index);
+
+/* PickupConsole: A console of the account that said what it does with a pickup. */
+LANTERN_API lantern_str lantern_pickup_console_get_id(const lantern_pickup_console* value);
+LANTERN_API lantern_str lantern_pickup_console_get_device(const lantern_pickup_console* value);
+LANTERN_API lantern_str lantern_pickup_console_get_platform(const lantern_pickup_console* value);
+LANTERN_API lantern_str lantern_pickup_console_get_accept(const lantern_pickup_console* value);
+LANTERN_API bool lantern_pickup_console_get_current(const lantern_pickup_console* value, bool* out);
+LANTERN_API lantern_str lantern_pickup_console_get_last_used(const lantern_pickup_console* value);
+
+/* PickupConsoles: GET <base>/v1/pickups/consoles. */
+LANTERN_API size_t lantern_pickup_consoles_get_items_count(const lantern_pickup_consoles* value);
+LANTERN_API const lantern_pickup_console* lantern_pickup_consoles_get_items_at(const lantern_pickup_consoles* value, size_t index);
+LANTERN_API bool lantern_pickup_consoles_get_total(const lantern_pickup_consoles* value, uint64_t* out);
+LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_consoles* value);
+
 /* PeerReply: A peer's answer, unicast, to a discovery request that asks for peers. */
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply* value);
@@ -829,11 +1129,18 @@ LANTERN_API bool lantern_peer_reply_get_slots(const lantern_peer_reply* value, u
 LANTERN_API size_t lantern_peer_reply_get_servers_count(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_servers_at(const lantern_peer_reply* value, size_t index);
 
+/* GrantSource: A mirror that serves one file to the holder of a grant. */
+LANTERN_API lantern_str lantern_grant_source_get_url(const lantern_grant_source* value);
+LANTERN_API bool lantern_grant_source_get_spki(const lantern_grant_source* value, uint8_t out[32]);
+LANTERN_API lantern_str lantern_grant_source_get_load(const lantern_grant_source* value);
+
 /* Grant: GET <base>/v1/grants/sha256/{hex}. */
 LANTERN_API bool lantern_grant_get_sha256(const lantern_grant* value, uint8_t out[32]);
 LANTERN_API bool lantern_grant_get_size(const lantern_grant* value, uint64_t* out);
 LANTERN_API lantern_str lantern_grant_get_grant(const lantern_grant* value);
 LANTERN_API lantern_str lantern_grant_get_expires(const lantern_grant* value);
+LANTERN_API size_t lantern_grant_get_sources_count(const lantern_grant* value);
+LANTERN_API const lantern_grant_source* lantern_grant_get_sources_at(const lantern_grant* value, size_t index);
 
 /* SyncStateCollections. */
 LANTERN_API size_t lantern_sync_state_collections_get_extra_count(const lantern_sync_state_collections* value);
@@ -914,6 +1221,9 @@ LANTERN_API lantern_status lantern_read_cheat_set(const char* text, size_t size,
 /* problem.json */
 LANTERN_API lantern_status lantern_read_problem(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_problem** out, lantern_error* error);
+/* queue.json */
+LANTERN_API lantern_status lantern_read_queue_place(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_queue_place** out, lantern_error* error);
 /* pairing-code.json */
 LANTERN_API lantern_status lantern_read_pairing_code(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_pairing_code** out, lantern_error* error);
@@ -971,6 +1281,39 @@ LANTERN_API lantern_status lantern_read_message(const char* text, size_t size, c
 /* admin-messages.json */
 LANTERN_API lantern_status lantern_read_admin_messages(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_admin_messages** out, lantern_error* error);
+/* admin-message-recipients.json */
+LANTERN_API lantern_status lantern_read_admin_message_recipients(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_admin_message_recipients** out, lantern_error* error);
+/* app-backups.json */
+LANTERN_API lantern_status lantern_read_app_backups(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_app_backups** out, lantern_error* error);
+/* app-backup.json */
+LANTERN_API lantern_status lantern_read_app_backup(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_app_backup** out, lantern_error* error);
+/* telemetry.json */
+LANTERN_API lantern_status lantern_read_telemetry(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_telemetry** out, lantern_error* error);
+/* telemetry-entry.json */
+LANTERN_API lantern_status lantern_read_telemetry_entry(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_telemetry_entry** out, lantern_error* error);
+/* telemetry-entries.json */
+LANTERN_API lantern_status lantern_read_telemetry_entries(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_telemetry_entries** out, lantern_error* error);
+/* pickups.json */
+LANTERN_API lantern_status lantern_read_pickups(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickups** out, lantern_error* error);
+/* pickup.json */
+LANTERN_API lantern_status lantern_read_pickup(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup** out, lantern_error* error);
+/* pickup-created.json */
+LANTERN_API lantern_status lantern_read_pickup_created(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_created** out, lantern_error* error);
+/* pickup-consoles.json */
+LANTERN_API lantern_status lantern_read_pickup_consoles(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_consoles** out, lantern_error* error);
+/* pickup-console.json */
+LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_console** out, lantern_error* error);
 /* discovery-peer.json */
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error);
@@ -1000,6 +1343,7 @@ LANTERN_API void lantern_save_free(lantern_save* value);
 LANTERN_API void lantern_cheat_sets_free(lantern_cheat_sets* value);
 LANTERN_API void lantern_cheat_set_free(lantern_cheat_set* value);
 LANTERN_API void lantern_problem_free(lantern_problem* value);
+LANTERN_API void lantern_queue_place_free(lantern_queue_place* value);
 LANTERN_API void lantern_pairing_code_free(lantern_pairing_code* value);
 LANTERN_API void lantern_pairing_token_free(lantern_pairing_token* value);
 LANTERN_API void lantern_upload_session_free(lantern_upload_session* value);
@@ -1019,11 +1363,23 @@ LANTERN_API void lantern_account_activity_free(lantern_account_activity* value);
 LANTERN_API void lantern_messages_free(lantern_messages* value);
 LANTERN_API void lantern_message_free(lantern_message* value);
 LANTERN_API void lantern_admin_messages_free(lantern_admin_messages* value);
+LANTERN_API void lantern_admin_message_recipients_free(lantern_admin_message_recipients* value);
+LANTERN_API void lantern_app_backups_free(lantern_app_backups* value);
+LANTERN_API void lantern_app_backup_free(lantern_app_backup* value);
+LANTERN_API void lantern_telemetry_free(lantern_telemetry* value);
+LANTERN_API void lantern_telemetry_entry_free(lantern_telemetry_entry* value);
+LANTERN_API void lantern_telemetry_entries_free(lantern_telemetry_entries* value);
+LANTERN_API void lantern_pickups_free(lantern_pickups* value);
+LANTERN_API void lantern_pickup_free(lantern_pickup* value);
+LANTERN_API void lantern_pickup_created_free(lantern_pickup_created* value);
+LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value);
+LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value);
 LANTERN_API void lantern_peer_reply_free(lantern_peer_reply* value);
 LANTERN_API void lantern_grant_free(lantern_grant* value);
 LANTERN_API void lantern_sync_state_free(lantern_sync_state* value);
 LANTERN_API void lantern_sync_collection_free(lantern_sync_collection* value);
 LANTERN_API void lantern_wish_free(lantern_wish* value);
+LANTERN_API void lantern_maintenance_free(lantern_maintenance* value);
 
 #ifdef __cplusplus
 }

@@ -7,6 +7,7 @@ import { missing } from "../missing.ts";
 import { signGrant } from "../peers.ts";
 import * as ratings from "../ratings.ts";
 import { caseless } from "../text.ts";
+import { PACE_HEADER } from "../transfers.ts";
 import { FORMAT_WORD, REQUIRES_TOKEN } from "../variants.ts";
 import { CORE_ID, SHA256_HEX, WORD } from "../vocabulary.ts";
 import { utc } from "./accounts.ts";
@@ -25,7 +26,9 @@ import {
   type ServerResponse,
 } from "./http.ts";
 import type { Account, Library } from "./library.ts";
+import { saidPace } from "./pace.ts";
 import type { SortKey } from "./paging.ts";
+import { namedSources } from "./sources.ts";
 
 /** The library routes (SPEC.md § 6), grants (§ 19.3) and chunk indexes (§ 22). */
 export abstract class AppLibrary extends AppBase {
@@ -132,7 +135,18 @@ export abstract class AppLibrary extends AppBase {
     const file = await this.library.file(id);
     if (file === undefined || (await this.fileHidden(account, id))) throw notFound("No such file; read the app again.");
     const response = fileResponse(request, file);
-    if (request.method === "GET") await this.noteDownload(account, id);
+    const length = request.method === "GET" ? Number(response.headers.get("Content-Length") ?? 0) : 0;
+    this.checkOpen(request, account, "library", { file: id, length });
+    if (request.method !== "GET") return response;
+    const { sha256, size } = file;
+    if (this.pacer !== undefined) {
+      const query = { sha256, size, address: request.remote, account: account.name, device: account.device };
+      const said = await saidPace(this.pacer, query, account.state !== "anonymous", (e) => this.onError(e));
+      if (said !== undefined) response.headers.set(PACE_HEADER, said);
+    }
+    const slowly = length > 0 && (await this.inLine(request, account, { sha256, size, length }));
+    if (slowly && !response.headers.has(PACE_HEADER)) response.headers.set(PACE_HEADER, "busy"); // L-25.1-5
+    await this.noteDownload(account, id);
     return response;
   }
 
@@ -169,15 +183,21 @@ export abstract class AppLibrary extends AppBase {
     const deadline = Date.now() + Math.min(Number(wait), this.streams.wait) * 1000;
     let found: [HubEvent, Record<string, unknown>][] = [];
     let top = hub.seq;
+    let caller = account;
     // A waiting poll holds a slot like a stream does, as many as a stream's (SPEC.md § 18.4), counted apart.
     const release = this.takeSlot(`p:${this.slotKey(request)}`);
     try {
       for (;;) {
         top = hub.seq;
-        found = (await this.visible(account, platform, start)).filter(([e]) => e.seq <= top);
+        found = (await this.visible(caller, platform, start, this.lineCaller(request, caller).key)).filter(
+          ([e]) => e.seq <= top,
+        );
         const left = deadline - Date.now();
         if (found.length > 0 || left <= 0 || hub.stopping) break;
         await hub.wait(left);
+        // Its token may no longer hold: told nothing of what came since
+        caller = await this.account(request);
+        this.allow(caller, "events");
       }
     } finally {
       release();
@@ -187,7 +207,7 @@ export abstract class AppLibrary extends AppBase {
     let position = await this.position();
     let changesAllowed = false;
     try {
-      this.allow(account, "changes");
+      this.allow(caller, "changes");
       changesAllowed = journal !== undefined;
     } catch (e) {
       if (!(e instanceof HttpProblem)) throw e;
@@ -197,7 +217,7 @@ export abstract class AppLibrary extends AppBase {
       const n = typeof opened["n"] === "number" ? opened["n"] : 0;
       if (opened["e"] === journal.epoch && n >= (await journal.oldest()) && n <= position) {
         const [added, removed] = await journal.appChanges(n, platform);
-        const hide = await this.hides(account);
+        const hide = await this.hides(caller);
         doc["added"] = added.filter((a) => !hide(a.platform, a.title_id));
         doc["removed"] = removed;
       }
@@ -245,12 +265,25 @@ export abstract class AppLibrary extends AppBase {
     const key = await (this.grantKey as Promise<ed25519.KeyPair>);
     const exp = Math.trunc(Date.now() / 1000) + this.grantLifetime;
     const grant = await signGrant(key.privateKey, this.uid, sha, size, exp);
+    const query = {
+      sha256: sha,
+      size,
+      platform: platformOf(request),
+      address: request.remote,
+      account: account.name,
+      device: account.device,
+    };
+    const sources =
+      this.sourceNamer === undefined
+        ? []
+        : await namedSources(this.sourceNamer, query, request.remoteShared, (e) => this.onError(e));
     const response = jsonResponse(request, {
       schema: SCHEMA,
       sha256: sha,
       size,
       grant,
       expires: utc(new Date(exp * 1000)),
+      ...(sources.length > 0 ? { sources } : {}),
     });
     response.headers.set("Cache-Control", "no-store");
     response.headers.delete("ETag");

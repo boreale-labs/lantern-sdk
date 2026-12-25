@@ -389,15 +389,16 @@ TEST_CASE(
     // Its id resumes just after it
     CHECK(f.get("/changes?since=" + id_of(event.text, "event: request")).status == 200);
 
-    // A comment at least every heartbeat seconds (L-18.1-6), counted from the last thing written
-    CHECK(step(stream, 15'199).text.empty());
-    CHECK(step(stream, 15'200).text == ": heartbeat\n\n");
-    CHECK(step(stream, 15'300).text.empty());
-    CHECK(step(stream, 30'200).text == ": heartbeat\n\n");
+    // A comment before the 15 seconds of heartbeat are over (L-18.1-6), counted from the last thing written
+    CHECK(step(stream, 12'199).text.empty());
+    CHECK(step(stream, 12'200).text == ": heartbeat\n\n");
+    CHECK(step(stream, 12'300).text.empty());
+    CHECK(step(stream, 24'199).text.empty());
+    CHECK(step(stream, 24'200).text == ": heartbeat\n\n");
 
     // Withdrawn: the request again, `deleted` instead of `status`
     REQUIRE(f.send("DELETE", "/requests/" + text_of(made.body, "id"), {}, lea).status == 204);
-    const Said gone = step(stream, 30'300);
+    const Said gone = step(stream, 24'300);
     CHECK(gone.text.contains(R"("deleted":true)"));
     CHECK_FALSE(gone.text.contains("status"));
 
@@ -707,13 +708,13 @@ TEST_CASE("events: a stream ends by its heartbeat when its token is revoked or i
     REQUIRE(f.store.set_frozen("kim", true));
 
     // Before the heartbeat nothing has been looked at; at it, the stream ends (L-18.1-8)
-    CHECK(step(*revoked, 14'999).more);
-    CHECK(step(*frozen, 14'999).more);
-    const Said over = step(*revoked, 15'000);
+    CHECK(step(*revoked, 11'999).more);
+    CHECK(step(*frozen, 11'999).more);
+    const Said over = step(*revoked, 12'000);
     CHECK_FALSE(over.more);
     CHECK_FALSE(over.text.contains("heartbeat"));
-    CHECK_FALSE(step(*frozen, 15'000).more);
-    const Said alive = step(*stays, 15'000);
+    CHECK_FALSE(step(*frozen, 12'000).more);
+    const Said alive = step(*stays, 12'000);
     CHECK(alive.more);
     CHECK(alive.text == ": heartbeat\n\n");
 

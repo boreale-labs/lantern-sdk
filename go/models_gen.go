@@ -40,6 +40,7 @@ var Scopes = []string{
 	"account",
 	"messages",
 	"app_backups",
+	"pickups",
 }
 
 // SaveKinds A save's kinds (SPEC.md § 9.1).
@@ -80,6 +81,8 @@ var ErrorCodes = []string{
 	"slow_down",
 	"internal",
 	"unavailable",
+	"maintenance",
+	"queued",
 }
 
 // AccountStates An account's states (SPEC.md § 4.2).
@@ -1066,7 +1069,7 @@ func (m *ChunkIndex) UnmarshalJSON(data []byte) error { return model.Decode(data
 // MarshalJSON writes ChunkIndex with the fields it kept.
 func (m ChunkIndex) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// ChunkIndexChunker is how the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it.
+// ChunkIndexChunker is how the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two.
 //
 // From chunk-index/chunker.
 type ChunkIndexChunker struct {
@@ -1081,6 +1084,60 @@ func (m *ChunkIndexChunker) UnmarshalJSON(data []byte) error { return model.Deco
 
 // MarshalJSON writes ChunkIndexChunker with the fields it kept.
 func (m ChunkIndexChunker) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// CompanionInvitation is POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.
+//
+// From companion-invitation.
+type CompanionInvitation struct {
+	Schema    int64      `json:"schema" lantern:"required"`
+	UID       string     `json:"uid" lantern:"required"`
+	Code      string     `json:"code" lantern:"required"`
+	Scopes    []string   `json:"scopes" lantern:"required"`
+	RatingCap *RatingCap `json:"rating_cap"`
+	Expires   string     `json:"expires" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads CompanionInvitation, keeping the fields it does not know.
+func (m *CompanionInvitation) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes CompanionInvitation with the fields it kept.
+func (m CompanionInvitation) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Companions is GET <base>/v1/companions (SPEC.md § 26.1).
+//
+// From companions.
+type Companions struct {
+	Schema int64       `json:"schema" lantern:"required"`
+	Items  []Companion `json:"items" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Companions, keeping the fields it does not know.
+func (m *Companions) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Companions with the fields it kept.
+func (m Companions) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Companion is another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+//
+// From common.json#/$defs/companion.
+type Companion struct {
+	UID  string   `json:"uid" lantern:"required"`
+	Name string   `json:"name" lantern:"required"`
+	Urls []string `json:"urls" lantern:"required"`
+	SPKI *string  `json:"spki"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Companion, keeping the fields it does not know.
+func (m *Companion) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Companion with the fields it kept.
+func (m Companion) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Discovery is A server's answer, unicast, to a discovery request on UDP 47115 (SPEC.md § 4.1).
 //
@@ -1144,15 +1201,16 @@ func (m *DiscoveryRequest) UnmarshalJSON(data []byte) error { return model.Decod
 // MarshalJSON writes DiscoveryRequest with the fields it kept.
 func (m DiscoveryRequest) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// Grant is GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.
+// Grant is GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.
 //
 // From grant.
 type Grant struct {
-	Schema  int64  `json:"schema" lantern:"required"`
-	SHA256  string `json:"sha256" lantern:"required"`
-	Size    int64  `json:"size" lantern:"required"`
-	Grant   string `json:"grant" lantern:"required"`
-	Expires string `json:"expires" lantern:"required"`
+	Schema  int64        `json:"schema" lantern:"required"`
+	SHA256  string       `json:"sha256" lantern:"required"`
+	Size    int64        `json:"size" lantern:"required"`
+	Grant   string       `json:"grant" lantern:"required"`
+	Expires string       `json:"expires" lantern:"required"`
+	Sources GrantSources `json:"sources" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1163,27 +1221,47 @@ func (m *Grant) UnmarshalJSON(data []byte) error { return model.Decode(data, m) 
 // MarshalJSON writes Grant with the fields it kept.
 func (m Grant) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// GrantSource is A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it.
+//
+// From common.json#/$defs/source.
+type GrantSource struct {
+	URL  string  `json:"url" lantern:"required"`
+	SPKI *string `json:"spki"`
+	Load *string `json:"load"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GrantSource, keeping the fields it does not know.
+func (m *GrantSource) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes GrantSource with the fields it kept.
+func (m GrantSource) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // Handshake is GET /.well-known/lantern and GET <base>/v1/ (SPEC.md § 4.2).
 //
 // From handshake.
 type Handshake struct {
-	Schema    int64               `json:"schema" lantern:"required"`
-	UID       string              `json:"uid" lantern:"required"`
-	Name      string              `json:"name" lantern:"required"`
-	Software  *Software           `json:"software"`
-	Base      string              `json:"base" lantern:"required"`
-	Versions  []int64             `json:"versions" lantern:"required"`
-	Platforms []string            `json:"platforms" lantern:"required"`
-	Motd      *string             `json:"motd"`
-	Account   Account             `json:"account" lantern:"required"`
-	Features  map[string]int64    `json:"features" lantern:"required"`
-	Limits    *Limits             `json:"limits"`
-	Language  *string             `json:"language"`
-	Auth      *HandshakeAuth      `json:"auth"`
-	Peers     *HandshakePeers     `json:"peers"`
-	Static    *HandshakeStatic    `json:"static"`
-	About     *About              `json:"about" lantern:"tolerant"`
-	Telemetry *HandshakeTelemetry `json:"telemetry"`
+	Schema      int64               `json:"schema" lantern:"required"`
+	UID         string              `json:"uid" lantern:"required"`
+	Name        string              `json:"name" lantern:"required"`
+	Software    *Software           `json:"software"`
+	Base        string              `json:"base" lantern:"required"`
+	Versions    []int64             `json:"versions" lantern:"required"`
+	Platforms   []string            `json:"platforms" lantern:"required"`
+	Motd        *string             `json:"motd"`
+	Account     Account             `json:"account" lantern:"required"`
+	Features    map[string]int64    `json:"features" lantern:"required"`
+	Limits      *Limits             `json:"limits"`
+	Language    *string             `json:"language"`
+	Auth        *HandshakeAuth      `json:"auth"`
+	Peers       *HandshakePeers     `json:"peers"`
+	Static      *HandshakeStatic    `json:"static"`
+	About       *About              `json:"about" lantern:"tolerant"`
+	Telemetry   *HandshakeTelemetry `json:"telemetry"`
+	Maintenance *Maintenance        `json:"maintenance" lantern:"tolerant"`
+	Pages       []string            `json:"pages"`
+	Offline     *HandshakeOffline   `json:"offline"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1259,6 +1337,10 @@ type Limits struct {
 	TelemetrySize        *int64   `json:"telemetry_size"`
 	TelemetryDays        *int64   `json:"telemetry_days"`
 	TelemetryHistoryDays *int64   `json:"telemetry_history_days"`
+	RankingsAccounts     *int64   `json:"rankings_accounts"`
+	PickupDays           *int64   `json:"pickup_days"`
+	PickupsPerConsole    *int64   `json:"pickups_per_console"`
+	PickupsPerAccount    *int64   `json:"pickups_per_account"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1386,6 +1468,42 @@ func (m *HandshakeTelemetry) UnmarshalJSON(data []byte) error { return model.Dec
 
 // MarshalJSON writes HandshakeTelemetry with the fields it kept.
 func (m HandshakeTelemetry) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Maintenance is A server's maintenance, planned or under way (SPEC.md § 4.4).
+//
+// From common.json#/$defs/maintenance.
+type Maintenance struct {
+	Active bool     `json:"active" lantern:"required"`
+	Start  *string  `json:"start" lantern:"tolerant"`
+	End    *string  `json:"end" lantern:"tolerant"`
+	Text   *string  `json:"text" lantern:"tolerant"`
+	Open   []string `json:"open" lantern:"tolerant"`
+	Retry  *int64   `json:"retry" lantern:"tolerant"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Maintenance, keeping the fields it does not know.
+func (m *Maintenance) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Maintenance with the fields it kept.
+func (m Maintenance) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// HandshakeOffline is permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.
+//
+// From handshake/offline.
+type HandshakeOffline struct {
+	Lifetime int64 `json:"lifetime" lantern:"required"`
+	Peers    *bool `json:"peers"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads HandshakeOffline, keeping the fields it does not know.
+func (m *HandshakeOffline) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes HandshakeOffline with the fields it kept.
+func (m HandshakeOffline) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Homebrew is A homebrew (SPEC.md § 8.1).
 //
@@ -1963,6 +2081,128 @@ func (m *InstalledApp) UnmarshalJSON(data []byte) error { return model.Decode(da
 // MarshalJSON writes InstalledApp with the fields it kept.
 func (m InstalledApp) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// Offline is GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.
+//
+// From offline.
+type Offline struct {
+	Schema  int64           `json:"schema" lantern:"required"`
+	Permit  string          `json:"permit" lantern:"required"`
+	Expires string          `json:"expires" lantern:"required"`
+	Files   OfflineList     `json:"files" lantern:"required"`
+	Mirrors []OfflineMirror `json:"mirrors"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Offline, keeping the fields it does not know.
+func (m *Offline) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Offline with the fields it kept.
+func (m Offline) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineList is the list of files that the permit stands for (SPEC.md § 27.2).
+//
+// From offline/files.
+type OfflineList struct {
+	URL   string `json:"url" lantern:"required"`
+	Count int64  `json:"count" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineList, keeping the fields it does not know.
+func (m *OfflineList) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineList with the fields it kept.
+func (m OfflineList) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineMirror is offlineMirror.
+//
+// From offline/mirrors[].
+type OfflineMirror struct {
+	URL  string  `json:"url" lantern:"required"`
+	SPKI *string `json:"spki"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineMirror, keeping the fields it does not know.
+func (m *OfflineMirror) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineMirror with the fields it kept.
+func (m OfflineMirror) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineCard is PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.
+//
+// From offline-card.
+type OfflineCard struct {
+	Schema  int64   `json:"schema" lantern:"required"`
+	Card    string  `json:"card" lantern:"required"`
+	Expires *string `json:"expires"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineCard, keeping the fields it does not know.
+func (m *OfflineCard) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineCard with the fields it kept.
+func (m OfflineCard) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineCardRequest is PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.
+//
+// From offline-card-request.
+type OfflineCardRequest struct {
+	Schema int64  `json:"schema" lantern:"required"`
+	Peer   string `json:"peer" lantern:"required"`
+	SPKI   string `json:"spki" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineCardRequest, keeping the fields it does not know.
+func (m *OfflineCardRequest) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineCardRequest with the fields it kept.
+func (m OfflineCardRequest) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineFiles is GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.
+//
+// From offline-files.
+type OfflineFiles struct {
+	Schema int64    `json:"schema" lantern:"required"`
+	Files  []string `json:"files" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineFiles, keeping the fields it does not know.
+func (m *OfflineFiles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineFiles with the fields it kept.
+func (m OfflineFiles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// OfflineWithdrawn is GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.
+//
+// From offline-withdrawn.
+type OfflineWithdrawn struct {
+	Schema    int64   `json:"schema" lantern:"required"`
+	Purpose   string  `json:"purpose" lantern:"required"`
+	UID       string  `json:"uid" lantern:"required"`
+	Iat       int64   `json:"iat" lantern:"required"`
+	Keys      [][]any `json:"keys" lantern:"required"`
+	Files     [][]any `json:"files" lantern:"required"`
+	Signature string  `json:"signature" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads OfflineWithdrawn, keeping the fields it does not know.
+func (m *OfflineWithdrawn) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes OfflineWithdrawn with the fields it kept.
+func (m OfflineWithdrawn) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // PairingCode is the answer to a pairing request (SPEC.md § 5.2).
 //
 // From pairing-code.
@@ -2040,17 +2280,189 @@ func (m *PairingToken) UnmarshalJSON(data []byte) error { return model.Decode(da
 // MarshalJSON writes PairingToken with the fields it kept.
 func (m PairingToken) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// Pickup is A game left for a console (SPEC.md § 23).
+//
+// From common.json#/$defs/pickup.
+type Pickup struct {
+	Schema   *int64  `json:"schema"`
+	ID       string  `json:"id" lantern:"required"`
+	Platform string  `json:"platform" lantern:"required"`
+	TitleID  string  `json:"title_id" lantern:"required"`
+	Name     *string `json:"name"`
+	Console  string  `json:"console" lantern:"required"`
+	State    string  `json:"state" lantern:"required"`
+	Reason   *string `json:"reason"`
+	By       *string `json:"by"`
+	Created  string  `json:"created" lantern:"required"`
+	Updated  string  `json:"updated" lantern:"required"`
+	Expires  *string `json:"expires"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Pickup, keeping the fields it does not know.
+func (m *Pickup) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Pickup with the fields it kept.
+func (m Pickup) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupConsole is A console of the account that said what it does with a pickup (SPEC.md § 23.1).
+//
+// From common.json#/$defs/pickup_console.
+type PickupConsole struct {
+	Schema   *int64  `json:"schema"`
+	ID       string  `json:"id" lantern:"required"`
+	Device   string  `json:"device" lantern:"required"`
+	Platform string  `json:"platform" lantern:"required"`
+	Accept   string  `json:"accept" lantern:"required"`
+	Current  *bool   `json:"current"`
+	LastUsed *string `json:"last_used"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupConsole, keeping the fields it does not know.
+func (m *PickupConsole) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupConsole with the fields it kept.
+func (m PickupConsole) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupConsoleUpdate is PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).
+//
+// From pickup-console-update.
+type PickupConsoleUpdate struct {
+	Schema int64  `json:"schema" lantern:"required"`
+	Accept string `json:"accept" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupConsoleUpdate, keeping the fields it does not know.
+func (m *PickupConsoleUpdate) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupConsoleUpdate with the fields it kept.
+func (m PickupConsoleUpdate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupConsoles is GET <base>/v1/pickups/consoles (SPEC.md § 23.1).
+//
+// From pickup-consoles.
+type PickupConsoles struct {
+	Schema int64           `json:"schema" lantern:"required"`
+	Items  []PickupConsole `json:"items" lantern:"required"`
+	Total  *int64          `json:"total"`
+	Next   *string         `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupConsoles, keeping the fields it does not know.
+func (m *PickupConsoles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupConsoles with the fields it kept.
+func (m PickupConsoles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupCreate is POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.
+//
+// From pickup-create.
+type PickupCreate struct {
+	Schema   int64    `json:"schema" lantern:"required"`
+	ClientID string   `json:"client_id" lantern:"required"`
+	Platform string   `json:"platform" lantern:"required"`
+	TitleIds []string `json:"title_ids" lantern:"required"`
+	Consoles []string `json:"consoles"`
+	All      *bool    `json:"all"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupCreate, keeping the fields it does not know.
+func (m *PickupCreate) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupCreate with the fields it kept.
+func (m PickupCreate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupCreated is the answer to POST <base>/v1/pickups (SPEC.md § 23.2).
+//
+// From pickup-created.
+type PickupCreated struct {
+	Schema  int64                  `json:"schema" lantern:"required"`
+	Items   []Pickup               `json:"items" lantern:"required"`
+	Refused []PickupCreatedRefused `json:"refused" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupCreated, keeping the fields it does not know.
+func (m *PickupCreated) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupCreated with the fields it kept.
+func (m PickupCreated) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupCreatedRefused is pickupCreatedRefused.
+//
+// From pickup-created/refused[].
+type PickupCreatedRefused struct {
+	TitleID string `json:"title_id" lantern:"required"`
+	Console string `json:"console" lantern:"required"`
+	Reason  string `json:"reason" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupCreatedRefused, keeping the fields it does not know.
+func (m *PickupCreatedRefused) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupCreatedRefused with the fields it kept.
+func (m PickupCreatedRefused) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PickupState is PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).
+//
+// From pickup-state.
+type PickupState struct {
+	Schema int64   `json:"schema" lantern:"required"`
+	State  string  `json:"state" lantern:"required"`
+	Reason *string `json:"reason"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PickupState, keeping the fields it does not know.
+func (m *PickupState) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PickupState with the fields it kept.
+func (m PickupState) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Pickups is GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).
+//
+// From pickups.
+type Pickups struct {
+	Schema int64    `json:"schema" lantern:"required"`
+	Items  []Pickup `json:"items" lantern:"required"`
+	Total  *int64   `json:"total"`
+	Next   *string  `json:"next" lantern:"required,nullable"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Pickups, keeping the fields it does not know.
+func (m *Pickups) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Pickups with the fields it kept.
+func (m Pickups) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // Problem is every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 //
 // From problem.
 type Problem struct {
-	Schema   int64   `json:"schema" lantern:"required"`
-	Type     *string `json:"type"`
-	Title    *string `json:"title"`
-	Status   int64   `json:"status" lantern:"required"`
-	Detail   *string `json:"detail"`
-	Code     string  `json:"code" lantern:"required"`
-	Language *string `json:"language"`
+	Schema      int64        `json:"schema" lantern:"required"`
+	Type        *string      `json:"type"`
+	Title       *string      `json:"title"`
+	Status      int64        `json:"status" lantern:"required"`
+	Detail      *string      `json:"detail"`
+	Code        string       `json:"code" lantern:"required"`
+	Language    *string      `json:"language"`
+	Maintenance *Maintenance `json:"maintenance" lantern:"tolerant"`
+	Queue       *QueuePlace  `json:"queue" lantern:"tolerant"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2060,6 +2472,28 @@ func (m *Problem) UnmarshalJSON(data []byte) error { return model.Decode(data, m
 
 // MarshalJSON writes Problem with the fields it kept.
 func (m Problem) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// QueuePlace is where the calling device stands in the line for files (SPEC.md § 25).
+//
+// From common.json#/$defs/queue.
+type QueuePlace struct {
+	Schema   *int64 `json:"schema"`
+	State    string `json:"state" lantern:"required"`
+	Position *int64 `json:"position" lantern:"tolerant"`
+	Wait     *int64 `json:"wait" lantern:"tolerant"`
+	Retry    *int64 `json:"retry" lantern:"tolerant"`
+	Keep     *int64 `json:"keep" lantern:"tolerant"`
+	Priority *bool  `json:"priority" lantern:"tolerant"`
+	Passes   *int64 `json:"passes" lantern:"tolerant"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads QueuePlace, keeping the fields it does not know.
+func (m *QueuePlace) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes QueuePlace with the fields it kept.
+func (m QueuePlace) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // RequestCreate is POST <base>/v1/requests (SPEC.md § 11); platform defaults to the client's.
 //
@@ -2174,9 +2608,12 @@ func (m Sections) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From sections/sections[].
 type Section struct {
-	ID    string   `json:"id" lantern:"required"`
-	Title string   `json:"title" lantern:"required"`
-	Apps  []string `json:"apps" lantern:"required"`
+	ID         string                  `json:"id" lantern:"required"`
+	Title      string                  `json:"title" lantern:"required"`
+	Apps       []string                `json:"apps" lantern:"required"`
+	Kind       *string                 `json:"kind"`
+	Period     *SectionsSectionsPeriod `json:"period"`
+	Calculated *string                 `json:"calculated"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2186,6 +2623,42 @@ func (m *Section) UnmarshalJSON(data []byte) error { return model.Decode(data, m
 
 // MarshalJSON writes Section with the fields it kept.
 func (m Section) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// SectionsSectionsPeriod is the first and the last week counted.
+//
+// From sections/sections[]/period.
+type SectionsSectionsPeriod struct {
+	FirstWeek string `json:"first_week" lantern:"required"`
+	LastWeek  string `json:"last_week" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads SectionsSectionsPeriod, keeping the fields it does not know.
+func (m *SectionsSectionsPeriod) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes SectionsSectionsPeriod with the fields it kept.
+func (m SectionsSectionsPeriod) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// SharedTitles is the message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.
+//
+// From shared-titles.
+type SharedTitles struct {
+	Schema   int64    `json:"schema" lantern:"required"`
+	Lantern  string   `json:"lantern" lantern:"required"`
+	State    string   `json:"state" lantern:"required"`
+	Platform string   `json:"platform" lantern:"required"`
+	TitleIds []string `json:"title_ids" lantern:"required"`
+	Complete bool     `json:"complete" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads SharedTitles, keeping the fields it does not know.
+func (m *SharedTitles) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes SharedTitles with the fields it kept.
+func (m SharedTitles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Sync is GET <base>/v1/sync (SPEC.md § 20.3): what the account keeps, and the caller's device id.
 //
@@ -2283,16 +2756,18 @@ func (m SyncWrite) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From common.json#/$defs/telemetry.
 type Telemetry struct {
-	Schema      *int64              `json:"schema"`
-	Consent     string              `json:"consent" lantern:"required"`
-	Uses        []string            `json:"uses" lantern:"required"`
-	HistoryDays *int64              `json:"history_days" lantern:"nullable"`
-	Refused     []string            `json:"refused"`
-	App         ClientApp           `json:"app" lantern:"required"`
-	System      *TelemetrySystem    `json:"system"`
-	Apps        []TelemetryApp      `json:"apps"`
-	Homebrew    []TelemetryHomebrew `json:"homebrew"`
-	Play        *TelemetryPlay      `json:"play"`
+	Schema           *int64              `json:"schema"`
+	Consent          string              `json:"consent" lantern:"required"`
+	Uses             []string            `json:"uses" lantern:"required"`
+	HistoryDays      *int64              `json:"history_days" lantern:"nullable"`
+	RankingsAccounts *int64              `json:"rankings_accounts"`
+	Refused          []string            `json:"refused"`
+	App              ClientApp           `json:"app" lantern:"required"`
+	System           *TelemetrySystem    `json:"system"`
+	Apps             []TelemetryApp      `json:"apps"`
+	Homebrew         []TelemetryHomebrew `json:"homebrew"`
+	Play             *TelemetryPlay      `json:"play"`
+	Transfers        *TelemetryTransfers `json:"transfers"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 	// Nulls holds the optional fields that were given as null, so that they are written back as null.
@@ -2427,6 +2902,43 @@ func (m *TelemetryPlayTitles) UnmarshalJSON(data []byte) error { return model.De
 
 // MarshalJSON writes TelemetryPlayTitles with the fields it kept.
 func (m TelemetryPlayTitles) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryTransfers is how fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day.
+//
+// From common.json#/$defs/telemetry_transfers.
+type TelemetryTransfers struct {
+	FirstWeek string                   `json:"first_week" lantern:"required"`
+	LastWeek  string                   `json:"last_week" lantern:"required"`
+	Groups    []TelemetryTransferGroup `json:"groups" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryTransfers, keeping the fields it does not know.
+func (m *TelemetryTransfers) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryTransfers with the fields it kept.
+func (m TelemetryTransfers) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryTransferGroup is the downloads of one link and one storage, each pair once (SPEC.md § 5.10).
+//
+// From common.json#/$defs/telemetry_transfer_group.
+type TelemetryTransferGroup struct {
+	Link      *string          `json:"link"`
+	Bars      *int64           `json:"bars"`
+	Storage   *string          `json:"storage"`
+	Downloads int64            `json:"downloads" lantern:"required"`
+	Rate      int64            `json:"rate" lantern:"required"`
+	SlowedBy  map[string]int64 `json:"slowed_by" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryTransferGroup, keeping the fields it does not know.
+func (m *TelemetryTransferGroup) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryTransferGroup with the fields it kept.
+func (m TelemetryTransferGroup) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // TelemetryEntries is GET <base>/v1/telemetry: what the server keeps of the account's consoles, the last received first (SPEC.md § 5.10).
 //
@@ -2741,6 +3253,8 @@ var DocumentNames = []string{
 	"cheat-write",
 	"cheats",
 	"chunk-index",
+	"companion-invitation",
+	"companions",
 	"discovery",
 	"discovery-peer",
 	"discovery-request",
@@ -2759,16 +3273,31 @@ var DocumentNames = []string{
 	"message-read",
 	"messages",
 	"missing-request",
+	"offline",
+	"offline-card",
+	"offline-card-request",
+	"offline-files",
+	"offline-withdrawn",
 	"pairing-code",
 	"pairing-request",
 	"pairing-token",
+	"pickup",
+	"pickup-console",
+	"pickup-console-update",
+	"pickup-consoles",
+	"pickup-create",
+	"pickup-created",
+	"pickup-state",
+	"pickups",
 	"problem",
+	"queue",
 	"request",
 	"request-create",
 	"requests",
 	"save",
 	"saves",
 	"sections",
+	"shared-titles",
 	"sync",
 	"sync-collection",
 	"sync-write",
@@ -2837,6 +3366,10 @@ func NewDocument(name string) any {
 		return new(CheatSets)
 	case "chunk-index":
 		return new(ChunkIndex)
+	case "companion-invitation":
+		return new(CompanionInvitation)
+	case "companions":
+		return new(Companions)
 	case "discovery":
 		return new(Discovery)
 	case "discovery-peer":
@@ -2873,14 +3406,42 @@ func NewDocument(name string) any {
 		return new(Messages)
 	case "missing-request":
 		return new(MissingRequest)
+	case "offline":
+		return new(Offline)
+	case "offline-card":
+		return new(OfflineCard)
+	case "offline-card-request":
+		return new(OfflineCardRequest)
+	case "offline-files":
+		return new(OfflineFiles)
+	case "offline-withdrawn":
+		return new(OfflineWithdrawn)
 	case "pairing-code":
 		return new(PairingCode)
 	case "pairing-request":
 		return new(PairingRequest)
 	case "pairing-token":
 		return new(PairingToken)
+	case "pickup":
+		return new(Pickup)
+	case "pickup-console":
+		return new(PickupConsole)
+	case "pickup-console-update":
+		return new(PickupConsoleUpdate)
+	case "pickup-consoles":
+		return new(PickupConsoles)
+	case "pickup-create":
+		return new(PickupCreate)
+	case "pickup-created":
+		return new(PickupCreated)
+	case "pickup-state":
+		return new(PickupState)
+	case "pickups":
+		return new(Pickups)
 	case "problem":
 		return new(Problem)
+	case "queue":
+		return new(QueuePlace)
 	case "request":
 		return new(TitleRequest)
 	case "request-create":
@@ -2893,6 +3454,8 @@ func NewDocument(name string) any {
 		return new(Saves)
 	case "sections":
 		return new(Sections)
+	case "shared-titles":
+		return new(SharedTitles)
 	case "sync":
 		return new(Sync)
 	case "sync-collection":

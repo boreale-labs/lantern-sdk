@@ -21,6 +21,7 @@ class LoopbackTransport final : public Transport
     }
 
     [[nodiscard]] Result<void> send(const Request& request, ResponseHandler& handler) override;
+    [[nodiscard]] bool streams_bodies() const noexcept override { return true; }
 
     // The number of requests sent, for the tests.
     [[nodiscard]] std::size_t requests() const noexcept { return requests_; }

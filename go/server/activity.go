@@ -197,6 +197,13 @@ func (s *Server) noteActivity(ctx context.Context, user, deviceID, device string
 	if s.activity == nil {
 		return
 	}
+	defer s.underway.begin().end()
+	if there, err := s.remains(ctx, user); err != nil || !there {
+		if err != nil {
+			s.failed(nil, err)
+		}
+		return
+	}
 	now := s.now()
 	item.ID, item.User, item.DeviceID, item.Device, item.Time = randomID("a_", 9), user, deviceID, device, second(now)
 	if _, err := s.activity.Add(ctx, item, second(now.Add(-day))); err != nil {

@@ -5,7 +5,7 @@
  */
 
 import assert from "node:assert/strict";
-import { chmodSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -954,6 +954,23 @@ describe("SqliteEventHub", () => {
     const idle = Date.now();
     await hub.wait(100);
     assert.ok(Date.now() - idle >= 90);
+    hub.close();
+  });
+
+  test("what is forgotten of an account leaves the file and its log", () => {
+    const path = file("events");
+    const hub = new SqliteEventHub(path);
+    const held = (): boolean => [path, `${path}-wal`].some((name) => readFileSync(name).includes("a-very-own-console"));
+    hub.emit("save", { device: "a-very-own-console" }, { user: "lea" });
+    hub.emit("message", { unread: { lea: 2, noa: 1 }, unread_quiet: { lea: 1 } });
+    assert.equal(held(), true);
+    hub.forget("lea");
+    assert.equal(held(), false);
+    assert.deepEqual(
+      hub.after(0).map((e) => [e.seq, e.data]),
+      [[2, { schema: 1, unread: { noa: 1 }, unread_quiet: {} }]],
+    );
+    assert.deepEqual([hub.seq, hub.floor], [2, 0]);
     hub.close();
   });
 

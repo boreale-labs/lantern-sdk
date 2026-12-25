@@ -34,8 +34,15 @@ func (s *Server) setupAccounts(opts Options) error {
 	if opts.Scheme != "" && opts.Scheme != "http" && opts.Scheme != "https" {
 		return errors.New(`lantern: Scheme is "http" or "https"`)
 	}
+	var err error
+	if s.proxies, err = trustedProxiesOf(opts.TrustedProxies); err != nil {
+		return err
+	}
+	if len(s.proxies) > 0 && opts.ClientAddr != nil {
+		return errors.New("lantern: ClientAddr or TrustedProxies, not both")
+	}
 	if opts.Accounts == nil {
-		if opts.BoundOnly || opts.Skew != 0 || opts.Verify != "" || opts.Approval != nil || opts.SPKI != "" ||
+		if opts.BoundOnly || opts.Skew != 0 || opts.NonceLimit != 0 || opts.NonceNetworkLimit != 0 || opts.Verify != "" || opts.Approval != nil || opts.SPKI != "" ||
 			opts.PairInterval != 0 || opts.PairExpires != 0 || opts.TokenLifetime != 0 {
 			return errors.New("lantern: tokens, pairing and signatures need Options.Accounts")
 		}
@@ -50,7 +57,20 @@ func (s *Server) setupAccounts(opts Options) error {
 		return errors.New("lantern: Skew is 60 to 900 seconds (SPEC.md § 5.4)")
 	}
 	s.skew = time.Duration(skew) * time.Second
-	s.nonces = newNonces(s.skew)
+	if opts.NonceLimit < 0 {
+		return errors.New("lantern: NonceLimit is 1 or more, or 0 for the default")
+	}
+	limit := opts.NonceLimit
+	if limit == 0 {
+		limit = defaultNonceLimit
+	}
+	if opts.NonceNetworkLimit < 0 {
+		return errors.New("lantern: NonceNetworkLimit is 1 or more, or 0 for the default")
+	}
+	s.nonces = newNonces(s.skew, limit)
+	if opts.NonceNetworkLimit > 0 {
+		s.nonces.perNetwork = opts.NonceNetworkLimit
+	}
 	s.verify = opts.Verify
 	if s.verify == "" {
 		s.verify = "/pair"
@@ -117,7 +137,7 @@ func (s *Server) offered(family string) bool {
 	case "changes":
 		return s.journal() != nil
 	case "sections":
-		return s.sectionSource() != nil
+		return s.sectionSource() != nil || s.ranks()
 	case "homebrew":
 		return s.homebrewSource() != nil
 	case "cheats":
@@ -128,6 +148,8 @@ func (s *Server) offered(family string) bool {
 		return s.saves != nil
 	case "encrypted_saves":
 		return s.saves != nil && s.encrypted
+	case "app_backups": // closed to new ones, it stays offered (L-9.5-22)
+		return s.appBackups != nil && s.AppBackupsMode() != AppBackupsOff
 	case "requests":
 		return s.requests != nil
 	case "admin":
@@ -142,10 +164,20 @@ func (s *Server) offered(family string) bool {
 		return s.messages != nil
 	case "admin.messages":
 		return s.admin() != nil && s.messages != nil
+	case "messages.image":
+		return s.messages != nil && s.MessageParts().Image > 0
+	case "admin.messages.image":
+		return s.admin() != nil && s.messages != nil && s.MessageParts().Image > 0
+	case "telemetry": // off, at 0 only once nothing is kept (L-5.10-5)
+		return s.telemetry != nil && s.telemetry.offered()
 	case "events":
 		return s.events != nil
 	case "peers":
 		return s.grantKey != nil
+	case "queue":
+		return s.Queue() != nil
+	case "offline":
+		return !s.OfflineSettings().Off
 	case "sync", "sync.write":
 		return s.sync != nil
 	case "deltas":
@@ -175,6 +207,11 @@ func (s *Server) account(r *http.Request) (*caller, *Problem) {
 	}
 	if s.accounts == nil {
 		return nil, unauthorized("Unknown, revoked or expired token.", true)
+	}
+	if planned := s.maintenance.Planned(); planned != nil && planned.AccountsUnread {
+		if said := s.maintenance.document(); said != nil && said.Active { // never 401: nobody can say what the token is worth (L-4.4-5)
+			return nil, maintenanceProblem(&lantern.Maintenance{Active: true, Retry: said.Retry}, "")
+		}
 	}
 	device, err := s.accounts.DeviceOf(r.Context(), value)
 	if err != nil {
@@ -227,6 +264,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 	if c.state == "anonymous" && !s.mayUse(c, family) {
 		return unauthorized("This server asks for a token.", false)
 	}
+	if c.state == "anonymous" && family == "sections" && s.sectionSource() == nil { // even where the library is public (L-5.10-55)
+		return unauthorized("The rankings are for the accounts.", false)
+	}
 	if family == "sign_out" { // whatever the token's scopes, and a frozen account's device too (L-5.8-7)
 		return nil
 	}
@@ -240,6 +280,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 			return NewProblem(403, "forbidden", "This account may read no event.")
 		}
 		return NewProblem(403, "forbidden", "This account lacks the scope "+scopeOf[family]+".")
+	}
+	if family == "offline" && (c.key == nil || c.deviceID == "") { // L-27-1
+		return NewProblem(403, "forbidden", "Permits are for a paired device whose token is bound to a key.")
 	}
 	return nil
 }
@@ -258,6 +301,9 @@ func (s *Server) mayUse(c *caller, family string) bool {
 		}
 		return false
 	}
+	if family == "messages.image" && slices.Contains(c.scopes, "admin") { // who may see a message with it (L-5.9-37)
+		return true
+	}
 	return slices.Contains(c.scopes, scopeOf[family])
 }
 
@@ -267,7 +313,8 @@ var scopeOf = map[string]string{
 	"cheats": "cheats", "cheats.write": "cheats.write", "saves": "saves", "encrypted_saves": "saves", "requests": "requests",
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
-	"admin.messages": "admin",
+	"messages.image": "messages", "admin.messages": "admin", "admin.messages.image": "admin", "telemetry": "account",
+	"app_backups": "app_backups", "queue": "library", "offline": "library",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

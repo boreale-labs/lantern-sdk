@@ -14,6 +14,7 @@ import 'package:lantern_protocol/lantern_protocol.dart';
 import 'package:lantern_protocol/server.dart';
 
 import '../example/_demo_library.dart';
+import '../example/_demo_line.dart';
 
 const String _host = '127.0.0.1:8080';
 
@@ -68,6 +69,7 @@ Future<void> main() async {
         'events',
         'sync.read',
         'sync.write',
+        'app_backups',
       ]),
     );
   final server = LanternServer(
@@ -76,6 +78,7 @@ Future<void> main() async {
       uid: demoUid,
       name: 'Demo shelf',
       base: demoBase,
+      queue: DemoLine(1),
       auth: ServerAuth(
         accounts,
         MemoryTokens(),
@@ -83,9 +86,15 @@ Future<void> main() async {
         admin: accounts,
       ),
       saves: SaveOptions(MemorySaves()),
+      appBackups: AppBackupOptions(
+        MemoryAppBackups(),
+        mode: AppBackupsMode.open,
+      ),
       requests: MemoryRequests(),
       activity: MemoryActivity(),
       messages: MemoryMessages(),
+      telemetry: MemoryTelemetry(),
+      telemetrySettings: const TelemetrySettings(uses: telemetryUses),
       events: const EventOptions(),
       sync: MemorySyncStore(entropy: entropy),
       peers: const PeersOptions(),
@@ -110,6 +119,7 @@ Future<void> main() async {
         'events',
         'sync.read',
         'sync.write',
+        'app_backups',
       ],
       'key': key.document,
     },

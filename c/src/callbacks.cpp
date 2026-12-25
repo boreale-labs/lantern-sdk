@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -421,6 +422,10 @@ lantern::Result<void> CallbackTransport::send(
     if (request.check != nullptr && !callbacks().checks_peers)
         return lantern::fail(lantern::Category::unsupported,
             "the app's transport does not check a peer's certificate (checks_peers)");
+    // Nor does one that would judge a mirror by the server's own pin get the grant for it (§ 19.7)
+    if (request.check == nullptr && request.by_ca && !callbacks().judges_mirrors)
+        return lantern::fail(lantern::Category::unsupported,
+            "the app's transport does not judge a mirror's certificate (judges_mirrors)");
     // Every lantern_str the app gets is NUL-terminated: the URL and each
     // header are copied for the call
     const lantern::Allocator allocator(resource());
@@ -450,7 +455,15 @@ lantern::Result<void> CallbackTransport::send(
     lantern_connection_check check { request.check };
     if (request.check != nullptr)
         out.check = &check;
-    lantern_response response { &handler, out.check };
+    out.by_ca = request.check == nullptr && request.by_ca;
+    lantern_connection_check witness { request.witness };
+    if (out.by_ca && request.witness != nullptr && request.url.starts_with("https://"))
+        out.witness = &witness;
+    out.patience_ms = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(request.patience.count(), 0, std::numeric_limits<std::uint32_t>::max()));
+    out.within_ms = static_cast<std::uint32_t>(
+        std::clamp<std::int64_t>(request.within.count(), 0, std::numeric_limits<std::uint32_t>::max()));
+    lantern_response response { &handler, out.check != nullptr ? out.check : out.witness };
     lantern_error error         = fresh_error();
     const lantern_status status = callbacks().send(callbacks().user, &out, &response, &error);
     if (status != LANTERN_OK)

@@ -8,7 +8,9 @@ among them, with a RequestStore (MemoryRequests) requests for games, with an Act
 SqliteActivity) what each account's devices did, and with a MessageStore (MemoryMessages, SqliteMessages) the
 messages between the accounts and the administrators, and with an AppBackupStore (MemoryAppBackups,
 FileAppBackups) the apps' own backups, which it cannot read, and with a TelemetryStore (MemoryTelemetry,
-SqliteTelemetry) what their consoles say of themselves once their user agreed. The pieces it is made of
+SqliteTelemetry) what their consoles say of themselves once their user agreed, and with a PickupStore (MemoryPickups,
+SqlitePickups) the games left for a console, and with an OfflineStore (SqliteOffline, MemoryOffline) what it signed for
+when it is away. The pieces it is made of
 (problem+json, cursors, files with ranges and digests, the platform filter,
 the handshake, the pairing desk, LAN discovery) are usable on their own.
 Flask and FastAPI adapters are in lantern.server.flask and
@@ -55,16 +57,50 @@ from lantern.server.library import (
     make_package,
     zip_manifest,
 )
-from lantern.server.messages import MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject
+from lantern.server.line import FileLine, LineCaller, LineFile
+from lantern.server.maintenance import Maintenance, Planned
+from lantern.server.message_parts import MessageParts
+from lantern.server.messages import (
+    MemoryMessages,
+    MessageLimits,
+    MessageStore,
+    Recipient,
+    StoredImage,
+    StoredMessage,
+    Subject,
+    Target,
+)
+from lantern.server.offline import (
+    MemoryOffline,
+    MirrorNamer,
+    MirrorQuery,
+    OfflineSettings,
+    OfflineStore,
+    SqliteOffline,
+)
+from lantern.server.pace import Pace, PaceQuery, Pacer
 from lantern.server.paging import Cursors, Sealer, SinceTokens, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page
+from lantern.server.pickups import (
+    LeftPickups,
+    MemoryPickups,
+    PickupLimits,
+    PickupRefusal,
+    PickupStore,
+    SentPickups,
+    StoredConsole,
+    StoredPickup,
+)
+from lantern.server.rankings import Rankings
 from lantern.server.saves import FileSaveStore, MemorySaveStore, SaveLimits, SaveStore, UploadSession
 from lantern.server.secrets_file import SecretsFile, SecretsSchemaError
+from lantern.server.sources import SourceNamer, SourceQuery, spread
 from lantern.server.sqlite_accounts import AccountsSchemaError, SqliteAccounts
 from lantern.server.sqlite_activity import SqliteActivity
 from lantern.server.sqlite_events import SqliteEventHub
 from lantern.server.sqlite_journal import SqliteJournal
 from lantern.server.sqlite_messages import SqliteMessages
+from lantern.server.sqlite_pickups import SqlitePickups
 from lantern.server.sqlite_requests import SqliteRequests
 from lantern.server.sqlite_sync import SqliteSync
 from lantern.server.sqlite_telemetry import SqliteTelemetry
@@ -76,7 +112,14 @@ from lantern.server.telemetry import (
     TelemetrySettings,
     TelemetryStore,
 )
-from lantern.server.title_requests import MemoryRequests, RequestStore, StoredRequest
+from lantern.server.title_requests import (
+    MemoryRequests,
+    RequestAnswers,
+    RequestDecider,
+    RequestStore,
+    StoredRequest,
+)
+from lantern.server.views import View, Viewer
 
 __all__ = [
     "DELTAS_MAX",
@@ -98,27 +141,50 @@ __all__ = [
     "Device",
     "DiscoveryResponder",
     "FileAppBackups",
+    "FileLine",
     "FileRef",
     "FileSaveStore",
     "Invitation",
     "Journal",
     "LanternApp",
+    "LeftPickups",
     "Library",
     "Limiter",
+    "LineCaller",
+    "LineFile",
+    "Maintenance",
     "MediaSource",
     "MemoryAccounts",
     "MemoryActivity",
     "MemoryAppBackups",
     "MemoryLibrary",
     "MemoryMessages",
+    "MemoryOffline",
+    "MemoryPickups",
     "MemoryRequests",
     "MemorySaveStore",
     "MemoryTelemetry",
     "MessageLimits",
+    "MessageParts",
     "MessageStore",
+    "MirrorNamer",
+    "MirrorQuery",
+    "OfflineSettings",
+    "OfflineStore",
+    "Pace",
+    "PaceQuery",
+    "Pacer",
     "PairingDesk",
     "Pending",
+    "PickupLimits",
+    "PickupRefusal",
+    "PickupStore",
+    "Planned",
     "ProblemError",
+    "Rankings",
+    "Recipient",
+    "RequestAnswers",
+    "RequestDecider",
     "RequestStore",
     "SaveLimits",
     "SaveStore",
@@ -126,30 +192,41 @@ __all__ = [
     "SecretsFile",
     "SecretsSchemaError",
     "SectionSource",
+    "SentPickups",
     "ServerAbout",
     "ServerRequest",
     "ServerResponse",
     "SinceTokens",
+    "SourceNamer",
+    "SourceQuery",
     "SqliteAccounts",
     "SqliteActivity",
     "SqliteEventHub",
     "SqliteJournal",
     "SqliteMessages",
+    "SqliteOffline",
+    "SqlitePickups",
     "SqliteRequests",
     "SqliteSync",
     "SqliteTelemetry",
     "StoredActivity",
     "StoredAppBackup",
+    "StoredConsole",
+    "StoredImage",
     "StoredMessage",
+    "StoredPickup",
     "StoredRequest",
     "StoredTelemetry",
     "Subject",
+    "Target",
     "TelemetryHistory",
     "TelemetryRecords",
     "TelemetrySettings",
     "TelemetryStore",
     "UploadSession",
     "User",
+    "View",
+    "Viewer",
     "advertise_dnssd",
     "approval_page",
     "check_content_digest",
@@ -164,5 +241,6 @@ __all__ = [
     "platform_of",
     "problem_response",
     "read_document",
+    "spread",
     "zip_manifest",
 ]

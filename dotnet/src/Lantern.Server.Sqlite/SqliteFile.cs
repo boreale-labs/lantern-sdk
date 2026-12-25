@@ -26,9 +26,14 @@ internal sealed class SqliteFile : IDisposable
 
     private readonly Lock _lock = new();
     private readonly SqliteConnection _db;
+    private readonly bool _erases;
 
-    /// <summary>Opens the file, and makes the tables in one that has none.</summary>
-    internal SqliteFile(string path, string what, long schema, string tables)
+    /// <summary>
+    /// Opens the file, and makes the tables in one that has none. With <paramref name="erases"/>, what is erased leaves the file
+    /// too: its pages are overwritten, and its log is emptied after each write; with <paramref name="overwrites"/> alone, its
+    /// owner empties the log (<see cref="EmptyLog"/>) when that matters.
+    /// </summary>
+    internal SqliteFile(string path, string what, long schema, string tables, bool erases = false, bool overwrites = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
         path = Path.GetFullPath(path); // which SQLite cannot take for a URI or for ":memory:"
@@ -41,6 +46,7 @@ internal sealed class SqliteFile : IDisposable
             Pooling = false,    // closed when the store is
             DefaultTimeout = Patience,
         }.ConnectionString);
+        _erases = erases;
         try
         {
             _db.Open();
@@ -48,6 +54,11 @@ internal sealed class SqliteFile : IDisposable
             // None of this writes: a file of a newer version is still as it was when it is refused. In WAL, NORMAL syncs
             // at checkpoints, not at each commit: a crash may lose the last commits but never corrupts the file.
             Execute(string.Create(CultureInfo.InvariantCulture, $"PRAGMA busy_timeout = {Patience * 1000}; PRAGMA synchronous = NORMAL"));
+            if (erases || overwrites)
+            {
+                Execute("PRAGMA secure_delete = ON");
+            }
+
             Version(what, schema);
 
             // SQLite refuses this one at once, whatever its busy timeout, when another connection turns the log on or makes
@@ -131,17 +142,36 @@ internal sealed class SqliteFile : IDisposable
             using var transaction = _db.BeginTransaction(deferred: false);
             var result = change();
             transaction.Commit();
+            transaction.Dispose();
+            if (_erases)
+            {
+                EmptyLog();
+            }
+
             return result;
         }
     }
 
-    /// <summary>One statement, or several, that give nothing.</summary>
-    internal void Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
+    /// <summary>Has what was erased leave the log too; another connection that reads puts it off, no more.</summary>
+    internal void EmptyLog() => Execute("PRAGMA wal_checkpoint(TRUNCATE)");
+
+    /// <summary>What <paramref name="read"/> reads is of one moment, whatever other connections write; it waits for none of them.</summary>
+    internal T Read<T>(Func<T> read)
+    {
+        lock (_lock)
+        {
+            using var transaction = _db.BeginTransaction(deferred: true);
+            return read();
+        }
+    }
+
+    /// <summary>One statement, or several, that give nothing; how many rows they changed.</summary>
+    internal int Execute(string sql, params ReadOnlySpan<(string Name, object? Value)> values)
     {
         lock (_lock)
         {
             using var command = Command(sql, values);
-            command.ExecuteNonQuery();
+            return command.ExecuteNonQuery();
         }
     }
 
@@ -186,6 +216,12 @@ internal sealed class SqliteFile : IDisposable
 
     /// <summary>An optional text of a row.</summary>
     internal static string? Text(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : row.GetString(column);
+
+    /// <summary>An optional time of a row.</summary>
+    internal static long? OptionalTime(SqliteDataReader row, int column) => row.IsDBNull(column) ? null : Time(row, column);
+
+    /// <summary>An optional time, as it is kept.</summary>
+    internal static string? TimeText(long? time) => time is { } t ? ServerTime.FormatRfc3339(t) : null;
 
     /// <summary>A time of a row, kept in RFC 3339, which sorts as text.</summary>
     internal static long Time(SqliteDataReader row, int column)

@@ -27,8 +27,6 @@ namespace
 
 constexpr std::size_t profile_limit = 64;
 constexpr std::size_t note_limit    = 120;
-// The pieces a streamed body is read in.
-constexpr std::size_t piece_size = std::size_t { 32 } * 1024;
 // I-JSON's largest integer (§ 2.3): 2^53 - 1.
 constexpr std::uint64_t max_safe = 9007199254740991ULL;
 constexpr std::array<std::string_view, 5> save_kinds { "account", "device", "bcat", "cache", "other" };
@@ -43,12 +41,6 @@ bool is_slot(std::string_view text) noexcept
                 return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.'
                     || c == '_' || c == '-';
             });
-}
-
-bool is_key_id(std::string_view text) noexcept
-{
-    return text.size() == 16
-        && std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
 }
 
 // At most `limit` bytes, without control characters.
@@ -136,18 +128,6 @@ std::optional<String> percent_decoded(std::string_view text, const Allocator& al
     }
     if (!valid_utf8(out))
         return std::nullopt;
-    return out;
-}
-
-// "s_" or "u_" and a random token (letters, digits, `_` and `-`).
-std::expected<String, ProblemError> new_id(
-    const ServerState& state, std::string_view prefix, std::size_t bytes)
-{
-    std::array<std::uint8_t, 18> raw {};
-    if (!state.random->fill(std::span(raw.data(), bytes)))
-        return std::unexpected(internal_error(state));
-    String out(prefix, state.allocator);
-    base64url_encode(std::span<const std::uint8_t>(raw.data(), bytes), out);
     return out;
 }
 
@@ -313,21 +293,7 @@ std::optional<ProblemError> check_archive(const ServerState& state, std::span<co
     const std::string_view bytes(reinterpret_cast<const char*>(head.data()), head.size());
     if (encryption)
     {
-        bool fits = bytes.size() >= 16 && bytes.starts_with(e2e_magic);
-        if (fits)
-        {
-            // The key id's 8 bytes as hex
-            std::array<char, 16> hex {};
-            for (std::size_t i = 0; i < 8; ++i)
-            {
-                constexpr std::string_view digits = "0123456789abcdef";
-                const auto byte                   = static_cast<unsigned char>(bytes[8 + i]);
-                hex[2 * i]                        = digits[byte >> 4U];
-                hex[2 * i + 1]                    = digits[byte & 0x0fU];
-            }
-            fits = std::string_view(hex.data(), hex.size()) == encryption->key_id;
-        }
-        if (!fits)
+        if (!begins_with_key(head, e2e_magic, encryption->key_id))
             return bad_request(
                 state, "An encrypted backup begins with LTNE2E01 and its key id (SPEC.md § 9.4).");
         return std::nullopt;
@@ -335,12 +301,6 @@ std::optional<ProblemError> check_archive(const ServerState& state, std::span<co
     if (!bytes.starts_with("PK\x03\x04") && !bytes.starts_with("PK\x05\x06"))
         return bad_request(state, "A save is a zip archive (SPEC.md § 9.1).");
     return std::nullopt;
-}
-
-ProblemError digest_problem(const ServerState& state)
-{
-    return make_problem(
-        state, 422, Code::digest_mismatch, "The body does not match its Content-Digest.", "Digest mismatch");
 }
 
 // What a body weighs once read: its SHA-256 and its first 16 bytes.
@@ -361,43 +321,6 @@ class Tally
     std::array<std::byte, 16> head_ {};
     std::size_t head_size_ = 0;
 };
-
-enum class Pumped : std::uint8_t
-{
-    done,
-    cut, // the body ended before its length
-    refused, // the sink failed
-};
-
-// Hands the request's body to `sink` (a bool(span) that says whether to go on), whole when the adapter
-// buffered it, in pieces when it did not.
-template <class Sink> Pumped pump(const ServerState& state, const ServerRequest& request, const Sink& sink)
-{
-    if (request.stream == nullptr)
-        return request.body.empty() || sink(request.body) ? Pumped::done : Pumped::refused;
-    Vector<std::byte> buffer(piece_size, std::byte {}, state.allocator);
-    std::uint64_t left = request.stream_length;
-    while (left != 0)
-    {
-        const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, buffer.size()));
-        const auto got         = request.stream->read(std::span(buffer.data(), want));
-        if (!got || *got == 0 || *got > want)
-            return Pumped::cut;
-        if (!sink(std::span<const std::byte>(buffer.data(), *got)))
-            return Pumped::refused;
-        left -= *got;
-    }
-    return Pumped::done;
-}
-
-// The sha-256 a Content-Digest announces: 400 for one this server cannot read.
-std::expected<Digest, ProblemError> announced_digest(const ServerState& state, std::string_view header)
-{
-    const ParsedDigest parsed = parse_digest_field(header);
-    if (parsed.state != DigestField::sha256)
-        return std::unexpected(bad_request(state, "Content-Digest gives no sha-256 this server reads."));
-    return parsed.sha256;
-}
 
 enum class Admission : std::uint8_t
 {
@@ -574,6 +497,73 @@ String upload_address(const ServerState& state, std::string_view id)
 
 } // namespace
 
+bool is_key_id(std::string_view text) noexcept
+{
+    return text.size() == 16
+        && std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+SaveEncryption encryption_field(std::string_view text, const Allocator& allocator)
+{
+    const std::size_t semicolon = text.find(';');
+    SaveEncryption given(allocator);
+    given.scheme.assign(trim(text.substr(0, semicolon)));
+    std::string_view params
+        = semicolon == std::string_view::npos ? std::string_view {} : text.substr(semicolon + 1);
+    while (!params.empty())
+    {
+        const std::size_t next      = params.find(';');
+        const std::string_view part = trim(params.substr(0, next));
+        const std::size_t equals    = part.find('=');
+        if (equals != std::string_view::npos && trim(part.substr(0, equals)) == "key_id")
+            given.key_id.assign(trim(part.substr(equals + 1)));
+        params = next == std::string_view::npos ? std::string_view {} : params.substr(next + 1);
+    }
+    return given;
+}
+
+bool begins_with_key(
+    std::span<const std::byte> bytes, std::string_view magic, std::string_view key_id) noexcept
+{
+    constexpr std::string_view digits = "0123456789abcdef";
+    if (bytes.size() < magic.size() + key_id.size() / 2)
+        return false;
+    if (std::string_view(reinterpret_cast<const char*>(bytes.data()), magic.size()) != magic)
+        return false;
+    for (std::size_t i = 0; i < key_id.size(); ++i)
+    {
+        const auto byte = std::to_integer<unsigned>(bytes[magic.size() + i / 2]);
+        if (digits[i % 2 == 0 ? byte >> 4U : byte & 0x0fU] != key_id[i])
+            return false;
+    }
+    return true;
+}
+
+std::expected<String, ProblemError> new_id(
+    const ServerState& state, std::string_view prefix, std::size_t bytes)
+{
+    std::array<std::uint8_t, 18> raw {};
+    if (!state.random->fill(std::span(raw.data(), bytes)))
+        return std::unexpected(internal_error(state));
+    String out(prefix, state.allocator);
+    base64url_encode(std::span<const std::uint8_t>(raw.data(), bytes), out);
+    return out;
+}
+
+ProblemError digest_problem(const ServerState& state)
+{
+    return make_problem(
+        state, 422, Code::digest_mismatch, "The body does not match its Content-Digest.", "Digest mismatch");
+}
+
+std::expected<Digest, ProblemError> announced_digest(const ServerState& state, std::string_view header)
+{
+    const ParsedDigest parsed = parse_digest_field(header);
+    if (parsed.state != DigestField::sha256)
+        return std::unexpected(bad_request(state, "Content-Digest gives no sha-256 this server reads."));
+    return parsed.sha256;
+}
+
 Answer saves_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
 {
     const auto platform = platform_param(state, request);
@@ -718,23 +708,7 @@ Answer save_post_route(
     fields.profile = profile;
     fields.note    = note;
     if (const auto text = request.header("Lantern-Save-Encryption"))
-    {
-        const std::size_t semicolon = text->find(';');
-        SaveEncryption given(state.allocator);
-        given.scheme.assign(trim(text->substr(0, semicolon)));
-        std::string_view params
-            = semicolon == std::string_view::npos ? std::string_view {} : text->substr(semicolon + 1);
-        while (!params.empty())
-        {
-            const std::size_t next      = params.find(';');
-            const std::string_view part = trim(params.substr(0, next));
-            const std::size_t equals    = part.find('=');
-            if (equals != std::string_view::npos && trim(part.substr(0, equals)) == "key_id")
-                given.key_id.assign(trim(part.substr(equals + 1)));
-            params = next == std::string_view::npos ? std::string_view {} : params.substr(next + 1);
-        }
-        fields.encryption = std::move(given);
-    }
+        fields.encryption = encryption_field(*text, state.allocator);
     const std::uint64_t size = request.body_size();
     auto save                = make_backup(state, caller, *platform, title_id, size, *announced, fields);
     if (!save)
@@ -770,8 +744,13 @@ Answer save_post_route(
             tally.add(piece);
             return state.saves->append(*id, piece).has_value();
         });
-    std::optional<ProblemError> refused;
-    if (pumped == Pumped::refused)
+    std::optional<Underway::Work> work;
+    std::optional<ProblemError> refused = check_again(state, request, "saves", work);
+    if (refused)
+    {
+        // Nothing of it is kept, whatever came
+    }
+    else if (pumped == Pumped::refused)
         refused = internal_error(state);
     else if (pumped == Pumped::cut)
         refused = bad_request(state, "The body ended before its Content-Length.");
@@ -917,6 +896,13 @@ Answer write_chunk(
             tally.add(piece);
             return state.saves->append(session.id, piece).has_value();
         });
+    std::optional<Underway::Work> work;
+    if (auto gone = check_again(state, request, "saves", work))
+    {
+        // Gone with its account, if that is why; else as it was before this chunk
+        std::ignore = state.saves->truncate(session.id, session.offset);
+        return std::unexpected(std::move(*gone));
+    }
     // Whole chunks are kept when the sender vouched for them; a cut one without a digest stays as far as it
     // came
     if (pumped == Pumped::refused)

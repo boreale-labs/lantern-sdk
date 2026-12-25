@@ -50,13 +50,33 @@ extension ClientAccount on Client {
     if (icon == null || icon.size < 1 || icon.size > iconLimit) {
       return null;
     }
+    final data = await _picture(
+      'icon',
+      icon.url,
+      icon.type,
+      icon.size,
+      anonymous: true,
+    );
+    return data != null && iconProblem(icon, data) == null ? data : null;
+  }
+
+  /// The bytes of an image a document describes, [size] at most, from the
+  /// server's origin alone, no redirect followed; `null` for any failure.
+  Future<Uint8List?> _picture(
+    String what,
+    String address,
+    String type,
+    int size, {
+    bool anonymous = false,
+  }) async {
     try {
-      final url = _onOriginUrl(icon.url, 'icon');
-      final call = _Call('icon', '')
+      final url = _onOriginUrl(address, what);
+      final call = _Call(what, '')
         ..url = url
-        ..headers.add(('Accept', icon.type));
+        ..headers.add(('Accept', type));
+      await _enter(_familyAt(url));
       final response = await transport.send(
-        await _prepare(call, url, anonymous: true),
+        await _prepare(call, url, anonymous: anonymous),
         timeout: _options.timeout,
       );
       _lastSpki = response.spki;
@@ -64,8 +84,7 @@ extension ClientAccount on Client {
         await _discard(response);
         return null;
       }
-      final data = await readBody(response.body, icon.size, 'icon');
-      return iconProblem(icon, data) == null ? data : null;
+      return await readBody(response.body, size, what);
     } on LanternException {
       return null;
     }
@@ -80,6 +99,23 @@ extension ClientAccount on Client {
     'account',
     AccountDetails.fromJson,
   );
+
+  /// Says whether the account agrees to tell which messages it saw (`views` in
+  /// [account], `false` at first), and gives the account. Ask its user as for
+  /// telemetry, naming it, and take no other agreement for it (L-5.9-54,
+  /// L-5.9-55). `false` erases what the server kept. `forbidden` for `true` on a
+  /// server without `limits.message_views`.
+  Future<AccountDetails> shareViews(bool share) async {
+    final call = _Call('account', '/account')
+      ..method = 'PATCH'
+      ..body = _json(AccountUpdate(schema: schema, views: share).toJson())
+      ..jsonBody = true;
+    return _document(
+      (await _send(call)).body,
+      'account',
+      AccountDetails.fromJson,
+    );
+  }
 
   /// One page of the account's devices, the last paired first (scope
   /// `account`).
@@ -139,6 +175,9 @@ extension ClientAccount on Client {
   /// token and key too: the store is the application's own.
   Future<bool> signOut() async {
     try {
+      if (_waiting.holds('account') != null) {
+        await handshake(); // the user asks: the server is looked at again
+      }
       await _adminDelete('sign-out', '/account/devices/current');
       return true;
     } on LanternException catch (error) {
@@ -278,12 +317,79 @@ extension ClientAccount on Client {
     );
   }
 
-  /// Removes a message from the account's own view; the administrators keep
-  /// theirs.
-  Future<void> removeMessage(String id) async {
+  /// Says that these messages were seen: their whole text was on the screen,
+  /// opened and read to its end, or in a poster; never one that was a notice, a
+  /// banner, a line of the list, or that was seen before its user agreed
+  /// (L-5.9-52, L-5.9-56).
+  ///
+  /// The account's `views` is read again first: `false` when it does not share
+  /// them, and nothing was sent; erase those you kept.
+  Future<bool> saySeen(Iterable<String> ids) async {
+    final all = {...ids}.toList();
+    if (all.isNotEmpty && (await account()).views != true) {
+      return false;
+    }
+    for (var at = 0; at < all.length; at += seenAtOnce) {
+      await _adminPost(
+        'messages seen',
+        '/messages/read',
+        MessageRead(
+          schema: schema,
+          seen: all.sublist(at, min(at + seenAtOnce, all.length)),
+        ).toJson(),
+        statuses: const [],
+        empty: const [204],
+      );
+    }
+    return true;
+  }
+
+  /// Sends the choice its user picked among those of a message's button
+  /// `answer`, in place of the one before, for the whole account; the message
+  /// then gives it as `chosen`. Say before the press that the administrators see
+  /// it, with the account's name. Nothing else tells the server that a button
+  /// was pressed (L-5.9-47).
+  Future<void> answerMessage(String id, String choice) async {
+    _checkMessageId(id);
+    await _send(
+      _Call('answer', '/messages/${quote(id)}/answer')
+        ..method = 'PUT'
+        ..statuses = const []
+        ..emptyStatuses = const [204]
+        ..body = _json(MessageAnswer(schema: schema, choice: choice).toJson())
+        ..jsonBody = true,
+    );
+  }
+
+  /// A message's image, checked before anything decodes it: from this server's
+  /// origin alone, no redirect followed, its size, its SHA-256, its type and its
+  /// dimensions as said (L-5.9-38). `null` when anything differs: show the
+  /// message without it, and no error.
+  Future<Uint8List?> messageImage(MessageImage image) async {
+    if (image.size < 1 || image.size > messageImageLimit) {
+      return null;
+    }
+    final data = await _picture(
+      'message image',
+      image.url,
+      image.type,
+      image.size,
+    );
+    return data != null && messageImageProblem(image, data) == null
+        ? data
+        : null;
+  }
+
+  void _checkMessageId(String id) {
     if (id.isEmpty || id.length > 128) {
       throw const DocumentException('an id is 1 to 128 characters', 'id');
     }
+  }
+
+  /// Removes a message from the account's own view; the administrators keep
+  /// theirs.
+  Future<void> removeMessage(String id) async {
+    _checkMessageId(id);
     await _adminDelete('message', '/messages/${quote(id)}');
   }
 
@@ -318,8 +424,15 @@ extension ClientAccount on Client {
   );
 
   /// Writes as the administrators do: to the account [user], or to [everyone]
-  /// (an announcement). [level] is `info` or `important`, [expires] an RFC 3339
-  /// time after which it is not shown, [author] the name to sign with.
+  /// (an announcement). [level] is `info`, `important` or `quiet`, [expires] an
+  /// RFC 3339 time after which it is not shown, [author] the name to sign with.
+  ///
+  /// [display] (the most it is shown, one of [messageDisplays]), [rich] (the
+  /// same text in blocks, [body] being its [plainRich]), [image] (what
+  /// [keepMessageImage] gave) and [actions] (1 to 3 buttons) go only to a server
+  /// that announces them in `limits`: a [DocumentException] otherwise, and
+  /// nothing is sent (L-5.9-27). [body] says everything: older clients show it
+  /// alone.
   Future<Message> sendAdminMessage(
     String body, {
     required String clientId,
@@ -331,6 +444,10 @@ extension ClientAccount on Client {
     String? level,
     String? expires,
     String? author,
+    String? display,
+    List<MessageBlock>? rich,
+    String? image,
+    List<MessageAction>? actions,
   }) async {
     if ((user == null) != everyone) {
       throw const DocumentException(
@@ -351,24 +468,144 @@ extension ClientAccount on Client {
       await handshake();
     }
     _checkMessage(body, clientId);
+    final doc = AdminMessageCreate(
+      schema: schema,
+      clientId: clientId,
+      body: body,
+      language: language,
+      replyTo: replyTo,
+      subject: subject,
+      user: user,
+      everyone: everyone ? true : null,
+      level: level,
+      expires: expires,
+      author: author,
+      display: display,
+      rich: rich,
+      image: image == null ? null : AdminMessageCreateImage(sha256: image),
+      actions: actions,
+    );
+    _checkParts(doc);
     final reply = await _adminPost(
       'message',
       '/admin/messages',
-      AdminMessageCreate(
-        schema: schema,
-        clientId: clientId,
-        body: body,
-        language: language,
-        replyTo: replyTo,
-        subject: subject,
-        user: user,
-        everyone: everyone ? true : null,
-        level: level,
-        expires: expires,
-        author: author,
-      ).toJson(),
+      doc.toJson(),
       statuses: const [200, 201],
     );
     return _document(reply.body, 'message', Message.fromJson);
   }
+
+  /// Refuses what this server does not announce: an older one would drop it in
+  /// silence, and what is sent to everyone cannot be taken back (L-5.9-27).
+  void _checkParts(AdminMessageCreate doc) {
+    final limits = _hello?.limits;
+    void announced(String field, String? value, List<String>? known) {
+      if (value != null && !(known ?? const []).contains(value)) {
+        throw DocumentException(
+          'this server does not take "${clip(value, 100)}" in a message',
+          field,
+        );
+      }
+    }
+
+    announced(
+      'level',
+      doc.level,
+      limits?.messageLevels ?? const ['info', 'important'],
+    );
+    announced('display', doc.display, limits?.messageDisplays);
+    for (final action in doc.actions ?? const <MessageAction>[]) {
+      announced('actions', action.kind, limits?.messageActions);
+    }
+    if (doc.image != null && (limits?.messageImage ?? 0) < 1) {
+      throw const DocumentException(
+        'this server takes no image in a message',
+        'image',
+      );
+    }
+    final rich = doc.rich;
+    if (rich != null) {
+      final most = limits?.messageRich ?? 0;
+      if (most < 1) {
+        throw const DocumentException(
+          'this server takes no text in blocks',
+          'rich',
+        );
+      }
+      if (rich.isEmpty || rich.length > most) {
+        throw DocumentException('1 to $most blocks on this server', 'rich');
+      }
+      if (plainRich(rich) != doc.body) {
+        throw const DocumentException(
+          'the plain text of rich: see plainRich()',
+          'body',
+        );
+      }
+    }
+    if ((doc.display == 'banner' || doc.display == 'poster') &&
+        doc.expires == null) {
+      throw const DocumentException(
+        'a banner or a poster needs an end',
+        'expires',
+      );
+    }
+  }
+
+  /// Sends an image for the messages to come (scope `admin`), and gives its
+  /// SHA-256, by which [sendAdminMessage] names it: a PNG or a JPEG, not
+  /// animated, of 64 by 64 to 1280 by 720 pixels, `limits.message_image` bytes at
+  /// most. The server keeps it for a day at least.
+  Future<String> keepMessageImage(Uint8List data) async {
+    final most = (_hello ?? await handshake()).limits?.messageImage ?? 0;
+    if (most < 1) {
+      throw const DocumentException(
+        'this server takes no image in a message',
+        'image',
+      );
+    }
+    if (data.length > most) {
+      throw DocumentException('$most bytes at most on this server', 'image');
+    }
+    final shape = imageShape(data);
+    if (shape == null) {
+      throw const DocumentException('an image is a PNG or a JPEG', 'image');
+    }
+    final sha256 = sha256Hex(data);
+    await _send(
+      _Call('image', '/admin/messages/images/$sha256')
+        ..method = 'PUT'
+        ..statuses = const []
+        ..emptyStatuses = const [204]
+        ..body = data
+        ..headers.add(('Content-Type', shape.type)),
+    );
+    return sha256;
+  }
+
+  /// One page of whom a message of the server went to, by name, with their
+  /// answers (scope `admin`). `views` false says that the account does not share
+  /// what it saw, never that it did not see the message (L-5.9-59).
+  Future<AdminMessageRecipients> adminMessageRecipients(
+    String id, [
+    AdminList list = const AdminList(),
+  ]) async {
+    _checkMessageId(id);
+    final path = '/admin/messages/${quote(id)}/recipients';
+    return _document(
+      (await _send(_adminList('recipients', path, list))).body,
+      'recipients',
+      AdminMessageRecipients.fromJson,
+    );
+  }
+
+  /// Every account a message of the server went to, page by page.
+  Future<List<MessageRecipient>> allAdminMessageRecipients(
+    String id, [
+    AdminList list = const AdminList(),
+  ]) => _adminPages<AdminMessageRecipients, MessageRecipient>(
+    'recipients',
+    list,
+    (l) => adminMessageRecipients(id, l),
+    (p) => (p.items, p.next),
+  );
 }

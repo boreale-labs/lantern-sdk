@@ -656,7 +656,7 @@ TEST_CASE("signatures: a nonce is taken once per key, for twice the window")
 TEST_CASE("signatures: the nonces kept are bounded, and a full memory refuses rather than forgets")
 {
     Fixture f;
-    f.options.nonce_limit = 3;
+    f.options.nonce_limit = 30; // a device holds 3 at most
     f.remake();
     for (int n = 1; n <= 3; ++n)
         CHECK(f.get_signed("/api/lantern/v1/apps", n).status == 200);
@@ -672,7 +672,7 @@ TEST_CASE("signatures: the nonces kept are bounded, and a full memory refuses ra
 TEST_CASE("signatures: one device cannot fill the nonce memory for the others")
 {
     Fixture f;
-    f.options.nonce_limit = 8;
+    f.options.nonce_limit = 60;
     f.remake();
     // A second bound device, of another key
     const DeviceKey other                   = key_of("a second device key");
@@ -686,18 +686,178 @@ TEST_CASE("signatures: one device cannot fill the nonce memory for the others")
         sign(call, key, token, f.clock.now, nonce_n(nonce));
         return send(*f.server, call);
     };
-    // The first fills what one key may hold (three quarters of the memory)...
+    // The first fills what one key may hold (a tenth of the memory)...
     for (int n = 1; n <= 6; ++n)
         CHECK(signed_get(f.key, Fixture::lea_bound, n).status == 200);
     problem_of(signed_get(f.key, Fixture::lea_bound, 7), 429, "slow_down");
     // ...and the other still has its room
     CHECK(signed_get(other, second_bound, 1).status == 200);
     CHECK(signed_get(other, second_bound, 2).status == 200);
-    // The memory as a whole is still bounded
-    problem_of(signed_get(other, second_bound, 3), 429, "slow_down");
     // The count follows the memory: nonces out of their window free the room
     f.clock.now += 601;
     CHECK(signed_get(f.key, Fixture::lea_bound, 7).status == 200);
+    // The memory as a whole is bounded too
+    f.options.nonce_limit = 1;
+    f.remake();
+    CHECK(signed_get(f.key, Fixture::lea_bound, 8).status == 200);
+    problem_of(signed_get(other, second_bound, 8), 429, "slow_down");
+}
+
+namespace
+{
+
+// Twelve bound devices, one signed request each, to a server that keeps 40 nonces: how many are refused. In
+// `remote` and `forwarded`, # is the device's number.
+int refused_of_fleet(std::uint32_t share, std::span<const std::string_view> proxies, std::string_view remote,
+    std::string_view forwarded, std::string_view named = "X-Forwarded-For")
+{
+    Fixture f;
+    f.options.nonce_limit         = 40;
+    f.options.nonce_network_limit = share;
+    f.options.trusted_proxies     = proxies;
+    f.remake();
+    int refused = 0;
+    for (int device = 1; device <= 12; ++device)
+    {
+        const auto at = [&](std::string_view text)
+        {
+            std::string out(text);
+            if (const auto mark = out.find('#'); mark != std::string::npos)
+                out.replace(mark, 1, std::to_string(device));
+            return out;
+        };
+        constexpr std::array<std::string_view, 1> scopes { "library" };
+        const std::string token
+            = "et_fleet-" + std::to_string(100 + device) + "-0123456789abcdef0123456789abcdef";
+        const DeviceKey key = key_of("a console of the fleet " + std::to_string(device));
+        REQUIRE(f.store.add_token(token, "lea", "A console", scopes, key.public_key(), start));
+        Call call;
+        call.target = "/api/lantern/v1/apps";
+        call.remote = at(remote);
+        sign(call, key, token, f.clock.now, nonce_n(device));
+        if (!forwarded.empty())
+            call.headers.emplace_back(std::string(named), at(forwarded));
+        const ServerResponse response = send(*f.server, call);
+        if (response.status != 200)
+        {
+            problem_of(response, 429, "slow_down");
+            ++refused;
+        }
+    }
+    return refused;
+}
+
+} // namespace
+
+TEST_CASE("signatures: one network holds a quarter of the nonces, and a fleet behind a proxy is not one")
+{
+    constexpr std::array<std::string_view, 1> proxy { "172.17.0.0/16" };
+    constexpr std::array<std::string_view, 2> chain { "172.17.0.1", "fd00::/8" };
+    SUBCASE("by the connection's address")
+    {
+        CHECK(refused_of_fleet(0, {}, "198.51.100.1", "") == 2);
+        CHECK(refused_of_fleet(40, {}, "198.51.100.1", "") == 0);
+        CHECK(refused_of_fleet(3, {}, "198.51.100.1", "") == 9);
+        CHECK(refused_of_fleet(0, {}, "198.51.100.#", "") == 0);
+        CHECK(refused_of_fleet(0, {}, "::ffff:198.51.100.1", "") == 2);
+        CHECK(refused_of_fleet(0, {}, "2001:db8:0:1::#", "") == 2);
+        CHECK(refused_of_fleet(0, {}, "2001:db8:0:#::1", "") == 0);
+    }
+    SUBCASE("a named proxy vouches for its client")
+    {
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "198.51.100.#") == 0);
+        CHECK(refused_of_fleet(0, proxy, "::ffff:172.17.0.1", "198.51.100.1") == 2);
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "198.51.100.1:40#") == 2);
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "[2001:db8::#]:443") == 2);
+        // What the client wrote itself comes first: it is not read
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "203.0.113.#, 198.51.100.1") == 2);
+        CHECK(refused_of_fleet(0, chain, "172.17.0.1", "203.0.113.#, 198.51.100.1 , fd00::2") == 2);
+        // An address outside the list is a client, whatever it sends
+        CHECK(refused_of_fleet(0, proxy, "172.18.0.1", "198.51.100.#") == 2);
+    }
+    SUBCASE("a proxy that does not say who asks has no share of its own")
+    {
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "") == 0);
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "unknown") == 0);
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "198.51.100.1, _hidden") == 0);
+        CHECK(refused_of_fleet(0, proxy, "172.17.0.1", "172.17.0.9") == 0);
+    }
+    SUBCASE("no proxy is named")
+    {
+        CHECK(refused_of_fleet(0, {}, "172.17.0.1", "198.51.100.1") == 0);
+        CHECK(refused_of_fleet(0, {}, "::1", "for=198.51.100.1", "Forwarded") == 0);
+        CHECK(refused_of_fleet(0, {}, "", "") == 0); // a Unix socket
+        CHECK(refused_of_fleet(0, {}, "172.17.0.1", "") == 2);
+        // A client from outside does not pass for one
+        CHECK(refused_of_fleet(0, {}, "198.51.100.1", "203.0.113.#") == 2);
+    }
+}
+
+TEST_CASE("signatures: a trusted proxy is an address or a network")
+{
+    Fixture f;
+    const auto takes = [&](std::string_view text)
+    {
+        const std::array<std::string_view, 1> list { text };
+        f.options.trusted_proxies = list;
+        const auto made           = Server::create(f.library, f.options, f.random, f.clock);
+        CHECK((made || made.error().category() == Category::usage));
+        return made.has_value();
+    };
+    for (const std::string_view good : { "10.0.0.0/8", "192.0.2.7", "0.0.0.0/0", "::1", "fd00::/8", "::/0",
+             "::ffff:10.0.0.0/104", "2001:db8::/128" })
+    {
+        CAPTURE(good);
+        CHECK(takes(good));
+    }
+    for (const std::string_view bad :
+        { "", "proxy.example.org", "10.0.0/8", "10.0.0.0/33", "10.0.0.0/", "10.0.0.0/8/8", "10.0.0.0/+8",
+            "10.0.0.256", "::1/129", "[::1]", "fe80::1%eth0", "10.0.0.1:80", " 10.0.0.1", "/8" })
+    {
+        CAPTURE(bad);
+        CHECK_FALSE(takes(bad));
+    }
+}
+
+TEST_CASE("pairing: the limit per address counts the clients behind a trusted proxy")
+{
+    Fixture f;
+    constexpr std::array<std::string_view, 1> proxies { "::ffff:172.17.0.0/112" };
+    f.options.trusted_proxies  = proxies;
+    f.options.pairing_requests = 1;
+    f.remake();
+    const auto ask = [&](std::string_view client)
+    {
+        Call call;
+        call.method = "POST";
+        call.target = "/api/lantern/v1/pairing";
+        call.headers.emplace_back("Content-Type", "application/json");
+        call.headers.emplace_back("X-Forwarded-For", "203.0.113.200");
+        call.headers.emplace_back("x-forwarded-for", std::string(client));
+        call.body   = f.pairing_body(false);
+        call.remote = "172.17.0.1";
+        return send(*f.server, call).status;
+    };
+    CHECK(ask("198.51.100.1") == 200);
+    CHECK(ask("198.51.100.1") == 429);
+    CHECK(ask("198.51.100.2") == 200);
+}
+
+TEST_CASE("signatures: nonces are forgotten by their time, whatever the clock did in between")
+{
+    Fixture f;
+    f.options.nonce_limit = 20; // a device holds 2 at most
+    f.remake();
+    CHECK(f.get_signed("/api/lantern/v1/apps", 1).status == 200);
+    // The clock was a day ahead when this one came, and is set right
+    f.clock.now += 86'400;
+    CHECK(f.get_signed("/api/lantern/v1/apps", 2).status == 200);
+    f.clock.now -= 86'400;
+    CHECK(f.get_signed("/api/lantern/v1/apps", 3).status == 200);
+    problem_of(f.get_signed("/api/lantern/v1/apps", 4), 429, "slow_down");
+    // Its own is kept, the others leave in their time
+    f.clock.now += 601;
+    CHECK(f.get_signed("/api/lantern/v1/apps", 4).status == 200);
 }
 
 TEST_CASE("signatures: a body is signed with its Content-Digest, and a body that differs is a 422")
