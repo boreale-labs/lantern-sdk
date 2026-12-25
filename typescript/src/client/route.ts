@@ -10,7 +10,7 @@ import { LanternError } from "../base.ts";
 import { toHex } from "../bytes.ts";
 import { ChunkCollector, type ChunkList, ChunkRefused } from "../chunks.ts";
 import { digestSha256 } from "../digest.ts";
-import { InMaintenance, IntegrityError, problemError, TransportError, UnexpectedResponse } from "../errors.ts";
+import { InMaintenance, IntegrityError, problemError, Queued, TransportError, UnexpectedResponse } from "../errors.ts";
 import type { Grant, GrantSource } from "../generated/models.ts";
 import { origin as originOf } from "../http.ts";
 import type { GrantPayload, Peer } from "../peers.ts";
@@ -160,6 +160,8 @@ export interface RouteHost {
   pause(sha256: string, source: OriginKind, pace: Pace | undefined, seconds: number): Promise<void>;
   /** Whether an error is the app's own, which stops the download. */
   stopped(error: unknown): boolean;
+  /** Whether the server's file at `url` waits for its turn (SPEC.md § 25). */
+  queues(url: string): boolean;
   /** Waits for the end of the server's maintenance (SPEC.md § 4.4), as the app says; `error` when it does not wait. */
   waitOver(url: string, error: InMaintenance): Promise<void>;
 }
@@ -364,6 +366,10 @@ export class Route {
       this.begun = false;
       if (this.unanswered) await this.renew();
       return;
+    }
+    if (o.kind === "server" && error instanceof Queued && this.host.queues(o.url)) {
+      if (error.left) throw error;
+      return; // asked again, its open() waits first
     }
     if (this.later.holds(o.url, error, o.kind === "server") !== undefined) return;
     if (o.kind === "server" || !(error instanceof LanternError)) throw error;

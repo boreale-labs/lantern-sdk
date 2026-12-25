@@ -24,6 +24,8 @@ export interface Audience {
   platform?: string;
   /** A title it is of: hidden from a caller whose rating cap hides it (§ 5.6). */
   titleId?: string;
+  /** The one device it is for, by the `key` of its LineCaller: a turn's (§ 25.2). */
+  caller?: string;
 }
 
 /** What changed in a library, for the event `library` (§ 18.2): a family, a platform, the title or ratings it reads by. */
@@ -76,6 +78,7 @@ export const EVENT_SCOPES: Readonly<Record<string, string>> = {
   pairing: "admin",
   sync: "sync.read",
   message: "messages",
+  turn: "library",
 };
 
 /**

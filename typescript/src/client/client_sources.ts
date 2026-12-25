@@ -1,6 +1,6 @@
 import { DocumentError, LanternError } from "../base.ts";
 import * as chunks from "../chunks.ts";
-import { InMaintenance, IntegrityError, NewerSchema, ProblemError, TransportError } from "../errors.ts";
+import { InMaintenance, IntegrityError, NewerSchema, ProblemError, Queued, TransportError } from "../errors.ts";
 import type { App, ChunksRef, GrantSource, MinSystem, Package } from "../generated/models.ts";
 import { JSON_TYPE } from "../http.ts";
 import { blobUrl, GRANT_HEADER, peerOnLan, usableMirrors } from "../peers.ts";
@@ -146,9 +146,16 @@ export abstract class ClientSources extends ClientPeers {
         grant: false,
         open: async (start, end) => {
           if (!route.begun) await this.enter(this.fileFamily(file.file));
-          const response = await this.#fromServer(file.file, start, end);
-          route.begun = true;
-          return response;
+          const who = {};
+          try {
+            await this.waitTurn(who, file.sha256, file.file); // each range: a turn may end between two
+            const response = await this.#fromServer(file.file, start, end);
+            route.begun = true;
+            this.line.served(who);
+            return response;
+          } finally {
+            this.line.release(who);
+          }
         },
       },
       failure: (f) => this.onSourceFailure(f),
@@ -156,6 +163,7 @@ export abstract class ClientSources extends ClientPeers {
       hear: (heard) => this.hear(heard),
       pause: (...wait) => this.pause(...wait),
       stopped: (error) => this.stopped(error),
+      queues: (url) => this.queues(url),
       waitOver: (url, error) => this.waitOver(file.sha256, url, error),
     });
     if (peers.length > 0 || (named && this.hello?.peers !== undefined)) await route.renew();
@@ -204,7 +212,8 @@ export abstract class ClientSources extends ClientPeers {
   /** The server's own file, read with the client's credentials. */
   async #fromServer(file: string, start: number, end: number): Promise<TransportResponse> {
     const url = this.url(file);
-    const request = await this.prepare("GET", url, { headers: { Accept: "*/*", Range: `bytes=${start}-${end}` } });
+    const headers = { Accept: "*/*", Range: `bytes=${start}-${end}`, ...this.queueHeaders(url) };
+    const request = await this.prepare("GET", url, { headers });
     const response = await this.transport.send(request, { timeout: this.timeout });
     this.lastSpki = response.spki;
     if (response.status === 200 || response.status === 206) return response;
@@ -287,6 +296,7 @@ export abstract class ClientSources extends ClientPeers {
    *
    * A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are; what only the server gives is waited for
    * as `onMaintenance` says. Without one, InMaintenance is thrown, and the next call goes on from what the sink holds.
+   * The bytes that the server itself gives wait for this device's turn (§ 25) as `onQueue` says.
    */
   async downloadFile(
     file: LibraryFile,
@@ -388,7 +398,7 @@ export abstract class ClientSources extends ClientPeers {
       }
     } catch (e) {
       const wrong = e instanceof IntegrityError;
-      if (wrong || (index === undefined && !(e instanceof InMaintenance))) await sink.reset();
+      if (wrong || (index === undefined && !(e instanceof InMaintenance || e instanceof Queued))) await sink.reset();
       if (wrong) return undefined;
       throw e;
     }

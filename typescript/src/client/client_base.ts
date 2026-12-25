@@ -5,7 +5,9 @@ import {
   InsecureTransport,
   NewerSchema,
   PinMismatch,
+  ProblemError,
   problemError,
+  Queued,
   ServerError,
   SignatureExpired,
   SignatureReplayed,
@@ -14,10 +16,11 @@ import {
   UnexpectedResponse,
   Unsupported,
 } from "../errors.ts";
-import type { Handshake, Maintenance, RatingCap } from "../generated/models.ts";
+import type { Handshake, Maintenance, QueuePlace, RatingCap } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { JSON_TYPE, mediaType, origin, PLATFORM_HEADER, plainHttpAllowed, quote, splitZone } from "../http.ts";
 import { JSON_DOCUMENT, loadJson, printable } from "../limits.ts";
+import { CAN_WAIT, QUEUE_HEADER, RETRY, readPlace } from "../line.ts";
 import { familyOf, understood } from "../maintenance.ts";
 import { MemoryPeerPins, type PeerPins, type ServerRecord } from "../pinning.ts";
 import { type HasherFactory, sha256Factory } from "../sha256.ts";
@@ -37,6 +40,7 @@ import {
   USER_AGENT,
 } from "./client_common.ts";
 import { PATIENCE } from "./later.ts";
+import { Line, LOOK } from "./line.ts";
 import { MirrorMemory, type OriginKind, type SourceFailure } from "./route.ts";
 import {
   BearerToken,
@@ -101,6 +105,9 @@ export abstract class ClientBase {
   /** What the server said of its maintenance, and when to ask again. */
   protected readonly waiting = new Waiting();
   protected readonly onMaintenance: ClientOptions["onMaintenance"];
+  /** This device's place in the line for the server's files (SPEC.md § 25). */
+  protected readonly line = new Line();
+  protected readonly onQueue: ClientOptions["onQueue"];
   /** The last call that asked whether a maintenance is over: they ask one after the other. */
   #asking: Promise<void> = Promise.resolve();
   protected sync: SyncState | undefined;
@@ -162,6 +169,7 @@ export abstract class ClientBase {
     this.onPace = options.onPace;
     this.patience = options.onPace === undefined ? 0 : (options.patience ?? PATIENCE);
     this.onMaintenance = options.onMaintenance;
+    this.onQueue = options.onQueue;
     if (zone !== undefined) {
       if (this.transport.useZone === undefined)
         throw new Unsupported(
@@ -205,6 +213,7 @@ export abstract class ClientBase {
   /** Set or clear the token of later calls, and the device key it is bound to. */
   setToken(token: string | undefined, key?: DeviceKey): void {
     this.waiting.keep(undefined); // what goes on during a maintenance is told to each caller
+    this.line.said(undefined);
     if (token !== undefined) this.pipeline.credentials = new BearerToken(token);
     else if (key === undefined) this.pipeline.credentials = undefined;
     this._key = key;
@@ -323,7 +332,117 @@ export abstract class ClientBase {
   protected refusal(what: string, status: number, headers: Headers, body: Uint8Array): LanternError {
     const error = this.error(what, status, headers, body);
     if (error instanceof InMaintenance) this.waiting.keep(error.maintenance);
+    if (error instanceof Queued) this.line.said(error.place);
     return error;
+  }
+
+  // The line for files (SPEC.md § 25).
+
+  /**
+   * Where this device stands in the line for the server's files, as the server last said; undefined when nothing makes
+   * it wait. Show `position` and `wait`, a hint in seconds, when they are there (Annex B.24).
+   */
+  get place(): QueuePlace | undefined {
+    return this.line.place;
+  }
+
+  /**
+   * GET <base>/v1/queue: where this device stands now, on a server that offers `queue`: `free`, `full` (a file asked
+   * now would wait), `waiting` or `turn`. It takes no place. Undefined for a state this library does not know.
+   */
+  async queuePlace(): Promise<QueuePlace | undefined> {
+    return this.#queue("GET", "/queue");
+  }
+
+  /** Gives this device's place, or its turn, back: a download was cancelled, or came from elsewhere (L-25.5-6). */
+  async leaveQueue(): Promise<void> {
+    await this.send<void>({
+      method: "DELETE",
+      path: "/queue",
+      what: "queue",
+      statuses: [],
+      emptyStatuses: [204],
+      empty: () => undefined,
+    });
+    this.line.said(undefined);
+  }
+
+  /**
+   * Has this device's place go before the others, for one of the account's `passes`: only when its user just asked for
+   * it, for this wait (L-25.5-8). Nothing is used when it has priority already; Conflict without a place, or without a
+   * pass left.
+   */
+  async useQueuePass(): Promise<QueuePlace | undefined> {
+    return this.#queue("PUT", "/queue/pass");
+  }
+
+  async #queue(method: string, path: string): Promise<QueuePlace | undefined> {
+    const place = await this.send({ method, path, what: "queue", read: readPlace });
+    this.line.said(place);
+    return place;
+  }
+
+  /** Whether the server's file at `url` waits in its line as `onQueue` says. */
+  protected queues(url: string): boolean {
+    return this.onQueue !== undefined && this.fileFamily(url) !== undefined;
+  }
+
+  /** What a request for the bytes of the file at `url` says: that this client can wait, when it can. */
+  protected queueHeaders(url: string): Record<string, string> {
+    return this.queues(url) ? { [QUEUE_HEADER]: CAN_WAIT } : {};
+  }
+
+  /**
+   * Before the bytes of the file at `url` are asked of the server: waits until this device may ask (L-25.5-2), however
+   * long, `onQueue` told of each place it is given; throws Queued when it says to stop. One download asks for all
+   * (L-25.5-3): `who`, until the answer came or `line.release(who)`.
+   */
+  protected async waitTurn(who: object, sha256: string, url: string): Promise<void> {
+    const { line } = this;
+    if (this.onQueue === undefined || !this.queues(url)) return;
+    let seen = -1;
+    line.waiting++;
+    try {
+      for (let left = line.left(who); left !== undefined; left = line.left(who)) {
+        const { place } = line;
+        if (place?.state === "waiting" && line.reads !== seen) {
+          seen = line.reads;
+          if (!(await this.onQueue(place))) {
+            if (line.waiting <= 1) await this.leaveQueue().catch(() => undefined); // nobody else waits
+            throw ClientBase.notWaited(place);
+          }
+        }
+        if (left > 0) {
+          this.hear({ sha256, source: "server", pace: undefined, wait: left });
+          await this.sleep(Math.min(left, LOOK)); // the event `turn` may come meanwhile
+          continue;
+        }
+        if (line.told) return;
+        try {
+          await this.queuePlace();
+        } catch (e) {
+          if (e instanceof InMaintenance || e instanceof PinMismatch || !(e instanceof LanternError)) throw e;
+          if (!(e instanceof TransportError || e instanceof ServerError || e instanceof SlowDown)) return; // the file's own answer will say
+          const after = e instanceof ProblemError ? (e.retryAfter ?? 0) : 0;
+          line.putOff(Math.min(3600, Math.max(RETRY, after)));
+        }
+      }
+    } finally {
+      line.waiting--;
+    }
+  }
+
+  /** The error of a file whose app chose not to wait for its turn. */
+  private static notWaited(queue: QueuePlace): Queued {
+    const problem = {
+      schema: SCHEMA,
+      type: "https://lantern.boreale.dev/errors/queued",
+      title: "Waiting for its turn",
+      status: 503,
+      code: "queued",
+      queue,
+    };
+    return new Queued(503, problem, undefined, true);
   }
 
   // What slows a file (SPEC.md § 6.7, Annex B.2).

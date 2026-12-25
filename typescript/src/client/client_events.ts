@@ -70,9 +70,13 @@ export abstract class ClientEvents extends ClientAdmin {
     return new EventStream(connect, streamOptions, (event) => this.#announced(event));
   }
 
-  /** An event of the server's: `maintenance` has the handshake read again, after a wait of its own (L-18.2-4). */
+  /**
+   * An event of the server's: `maintenance` has the handshake read again, after a wait of its own (L-18.2-4); `turn`,
+   * the files that wait asked for now (L-25.5-2).
+   */
   #announced(event: ServerEvent): void {
     if (event.event === "maintenance") this.waiting.announced(event.data["spread"]);
+    if (event.event === "turn") this.line.told = true;
   }
 
   /**

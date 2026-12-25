@@ -9,7 +9,7 @@
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
  * sync, save backups (encrypted ones too), the apps' own backups, requests, the accounts' activity,
- * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, cheat writes and two shelves (sections). It says
+ * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, a line for its files, cheat writes and two shelves (sections). It says
  * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
  * request it carries is signed. `--key-file` writes DEMO_KEY's seed (base64)
@@ -35,6 +35,7 @@ import {
   writeZip,
 } from "../src/server/index.ts";
 import { USES } from "../src/telemetry.ts";
+import { DemoLine } from "./line.ts";
 
 export const UID = "3d5c7e1a-0b2f-4c6d-9e8a-1f2b3c4d5e6f";
 export const DEMO_TOKEN = "et_demo-0123456789abcdef0123456789abcdef";
@@ -523,7 +524,8 @@ export async function makeLantern(
   extras: { deltas?: boolean; variants?: boolean } = {},
   library?: MemoryLibrary,
 ): Promise<LanternApp> {
-  return new LanternApp(library ?? (await buildLibrary(extras)), {
+  const queue = options.queue ?? new DemoLine();
+  const app = new LanternApp(library ?? (await buildLibrary(extras)), {
     uid: UID,
     name: "Demo shelf",
     base: BASE,
@@ -544,11 +546,14 @@ export async function makeLantern(
     ...(options.appBackupsMode === undefined ? { appBackupsMode: "open" as const } : {}),
     ...(options.telemetry === undefined ? { telemetry: true, telemetrySettings: { uses: USES } } : {}),
     corsOrigins: [DEMO_ORIGIN],
+    queue,
     // A cursor says when it was made, to a sixtieth of its lifetime: a page the conformance suite reads twice would
     // differ, and its ETag, when that time passes in between. One that lasts for ever says nothing.
     cursorLifetime: 2 ** 40,
     ...options,
   });
+  if (queue instanceof DemoLine) queue.app = app;
+  return app;
 }
 
 async function main(): Promise<void> {

@@ -113,6 +113,7 @@ export {
   makePackage,
   zipManifest,
 } from "./library.ts";
+export type { FileLine, LineCaller, LineFile } from "./line.ts";
 export { Maintenance, type MaintenanceListener, type PlannedMaintenance } from "./maintenance.ts";
 export { type MessageParts, messageParts } from "./message_parts.ts";
 export {

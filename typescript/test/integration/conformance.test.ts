@@ -6,7 +6,7 @@
  * then deleted) and `--peer` (a PeerServer of the toolkit's, holding the
  * demo's files). The demo offers every family of draft 0.11: sections, save
  * backups (encrypted ones too), the apps' own backups, cheat writes, requests,
- * messages and telemetry among them, which the suite writes then deletes. With its token, which holds every scope, the
+ * messages, telemetry and the line for files among them, which the suite writes then deletes. With its token, which holds every scope, the
  * demo reaches every level LEVELS says. Then lantern-static writes
  * the demo as a static library, which the suite's `--static` checks.
  */
@@ -91,6 +91,11 @@ const REQUIRED = [
   "missing.includes",
   "files.whole",
   "files.pace",
+  "queue.look",
+  "queue.file",
+  "queue.leave",
+  "queue.older",
+  "queue.cleanup",
   "files.ranges",
   "files.unsatisfiable",
   "files.unknown",
