@@ -35,7 +35,8 @@
  * that a restart finds them.
  * Its handshake says who runs it (`about`, § 4.2), with an icon.
  * `--private` asks for a token on the library; `--maintenance` starts it in
- * maintenance for an hour, closed to its administrators too (§ 4.4). The library is this
+ * maintenance for an hour, closed to its administrators too (§ 4.4). Its files have a
+ * line with room for everyone (§ 25). The library is this
  * file's callbacks, and the HTTP server a few lines of POSIX sockets, one
  * thread per connection, which only read the request, give it to
  * lantern_server_handle() and send what it answers. Plain HTTP on 127.0.0.1;
@@ -1904,6 +1905,37 @@ static bool read_uses(const char* given, uint32_t* uses)
     }
 }
 
+/* A line for the files (§ 25) with room for everyone: a server that has too little for all counts its turns
+ * here, and answers LANTERN_PLACE_WAITING to who must wait */
+static lantern_status line_place(void* user, const lantern_line_caller* caller, const lantern_line_file* file,
+    lantern_line_place* place, lantern_error* error)
+{
+    (void)user;
+    (void)caller;
+    (void)file;
+    (void)error;
+    place->state = LANTERN_PLACE_FREE;
+    return LANTERN_OK;
+}
+
+static lantern_status line_look(
+    void* user, const lantern_line_caller* caller, lantern_line_place* place, lantern_error* error)
+{
+    (void)user;
+    (void)caller;
+    (void)error;
+    place->state = LANTERN_PLACE_FREE;
+    return LANTERN_OK;
+}
+
+static lantern_status line_leave(void* user, const lantern_line_caller* caller, lantern_error* error)
+{
+    (void)user;
+    (void)caller;
+    (void)error;
+    return LANTERN_OK;
+}
+
 int main(int argc, char** argv)
 {
     unsigned port                      = 0;
@@ -2107,6 +2139,14 @@ int main(int argc, char** argv)
     /* The administrators' messages may hold blocks, images and buttons (§ 5.9) */
     lantern_message_parts parts = LANTERN_INIT(lantern_message_parts);
     lantern_message_parts_all(&parts);
+    lantern_file_line_callbacks line_callbacks = LANTERN_INIT(lantern_file_line_callbacks);
+    line_callbacks.place                       = line_place;
+    line_callbacks.look                        = line_look;
+    line_callbacks.leave                       = line_leave;
+    lantern_file_line* line                    = NULL;
+    if (lantern_file_line_create(&line_callbacks, NULL, &line, &error) != LANTERN_OK)
+        return fail_with("line", &error);
+
     lantern_server_options options = LANTERN_INIT(lantern_server_options);
     options.uid                    = DEMO_UID;
     options.name                   = "Demo shelf (C)";
@@ -2137,6 +2177,7 @@ int main(int argc, char** argv)
     options.secret                 = stores.blobs != NULL ? stores.secret : NULL;
     options.heartbeat              = 5;
     options.wait_limit             = 30;
+    options.line                   = line;
     lantern_server* server         = NULL;
     /* A cursor says when it was given, to a sixtieth of its life: a page read twice by a test would differ,
      * and its ETag, when a minute ends in between. A hundred years, where an hour is a server's. */
@@ -2200,6 +2241,7 @@ int main(int argc, char** argv)
     lantern_server_free(other.served);
     lantern_library_free(mirror_library);
     lantern_server_free(server);
+    lantern_file_line_free(line);
     close_stores(&stores);
     lantern_library_free(library);
     lantern_clock_free(clock);
