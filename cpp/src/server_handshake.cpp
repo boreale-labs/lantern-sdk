@@ -20,8 +20,9 @@ namespace detail
 
 bool Offered::has(std::string_view family) const noexcept
 {
-    const auto found = std::ranges::find(served_families, family);
-    return found != served_families.end() && on[static_cast<std::size_t>(found - served_families.begin())];
+    const auto place = static_cast<std::size_t>(
+        std::ranges::distance(served_families.begin(), std::ranges::find(served_families, family)));
+    return place < served_families.size() && on[place];
 }
 
 // Per family, the schema it is written in, or 0: `library` and the
