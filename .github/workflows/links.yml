@@ -12,6 +12,6 @@ permissions:
 
 jobs:
   links:
-    uses: boreale-labs/boreale-site/.github/workflows/links.yml@a6a4f0984d3b241b6c84a29aa9a1ef9af7536603 # main after #22
+    uses: boreale-labs/boreale-site/.github/workflows/links.yml@5e130d2bac37aa35d904266cf2f1dff0b0261728 # main after #22
     with:
       build: python3 tools/build_site.py build

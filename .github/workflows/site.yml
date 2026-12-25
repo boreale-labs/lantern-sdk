@@ -32,7 +32,7 @@ jobs:
     permissions:
       contents: read
       pages: read   # asked by the reusable workflow (the site's address)
-    uses: boreale-labs/boreale-site/.github/workflows/site.yml@c589c244b172a0ee092d356b2b019bd4e5235a4a # main after #73
+    uses: boreale-labs/boreale-site/.github/workflows/site.yml@5e130d2bac37aa35d904266cf2f1dff0b0261728 # main after #73
     with:
       build: python3 tools/build_site.py build
       # Their links, catalogs and Content-Security-Policy.
