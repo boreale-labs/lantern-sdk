@@ -24,6 +24,7 @@ use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::generated::models::{
     App, AppBackup, ClientApp, Encryption, MessageAction, MessageBlock, RatingCap, Save,
 };
+use lantern_protocol::offline::Withdrawn;
 use lantern_protocol::server::{
     AccountAdmin, AccountInfo, Accounts, ActivityStore, AppBackupStore, Body, ChangeKind,
     ChangeLog, EventOptions, EventStore, FileAppBackups, FileSaves, Invitation, LibraryChange,
@@ -33,6 +34,7 @@ use lantern_protocol::server::{
     StoredMessage, StoredRequest, StoredTelemetry, Subject, SyncStore, SyncWriteRequest, Target,
     TelemetryHistory, TelemetryKey, TelemetryStore, TokenRecord, Tokens, UploadSession, token_hash,
 };
+use lantern_protocol::server::{OfflineStore, SqliteOffline, StoredCard, StoredPermit};
 use lantern_protocol::sync::sync_value;
 use lantern_protocol::transport::Headers;
 use serde_json::{Map, Value, json};
@@ -607,6 +609,65 @@ impl Entropy for Fixed {
 }
 
 /// The ids too: a client that read one from a server in Python resumes from it here.
+#[test]
+fn the_offline() {
+    let times = |two: &str| two.repeat(32);
+    let permit = |id, device: &str, key: &str, iat, root: &str| StoredPermit {
+        id,
+        device: device.to_owned(),
+        platform: (id == 1).then(|| "switch".to_owned()),
+        key: times(key),
+        iat,
+        exp: iat + 100,
+        root: times(root),
+    };
+    let permits = || {
+        [
+            permit(1, "t1", "aa", 100, "bb"),
+            permit(2, "t2", "cc", 110, "dd"),
+        ]
+    };
+    let files = || vec![times("11"), times("22")];
+    let withdrawn = || Withdrawn {
+        iat: 150,
+        keys: [(times("ee"), 200)].into(),
+        files: [(times("11"), 210)].into(),
+    };
+    let card = || StoredCard {
+        peer: "0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23".to_owned(),
+        device: "t1".to_owned(),
+        exp: 300,
+    };
+    both_ways_but(
+        "offline",
+        &["account"],
+        |path| {
+            let store = SqliteOffline::open(path).unwrap();
+            store
+                .changing(&mut |state| {
+                    let [first, second] = permits();
+                    state.add(&first, &files().into())?;
+                    state.add(&second, &Vec::new().into())?;
+                    state.withdraw(&withdrawn())?;
+                    state.keep_card(&card())
+                })
+                .unwrap();
+        },
+        |path| {
+            let store = SqliteOffline::open(path).unwrap();
+            store
+                .changing(&mut |state| {
+                    assert_eq!(state.permits()?, permits());
+                    assert_eq!(state.files(&times("bb"))?.to_vec(), files());
+                    assert_eq!(state.withdrawn()?, withdrawn());
+                    assert_eq!(state.cards()?, [card()]);
+                    Ok(())
+                })
+                .unwrap();
+        },
+    );
+}
+
 #[test]
 fn the_events() {
     let whole = || {
