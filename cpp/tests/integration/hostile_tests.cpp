@@ -317,6 +317,24 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
             CHECK_FALSE(entry.path.starts_with("/elsewhere/"));
         token_only_here(s);
     }
+    else if (s.name == "pickups-hostile")
+    {
+        // The page read without an error, `pk_right` alone asked about, and nothing said of the others
+        Device device(s, false);
+        device.shake_with_token(s);
+        const auto page = device->pickups({ .console = "current", .state = "open" });
+        REQUIRE(page);
+        REQUIRE(*page);
+        std::vector<std::string> asked;
+        for (const Pickup& left : (*page)->items)
+        {
+            if (pickup_action(left, { .console = "d_me", .accept = "ask" }) != PickupAction::skip)
+                asked.emplace_back(left.id);
+        }
+        CHECK(asked == std::vector<std::string> { "pk_right" });
+        CHECK(server_log().size() == 2);
+        token_only_here(s);
+    }
     else if (s.name == "oversized-document" || s.name == "deep-document" || s.name == "long-string"
         || s.name == "page-too-long")
     {

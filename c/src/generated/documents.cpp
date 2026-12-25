@@ -4903,6 +4903,215 @@ LANTERN_API lantern_str lantern_telemetry_entries_get_next(const lantern_telemet
     return v ? view(v->next) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_pickup_get_id(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_platform(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->platform) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_title_id(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->title_id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_name(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_console(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->console) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_state(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->state) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_reason(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->reason) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_by(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->by) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_created(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->created) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_updated(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->updated) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_get_expires(const lantern_pickup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->expires) : empty_str();
+}
+
+LANTERN_API size_t lantern_pickups_get_items_count(const lantern_pickups* value)
+{
+    const auto* v = as(value);
+    return v ? v->items.size() : 0;
+}
+
+LANTERN_API const lantern_pickup* lantern_pickups_get_items_at(const lantern_pickups* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->items.size())
+        return nullptr;
+    return wrap(&v->items[index]);
+}
+
+LANTERN_API bool lantern_pickups_get_total(const lantern_pickups* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->total)
+        return false;
+    *out = *v->total;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_pickups_get_next(const lantern_pickups* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->next) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_refusal_get_title_id(const lantern_pickup_refusal* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->title_id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_refusal_get_console(const lantern_pickup_refusal* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->console) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_refusal_get_reason(const lantern_pickup_refusal* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->reason) : empty_str();
+}
+
+LANTERN_API size_t lantern_pickup_created_get_items_count(const lantern_pickup_created* value)
+{
+    const auto* v = as(value);
+    return v ? v->items.size() : 0;
+}
+
+LANTERN_API const lantern_pickup* lantern_pickup_created_get_items_at(const lantern_pickup_created* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->items.size())
+        return nullptr;
+    return wrap(&v->items[index]);
+}
+
+LANTERN_API size_t lantern_pickup_created_get_refused_count(const lantern_pickup_created* value)
+{
+    const auto* v = as(value);
+    return v ? v->refused.size() : 0;
+}
+
+LANTERN_API const lantern_pickup_refusal* lantern_pickup_created_get_refused_at(const lantern_pickup_created* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->refused.size())
+        return nullptr;
+    return wrap(&v->refused[index]);
+}
+
+LANTERN_API lantern_str lantern_pickup_console_get_id(const lantern_pickup_console* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->id) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_console_get_device(const lantern_pickup_console* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_console_get_platform(const lantern_pickup_console* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->platform) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_pickup_console_get_accept(const lantern_pickup_console* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->accept) : empty_str();
+}
+
+LANTERN_API bool lantern_pickup_console_get_current(const lantern_pickup_console* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->current)
+        return false;
+    *out = *v->current;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_pickup_console_get_last_used(const lantern_pickup_console* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->last_used) : empty_str();
+}
+
+LANTERN_API size_t lantern_pickup_consoles_get_items_count(const lantern_pickup_consoles* value)
+{
+    const auto* v = as(value);
+    return v ? v->items.size() : 0;
+}
+
+LANTERN_API const lantern_pickup_console* lantern_pickup_consoles_get_items_at(const lantern_pickup_consoles* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->items.size())
+        return nullptr;
+    return wrap(&v->items[index]);
+}
+
+LANTERN_API bool lantern_pickup_consoles_get_total(const lantern_pickup_consoles* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->total)
+        return false;
+    *out = *v->total;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_consoles* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->next) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value)
 {
     const auto* v = as(value);
@@ -5459,6 +5668,41 @@ LANTERN_API lantern_status lantern_read_telemetry_entries(const char* text, size
         [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_telemetry_entries(input, options); });
 }
 
+LANTERN_API lantern_status lantern_read_pickups(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickups** out, lantern_error* error)
+{
+    return read_text<lantern::Pickups>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickups(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_pickup(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup** out, lantern_error* error)
+{
+    return read_text<lantern::Pickup>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickup(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_pickup_created(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_created** out, lantern_error* error)
+{
+    return read_text<lantern::PickupCreated>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickup_created(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_pickup_consoles(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_consoles** out, lantern_error* error)
+{
+    return read_text<lantern::PickupConsoles>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickup_consoles(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_pickup_console** out, lantern_error* error)
+{
+    return read_text<lantern::PickupConsole>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickup_console(input, options); });
+}
+
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error)
 {
@@ -5683,6 +5927,31 @@ LANTERN_API void lantern_telemetry_entry_free(lantern_telemetry_entry* value)
 }
 
 LANTERN_API void lantern_telemetry_entries_free(lantern_telemetry_entries* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_pickups_free(lantern_pickups* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_pickup_free(lantern_pickup* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_pickup_created_free(lantern_pickup_created* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value)
 {
     unbox(as_mutable(value));
 }

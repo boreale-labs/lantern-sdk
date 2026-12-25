@@ -62,6 +62,7 @@ constant LANTERN_ERROR_USAGE: -9
 constant LANTERN_EVENT_LIBRARY: 1
 constant LANTERN_EVENT_MESSAGE: 7
 constant LANTERN_EVENT_PAIRING: 3
+constant LANTERN_EVENT_PICKUP: 8
 constant LANTERN_EVENT_READY: 0
 constant LANTERN_EVENT_REQUEST: 2
 constant LANTERN_EVENT_SAVE: 4
@@ -80,6 +81,7 @@ constant LANTERN_FAMILY_LIBRARY: 0
 constant LANTERN_FAMILY_MESSAGES: 17
 constant LANTERN_FAMILY_PAIRING: 8
 constant LANTERN_FAMILY_PEERS: 12
+constant LANTERN_FAMILY_PICKUPS: 20
 constant LANTERN_FAMILY_REQUESTS: 7
 constant LANTERN_FAMILY_SAVES: 5
 constant LANTERN_FAMILY_SECTIONS: 3
@@ -219,7 +221,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 42
+define LANTERN_C_API_VERSION: 43
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -1168,6 +1170,43 @@ function lantern_peer_trust_free: void lantern_peer_trust_free(lantern_peer_trus
 function lantern_peer_trust_last_state: bool lantern_peer_trust_last_state(const lantern_peer_trust*trust, lantern_peer_state*out)
 function lantern_pick_for_console: const lantern_package*lantern_pick_for_console(const lantern_homebrew*entry, const char*mine)
 function lantern_pick_package: lantern_status lantern_pick_package(const lantern_homebrew*entry, const char*device_arch, const lantern_package**out, lantern_error*error)
+function lantern_pickup_console_free: void lantern_pickup_console_free(lantern_pickup_console*value)
+function lantern_pickup_console_get_accept: lantern_str lantern_pickup_console_get_accept(const lantern_pickup_console*value)
+function lantern_pickup_console_get_current: bool lantern_pickup_console_get_current(const lantern_pickup_console*value, bool*out)
+function lantern_pickup_console_get_device: lantern_str lantern_pickup_console_get_device(const lantern_pickup_console*value)
+function lantern_pickup_console_get_id: lantern_str lantern_pickup_console_get_id(const lantern_pickup_console*value)
+function lantern_pickup_console_get_last_used: lantern_str lantern_pickup_console_get_last_used(const lantern_pickup_console*value)
+function lantern_pickup_console_get_platform: lantern_str lantern_pickup_console_get_platform(const lantern_pickup_console*value)
+function lantern_pickup_consoles_free: void lantern_pickup_consoles_free(lantern_pickup_consoles*value)
+function lantern_pickup_consoles_get_items_at: const lantern_pickup_console*lantern_pickup_consoles_get_items_at(const lantern_pickup_consoles*value, size_t index)
+function lantern_pickup_consoles_get_items_count: size_t lantern_pickup_consoles_get_items_count(const lantern_pickup_consoles*value)
+function lantern_pickup_consoles_get_next: lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_consoles*value)
+function lantern_pickup_consoles_get_total: bool lantern_pickup_consoles_get_total(const lantern_pickup_consoles*value, uint64_t*out)
+function lantern_pickup_created_free: void lantern_pickup_created_free(lantern_pickup_created*value)
+function lantern_pickup_created_get_items_at: const lantern_pickup*lantern_pickup_created_get_items_at(const lantern_pickup_created*value, size_t index)
+function lantern_pickup_created_get_items_count: size_t lantern_pickup_created_get_items_count(const lantern_pickup_created*value)
+function lantern_pickup_created_get_refused_at: const lantern_pickup_refusal*lantern_pickup_created_get_refused_at(const lantern_pickup_created*value, size_t index)
+function lantern_pickup_created_get_refused_count: size_t lantern_pickup_created_get_refused_count(const lantern_pickup_created*value)
+function lantern_pickup_free: void lantern_pickup_free(lantern_pickup*value)
+function lantern_pickup_get_by: lantern_str lantern_pickup_get_by(const lantern_pickup*value)
+function lantern_pickup_get_console: lantern_str lantern_pickup_get_console(const lantern_pickup*value)
+function lantern_pickup_get_created: lantern_str lantern_pickup_get_created(const lantern_pickup*value)
+function lantern_pickup_get_expires: lantern_str lantern_pickup_get_expires(const lantern_pickup*value)
+function lantern_pickup_get_id: lantern_str lantern_pickup_get_id(const lantern_pickup*value)
+function lantern_pickup_get_name: lantern_str lantern_pickup_get_name(const lantern_pickup*value)
+function lantern_pickup_get_platform: lantern_str lantern_pickup_get_platform(const lantern_pickup*value)
+function lantern_pickup_get_reason: lantern_str lantern_pickup_get_reason(const lantern_pickup*value)
+function lantern_pickup_get_state: lantern_str lantern_pickup_get_state(const lantern_pickup*value)
+function lantern_pickup_get_title_id: lantern_str lantern_pickup_get_title_id(const lantern_pickup*value)
+function lantern_pickup_get_updated: lantern_str lantern_pickup_get_updated(const lantern_pickup*value)
+function lantern_pickup_refusal_get_console: lantern_str lantern_pickup_refusal_get_console(const lantern_pickup_refusal*value)
+function lantern_pickup_refusal_get_reason: lantern_str lantern_pickup_refusal_get_reason(const lantern_pickup_refusal*value)
+function lantern_pickup_refusal_get_title_id: lantern_str lantern_pickup_refusal_get_title_id(const lantern_pickup_refusal*value)
+function lantern_pickups_free: void lantern_pickups_free(lantern_pickups*value)
+function lantern_pickups_get_items_at: const lantern_pickup*lantern_pickups_get_items_at(const lantern_pickups*value, size_t index)
+function lantern_pickups_get_items_count: size_t lantern_pickups_get_items_count(const lantern_pickups*value)
+function lantern_pickups_get_next: lantern_str lantern_pickups_get_next(const lantern_pickups*value)
+function lantern_pickups_get_total: bool lantern_pickups_get_total(const lantern_pickups*value, uint64_t*out)
 function lantern_pin_store_create: lantern_status lantern_pin_store_create(const lantern_pin_callbacks*callbacks, const lantern_allocator*allocator, lantern_pin_store**out, lantern_error*error)
 function lantern_pin_store_free: void lantern_pin_store_free(lantern_pin_store*store)
 function lantern_plan_install: lantern_status lantern_plan_install(const lantern_homebrew*entry, const lantern_package*package, const lantern_allocator*allocator, lantern_install_plan**out, lantern_error*error)
@@ -1248,6 +1287,11 @@ function lantern_read_pairing_event: lantern_status lantern_read_pairing_event(c
 function lantern_read_pairing_token: lantern_status lantern_read_pairing_token(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pairing_token**out, lantern_error*error)
 function lantern_read_peer_datagram: lantern_status lantern_read_peer_datagram(const uint8_t*bytes, size_t size, const lantern_allocator*allocator, lantern_peer_reply**out, lantern_error*error)
 function lantern_read_peer_reply: lantern_status lantern_read_peer_reply(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_peer_reply**out, lantern_error*error)
+function lantern_read_pickup: lantern_status lantern_read_pickup(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pickup**out, lantern_error*error)
+function lantern_read_pickup_console: lantern_status lantern_read_pickup_console(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pickup_console**out, lantern_error*error)
+function lantern_read_pickup_consoles: lantern_status lantern_read_pickup_consoles(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pickup_consoles**out, lantern_error*error)
+function lantern_read_pickup_created: lantern_status lantern_read_pickup_created(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pickup_created**out, lantern_error*error)
+function lantern_read_pickups: lantern_status lantern_read_pickups(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_pickups**out, lantern_error*error)
 function lantern_read_problem: lantern_status lantern_read_problem(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_problem**out, lantern_error*error)
 function lantern_read_request_event: lantern_status lantern_read_request_event(const char*data, size_t size, const lantern_allocator*allocator, lantern_request_event**out, lantern_error*error)
 function lantern_read_save: lantern_status lantern_read_save(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_save**out, lantern_error*error)
@@ -1882,6 +1926,12 @@ opaque lantern_peer_answer
 opaque lantern_peer_gate
 opaque lantern_peer_reply
 opaque lantern_peer_trust
+opaque lantern_pickup
+opaque lantern_pickup_console
+opaque lantern_pickup_consoles
+opaque lantern_pickup_created
+opaque lantern_pickup_refusal
+opaque lantern_pickups
 opaque lantern_pin_store
 opaque lantern_platform_sink
 opaque lantern_port

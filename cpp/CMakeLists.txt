@@ -97,6 +97,7 @@ add_library(lantern
     src/paths.cpp
     src/peer_trust.cpp
     src/peers.cpp
+    src/pickups.cpp
     src/pinning.cpp
     src/profiles.cpp
     src/requests.cpp

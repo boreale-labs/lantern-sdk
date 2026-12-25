@@ -245,6 +245,17 @@ struct PageQuery
     std::string_view cursor;
 };
 
+// Client::pickups(). `console`: a console's id, or "current" for this one. `state`: "open", or one of the
+// states of pickups.hpp. Empty: every one.
+struct PickupsQuery
+{
+    std::string_view console {};
+    std::string_view state {};
+    std::string_view platform {}; // overrides Lantern-Platform
+    std::optional<std::uint32_t> page_size {};
+    std::string_view cursor {};
+};
+
 struct AppsQuery
 {
     std::string_view platform; // overrides Lantern-Platform
@@ -306,6 +317,7 @@ enum class Family : std::uint8_t
     messages,
     app_backups,
     telemetry,
+    pickups,
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -531,6 +543,35 @@ class Client
     // does not share what it saw, never that it did not see the message (L-5.9-59).
     [[nodiscard]] Read<AdminMessageRecipients> admin_message_recipients(
         std::string_view id, const PageQuery& page = {});
+
+    // § 23: games left for a console (scopes pickups and library; pickups.hpp says what a console does with
+    // one).
+    //
+    // The account's consoles that said what they do with one. One whose `accept` is "none" takes none; show
+    // `last_used`: a console takes a game at its next visit (L-23.2-6).
+    [[nodiscard]] Read<PickupConsoles> pickup_consoles(
+        std::string_view platform = {}, const PageQuery& page = {});
+    // Says what this console does with a game left for it: "none", "ask" (where an app starts, L-23.1-1) or
+    // "auto", which only its user chooses, on this console, told that the server learns what becomes of each
+    // game (L-23.1-2, L-23.1-3). It needs a platform, the configuration's or this one. 403 forbidden for
+    // "auto" with a rating cap. Once its user stops, say "none" as soon as the server answers (L-23.4-6).
+    [[nodiscard]] Read<PickupConsole> say_what_pickups_do(
+        std::string_view accept, std::string_view platform = {});
+    // The games left for the account's consoles, the newest first. A console reads `{ .console = "current",
+    // .state = "open" }` and acts on no other (L-23.4-1): when the app opens, when the console wakes and at
+    // the event `pickup`. Those that name no game this library can read are left out (L-23.3-7).
+    [[nodiscard]] Read<Pickups> pickups(const PickupsQuery& query = {});
+    // Leaves 1 to 8 games for 1 to 32 consoles (`consoles`), or for every one that takes some (`all`, true).
+    // `items` are those left, `refused` the others with why: no error for them. `client_id` is drawn once per
+    // press, with new_client_id(): after a cut, send again with the same one, and the games are left once.
+    [[nodiscard]] Read<PickupCreated> leave_pickups(const PickupCreate& games);
+    // Says what became of a game left for this console: "seen", "queued", "installed", "declined", or
+    // "failed" with a `reason` of pickup_failures. 409 conflict for a step its state does not allow, 404
+    // not_found once it was withdrawn: drop it then.
+    [[nodiscard]] Read<Pickup> say_pickup(
+        std::string_view id, std::string_view state, std::string_view reason = {});
+    // Withdraws a game left for a console, whatever its state, from any device of the account.
+    [[nodiscard]] Result<void> withdraw_pickup(std::string_view id);
 
     // § 5.10: what this console tells the server of itself, once its user agreed (telemetry.hpp says what to
     // ask them and prepares the document). Scope account.
