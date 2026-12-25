@@ -67,16 +67,7 @@ export const NOT_STATIC = [
 
 /** The routes a static library has a file for. */
 export type LayoutKind =
-  | "handshake"
-  | "apps"
-  | "titles"
-  | "homebrew"
-  | "title"
-  | "entry"
-  | "cheats"
-  | "cheat"
-  | "blob"
-  | "chunks";
+  "handshake" | "apps" | "titles" | "homebrew" | "title" | "entry" | "cheats" | "cheat" | "blob" | "chunks";
 
 /** The file of a read route, relative to the root (SPEC.md § 21.1). */
 export function layoutPath(kind: LayoutKind, options: { platform?: string; id?: string; page?: number } = {}): string {
