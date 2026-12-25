@@ -192,9 +192,10 @@ func ReceivedURI(scheme, host, target string) (string, error) {
 	return TargetURI(scheme + "://" + host + target)
 }
 
-// SignedComponents are the components a request covers, in their order.
-func SignedComponents(withToken, withBody bool) []string {
-	out := []string{"@method", "@target-uri"}
+// SignedComponents are the components a request covers, in their order. named are headers that a kind of request adds
+// after the address, in lower case (a permit's, SPEC.md § 27.4).
+func SignedComponents(withToken, withBody bool, named ...string) []string {
+	out := append([]string{"@method", "@target-uri"}, named...)
 	if withToken {
 		out = append(out, "authorization")
 	}
@@ -214,9 +215,13 @@ func SignatureParams(covered []string, created int64, nonce, keyID string) strin
 }
 
 // SignatureBase is the signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components. A nil
-// authorization or digest is a component the request does not cover.
-func SignatureBase(method, uri string, authorization, digest *string, params string) string {
+// authorization or digest is a component the request does not cover. named are the headers that it covers after the
+// address, each by its name in lower case and its value.
+func SignatureBase(method, uri string, authorization, digest *string, params string, named ...[2]string) string {
 	lines := []string{`"@method": ` + method, `"@target-uri": ` + uri}
+	for _, h := range named {
+		lines = append(lines, `"`+h[0]+`": `+h[1])
+	}
 	if authorization != nil {
 		lines = append(lines, `"authorization": `+*authorization)
 	}
@@ -227,10 +232,12 @@ func SignatureBase(method, uri string, authorization, digest *string, params str
 	return strings.Join(lines, "\n")
 }
 
-// SignOptions fix what a signature would take from the clock and the system: tests set them.
+// SignOptions fix what a signature would take from the clock and the system, which tests set, and add to what it covers.
 type SignOptions struct {
 	Created int64  // Unix seconds; the clock's when 0
 	Nonce   string // the system's when empty
+	// Named are headers to cover too, after the address, in lower case and this order: the request has each.
+	Named []string
 }
 
 // SignRequest signs a request in place (SPEC.md § 5.4): it adds Content-Digest when the request
@@ -269,9 +276,26 @@ func SignRequest(key *SigningKey, method, rawURL string, h http.Header, body []b
 	if err != nil {
 		return err
 	}
-	params := SignatureParams(SignedComponents(authorization != nil, digest != nil), created, nonce, key.KeyID())
-	base := SignatureBase(method, uri, authorization, digest, params)
+	named, ok := namedValues(opts.Named, h)
+	if !ok {
+		return fmt.Errorf("a request that signs %s carries them", strings.Join(opts.Named, ", "))
+	}
+	params := SignatureParams(SignedComponents(authorization != nil, digest != nil, opts.Named...), created, nonce, key.KeyID())
+	base := SignatureBase(method, uri, authorization, digest, params, named...)
 	h.Set("Signature-Input", SignatureLabel+"="+params)
 	h.Set("Signature", SignatureLabel+"=:"+base64.StdEncoding.EncodeToString(key.Sign([]byte(base)))+":")
 	return nil
+}
+
+// namedValues are these headers, each with its value; false when one is absent.
+func namedValues(names []string, h http.Header) ([][2]string, bool) {
+	var out [][2]string
+	for _, name := range names {
+		value := h.Get(name)
+		if value == "" {
+			return nil, false
+		}
+		out = append(out, [2]string{name, value})
+	}
+	return out, true
 }

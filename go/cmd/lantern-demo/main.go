@@ -53,7 +53,7 @@ func main() {
 	public := flag.Bool("public", false, "with -accounts, give the library to callers without a token too")
 	tokenFile := flag.String("token-file", "", "with -accounts, write the token of a device the demo made here")
 	keyFile := flag.String("key-file", "", "with -accounts, write that device's key here (its 32-byte seed, base64)")
-	store := flag.String("store", "", "with -accounts, a folder to keep what the server holds in: the accounts, the requests, the sync data, the activity, the messages, the telemetry, the events and the library's changes (in SQLite files), the save backups and the apps' own; without it, in memory")
+	store := flag.String("store", "", "with -accounts, a folder to keep what the server holds in: the accounts, the requests, the sync data, the activity, the messages, the telemetry, the events, the permits and the library's changes (in SQLite files), the save backups and the apps' own; without it, in memory")
 	mirror := flag.String("mirror", "", "an address to serve a mirror of the files on, plain HTTP on loopback (127.0.0.1:8092): the Android app names it (SPEC.md § 19.2)")
 	flag.Parse()
 	if err := run(*addr, *cert, *key, *discovery, *dnssd, *mirror, *multicast, accountsOptions{*accounts, *public, *tokenFile, *keyFile, *store}); err != nil {
@@ -284,6 +284,11 @@ func openStores(folder string, opts *server.Options) (accounts *sqlitestore.Acco
 		return nil, nil, nil, err
 	}
 	opened = append(opened, events)
+	offline, err := sqlitestore.OpenOffline(at("offline.sqlite3"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	opened = append(opened, offline)
 	if journal, err = sqlitestore.OpenJournal(at("journal.sqlite3"), 0); err != nil {
 		return nil, nil, nil, err
 	}
@@ -300,6 +305,6 @@ func openStores(folder string, opts *server.Options) (accounts *sqlitestore.Acco
 		return nil, nil, nil, err
 	}
 	opts.Requests, opts.Sync, opts.Activity, opts.Messages, opts.Telemetry = requests, sync, activity, messages, telemetry
-	opts.Saves, opts.AppBackups, opts.Events.Store = saves, backups, events
+	opts.Saves, opts.AppBackups, opts.Events.Store, opts.Offline = saves, backups, events, offline
 	return accounts, journal, closeAll, nil
 }

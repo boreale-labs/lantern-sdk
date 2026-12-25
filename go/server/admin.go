@@ -350,6 +350,11 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 			return s.fail(r, err)
 		}
 	}
+	if s.permits != nil {
+		if err := s.forgetOffline(ctx, name); err != nil {
+			return s.fail(r, err)
+		}
+	}
 	if s.events != nil { // after what may still tell of the account
 		if err := s.events.forget(ctx, name); err != nil {
 			return s.fail(r, err)

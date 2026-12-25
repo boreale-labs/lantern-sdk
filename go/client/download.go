@@ -21,18 +21,22 @@ import (
 // hold. The timeout bounds the wait for the answer's headers only; ctx ends the body. A refused
 // signature is signed again once, as send does.
 func (c *Client) stream(ctx context.Context, k *call) (*http.Response, error) {
+	timeout := c.timeout
+	if k.within > 0 {
+		timeout = k.within
+	}
 	for attempt := 0; ; attempt++ {
 		req, err := c.build(ctx, k)
 		if err != nil {
 			return nil, err
 		}
 		sctx, cancel := context.WithCancel(ctx)
-		timer := time.AfterFunc(c.timeout, cancel)
+		timer := time.AfterFunc(timeout, cancel)
 		resp, err := c.http.Do(req.WithContext(sctx))
 		if !timer.Stop() && err == nil {
 			resp.Body.Close()
 			cancel()
-			return nil, fmt.Errorf("%w: no answer in %s", lantern.ErrTransport, c.timeout)
+			return nil, fmt.Errorf("%w: no answer in %s", lantern.ErrTransport, timeout)
 		}
 		if err != nil {
 			cancel()
@@ -49,6 +53,9 @@ func (c *Client) stream(ctx context.Context, k *call) (*http.Response, error) {
 		}
 		if resp.StatusCode < 400 {
 			resp.Body = &cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+			if k.within > 0 {
+				resp.Body = &impatientBody{ReadCloser: resp.Body, silence: k.within, cancel: cancel}
+			}
 			return resp, nil
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBody))
@@ -281,7 +288,7 @@ func (c *Client) downloadAll(ctx context.Context, app *lantern.App, path string,
 				return nil, err
 			}
 			var err error
-			if left, err = c.waitTurn(ctx, who, app.SHA256, app.File); err != nil {
+			if left, err = c.waitTurn(ctx, who, app.SHA256, app.File, false); err != nil {
 				return nil, err
 			}
 			return c.openFile(ctx, app, offset, prefix, who)

@@ -131,6 +131,9 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		Limits:    limits,
 		Peers:     s.peersDoc(),
 	}
+	if features["offline"] > 0 {
+		hello.Offline = s.offlineDoc()
+	}
 	if features["telemetry"] > 0 {
 		s.announceTelemetry(&hello)
 	}

@@ -355,6 +355,7 @@ type call struct {
 	raw       []byte // a body that is not JSON: its Content-Type is in headers
 	what      string
 	timeout   time.Duration // longer than the client's, for a call that waits (a long poll)
+	within    time.Duration // shorter than the client's, for a server that others may stand in for (§ 27.6); 0 for none
 }
 
 type response struct {
@@ -505,7 +506,7 @@ func (c *Client) send(ctx context.Context, k *call, limit int64) (*response, err
 		if err != nil {
 			return nil, err
 		}
-		resp, err := c.do(ctx, req, limit, k.timeout)
+		resp, err := c.do(ctx, req, limit, c.patience(k))
 		if err != nil {
 			return nil, err
 		}
@@ -538,8 +539,16 @@ func flat(h http.Header) map[string]string {
 	return out
 }
 
-func (c *Client) do(ctx context.Context, req *http.Request, limit int64, longer time.Duration) (*response, error) {
-	ctx, cancel := context.WithTimeout(ctx, max(c.timeout, longer))
+// patience is how long the answer to a call is waited for.
+func (c *Client) patience(k *call) time.Duration {
+	if k.within > 0 {
+		return k.within
+	}
+	return max(c.timeout, k.timeout)
+}
+
+func (c *Client) do(ctx context.Context, req *http.Request, limit int64, timeout time.Duration) (*response, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := c.http.Do(req.WithContext(ctx))
 	if err != nil {
