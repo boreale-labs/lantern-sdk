@@ -117,8 +117,11 @@ class TransfersTest {
     private fun closed(): ScriptedServer {
         var begun = 0L
         fun over() = begun != 0L && System.nanoTime() - begun > 900_000_000
-        fun hello(open: String) =
-            if (begun == 0L || over()) open else open.replaceFirst("{", "{\"maintenance\":$CLOSED,")
+
+        // The specification's has one planned
+        fun hello(planned: String) = planned.replace(
+            Regex(""""maintenance": \{[^}]*\},""""), if (begun == 0L || over()) "" else "\"maintenance\":$CLOSED,",
+        )
         return ScriptedServer(::hello) {
             when {
                 it.path != "/files/f_frost" -> refuse(404, "not_found")

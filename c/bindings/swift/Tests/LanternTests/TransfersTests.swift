@@ -121,8 +121,11 @@ final class TransfersTests: XCTestCase {
     /// Closed once the file is asked for, and open again a second later: the handshake then says nothing of it.
     private func closed() throws -> ScriptedServer {
         let said = #"{"active":true,"text":"The shelf moves to a larger disk","end":"2027-01-01T00:00:00Z","retry":1,"open":["events","account"]}"#
+        // The specification's has one planned
+        let hello = try example("handshake.json").replacingOccurrences(
+            of: #""maintenance": \{[^}]*\},"#, with: "", options: .regularExpression)
         var begun: Date?
-        return try ScriptedServer { _ in
+        return try ScriptedServer(hello: hello) { _ in
             if let begun, Date().timeIntervalSince(begun) > 0.9 {
                 return HTTPResponse(status: 200, headers: [], body: frost)
             }
