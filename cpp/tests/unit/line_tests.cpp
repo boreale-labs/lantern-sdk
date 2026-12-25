@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -335,6 +336,27 @@ TEST_CASE("client: a file given up gives its place back (L-25.5-6)")
     CHECK_FALSE(s.line.place());
 }
 
+TEST_CASE("client: a file stopped by another thread keeps its place")
+{
+    Shelf s;
+    s.full();
+    MemorySink sink(2000);
+    DownloadState state;
+    std::atomic<bool> stop { false };
+    s.watch.each = [&] { stop = s.watch.waited >= 5s; };
+    SUBCASE("told so between two pauses") { }
+    SUBCASE("or by the end of one")
+    {
+        s.watch.goes_on = false;
+        s.watch.each    = [&] { stop = true; };
+    }
+    const auto stopped = s.client->download(s.target, state, sink, &stop);
+    REQUIRE_FALSE(stopped);
+    CHECK(stopped.error().category() == Category::usage);
+    CHECK(s.transport.requests.back().method == "GET");
+    CHECK(s.line.place());
+}
+
 TEST_CASE("client: without a line the server is not told, and the bytes come slowly (L-25.1-5)")
 {
     Shelf s(false);
@@ -359,9 +381,64 @@ TEST_CASE("client: only the bytes of a file wait (L-25.1-1)")
     set.sha256 = s.target.sha256;
     static_cast<void>(s.client->cheat_text(set));
     CHECK(s.transport.requests.back().header("Lantern-Queue") == nullptr);
+    s.target.url = "/api/lantern/v1/saves/s_1/content";
     std::array<std::byte, 100> out {};
-    CHECK(s.client->read_range(s.target, { 900, 999 }, out)); // it cannot wait
+    static_cast<void>(s.client->read_range(s.target, { 900, 999 }, out));
     CHECK(s.transport.requests.back().header("Lantern-Queue") == nullptr);
+}
+
+TEST_CASE("client: a range waits for its turn as a file does (25.5)")
+{
+    Shelf s;
+    std::array<std::byte, 100> out {};
+    SUBCASE("and comes by itself")
+    {
+        s.full();
+        s.watch.each = [&]
+        {
+            if (s.watch.waited >= 1h)
+                s.place.clear();
+        };
+        REQUIRE(s.client->read_range(s.target, { 900, 999 }, out));
+        CHECK(static_cast<char>(out.front()) == 'x');
+        CHECK(s.watch.waited >= 1h);
+        CHECK(s.watch.waited <= 1h + 30s);
+        CHECK(s.watch.positions.front() == 4);
+        CHECK(s.asked("/files/") == 2);
+        CHECK(s.transport.requests.back().header("Lantern-Queue") != nullptr);
+        CHECK_FALSE(s.line.place());
+    }
+    SUBCASE("or is given up, and the place given back")
+    {
+        s.full();
+        s.watch.waits  = false;
+        const auto got = s.client->read_range(s.target, { 900, 999 }, out);
+        REQUIRE_FALSE(got);
+        CHECK(got.error().code() == Code::queued);
+        CHECK(s.transport.requests.back().method == "DELETE");
+        CHECK_FALSE(s.line.place());
+    }
+    SUBCASE("or is stopped, and the place kept")
+    {
+        s.full();
+        std::atomic<bool> stop { false };
+        s.watch.each   = [&] { stop = s.watch.waited >= 5s; };
+        const auto got = s.client->read_range(s.target, { 900, 999 }, out, &stop);
+        REQUIRE_FALSE(got);
+        CHECK(got.error().category() == Category::usage);
+        CHECK(s.asked("/files/") == 1);
+        CHECK(s.transport.requests.back().method == "GET");
+        CHECK(s.line.place());
+    }
+    SUBCASE("without a line, it is asked for as before")
+    {
+        Client plain = s.make(false);
+        REQUIRE(plain.handshake());
+        s.full();
+        CHECK(plain.read_range(s.target, { 900, 999 }, out));
+        CHECK(s.transport.requests.back().header("Lantern-Queue") == nullptr);
+        CHECK(s.watch.waited == 0s);
+    }
 }
 
 TEST_CASE("client: where a device stands, and its passes (25.2, 25.4)")

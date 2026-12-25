@@ -320,7 +320,11 @@ Result<bool> Client::wait_turn(const Asker& asker, const Digest& file, const std
             }
             const auto time = std::min({ nap, *left, at_most.value_or(nap) });
             if (!watch_->pause(time))
+            {
+                if (stop != nullptr && stop->load(std::memory_order_relaxed))
+                    return std::unexpected(stopped); // set during the pause
                 return given_up(stopped);
+            }
             untold -= time;
             if (at_most)
                 *at_most -= time;
