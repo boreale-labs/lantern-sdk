@@ -158,6 +158,14 @@ public sealed record ServerOptions
     /// </summary>
     public ServerMaintenance? Maintenance { get; init; }
 
+    /// <summary>
+    /// The application's line for the files of the library, which offers <c>queue</c> (SPEC.md § 25): asked before the bytes of an
+    /// app or of a homebrew are sent, it says who waits. <see cref="LanternServer.TurnCame"/> tells a device that its turn has
+    /// come, and <see cref="LanternServer.Queue"/> changes the line while the server runs. A server without one sends the files
+    /// as they are asked.
+    /// </summary>
+    public IFileLine? Queue { get; init; }
+
     /// <summary>Told of what fails in the server (a library's error), before it answers 500.</summary>
     public ErrorHook? OnError { get; init; }
 

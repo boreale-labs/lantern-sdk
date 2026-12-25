@@ -55,6 +55,11 @@ internal sealed class Served : IAsyncDisposable
     {
         library ??= DemoLibrary.Create();
         var server = new LanternServer(library, options ?? Options());
+        if (server.Queue is DemoLine line)
+        {
+            line.Tell = server.TurnCame;
+        }
+
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>

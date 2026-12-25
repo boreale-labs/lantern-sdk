@@ -124,6 +124,11 @@ public sealed partial class LanternClient
         var call = new Call("file", string.Empty) { Url = target };
         call.Headers.Add(("Range", new ByteRange(start, end).Header));
         call.Headers.Add(("Accept", "*/*"));
+        if (Queues(target))
+        {
+            call.Headers.Add((QueueRules.Header, QueueRules.Can));
+        }
+
         var response = await Transport.SendAsync(Prepare(call, target), _options.Timeout, cancellationToken).ConfigureAwait(false);
         lock (_gate)
         {
@@ -347,9 +352,19 @@ public sealed partial class LanternClient
                 await client.EnterAsync(client.FileFamily(file), cancellationToken).ConfigureAwait(false);
             }
 
-            var response = await client.AskServerAsync(expected.Sha256, file, start, end, cancellationToken).ConfigureAwait(false);
-            _begun = true;
-            return response;
+            var who = new Taker();
+            try
+            {
+                await client.WaitTurnAsync(who, expected.Sha256, file, cancellationToken).ConfigureAwait(false); // each range: a turn may end between two
+                var response = await client.AskServerAsync(expected.Sha256, file, start, end, cancellationToken).ConfigureAwait(false);
+                client._line.Served(who);
+                _begun = true;
+                return response;
+            }
+            finally
+            {
+                client._line.Release(who);
+            }
         }
 
         /// <summary>Waits until an origin may be asked.</summary>
@@ -444,7 +459,7 @@ public sealed partial class LanternClient
         /// until then, the server too, which is waited for; any other gives nothing more of this file, and of any other for an
         /// hour when it gave other bytes than the server's; a 403 first asks for another grant, once. <c>false</c> when it was
         /// the server: nothing comes after it, and the error is the caller's. A maintenance of the server's is waited for as
-        /// <see cref="ClientOptions.OnMaintenance"/> says, or thrown.
+        /// <see cref="ClientOptions.OnMaintenance"/> says, or thrown; this device's turn as <see cref="ClientOptions.OnQueue"/> does.
         /// </summary>
         internal async Task<bool> FailedAsync(RouteOrigin origin, Exception error, CancellationToken cancellationToken)
         {
@@ -458,6 +473,11 @@ public sealed partial class LanternClient
                 }
 
                 return true;
+            }
+
+            if (origin.IsServer && error is ProblemException { Kind: ProblemKind.Queued } queued)
+            {
+                return !queued.Left && client.Queues(file); // asked again, it waits first
             }
 
             if (Later.Holds(origin.Url, error, origin.IsServer))

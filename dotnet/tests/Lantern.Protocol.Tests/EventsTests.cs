@@ -118,7 +118,7 @@ public sealed class EventsTests
 
     [Fact]
     public void TheEventsOfThisVersionAreKnown() =>
-        Assert.Equal(["ready", "library", "request", "pairing", "save", "sync", "message", "maintenance", "shutdown"], EventRules.Known);
+        Assert.Equal(["ready", "library", "request", "pairing", "save", "sync", "message", "maintenance", "turn", "shutdown"], EventRules.Known);
 
     [Fact]
     public void TheWaitsDoubleWhileConnectingFailsWithJitterUpToFiveMinutes()

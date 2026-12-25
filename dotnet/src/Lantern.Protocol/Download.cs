@@ -231,7 +231,8 @@ public sealed partial class LanternClient
     /// <remarks>
     /// A server that asks to come back later is waited for (Annex B.2), <see cref="ClientOptions.Patience"/> at most, which
     /// <see cref="ClientOptions.OnPace"/> is told of. One in maintenance (SPEC.md § 4.4) is waited for as
-    /// <see cref="ClientOptions.OnMaintenance"/> says; without it its error is thrown, and the next call resumes.
+    /// <see cref="ClientOptions.OnMaintenance"/> says; without it its error is thrown, and the next call resumes. So is this
+    /// device's turn, on a server that has files wait (§ 25), as <see cref="ClientOptions.OnQueue"/> says.
     /// </remarks>
     /// <exception cref="IntegrityException">The file is not what its document says (the sink is reset).</exception>
     /// <exception cref="TransportException">The connection was cut: what arrived is kept for the next try.</exception>
@@ -249,12 +250,17 @@ public sealed partial class LanternClient
         var target = Join(url, "download");
         var needDigest = Origins.OnOrigin(target, _server);
         var later = NewLater(TimeProvider.System);
+        var who = new Taker();
         while (true)
         {
             try
             {
                 await ReadWholeAsync().ConfigureAwait(false);
                 return;
+            }
+            catch (ProblemException error) when (error is { Kind: ProblemKind.Queued, Left: false } && Queues(target))
+            {
+                continue; // it waits before it asks
             }
             catch (ProblemException error) when (error.Kind == ProblemKind.InMaintenance)
             {
@@ -267,6 +273,10 @@ public sealed partial class LanternClient
                 {
                     throw;
                 }
+            }
+            finally
+            {
+                _line.Release(who);
             }
 
             await PauseAsync(expected.Sha256, Source.Server, later.PaceOf(target), later.Left(target), cancellationToken).ConfigureAwait(false);
@@ -281,6 +291,7 @@ public sealed partial class LanternClient
             async (offset, token) =>
             {
                 await EnterAsync(FileFamily(target), token).ConfigureAwait(false);
+                await WaitTurnAsync(who, expected.Sha256, target, token).ConfigureAwait(false);
                 var call = new Call("download", string.Empty) { Url = target };
                 call.Headers.Add(("Accept", "*/*"));
                 if (offset > 0)
@@ -288,11 +299,21 @@ public sealed partial class LanternClient
                     call.Headers.Add(("Range", Text.Format($"bytes={offset}-")));
                 }
 
+                if (Queues(target))
+                {
+                    call.Headers.Add((QueueRules.Header, QueueRules.Can));
+                }
+
                 var request = Prepare(call, target);
                 var response = await Transport.SendAsync(request, _options.Timeout, token).ConfigureAwait(false);
                 lock (_gate)
                 {
                     _lastSpki = response.Spki;
+                }
+
+                if (response.Status is 200 or 206)
+                {
+                    _line.Served(who);
                 }
 
                 Hear(expected.Sha256, Source.Server, response);

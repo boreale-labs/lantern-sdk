@@ -457,7 +457,7 @@ public sealed partial class LanternClient
                 await sink.AppendAsync(part.Bytes, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (Exception error) when (error is IntegrityException || (index is null && error is not ProblemException { Kind: ProblemKind.InMaintenance }))
+        catch (Exception error) when (error is IntegrityException || (index is null && error is not ProblemException { Kind: ProblemKind.InMaintenance or ProblemKind.Queued }))
         {
             await sink.ResetAsync(CancellationToken.None).ConfigureAwait(false);
             throw;

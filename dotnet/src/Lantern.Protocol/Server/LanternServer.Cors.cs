@@ -18,7 +18,7 @@ public sealed partial class LanternServer
         "Authorization", "Content-Type", "Content-Digest", "Signature", "Signature-Input", "Accept-Schema",
         "Lantern-Platform", "Lantern-Save-Kind", "Lantern-Save-Slot", "Lantern-Game-Version", "Lantern-Profile",
         "Lantern-Note", "Lantern-Save-Encryption", "Upload-Offset", "If-Match", "If-None-Match", "If-Range", "Range",
-        "Last-Event-ID",
+        "Last-Event-ID", QueueRules.Header,
     ];
 
     private static readonly Regex OriginForm = OriginPattern();

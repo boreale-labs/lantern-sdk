@@ -46,7 +46,7 @@ public sealed class HostileTests : IDisposable
         return h;
     }
 
-    private LanternClient ClientOf(HostileServer h, bool signs = false, string? pin = null, string? baseRoute = null, ITransport? transport = null)
+    private LanternClient ClientOf(HostileServer h, bool signs = false, string? pin = null, string? baseRoute = null, ITransport? transport = null, ClientOptions? options = null)
     {
         var http = transport ?? new HttpTransport(verify: false, pin: pin);
         if (transport is null)
@@ -54,7 +54,7 @@ public sealed class HostileTests : IDisposable
             _cleanup.Add((HttpTransport)http);
         }
 
-        var client = new LanternClient(h.Url, http, new ClientOptions { Platform = "switch", Base = baseRoute });
+        var client = new LanternClient(h.Url, http, (options ?? new ClientOptions()) with { Platform = "switch", Base = baseRoute });
         client.SetToken(h.Token, signs ? SigningKey.FromSeed(Enumerable.Range(0, 32).Select(i => (byte)i).ToArray()) : null);
         return client;
     }
@@ -429,6 +429,36 @@ public sealed class HostileTests : IDisposable
         Assert.All(seen, r => Assert.NotNull(r.Authorization));
     }
 
+    // A place in a line that is wrong everywhere is a wait of a minute, however often the app asks. L-25.5-2, L-25.5-5
+    [Fact]
+    public async Task APlaceThatIsWrongEverywhereIsAWaitOfAMinute()
+    {
+        var h = await Scenario("queue-hostile");
+        var told = new List<QueuePlace>();
+        var now = TimeSpan.FromSeconds(1000);
+        var client = ClientOf(h, options: new ClientOptions
+        {
+            OnQueue = (place, _) =>
+            {
+                told.Add(place);
+                return Task.FromResult(told.Count < 3);
+            },
+        });
+        client.Elapsed = () => now;
+        client.Sleep = (time, _) =>
+        {
+            now += time;
+            return Task.CompletedTask;
+        };
+        var app = (await client.AppsPageAsync()).Items[0];
+        var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppAsync(app, new MemorySink()));
+        Assert.Equal(ProblemKind.Queued, error.Kind);
+        Assert.Equal(3, told.Count);
+        Assert.Equal(1120, now.TotalSeconds);
+        Assert.All(told, p => Assert.Equal("""{"state":"waiting","retry":60,"keep":120,"priority":false}""", p.ToJson().ToJsonString()));
+        Assert.Equal(3, (await h.WaitForAsync(5)).Count(r => r.Path.Contains("/files/", StringComparison.Ordinal)));
+    }
+
     [Fact]
     public async Task AFilePathWithAControlCharacterIsRefusedAndSmugglesNoHeader()
     {
@@ -494,7 +524,7 @@ public sealed class HostileTests : IDisposable
         Assert.NotEmpty(listed);
 
         // Those that some languages do not have yet, and that have their test here, are listed with --all
-        string[] awaited = ["later-for-ever", "maintenance-hostile", "message-image", "sources-hostile"];
+        string[] awaited = ["later-for-ever", "maintenance-hostile", "message-image", "queue-hostile", "sources-hostile"];
         var all = await ListedAsync("--all");
         Assert.All(awaited, n => Assert.Contains(n, all));
 

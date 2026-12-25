@@ -67,6 +67,13 @@ public enum ProblemKind
     /// queue and the library kept (L-4.4-15).
     /// </summary>
     InMaintenance,
+
+    /// <summary>
+    /// 503 <c>queued</c> (SPEC.md § 25): the file waits for its turn, and <see cref="ProblemException.Queue"/> says where this
+    /// device stands. It is no failure, and not shown as one (L-25.5-1). A client with a <see cref="ClientOptions.OnQueue"/> waits
+    /// by itself, and throws it only when that says to stop.
+    /// </summary>
+    Queued,
 }
 
 /// <summary>
@@ -117,6 +124,12 @@ public sealed class ProblemException : LanternException
     /// </summary>
     public Maintenance? Maintenance { get; private init; }
 
+    /// <summary>Where this device stands in the line for files, always there for <see cref="ProblemKind.Queued"/>: it waits.</summary>
+    public QueuePlace? Queue { get; private init; }
+
+    /// <summary>Whether the application chose not to wait for its turn, rather than the server having said it.</summary>
+    internal bool Left { get; private init; }
+
     /// <summary>What the server said of its pace (<c>Lantern-Pace</c>, SPEC.md § 6.7), when it did.</summary>
     public Pace? Pace { get; private init; }
 
@@ -151,6 +164,17 @@ public sealed class ProblemException : LanternException
         }
 
         var text = problem?.Detail ?? problem?.Title;
+        if (status == 503 && code == "queued")
+        {
+            var place = QueueRules.ReadQueued(problem!.Queue, Seconds(retryAfter));
+            return new ProblemException(
+                status, ProblemKind.Queued, problem, code, string.IsNullOrEmpty(text) ? null : Text.Printable(text, DetailLimit), place.Retry)
+            {
+                Queue = place,
+                Pace = Transfers.ReadPace(pace),
+            };
+        }
+
         return new ProblemException(
             status,
             KindOf(status, rawCode),
@@ -172,6 +196,22 @@ public sealed class ProblemException : LanternException
         {
             Maintenance = said,
         };
+    }
+
+    /// <summary>The error of a file whose application chose not to wait for its turn, without asking the server.</summary>
+    internal static ProblemException GivenUp(QueuePlace place)
+    {
+        const string Title = "Waiting for its turn";
+        var problem = new Problem
+        {
+            Schema = Documents.Schema,
+            Type = "https://lantern.boreale.dev/errors/queued",
+            Title = Title,
+            Status = 503,
+            Code = "queued",
+            Queue = place,
+        };
+        return new ProblemException(503, ProblemKind.Queued, problem, "queued", Title, place.Retry) { Queue = place, Left = true };
     }
 
     private static string Describe(int status, string? code, string? detail)

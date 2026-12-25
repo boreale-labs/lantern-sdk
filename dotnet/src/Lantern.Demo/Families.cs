@@ -49,6 +49,7 @@ internal static class Families
                 Sync = new MemorySyncStore(),
                 Events = new EventOptions(),
                 Peers = new PeersOptions(),
+                Queue = new DemoLine(1000),
             });
         var seed = new byte[32];
         for (var i = 0; i < seed.Length; i++)

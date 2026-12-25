@@ -46,6 +46,9 @@ public sealed class ServerProblemException : Exception
     /// <summary>The server's maintenance, for the code <c>maintenance</c> (SPEC.md § 4.4).</summary>
     public Maintenance? Maintenance { get; init; }
 
+    /// <summary>Where the caller's device stands, for the code <c>queued</c> (SPEC.md § 25.1).</summary>
+    public QueuePlace? Queue { get; init; }
+
     /// <summary>The headers the answer carries (<c>Retry-After</c>, <c>Allow</c>…).</summary>
     public IReadOnlyList<(string Name, string Value)> Headers => _headers;
 
@@ -80,6 +83,13 @@ public sealed class ServerProblemException : Exception
             DetailLanguage = language ?? Language,
             Maintenance = said,
         }.WithHeader("Retry-After", Text.Format($"{said.Retry ?? MaintenanceRules.DefaultRetry}"));
+
+    /// <summary>503 <c>queued</c>: the answer to a client that waits in the line for files (L-25.1-2).</summary>
+    internal static ServerProblemException Queued(QueuePlace place) =>
+        new ServerProblemException(503, "queued", "Others are served first. It begins by itself when its turn comes.", "Waiting for its turn") { Queue = place }
+            .WithHeader("Retry-After", Text.Format($"{place.Retry}"))
+            .WithHeader(Transfers.PaceHeader, "busy")
+            .WithHeader("Cache-Control", "no-store");
 
     /// <summary>401 <c>unauthorized</c>, with the <c>Bearer</c> challenge of RFC 6750.</summary>
     public static ServerProblemException Unauthorized(string detail, bool invalidToken = false)
@@ -125,6 +135,7 @@ public sealed class ServerProblemException : Exception
         Code = Code,
         Language = DetailLanguage,
         Maintenance = Maintenance,
+        Queue = Queue,
     };
 
     /// <summary>The document as JSON.</summary>
