@@ -120,7 +120,7 @@ class TransfersTest {
 
         // The specification's has one planned
         fun hello(planned: String) = planned.replace(
-            Regex(""""maintenance": \{[^}]*\},""""), if (begun == 0L || over()) "" else "\"maintenance\":$CLOSED,",
+            Regex(""""maintenance": \{[^}]*\},"""), if (begun == 0L || over()) "" else "\"maintenance\":$CLOSED,",
         )
         return ScriptedServer(::hello) {
             when {
