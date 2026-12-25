@@ -434,7 +434,7 @@ struct Away
         {
             Answer no = problem(403, "forbidden");
             char date[64];
-            const std::time_t now = clocks[origin].at;
+            const auto now = static_cast<std::time_t>(clocks[origin].at);
             std::strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", std::gmtime(&now));
             no.headers.emplace_back("Date", date);
             return no;

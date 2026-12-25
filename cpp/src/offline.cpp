@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstring>
 #include <iterator>
+#include <utility>
 
 #include <lantern/canonical.hpp>
 #include <lantern/encoding.hpp>
@@ -440,7 +441,7 @@ Result<PermitClaims> check_permit(std::string_view permit, std::span<const Diges
     if (claims->key != device)
         return fail(Category::integrity, "the permit is bound to another key");
     if (now >= claims->exp || claims->exp < claims->iat
-        || static_cast<std::uint64_t>(claims->exp - claims->iat) > lifetime)
+        || std::cmp_greater(claims->exp - claims->iat, lifetime))
         return fail(Category::integrity, "the permit is past its end, or longer than offline.lifetime");
     if (files.size() > offline_files_limit || !in_order(files))
         return fail(Category::integrity, "the list is not of SHA-256, each once, in order");
