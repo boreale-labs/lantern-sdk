@@ -37,3 +37,6 @@ func (c *Client) ShiftClockForTest(by time.Duration) {
 	defer c.mu.Unlock()
 	c.clockOffset += by
 }
+
+// ClockOfMaintenanceForTest replaces the clock that times a maintenance of the server.
+func (c *Client) ClockOfMaintenanceForTest(now func() time.Time) { c.waiting.clock = now }

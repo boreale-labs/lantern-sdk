@@ -203,6 +203,11 @@ type Options struct {
 	// Sync is where the server keeps its accounts' sync data (SPEC.md § 20), offered with the scopes `sync.read` and
 	// `sync.write` when Accounts is set.
 	Sync SyncStore
+	// Maintenance is what the server's owner plans, starts and ends (SPEC.md § 4.4), Server.Maintenance in any case. While
+	// it lasts, the handshake says so, the routes it closes answer 503 `maintenance`, and the files begun go on for a
+	// while; every stream hears when it begins, changes and ends. A host that adds routes of its own asks
+	// Server.CheckOpen first.
+	Maintenance *Maintenance
 }
 
 const hstsMin = 15552000
@@ -284,6 +289,7 @@ type Server struct {
 	sources       SourceNamer
 	pace          Pacer
 	sync          SyncStore
+	maintenance   *Maintenance
 }
 
 // New is a server over lib.
@@ -353,6 +359,9 @@ func New(lib Library, opts Options) (*Server, error) {
 	s.cursors = &cursors{sealer: newSealer(opts.Secret), lifetime: lifetime, now: now}
 	s.cheatWrites = opts.CheatWrites
 	s.now = now
+	if s.maintenance = opts.Maintenance; s.maintenance == nil {
+		s.maintenance = NewMaintenance(now)
+	}
 	if err := s.setupAccounts(opts); err != nil {
 		return nil, err
 	}
@@ -405,6 +414,9 @@ func New(lib Library, opts Options) (*Server, error) {
 			return nil, err
 		}
 		s.events = newHub(eventOpts)
+		s.maintenance.Listen(func(active bool, spread time.Duration) {
+			s.emit("maintenance", map[string]any{"schema": lantern.Schema, "active": active, "spread": int64(spread / time.Second)}, "", "", "")
+		})
 		if source, ok := lib.(ChangeSource); ok {
 			source.OnChange(func(position int64, changes []LibraryChange) {
 				// the library's lock is held: only its journal's epoch is read, which takes none
@@ -597,6 +609,7 @@ func (s *Server) fail(r *http.Request, err error) *Problem {
 }
 
 func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
+	s.maintenance.Follow() // what it tells is told before any answer says it (L-4.4-13)
 	escaped := r.URL.EscapedPath()
 	if s.approvalPath != "" && r.URL.Path == s.approvalPath {
 		if s.approval != nil {
@@ -719,6 +732,11 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 	r = r.WithContext(context.WithValue(r.Context(), callerKey{}, acct))
 	if len(args) > 0 {
 		r = r.WithContext(context.WithValue(r.Context(), argKey{}, args))
+	}
+	if rt.pattern[0] != "files" { // a file begun before the maintenance goes on: handleFile looks
+		if p := s.checkOpen(r, acct, rt.family, nil); p != nil {
+			return p
+		}
 	}
 	return rt.handler(s, w, r)
 }

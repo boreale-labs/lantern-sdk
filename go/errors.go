@@ -5,8 +5,10 @@ package lantern
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/boreale-labs/lantern-sdk/go/internal/model"
 )
@@ -36,6 +38,7 @@ var (
 	ErrSlowDown           = errors.New("lantern: slow down (429)")
 	ErrServer             = errors.New("lantern: server error (5xx)")
 	ErrUnavailable        = errors.New("lantern: unavailable (503)")
+	ErrInMaintenance      = errors.New("lantern: the server is in maintenance (503)")
 	ErrNewerSchema        = errors.New("lantern: a document of a newer schema")
 	ErrIntegrity          = errors.New("lantern: a download that is not what its document says")
 	ErrTransport          = errors.New("lantern: transport failed")
@@ -47,7 +50,7 @@ var (
 )
 
 // Problem errors form a tree: AccountFrozen is a Forbidden; the signature errors are Unauthorized
-// and SignatureRefused; Unavailable is a ServerError.
+// and SignatureRefused; Unavailable is a ServerError. InMaintenance is neither: it is no failure.
 var parents = map[error][]error{
 	ErrSignatureRefused:  {ErrUnauthorized},
 	ErrSignatureRequired: {ErrSignatureRefused},
@@ -73,15 +76,22 @@ const DetailLimit = 512
 //	var p *lantern.ProblemError
 //	if errors.As(err, &p) { ... }
 //	if errors.Is(err, lantern.ErrNotFound) { ... }
+//
+// ErrInMaintenance (SPEC.md § 4.4) says that what was asked waits for the end of the server's Maintenance, which is then
+// always set, as RetryAfter is: in how many seconds the client asks again. It is no failure, and not shown as one: keep
+// the token, the pinned key, the queue and the library kept (L-4.4-15). A client that knows of a maintenance gives it
+// without asking the server (L-4.4-16).
 type ProblemError struct {
 	Status     int
 	Code       string
 	Detail     string
 	RetryAfter int
 	Pace       *Pace
-	Problem    *Problem
-	Headers    map[string]string
-	Kind       error
+	// Maintenance is the server's, for ErrInMaintenance alone.
+	Maintenance *Maintenance
+	Problem     *Problem
+	Headers     map[string]string
+	Kind        error
 }
 
 func (e *ProblemError) Error() string {
@@ -174,7 +184,25 @@ func NewProblemError(status int, body []byte, headers map[string]string) *Proble
 			e.RetryAfter = n
 		}
 	}
+	if errors.Is(e.Kind, ErrUnavailable) && e.Code == "maintenance" {
+		e.inMaintenance()
+	}
 	return e
+}
+
+// inMaintenance makes e the error of a maintenance under way: the one its document says, or the code alone and
+// Retry-After.
+func (e *ProblemError) inMaintenance() {
+	now := time.Now()
+	if date, err := http.ParseTime(e.Header("Date")); err == nil {
+		now = date
+	}
+	said := ReadMaintenance(e.Problem.Maintenance, now)
+	if said == nil || !said.Active {
+		after := int64(e.RetryAfter)
+		said = ReadMaintenance(&Maintenance{Active: true, Retry: &after}, now)
+	}
+	e.Kind, e.Maintenance, e.RetryAfter = ErrInMaintenance, said, int(*said.Retry)
 }
 
 func isDigits(s string) bool {

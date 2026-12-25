@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -33,6 +34,9 @@ func (c *Client) open(ctx context.Context, k *call, want string) (*http.Response
 			return nil, err
 		}
 	}
+	if err := c.enter(ctx, c.familyOf(k), notWaited); err != nil {
+		return nil, err
+	}
 	for attempt := 0; ; attempt++ {
 		req, err := c.build(ctx, k)
 		if err != nil {
@@ -53,7 +57,7 @@ func (c *Client) open(ctx context.Context, k *call, want string) (*http.Response
 		if resp.StatusCode >= 400 {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, errorBody))
 			resp.Body.Close()
-			perr := lantern.NewProblemError(resp.StatusCode, body, flat(resp.Header))
+			perr := c.refusal(resp.StatusCode, body, resp.Header)
 			if attempt == 0 && req.Header.Get("Signature") != "" && c.resign(perr, resp.Header) {
 				continue
 			}
@@ -91,7 +95,8 @@ type EventOptions struct {
 // It gives up on what it cannot go on from, as the error of the loop: a stream that breaks the
 // limits of § 13 (*lantern.DocumentError), a token the server no longer takes, an id too old
 // (lantern.ErrGone: read the library again, then open a stream without a token), or Tries
-// failures in a row.
+// failures in a row. A maintenance that closes the stream (SPEC.md § 4.4) is no failure: it is asked
+// again once the server says, however long, unless Tries is 1.
 //
 //	for ev, err := range c.Events(client.EventOptions{}).All(ctx) { ... }
 type EventStream struct {
@@ -165,13 +170,9 @@ func (s *EventStream) All(ctx context.Context) iter.Seq2[*lantern.ServerEvent, e
 		var wait time.Duration
 		for {
 			if wait > 0 {
-				timer := time.NewTimer(wait)
-				select {
-				case <-ctx.Done():
-					timer.Stop()
-					yield(nil, ctx.Err())
+				if err := s.c.sleep(ctx, wait); err != nil {
+					yield(nil, err)
 					return
-				case <-timer.C:
 				}
 			}
 			ended, stop := s.once(ctx, yield, &failures)
@@ -183,12 +184,11 @@ func (s *EventStream) All(ctx context.Context) iter.Seq2[*lantern.ServerEvent, e
 					yield(nil, ctx.Err())
 					return
 				}
-				if !transient(ended) {
-					yield(nil, ended)
-					return
+				waits := errors.Is(ended, lantern.ErrInMaintenance) && s.opts.Tries > 1
+				if !waits {
+					failures++
 				}
-				failures++
-				if failures >= s.opts.Tries {
+				if !waits && (!transient(ended) || failures >= s.opts.Tries) {
 					yield(nil, ended)
 					return
 				}
@@ -196,7 +196,7 @@ func (s *EventStream) All(ctx context.Context) iter.Seq2[*lantern.ServerEvent, e
 			// The stream ended (or failed): wait retry at least, and back off while connecting fails.
 			var floor time.Duration
 			var perr *lantern.ProblemError
-			if errors.As(ended, &perr) && errors.Is(ended, lantern.ErrSlowDown) {
+			if errors.As(ended, &perr) && (errors.Is(ended, lantern.ErrSlowDown) || errors.Is(ended, lantern.ErrInMaintenance)) {
 				floor = time.Duration(perr.RetryAfter) * time.Second
 			}
 			wait = max(s.Retry(), floor)
@@ -274,6 +274,9 @@ func (s *EventStream) once(ctx context.Context, yield func(*lantern.ServerEvent,
 				}
 				s.mu.Unlock()
 			}
+			if ev.Event == "maintenance" {
+				s.c.waiting.announced(ev.Data["spread"])
+			}
 			if !yield(ev, nil) {
 				return nil, true
 			}
@@ -322,5 +325,14 @@ func (c *Client) PollEvents(ctx context.Context, since string, wait time.Duratio
 	if err := c.expect(resp, "events", http.StatusOK); err != nil {
 		return nil, err
 	}
-	return read[lantern.Changes](c, "events", resp)
+	changes, err := read[lantern.Changes](c, "events", resp)
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range changes.Events {
+		if ev.Event == "maintenance" && ev.Data.Schema <= lantern.Schema {
+			c.waiting.announced(json.Number(ev.Data.Extra["spread"]))
+		}
+	}
+	return changes, nil
 }
