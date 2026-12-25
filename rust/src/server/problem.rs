@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::documents::SCHEMA;
-use crate::generated::models::Problem as ProblemDocument;
+use crate::generated::models::{Maintenance, Problem as ProblemDocument};
 
 /// The language of the server's own texts, the titles and details of errors
 /// (SPEC.md § 2.2): English.
@@ -35,7 +35,7 @@ fn title_of(status: u16) -> Option<&'static str> {
 /// `status` and its `code`, one the table of SPEC.md § 12 gives for that
 /// status. A library returns one to say 404, 410 or 503; any other error it
 /// returns is a 500 `internal`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Problem {
     /// The HTTP status.
     pub status: u16,
@@ -47,6 +47,19 @@ pub struct Problem {
     pub detail: String,
     /// Headers added to the answer (`Retry-After`, `Allow`, `WWW-Authenticate`, `Content-Range`).
     pub headers: Vec<(String, String)>,
+    /// The server's maintenance, for the code `maintenance` (SPEC.md § 4.4):
+    /// [`Server::check_open`](super::Server::check_open) gives it.
+    pub maintenance: Option<Box<SaidMaintenance>>,
+}
+
+/// A server's maintenance, as the [`Problem`] of a route it closes says it.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SaidMaintenance {
+    /// The `maintenance` of the problem document.
+    pub document: Maintenance,
+    /// The language of the problem's `detail`; [`PROBLEM_LANGUAGE`] when `None`.
+    pub language: Option<String>,
 }
 
 impl Problem {
@@ -59,6 +72,7 @@ impl Problem {
             title: title_of(status).map(str::to_owned),
             detail: detail.to_owned(),
             headers: Vec::new(),
+            maintenance: None,
         }
     }
 
@@ -74,8 +88,8 @@ impl Problem {
         Self::new(410, "gone", detail)
     }
 
-    /// The 503 of a server that scans or is in maintenance, with `Retry-After`
-    /// in seconds (none when `retry_after` is 0).
+    /// The 503 of a server that scans, say, with `Retry-After` in seconds
+    /// (none when `retry_after` is 0).
     #[must_use]
     pub fn unavailable(detail: &str, retry_after: u32) -> Self {
         let mut problem = Self::new(503, "unavailable", detail);
@@ -115,6 +129,13 @@ impl Problem {
         problem
     }
 
+    pub(crate) fn language(&self) -> &str {
+        self.maintenance
+            .as_ref()
+            .and_then(|said| said.language.as_deref())
+            .unwrap_or(PROBLEM_LANGUAGE)
+    }
+
     /// The problem document (SPEC.md § 12).
     #[must_use]
     pub fn document(&self) -> ProblemDocument {
@@ -129,8 +150,8 @@ impl Problem {
             status: i64::from(self.status),
             detail: (!self.detail.is_empty()).then(|| self.detail.clone()),
             code: self.code.clone(),
-            language: Some(PROBLEM_LANGUAGE.to_owned()),
-            maintenance: None,
+            language: Some(self.language().to_owned()),
+            maintenance: self.maintenance.as_ref().map(|said| said.document.clone()),
             queue: None,
             extra: serde_json::Map::new(),
         }

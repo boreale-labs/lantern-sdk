@@ -262,14 +262,14 @@ class Peer(ThreadingHTTPServer):
             index = self.indexes.get(sha)
             if index is None:
                 raise ProblemError(404, "not_found", "This peer has no chunk index of that file.")
-            return _document(index)
+            if request.method == "HEAD":
+                return _document(index)
+            self._slot()
+            return _Releasing(_document(index), self._release)
         held = self.files.get(sha)
         if held is None or size not in (None, held.size):
             raise ProblemError(404, "not_found", "This peer does not hold that file.")
-        if not self._take():
-            raise ProblemError(
-                429, "slow_down", f"{self.slots} downloads at once at most.", headers={"Retry-After": "5"}
-            )
+        self._slot()
         try:
             response = file_response(request, held)
         except BaseException:
@@ -333,12 +333,14 @@ class Peer(ThreadingHTTPServer):
             raise ProblemError(404, "not_found", "This peer has no card of that server.")
         return _document(json.dumps({"schema": SCHEMA, "card": card}, separators=(",", ":")).encode())
 
-    def _take(self) -> bool:
+    def _slot(self) -> None:
+        """Takes one of the downloads at once (L-19.4-4), a chunk index too."""
         with self._lock:
             if self.active >= self.slots:
-                return False
+                raise ProblemError(
+                    429, "slow_down", f"{self.slots} downloads at once at most.", headers={"Retry-After": "5"}
+                )
             self.active += 1
-            return True
 
     def _release(self) -> None:
         with self._lock:

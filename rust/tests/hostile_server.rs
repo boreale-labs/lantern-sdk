@@ -230,6 +230,7 @@ fn case(name: &str) -> Option<fn(&str)> {
         "bad-digest" | "wrong-bytes" | "extra-bytes" => refused_download,
         "truncated" => truncated,
         "later-for-ever" => later_for_ever,
+        "maintenance-hostile" => maintenance_hostile,
         "wrong-content-range" => wrong_content_range,
         "small-order-key" => small_order_key,
         "expired-challenge" | "replayed-challenge" => challenges,
@@ -388,6 +389,32 @@ fn later_for_ever(name: &str) {
         let files = asked.iter().filter(|r| r.path == app.file).count();
         assert_eq!(files, 1 + usize::from(watched), "{asked:?}");
     }
+}
+
+/// A maintenance that is wrong everywhere is one, and nothing is forgotten (L-4.4-14, L-4.4-15).
+fn maintenance_hostile(name: &str) {
+    let h = Hostile::start(name);
+    let mut c = h.client();
+    let app = first_app(&mut c);
+    let dest = dir(name).join("frost.nsp");
+    for _ in 0..3 {
+        let err = c.download_app(&app, &mut FileSink::new(&dest)).unwrap_err();
+        let Error::Problem(problem) = &err else {
+            panic!("{err:?}: {}", h.expect());
+        };
+        assert_eq!(problem.kind, ProblemKind::InMaintenance, "{}", h.expect());
+        assert!((598..=600).contains(&problem.retry_after.unwrap()));
+        let said = problem.maintenance.as_ref().unwrap();
+        assert!(said.active && said.end.is_none() && said.text.is_none());
+        assert_eq!(said.open.as_deref(), Some(&[][..]));
+    }
+    // The user asks: it says nothing of a maintenance, so that calls go on.
+    c.handshake().unwrap();
+    assert_eq!(first_app(&mut c).id, app.id);
+    let asked = h.wait_for(5);
+    let count = |what: &str| asked.iter().filter(|r| r.path.contains(what)).count();
+    assert_eq!((count("/files/"), count("/apps")), (1, 2), "{asked:?}");
+    assert!(asked.iter().all(|r| r.authorization.is_some()), "{asked:?}");
 }
 
 fn truncated(name: &str) {

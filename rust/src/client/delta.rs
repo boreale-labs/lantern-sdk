@@ -2,6 +2,8 @@
 //! client holds of an older version and the ranges of the new one it lacks,
 //! each chunk and then the whole file checked before anything is kept.
 
+use std::io::Read as _;
+
 use crate::chunks::{ChunkList, Piece, assemble, delta_plan, read_chunk_index};
 use crate::download::{DownloadSink, Expected, Verifier};
 use crate::error::{Error, Result};
@@ -12,6 +14,7 @@ use crate::limits::CHUNK_INDEX;
 use crate::sources::MirrorMemory;
 use crate::transport::{Response, Transport, read_body};
 
+use super::maintenance::in_maintenance;
 use super::reader::FileReader;
 use super::sources::{IntoWriter, PeerKeys};
 use super::{Call, Client, ERROR_BODY, Sources};
@@ -63,6 +66,20 @@ pub(super) fn check_range(
     Verifier::new(expected, what).check_digest(response.headers.get("Repr-Digest"))
 }
 
+/// The most that an interrupted call left which is read again as a seed, held in memory as they are.
+const LEFTOVER_LIMIT: u64 = 256 << 20;
+
+/// What an interrupted call left in `sink` of a file of `size` bytes.
+fn leftover(sink: &mut dyn DownloadSink, size: u64) -> Result<Vec<u8>> {
+    let mut left = Vec::new();
+    if (1..=size.min(LEFTOVER_LIMIT)).contains(&sink.held_size()?) {
+        sink.held()?
+            .read_to_end(&mut left)
+            .map_err(|e| Error::Transport(format!("what was kept of a file: {e}")))?;
+    }
+    Ok(left)
+}
+
 /// Whether reading the whole file would do no better: nobody is to be asked
 /// again, or not now.
 fn final_error(error: &Error) -> bool {
@@ -80,6 +97,7 @@ impl<T: Transport> Client<T> {
         let target = self.on_origin_url(&chunks.url, "a chunk index")?;
         let mut call = Call::get("chunk index", "");
         call.url = Some(target);
+        call.file = true;
         let reply = self.send(&call)?;
         if reply.body.len() > CHUNK_INDEX {
             return Err(Error::field(
@@ -98,6 +116,23 @@ impl<T: Transport> Client<T> {
     ) -> Result<ChunkList> {
         let raw = self.chunk_index_bytes(chunks)?;
         read_chunk_index(&raw, chunks, expected.sha256, expected.size)
+    }
+
+    /// [`chunk_index`](Self::chunk_index), a maintenance of the server waited
+    /// for as [`PaceWatch::maintenance`](super::PaceWatch::maintenance) says.
+    pub(super) fn awaited_index(
+        &mut self,
+        chunks: &ChunksRef,
+        expected: Expected<'_>,
+    ) -> Result<ChunkList> {
+        loop {
+            match self.chunk_index(chunks, expected) {
+                Err(e) if in_maintenance(&e).is_some() => {
+                    self.wait_over(expected.sha256, &chunks.url, e)?;
+                }
+                other => return other,
+            }
+        }
     }
 
     /// The answer of the server for the file's bytes `start` to `end`,
@@ -119,12 +154,7 @@ impl<T: Transport> Client<T> {
         self.last_spki.clone_from(&response.spki);
         if response.status >= 300 {
             let body = read_body(&mut response.body, ERROR_BODY, "file").unwrap_or_default();
-            return Err(Self::error(
-                "file",
-                response.status,
-                &response.headers,
-                &body,
-            ));
+            return Err(self.refusal("file", response.status, &response.headers, &body));
         }
         check_range(target, &response, (start, end), expected)?;
         Ok(response)
@@ -143,6 +173,12 @@ impl<T: Transport> Client<T> {
     /// the family, the index is not usable, no chunk was found in the seeds,
     /// or a range or a chunk failed. Nothing of a failed attempt stays in the
     /// sink.
+    ///
+    /// A maintenance of the server (SPEC.md § 4.4) is none of these: it is
+    /// waited for as [`PaceWatch::maintenance`](super::PaceWatch::maintenance)
+    /// says. Without it, the call fails with its error, and what was put
+    /// together stays in the sink, where it counts as one more seed of the next
+    /// call.
     ///
     /// # Errors
     ///
@@ -191,6 +227,7 @@ impl<T: Transport> Client<T> {
             match self.delta_attempt(url, mirrors, chunks, expected, sink, sources, seeds) {
                 Ok(Some(report)) => return Ok(Some(report)),
                 Ok(None) => {}
+                Err(e) if in_maintenance(&e).is_some() => return Err(e),
                 Err(e) => {
                     // A source or a chunk failed: what was written is dropped, and
                     // the file is read whole (L-22.3-4).
@@ -218,11 +255,19 @@ impl<T: Transport> Client<T> {
         sources: &Sources<'_>,
         seeds: &[&[u8]],
     ) -> Result<Option<DeltaReport>> {
-        let index = match self.chunk_index(chunks, expected) {
+        let index = match self.awaited_index(chunks, expected) {
             Ok(index) => index,
+            Err(e) if in_maintenance(&e).is_some() => return Err(e),
             Err(e @ (Error::PinMismatch { .. } | Error::InsecureTransport(_))) => return Err(e),
             Err(_) => return Ok(None),
         };
+        // Its chunks are checked as any seed's.
+        let left = leftover(sink, expected.size)?;
+        let mut seeds = seeds.to_vec();
+        if !left.is_empty() {
+            seeds.push(&left);
+        }
+        let seeds = seeds.as_slice();
         let plan = delta_plan(&index, seeds)?;
         let reused: u64 = plan
             .iter()

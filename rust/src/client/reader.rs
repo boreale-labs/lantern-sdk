@@ -105,6 +105,10 @@ pub(super) struct Route<'a> {
     grant: Option<String>,
     renew_at: f64,
     due: bool,
+    /// A maintenance kept the server from giving a grant: it is asked again once it is over.
+    pub unanswered: bool,
+    /// The server began to send the file: it goes on for as long as it answers, maintenance or not.
+    pub begun: bool,
     left: HashSet<String>,
     /// Those that answered `403` once: a second one is final.
     refused: HashSet<String>,
@@ -127,6 +131,8 @@ impl<'a> Route<'a> {
             grant: None,
             renew_at: 0.0,
             due: false,
+            unanswered: false,
+            begun: false,
             left: HashSet::new(),
             refused: HashSet::new(),
             current: None,
@@ -142,6 +148,7 @@ impl<'a> Route<'a> {
     /// passed by. `now` is the server's time.
     pub fn granted(&mut self, grant: Option<Grant>, named: bool, now: f64) {
         self.due = false;
+        self.unanswered = false;
         self.grant = None;
         self.sources = Vec::new();
         if let Some(grant) = grant {
@@ -153,6 +160,22 @@ impl<'a> Route<'a> {
                 self.sources = grant.sources.unwrap_or_default();
             }
         }
+    }
+
+    /// A maintenance of the server gives no other grant: a mirror goes on for as
+    /// long as this one lasts. `now` is the server's time.
+    pub fn ungranted(&mut self, now: f64) {
+        #[allow(clippy::cast_precision_loss)]
+        let exp = (self.grant.as_deref())
+            .and_then(grant_contents)
+            .map_or(now, |g| g.exp as f64);
+        if now < exp {
+            self.due = false;
+            self.renew_at = exp;
+        } else {
+            self.granted(None, false, now);
+        }
+        self.unanswered = true;
     }
 
     /// The grant to send.
@@ -399,6 +422,8 @@ pub(super) struct FileReader<'a> {
     check: Check,
     /// The places that gave bytes kept.
     served: Vec<Place>,
+    /// What is held was taken unchecked, without an index.
+    resumed: bool,
     /// Where it stops: the file's end, or a part's.
     until: u64,
     /// Of the range asked: its length, what came of it, the seconds it was waited for.
@@ -437,6 +462,7 @@ impl<'a> FileReader<'a> {
                 |index| Check::Chunks(CheckedChunks::new(index)),
             ),
             served: Vec::new(),
+            resumed: false,
             until: expected.size,
             asked: 0,
             asks: 0,
@@ -478,14 +504,32 @@ impl<'a> FileReader<'a> {
     }
 
     /// Takes the chunks an interrupted call left in `sink`, each checked
-    /// again, and drops what follows them; everything without an index.
+    /// again, and drops what follows them. Without an index they are all taken,
+    /// worth nothing until the end, which starts again when they were not the
+    /// file's.
     pub fn resume(&mut self, sink: &mut dyn DownloadSink) -> Result<()> {
         let size = sink.held_size()?;
         if size == 0 {
             return Ok(());
         }
-        let Check::Chunks(chunks) = &mut self.check else {
-            return sink.reset();
+        let chunks = match &mut self.check {
+            Check::Chunks(chunks) => chunks,
+            Check::Whole(..) if size > self.expected.size => return sink.reset(),
+            Check::Whole(hasher, taken) => {
+                let mut held = sink.held()?;
+                let mut buffer = vec![0u8; 64 * 1024];
+                loop {
+                    let n = std::io::Read::read(&mut held, &mut buffer)
+                        .map_err(|e| Error::Transport(format!("what was kept of a file: {e}")))?;
+                    if n == 0 {
+                        break;
+                    }
+                    hasher.update(buffer.get(..n).unwrap_or(&[]));
+                    *taken += n as u64;
+                }
+                self.resumed = true;
+                return Ok(());
+            }
         };
         let blank = chunks.clone();
         {
@@ -624,7 +668,7 @@ impl<'a> FileReader<'a> {
     }
 
     /// Whether the whole file is its document's; `false` when sources gave it
-    /// unchecked and it is not: all is to be thrown away and read again, which
+    /// unchecked, or an interrupted call left some of it, and it is not: all is to be thrown away and read again, which
     /// the next call of [`next`](Self::next) does without them (L-19.7-9).
     ///
     /// # Errors
@@ -645,6 +689,11 @@ impl<'a> FileReader<'a> {
             self.expected.sha256
         ));
         let served = std::mem::take(&mut self.served);
+        if std::mem::take(&mut self.resumed) {
+            // No telling whether what was left was wrong, or a source now.
+            self.check = Check::Whole(Sha256::new(), 0);
+            return Ok(false);
+        }
         if served.iter().all(|p| p.via == Via::Server) {
             return Err(error);
         }

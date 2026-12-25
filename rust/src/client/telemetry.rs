@@ -64,9 +64,7 @@ impl<T: Transport> Client<T> {
     ///
     /// When the handshake fails.
     pub fn plan_telemetry(&mut self, agreed: Option<&Agreement>) -> Result<Plan> {
-        if self.hello.is_none() {
-            self.handshake()?;
-        }
+        self.known()?;
         let hello = self.hello.as_ref();
         hello
             .map(|hello| plan_of(hello, agreed))

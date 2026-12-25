@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from email.utils import formatdate
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -400,6 +401,21 @@ def test_a_console_that_its_server_vouches_for(kind: str, world: World) -> None:
 
 
 @pytest.mark.parametrize("kind", KINDS)
+def test_two_consoles_without_the_file_hide_none_that_has_it(kind: str, world: World) -> None:
+    """L-19.5-2: two at once, not two in all."""
+    now, cards, peers = int(time.time()), [""] * 3, []
+    for i, name in enumerate(("north", "south", "attic")):
+        held: dict[str, Any] = {} if name == "attic" else {"files": {}, "indexes": {}}
+        peer, about = world.peer(name, card=partial(cards.__getitem__, i), **held)
+        cards[i] = make_card(
+            GRANT_SEED, CardPayload(exp=now + DAY, iat=now, peer=peer.uid, spki=str(about.spki), uid=UID)
+        )
+        peers.append(found(peer))
+    world.line.said = None
+    assert world.right(world.get(kind, app=replace(world.app, chunks=None), peers=peers))
+
+
+@pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("wrong", ["none", "another peer", "another certificate", "ended", "another server", "forged"])
 def test_a_console_that_nobody_vouches_for_gets_no_permit(kind: str, wrong: str, world: World) -> None:
     """L-27.5-7, L-27.5-8: with a card that is missing, copied from another console, past its end or forged."""
@@ -562,6 +578,56 @@ def test_plain_http(world: World) -> None:
     holder.hosts = frozenset({"north.example.org"})
     assert ask("127.0.0.1", "north.example.org", "4a" * 32, "https") == 200
     assert ask("192.168.1.20", "north.example.org", "4a" * 32, "https") == 403
+
+
+def test_a_request_signed_for_no_certificate(world: World) -> None:
+    """L-27.4-11: `none` says nothing of the holder it was made for: enough in clear, on this device, alone."""
+    holder = Holder(UID, PUBLIC, world.withdrawn, hosts=("north.example.org",))
+
+    def why(origin: str) -> str | None:
+        uri = f"{origin}/lantern/v1/blobs/sha256/{world.app.sha256}"
+        headers = world.kept.headers(world.shelf.key("salon"), world.app.sha256, "GET", uri, None)
+        return holder.why_not("GET", uri, Headers(headers), world.app.sha256)
+
+    assert why("https://evil.example.org") == "holder"
+    assert why("https://north.example.org") is None
+    assert why("http://127.0.0.1:47116") is None
+
+
+def test_the_time_of_any_answer_counts(world: World) -> None:
+    """L-27.4-2: a holder whose clock is late takes no permit that ended, though its server only says 503."""
+    now, answers = [0.0], [world.withdrawn()]
+    holder = Holder(UID, PUBLIC, lambda: answers[0], hosts=("north.example.org",), elapsed=lambda: now[0])
+    assert holder.follow()
+    later = int(time.time()) + 30 * DAY
+    answers[0], now[0] = (503, None, float(later)), 61.0
+    assert holder.follow()
+    assert holder.now() == later
+
+
+def test_a_chunk_index_takes_a_slot(world: World) -> None:
+    """L-19.4-4: a client that reads one slowly holds as much as one that reads a file."""
+    peer, about = world.peer("north", slots=1)
+    path = f"/lantern/v1/chunks/sha256/{world.app.sha256}"
+    host = f"127.0.0.1:{peer.port}"
+    from lantern.server.http import ProblemError as Refused
+    from lantern.server.http import ServerRequest
+
+    def ask(method: str = "GET") -> Any:
+        signed = world.kept.headers(
+            world.shelf.key("salon"), world.app.sha256, method, f"https://{host}{path}", about.spki
+        )
+        headers = Headers({"Host": host, **signed})
+        return peer.answer(ServerRequest(method, path, {}, headers, target=path, remote="127.0.0.1", scheme="https"))
+
+    first = ask()
+    assert peer.active == 1
+    with pytest.raises(Refused) as refused:
+        ask()
+    assert refused.value.status == 429
+    first.release()
+    ask("HEAD")
+    assert peer.active == 0
 
 
 def test_what_the_server_withdraws(world: World) -> None:

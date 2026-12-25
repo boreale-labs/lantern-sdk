@@ -109,9 +109,9 @@ class Nearby(Route):
         return self._near[source.url]
 
     def sources(self) -> list[Source]:
-        """The holders that may still be asked, in their order, the slow ones last. Once 2 consoles were vouched for, no
-        other is asked for its card."""
-        full = sum(h.met and h.peer is not None for h in self._near.values()) >= MAX_PEERS
+        """The holders that may still be asked, in their order, the slow ones last. While 2 consoles that
+        were vouched for give, no other is asked for its card (L-19.5-2)."""
+        full = sum(h.met and h.peer is not None and u not in self._left for u, h in self._near.items()) >= MAX_PEERS
         left = [
             u
             for u, h in self._near.items()
