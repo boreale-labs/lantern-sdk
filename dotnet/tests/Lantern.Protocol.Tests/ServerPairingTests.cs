@@ -223,7 +223,7 @@ public sealed partial class ServerPairingTests
     [Fact]
     public async Task AFullNonceCacheAnswers429AndForgetsNone()
     {
-        await using var rig = await Rig.StartAsync(auth => new ServerAuth(auth.Accounts, auth.Tokens) { PairInterval = 1, NonceLimit = 6 });
+        await using var rig = await Rig.StartAsync(auth => new ServerAuth(auth.Accounts, auth.Tokens) { PairInterval = 1, NonceLimit = 60 });
         using var transport = new HttpTransport();
         var token = await rig.PairAsync(rig.Client(transport), Key);
         var path = Api + "/apps?page_size=1";

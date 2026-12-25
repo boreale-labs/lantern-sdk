@@ -71,7 +71,7 @@ def test_an_empty_file_has_no_chunk() -> None:
 
 
 def test_a_file_too_large_for_any_chunker_has_no_index(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(chunks, "size_for", lambda length: None)
+    monkeypatch.setattr(chunks, "size_for", lambda length, alg=chunks.ALG: None)
     with pytest.raises(ValueError, match="too large"):
         chunks.build_index(b"abc")
 
@@ -390,5 +390,5 @@ def test_a_file_can_be_hashed_without_an_index(tmp_path: Path) -> None:
 def test_a_file_too_large_for_any_chunker_is_still_hashed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "f"
     path.write_bytes(NEW)
-    monkeypatch.setattr(chunks, "size_for", lambda length: None)
+    monkeypatch.setattr(chunks, "size_for", lambda length, alg=chunks.ALG: None)
     assert chunks.index_file(path) == (hashlib.sha256(NEW).hexdigest(), len(NEW), None)

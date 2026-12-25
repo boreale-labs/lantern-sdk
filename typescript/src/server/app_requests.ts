@@ -5,9 +5,9 @@ import * as models from "../generated/models.ts";
 import { titleIdOk } from "../profiles.ts";
 import { isPlatform } from "../vocabulary.ts";
 import { utc } from "./accounts.ts";
+import { AppAppBackups } from "./app_app_backups.ts";
 import { AppBase } from "./app_base.ts";
 import { parse, REQUESTS_OPEN } from "./app_common.ts";
-import { AppSaves } from "./app_saves.ts";
 import type { LibraryChange } from "./events.ts";
 import {
   badRequest,
@@ -25,7 +25,7 @@ import { slowDown } from "./pairing.ts";
 import { REQUEST_STATUSES, type RequestStatus, type RequestStore, type StoredRequest } from "./requests.ts";
 
 /** The request routes (SPEC.md § 11). */
-export abstract class AppRequests extends AppSaves {
+export abstract class AppRequests extends AppAppBackups {
   // Requests (SPEC.md § 11).
 
   protected get requests(): RequestStore {

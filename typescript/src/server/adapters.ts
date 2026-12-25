@@ -27,12 +27,18 @@ import {
   ServerRequest,
   type ServerResponse,
 } from "./http.ts";
+import { TrustedProxies } from "./proxies.ts";
 
 export interface AdapterOptions {
   /** The largest body read; above it the request is answered 413 (its body not read further). */
   bodyLimit?: number;
   /** The scheme clients reach the server by, when a proxy in front of it ends TLS. */
   scheme?: string;
+  /**
+   * The networks of the reverse proxies in front of the server (`["10.0.0.0/8"]`): the limits by address then count a
+   * client by its `X-Forwarded-For` address, as far as these proxies vouch for it. None by default.
+   */
+  trustedProxies?: Iterable<string>;
   /** On a TLS socket, send `Strict-Transport-Security` (SPEC.md § 2, L-2-11): true by default; false to leave it to a proxy. */
   hsts?: boolean;
 }
@@ -43,6 +49,7 @@ export function nodeHandler(
   options: AdapterOptions & { fallback?: (req: http.IncomingMessage, res: http.ServerResponse) => void } = {},
 ): (req: http.IncomingMessage, res: http.ServerResponse) => void {
   const limit = options.bodyLimit ?? app.bodyLimit;
+  const proxies = new TrustedProxies(options.trustedProxies);
   return (req, res) => {
     const target = req.url ?? "/";
     const path = target.split("?")[0] ?? "/";
@@ -61,12 +68,14 @@ export function nodeHandler(
         if (v === undefined) continue;
         for (const one of Array.isArray(v) ? v : [v]) headers.append(k, one);
       }
+      const caller = proxies.caller(req.socket.remoteAddress ?? "", headers);
       const scheme = options.scheme ?? ((req.socket as TLSSocket).encrypted ? "https" : "http");
       const request = ServerRequest.fromTarget(req.method ?? "GET", target, {
         headers,
         body,
         scheme,
-        remote: req.socket.remoteAddress ?? "",
+        remote: caller.remote,
+        remoteShared: caller.shared,
       });
       const answer: Promise<ServerResponse> = refuse
         ? Promise.resolve(
@@ -245,6 +254,16 @@ export async function listen(
   };
 }
 
+function warnNoRemote(): void {
+  const text =
+    "fetchHandler() without `remote`: callers cannot be told apart, so they share the limits of pairing; give it the caller's address.";
+  // Outside Node (a service worker, some edge runtimes) there is no `process`, or one without warnings.
+  const node = (globalThis as { process?: Partial<NodeJS.Process> }).process;
+  if (typeof node?.emitWarning === "function")
+    node.emitWarning(text, { type: "LanternWarning", code: "LANTERN_NO_REMOTE" });
+  else console.warn(`LanternWarning: ${text}`);
+}
+
 /**
  * A handler of web Requests (the Fetch API's), for Hono and its kind. The
  * request target a signature covers is the URL's path and query as the
@@ -256,12 +275,9 @@ export function fetchHandler(
   options: AdapterOptions & { remote?: (request: Request) => string | undefined } = {},
 ): (request: Request) => Promise<Response> {
   const limit = options.bodyLimit ?? app.bodyLimit;
+  const proxies = new TrustedProxies(options.trustedProxies);
   // Without it every caller has the address "", and the limits of pairing are shared by all of them.
-  if (options.remote === undefined)
-    process.emitWarning(
-      "fetchHandler() without `remote`: callers cannot be told apart, so they share the limits of pairing; give it the caller's address.",
-      { type: "LanternWarning", code: "LANTERN_NO_REMOTE" },
-    );
+  if (options.remote === undefined) warnNoRemote();
   return async (request) => {
     const url = new URL(request.url);
     const target = url.pathname + url.search;
@@ -275,11 +291,13 @@ export function fetchHandler(
     }
     const headers = new Headers(request.headers);
     if (!headers.has("Host")) headers.set("Host", url.host);
+    const caller = proxies.caller(options.remote?.(request) ?? "", headers);
     const lantern = ServerRequest.fromTarget(request.method, target, {
       headers,
       body: tooLarge ? new Uint8Array() : body,
       scheme: options.scheme ?? url.protocol.slice(0, -1),
-      remote: options.remote?.(request) ?? "",
+      remote: caller.remote,
+      remoteShared: caller.shared,
     });
     const response = tooLarge
       ? app.withCors(

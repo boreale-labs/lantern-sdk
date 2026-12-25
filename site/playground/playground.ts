@@ -94,7 +94,8 @@ export interface Step {
 
 /** Runs the four steps in turn on a fresh server; each one's requests are those it made. */
 export async function run(): Promise<Step[]> {
-  const transport = new InPage(fetchHandler(makeApp()));
+  // `remote` as a real server would give it: without it fetchHandler() warns through Node's `process`, absent from a page.
+  const transport = new InPage(fetchHandler(makeApp(), { remote: () => "in this page" }));
   const client = new LanternClient("https://shelf.example.org/", { platform: "switch", transport });
   const steps: Step[] = [];
   const step = async (code: string, body: () => Promise<unknown>): Promise<unknown> => {

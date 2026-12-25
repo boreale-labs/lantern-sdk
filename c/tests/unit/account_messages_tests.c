@@ -16,6 +16,8 @@
 #define BASE "/api/lantern"
 #define LEA "et_lea-0123456789abcdef0123456789abcdef"
 #define ADA "et_ada-0123456789abcdef0123456789abcdef"
+#define LEA_BEARER "Bearer " LEA
+#define ADA_BEARER "Bearer " ADA
 #define GAME "0100AB1200010000"
 #define NOW 1790000000
 
@@ -1267,6 +1269,130 @@ static void the_event_says_no_text(void)
     lantern_request_event_free(request);
 }
 
+/* The server's answer to one request, as its HTTP server gets it */
+static lantern_server_response* asked_of(
+    rig* r, const char* method, const char* target, const char* bearer, const char* body, bool resumed)
+{
+    lantern_error error          = LANTERN_INIT(lantern_error);
+    const lantern_header with[]  = { { str_of("Host"), str_of("shelf.example.org") },
+         { str_of("Authorization"), str_of(bearer) }, { str_of("Content-Type"), str_of("application/json") } };
+    lantern_server_request asked = LANTERN_INIT(lantern_server_request);
+    asked.method                 = str_of(method);
+    asked.target                 = str_of(target);
+    asked.headers                = with;
+    asked.header_count           = 3;
+    asked.body                   = (const uint8_t*)body;
+    asked.body_size              = strlen(body);
+    asked.scheme                 = str_of("https");
+    asked.remote                 = str_of("192.0.2.1");
+    asked.resumed                = resumed;
+    lantern_server_response* got = NULL;
+    CHECK_CALL(lantern_server_handle(r->server, &asked, &got, &error), LANTERN_OK, &error);
+    return got;
+}
+
+static bool says(const lantern_server_response* response, const char* part)
+{
+    const lantern_str body = lantern_server_response_body(response);
+    const size_t size      = strlen(part);
+    for (size_t i = 0; i + size <= body.size; ++i)
+        if (memcmp(body.data + i, part, size) == 0)
+            return true;
+    return false;
+}
+
+static void one_answer(
+    rig* r, const char* method, const char* target, const char* bearer, const char* body, uint16_t status)
+{
+    lantern_server_response* got = asked_of(r, method, target, bearer, body, false);
+    CHECK(lantern_server_response_status(got) == status);
+    lantern_server_response_free(got);
+}
+
+/* L-5.7-7: what the events said of a deleted account is gone, and what it left waiting is answered */
+static void a_deleted_account_leaves_no_event(void)
+{
+    rig r;
+    if (rig_open(&r, STORE_MEMORY))
+    {
+        lantern_error error            = LANTERN_INIT(lantern_error);
+        lantern_server* const own      = r.server;
+        lantern_server_options options = LANTERN_INIT(lantern_server_options);
+        options.uid                    = "3d5c7e1a-0b2f-4c6d-9e8a-1f2b3c4d5e6f";
+        options.name                   = "Frostline shelf";
+        options.base                   = BASE;
+        options.events                 = true;
+        options.accounts               = r.accounts;
+        options.messages               = r.messages;
+        r.server                       = NULL;
+        CHECK_CALL(
+            lantern_server_create(&options, r.library, r.random, r.clock, &r.allocator, &r.server, &error),
+            LANTERN_OK, &error);
+
+        /* Where the events stand: the id a stream begins with */
+        char target[320]             = "";
+        lantern_server_response* got = asked_of(&r, "GET", BASE "/v1/events", LEA_BEARER, "", false);
+        lantern_str said             = { NULL, 0 };
+        CHECK(lantern_server_response_step(got, 0, &said, NULL));
+        for (size_t i = 0; i + 4 < said.size; ++i)
+            if (memcmp(said.data + i, "id: ", 4) == 0)
+            {
+                const char* from = said.data + i + 4;
+                const char* end  = memchr(from, '\n', said.size - i - 4);
+                if (end != NULL)
+                    snprintf(target, sizeof(target), BASE "/v1/changes?wait=0&since=%.*s", (int)(end - from),
+                        from);
+                break;
+            }
+        lantern_server_response_free(got);
+        CHECK(target[0] != 0);
+
+        one_answer(&r, "POST", BASE "/v1/messages", LEA_BEARER,
+            "{\"schema\":1,\"client_id\":\"client-id-0123456789\",\"body\":\"Hello\"}", 201);
+        got = asked_of(&r, "GET", target, ADA_BEARER, "", false);
+        CHECK(says(got, "\"user\":\"lea\""));
+        lantern_server_response_free(got);
+
+        const uint64_t mark = lantern_server_event_mark(r.server);
+        one_answer(&r, "DELETE", BASE "/v1/admin/users/lea?confirm=lea", ADA_BEARER, "", 204);
+        CHECK(lantern_server_event_mark(r.server) != mark);
+        got = asked_of(&r, "GET", target, LEA_BEARER, "", true);
+        CHECK(lantern_server_response_status(got) == 401);
+        lantern_server_response_free(got);
+
+        static const char* const scopes[] = { "library", "messages" };
+        lantern_account_info lea          = LANTERN_INIT(lantern_account_info);
+        lea.name                          = "lea";
+        lea.scopes                        = scopes;
+        lea.scope_count                   = 2;
+        CHECK_CALL(lantern_account_store_add_account(r.accounts, &lea, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_account_store_add_token(r.accounts, str_of(LEA), str_of("lea"), str_of("Phone"),
+                       scopes, 2, NULL, NOW - 60, NULL, &error),
+            LANTERN_OK, &error);
+        const char* const bearers[] = { LEA_BEARER, ADA_BEARER };
+        for (size_t i = 0; i < 2; ++i)
+        {
+            got = asked_of(&r, "GET", target, bearers[i], "", false);
+            CHECK(lantern_server_response_status(got) == 200);
+            CHECK(says(got, "\"events\":[]"));
+            lantern_server_response_free(got);
+        }
+
+        /* Frozen */
+        const uint64_t before = lantern_server_event_mark(r.server);
+        one_answer(
+            &r, "PATCH", BASE "/v1/admin/users/lea", ADA_BEARER, "{\"schema\":1,\"state\":\"frozen\"}", 200);
+        CHECK(lantern_server_event_mark(r.server) != before);
+        got = asked_of(&r, "GET", target, LEA_BEARER, "", true);
+        CHECK(lantern_server_response_status(got) == 403);
+        CHECK(says(got, "account_frozen"));
+        lantern_server_response_free(got);
+        lantern_server_free(r.server);
+        r.server = own;
+    }
+    rig_close(&r);
+}
+
 static void what_a_misuse_says(void)
 {
     lantern_error error = LANTERN_INIT(lantern_error);
@@ -1564,6 +1690,7 @@ const test_case account_messages_tests[] = {
     { "about: what a server says of itself, and its icon", what_a_server_says_of_itself },
     { "about: what no client would read is refused", what_a_server_may_not_say },
     { "messages: the event says no text", the_event_says_no_text },
+    { "events: a deleted account leaves none", a_deleted_account_leaves_no_event },
     { "account and messages: what a misuse says", what_a_misuse_says },
 };
 const size_t account_messages_test_count = sizeof(account_messages_tests) / sizeof(account_messages_tests[0]);

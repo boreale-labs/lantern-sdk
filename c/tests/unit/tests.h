@@ -34,8 +34,18 @@ extern const test_case accounts_tests[];
 extern const size_t accounts_test_count;
 extern const test_case account_messages_tests[];
 extern const size_t account_messages_test_count;
+extern const test_case rich_messages_tests[];
+extern const size_t rich_messages_test_count;
+extern const test_case telemetry_tests[];
+extern const size_t telemetry_test_count;
+extern const test_case telemetry_server_tests[];
+extern const size_t telemetry_server_test_count;
 extern const test_case consoles_icon_tests[];
 extern const size_t consoles_icon_test_count;
+extern const test_case app_backups_tests[];
+extern const size_t app_backups_test_count;
+extern const test_case app_backups_server_tests[];
+extern const size_t app_backups_server_test_count;
 
 extern const test_case catalog_tests[];
 extern const size_t catalog_test_count;
@@ -49,10 +59,25 @@ extern const test_case deltas_server_tests[];
 extern const size_t deltas_server_test_count;
 extern const test_case events_server_tests[];
 extern const size_t events_server_test_count;
+extern const test_case maintenance_server_tests[];
+extern const size_t maintenance_server_test_count;
+extern const test_case line_server_tests[];
+extern const size_t line_server_test_count;
 extern const test_case sync_server_tests[];
 extern const size_t sync_server_test_count;
+extern const test_case durable_server_tests[];
+extern const size_t durable_server_test_count;
 extern const test_case homebrew_server_tests[];
 extern const size_t homebrew_server_test_count;
+
+extern const test_case offline_tests[];
+extern const size_t offline_test_count;
+
+extern const test_case sources_tests[];
+extern const size_t sources_test_count;
+
+extern const test_case transfers_tests[];
+extern const size_t transfers_test_count;
 
 extern const test_case static_export_tests[];
 extern const size_t static_export_test_count;

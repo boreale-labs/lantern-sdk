@@ -71,6 +71,9 @@ type Options struct {
 	// PeerDecide asks the user what to do with a peer in a state that asks (§ 19.6). Without it,
 	// the client refuses the peer: it never chooses for its user (L-19.6-5).
 	PeerDecide PeerDecider
+	// MirrorMemory is what is learnt of the mirrors the server names (SPEC.md § 19.7): who lied, how
+	// fast each is. Clients of one server may share one; the client has its own when nil.
+	MirrorMemory *MirrorMemory
 	// System is the device's system version, dotted, in the profile's numbering ("17.0.2"). With it,
 	// an app that asks for a newer system (min_system, SPEC.md § 6.1) is checked before anything is
 	// downloaded (L-6.1-8). Without it, or with one that is not dotted, nothing is said.
@@ -80,6 +83,25 @@ type Options struct {
 	// lantern.ErrSystemTooOld). Without it, a floor (exact false) goes on and an exact version is
 	// refused (L-6.1-9: never on a floor alone).
 	SystemDecide SystemDecider
+	// OnPace hears what slows the files the client reads (SPEC.md § 6.7), on the goroutine that reads them: what the
+	// server or a mirror says of itself as the bytes of each request begin, and once a second the time left of a wait
+	// it asked for. It is a hint for people: show it only once the application saw for itself that it waits for the
+	// network.
+	OnPace func(Heard)
+	// LongestWait is how long a download waits, in all and without a byte, for a server that asks to come back later
+	// (429, or 503 with Retry-After: Annex B.2): ten minutes when 0, not at all when negative. Past it the server's
+	// error is given at once, with its RetryAfter; ctx ends a wait before.
+	LongestWait time.Duration
+	// OnMaintenance is asked when a maintenance of the server (SPEC.md § 4.4) stops a file, and each time it is still
+	// there once its Retry is over: true waits for it, however long (OnPace hears the time left), and goes on where the
+	// file stopped; false, or a client without one, gives lantern.ErrInMaintenance, and the next call goes on from what
+	// is kept.
+	OnMaintenance func(*lantern.Maintenance) bool
+	// OnQueue is asked when a server that serves so many devices at a time has a file wait (SPEC.md § 25), and each time it
+	// says anew where this one stands: true waits, however long (OnPace hears the time before it is asked again), and the
+	// file begins or goes on by itself; false gives the place back and gives lantern.ErrQueued. Without one the server is
+	// not told that this client can wait: it sends the bytes, slowly while others wait.
+	OnQueue func(*lantern.QueuePlace) bool
 }
 
 // Deprecation is a route or schema a server said is going away (SPEC.md § 3.4).
@@ -100,12 +122,24 @@ type Client struct {
 	peerPins lantern.PeerPinStore
 	// peerDecide asks the user; nil means refuse.
 	peerDecide   PeerDecider
+	memory       *MirrorMemory
+	pace         pace
 	system       string
 	systemDecide SystemDecider
-	userAgent    string
-	platform     string
-	language     string
-	timeout      time.Duration
+	onPace       func(Heard)
+	longestWait  time.Duration
+	sleep        func(context.Context, time.Duration) error
+	waiting      waiting       // what the server said of its maintenance, and when to ask again
+	asking       chan struct{} // held by the call that asks whether a maintenance is over: one after the other
+	// onMaintenance is whether to wait for the end of one that stops a file; nil means no.
+	onMaintenance func(*lantern.Maintenance) bool
+	line          line // this device's place in the line for the server's files
+	// onQueue is whether to wait for its turn; nil means that the server is not told that it can.
+	onQueue   func(*lantern.QueuePlace) bool
+	userAgent string
+	platform  string
+	language  string
+	timeout   time.Duration
 
 	mu          sync.Mutex
 	base        string
@@ -180,6 +214,16 @@ func New(rawURL string, opts Options) (*Client, error) {
 	c.mirror, c.peer = newSourceClients()
 	c.peerPins, c.peerDecide = opts.PeerPins, opts.PeerDecide
 	c.system, c.systemDecide = opts.System, opts.SystemDecide
+	c.memory, c.pace = opts.MirrorMemory, usualPace
+	c.onPace, c.longestWait, c.sleep = opts.OnPace, opts.LongestWait, sleep
+	c.onMaintenance, c.asking, c.waiting.clock = opts.OnMaintenance, make(chan struct{}, 1), time.Now
+	c.onQueue, c.line.clock = opts.OnQueue, time.Now
+	if c.longestWait == 0 {
+		c.longestWait = longestWait
+	}
+	if c.memory == nil {
+		c.memory = &MirrorMemory{}
+	}
 	if c.peerPins == nil {
 		c.peerPins = &lantern.MemoryPeerPinStore{}
 	}
@@ -238,6 +282,8 @@ func spki(cert *x509.Certificate) string {
 // SetToken sets the token, and the device key its requests are signed with (nil for a bearer-only
 // token); "" removes both.
 func (c *Client) SetToken(token string, key *lantern.SigningKey) {
+	c.waiting.keep(nil) // what goes on during a maintenance is told to each caller
+	c.line.said(nil)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.token, c.key = token, key
@@ -302,12 +348,14 @@ type call struct {
 	body      any
 	wellKnown bool
 	rawURL    string
+	file      bool // rawURL is of the library's files, even one that is not below the base
 	anonymous bool
 	signer    *lantern.SigningKey
 	headers   http.Header
 	raw       []byte // a body that is not JSON: its Content-Type is in headers
 	what      string
 	timeout   time.Duration // longer than the client's, for a call that waits (a long poll)
+	within    time.Duration // shorter than the client's, for a server that others may stand in for (§ 27.6); 0 for none
 }
 
 type response struct {
@@ -448,19 +496,24 @@ func (c *Client) send(ctx context.Context, k *call, limit int64) (*response, err
 			}
 		}
 	}
+	if !k.wellKnown {
+		if err := c.enter(ctx, c.familyOf(k), notWaited); err != nil {
+			return nil, err
+		}
+	}
 	for attempt := 0; ; attempt++ {
 		req, err := c.build(ctx, k)
 		if err != nil {
 			return nil, err
 		}
-		resp, err := c.do(ctx, req, limit, k.timeout)
+		resp, err := c.do(ctx, req, limit, c.patience(k))
 		if err != nil {
 			return nil, err
 		}
 		if resp.status < 400 {
 			return resp, nil
 		}
-		perr := lantern.NewProblemError(resp.status, resp.body, flat(resp.header))
+		perr := c.refusal(resp.status, resp.body, resp.header)
 		if attempt == 0 && req.Header.Get("Signature") != "" && c.resign(perr, resp.header) {
 			continue
 		}
@@ -486,8 +539,16 @@ func flat(h http.Header) map[string]string {
 	return out
 }
 
-func (c *Client) do(ctx context.Context, req *http.Request, limit int64, longer time.Duration) (*response, error) {
-	ctx, cancel := context.WithTimeout(ctx, max(c.timeout, longer))
+// patience is how long the answer to a call is waited for.
+func (c *Client) patience(k *call) time.Duration {
+	if k.within > 0 {
+		return k.within
+	}
+	return max(c.timeout, k.timeout)
+}
+
+func (c *Client) do(ctx context.Context, req *http.Request, limit int64, timeout time.Duration) (*response, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := c.http.Do(req.WithContext(ctx))
 	if err != nil {
@@ -672,5 +733,10 @@ func (c *Client) Handshake(ctx context.Context) (*lantern.Handshake, error) {
 	c.hello = hello
 	c.mu.Unlock()
 	c.observeClock(resp.header, hello)
+	now, err := http.ParseTime(resp.header.Get("Date"))
+	if err != nil {
+		now = c.now()
+	}
+	c.waiting.keep(lantern.ReadMaintenance(hello.Maintenance, now))
 	return hello, nil
 }

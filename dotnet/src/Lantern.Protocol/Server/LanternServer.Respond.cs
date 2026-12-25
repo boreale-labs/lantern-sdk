@@ -163,7 +163,7 @@ public sealed partial class LanternServer
         }
 
         headers.Set("Content-Type", "application/problem+json");
-        headers.Set("Content-Language", ServerProblemException.Language);
+        headers.Set("Content-Language", problem.DetailLanguage);
         headers.Set("Content-Length", Text.Format($"{body.Length}"));
         return new ServerReply(problem.Status, headers, request.Method == "HEAD" ? EmptyBody.Instance : new BytesBody(body));
     }

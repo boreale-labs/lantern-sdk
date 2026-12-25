@@ -210,7 +210,7 @@ impl Server {
     }
 
     fn requests_failed(&self, request: &Request, error: &StoreError) -> Problem {
-        self.failed(request, &error.to_string())
+        self.store_error(request, error)
     }
 
     /// How many requests an account has.

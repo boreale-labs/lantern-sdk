@@ -4,26 +4,37 @@
  * (a Kotlin object) becomes a lantern_transport whose send() calls it back
  * on the same thread.
  */
-#include <jni.h>
+#include "lantern_jni.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
-#include <lantern/lantern.h>
-
 /* The native methods of dev.boreale.lantern.Native, as javac -h would declare them */
 JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_version(JNIEnv* env, jobject self);
 JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_shortForm(
     JNIEnv* env, jobject self, jbyteArray sha256);
-JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(
-    JNIEnv* env, jobject self, jstring origin, jstring user_agent, jstring platform, jobject transport);
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env, jobject self,
+    jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors, jobject pace,
+    jint longest_wait, jlong line);
 JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientHandshake(
     JNIEnv* env, jobject self, jlong handle);
-JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self,
-    jlong handle, jstring platform, jstring type, jstring title_id, jstring q, jstring sort, jint page_size,
-    jstring cursor);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self, jlong handle,
+    jstring platform, jstring type, jstring title_id, jstring q, jstring sort, jint page_size, jstring cursor,
+    jstring console);
+JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientServerIcon(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientSetToken(
+    JNIEnv* env, jobject self, jlong handle, jstring token);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientAccount(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSignOut(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_clientNewClientId(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientMarkMessagesRead(
+    JNIEnv* env, jobject self, jlong handle, jstring up_to);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientFree(JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_serverCreate(JNIEnv* env, jobject self, jstring uid,
     jstring name, jstring base, jstring scheme, jobjectArray fields, jlongArray version_codes,
@@ -35,17 +46,7 @@ JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_serverShutdown(
     JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_serverFree(JNIEnv* env, jobject self, jlong handle);
 
-/* A client and what it holds. */
-typedef struct native_client
-{
-    JavaVM* vm;
-    jobject transport; /* a global reference */
-    lantern_transport* lantern_transport;
-    lantern_random* random;
-    lantern_client* client;
-} native_client;
-
-static void throw_error(JNIEnv* env, const lantern_error* error)
+void throw_error(JNIEnv* env, const lantern_error* error)
 {
     jclass type = (*env)->FindClass(env, "dev/boreale/lantern/LanternException");
     if (type == NULL)
@@ -60,23 +61,77 @@ static void throw_error(JNIEnv* env, const lantern_error* error)
         (*env)->Throw(env, (jthrowable)thrown);
 }
 
+void throw_status(JNIEnv* env, lantern_status status, const char* detail)
+{
+    lantern_error error = LANTERN_INIT(lantern_error);
+    lantern_error_set(&error, status, detail);
+    throw_error(env, &error);
+}
+
 static jstring new_string(JNIEnv* env, lantern_str text)
 {
     /* NewStringUTF takes modified UTF-8: fine for the protocol's texts, which hold no NUL */
     return (*env)->NewStringUTF(env, text.data);
 }
 
-/* lantern_transport_callbacks.send: the Kotlin Transport, called back. */
-static lantern_status transport_send(
-    void* user, const lantern_request* request, lantern_response* response, lantern_error* error)
+/* What the Kotlin side answered, a HttpResponse, given to the client: false once an exception is pending */
+static bool give_answer(JNIEnv* env, jobject answer, lantern_response* response)
 {
-    native_client* native = user;
-    JNIEnv* env           = NULL;
-    if ((*native->vm)->GetEnv(native->vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK)
+    jclass type = (*env)->GetObjectClass(env, answer);
+    const jint status
+        = (*env)->CallIntMethod(env, answer, (*env)->GetMethodID(env, type, "getStatus", "()I"));
+    jobjectArray lines = (jobjectArray)(*env)->CallObjectMethod(
+        env, answer, (*env)->GetMethodID(env, type, "getHeaders", "()[Ljava/lang/String;"));
+    jbyteArray bytes = (jbyteArray)(*env)->CallObjectMethod(
+        env, answer, (*env)->GetMethodID(env, type, "getBody", "()[B"));
+    jobject stream = (*env)->CallObjectMethod(
+        env, answer, (*env)->GetMethodID(env, type, "getStream", "()Ljava/io/InputStream;"));
+    bool go_on        = lantern_response_status(response, (uint16_t)status);
+    const jsize count = lines == NULL ? 0 : (*env)->GetArrayLength(env, lines);
+    for (jsize i = 0; go_on && i + 1 < count; i += 2)
     {
-        lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "not on a thread the JVM knows");
-        return LANTERN_ERROR_TRANSPORT;
+        jstring name  = (jstring)(*env)->GetObjectArrayElement(env, lines, i);
+        jstring value = (jstring)(*env)->GetObjectArrayElement(env, lines, i + 1);
+        const char* n = (*env)->GetStringUTFChars(env, name, NULL);
+        const char* v = (*env)->GetStringUTFChars(env, value, NULL);
+        go_on         = lantern_response_header(response, n, strlen(n), v, strlen(v));
+        (*env)->ReleaseStringUTFChars(env, name, n);
+        (*env)->ReleaseStringUTFChars(env, value, v);
+        (*env)->DeleteLocalRef(env, name);
+        (*env)->DeleteLocalRef(env, value);
     }
+    if (go_on && bytes != NULL)
+    {
+        jbyte* data      = (*env)->GetByteArrayElements(env, bytes, NULL);
+        const jsize size = (*env)->GetArrayLength(env, bytes);
+        go_on            = lantern_response_body(response, (const uint8_t*)data, (size_t)size);
+        (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
+    }
+    if (stream == NULL)
+        return true;
+    /* As it comes: the file is never whole in memory */
+    jclass stream_type   = (*env)->GetObjectClass(env, stream);
+    const jmethodID read = (*env)->GetMethodID(env, stream_type, "read", "([B)I");
+    jbyteArray piece     = go_on ? (*env)->NewByteArray(env, 64 * 1024) : NULL;
+    while (go_on && piece != NULL)
+    {
+        const jint size = (*env)->CallIntMethod(env, stream, read, piece);
+        if ((*env)->ExceptionCheck(env) || size < 0)
+            break;
+        jbyte* data = (*env)->GetByteArrayElements(env, piece, NULL);
+        go_on       = data != NULL && lantern_response_body(response, (const uint8_t*)data, (size_t)size);
+        if (data != NULL)
+            (*env)->ReleaseByteArrayElements(env, piece, data, JNI_ABORT);
+    }
+    const jthrowable cut = (*env)->ExceptionOccurred(env);
+    (*env)->ExceptionClear(env);
+    (*env)->CallVoidMethod(env, stream, (*env)->GetMethodID(env, stream_type, "close", "()V"));
+    (*env)->ExceptionClear(env);
+    return cut == NULL;
+}
+
+static jobjectArray header_lines(JNIEnv* env, const lantern_request* request)
+{
     jclass string_type   = (*env)->FindClass(env, "java/lang/String");
     jobjectArray headers = (*env)->NewObjectArray(env, (jsize)(request->header_count * 2), string_type, NULL);
     for (size_t i = 0; i < request->header_count; ++i)
@@ -86,59 +141,99 @@ static lantern_status transport_send(
         (*env)->SetObjectArrayElement(
             env, headers, (jsize)(2 * i + 1), new_string(env, request->headers[i].value));
     }
-    jbyteArray body = (*env)->NewByteArray(env, (jsize)request->body_size);
-    if (request->body_size > 0)
-        (*env)->SetByteArrayRegion(env, body, 0, (jsize)request->body_size, (const jbyte*)request->body);
-    jclass transport_type = (*env)->GetObjectClass(env, native->transport);
-    jmethodID method      = (*env)->GetMethodID(env, transport_type, "send",
-             "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[B)Ldev/boreale/lantern/HttpResponse;");
-    jobject answer        = (*env)->CallObjectMethod(env, native->transport, method,
-               new_string(env, request->method_name), new_string(env, request->url), headers, body);
+    return headers;
+}
+
+/* A request to a mirror (§ 19.7), by the MirrorTransport: NULL, or an exception is pending */
+static jobject ask_mirror(JNIEnv* env, const native_client* native, const lantern_request* request)
+{
+    jclass type   = (*env)->FindClass(env, "dev/boreale/lantern/MirrorRequest");
+    jobject asked = (*env)->NewObject(env, type,
+        (*env)->GetMethodID(env, type, "<init>", "(Ljava/lang/String;[Ljava/lang/String;IJ)V"),
+        new_string(env, request->url), header_lines(env, request),
+        (jint)(request->patience_ms > INT32_MAX ? INT32_MAX : request->patience_ms),
+        (jlong)(intptr_t)request->check);
+    if (asked == NULL)
+        return NULL;
+    return (*env)->CallObjectMethod(env, asked,
+        (*env)->GetMethodID(
+            env, type, "ask", "(Ldev/boreale/lantern/MirrorTransport;)Ldev/boreale/lantern/HttpResponse;"),
+        native->mirrors);
+}
+
+/* The Kotlin Transport, called back, or its MirrorTransport */
+static lantern_status send_request(JNIEnv* env, const native_client* native, const lantern_request* request,
+    lantern_response* response, lantern_error* error)
+{
+    jobject answer = NULL;
+    if (request->by_ca || request->check != NULL)
+        answer = ask_mirror(env, native, request);
+    else
+    {
+        jbyteArray body = (*env)->NewByteArray(env, (jsize)request->body_size);
+        if (request->body_size > 0)
+            (*env)->SetByteArrayRegion(env, body, 0, (jsize)request->body_size, (const jbyte*)request->body);
+        jclass type = (*env)->GetObjectClass(env, native->transport);
+        answer      = (*env)->CallObjectMethod(env, native->transport,
+                 (*env)->GetMethodID(env, type, "send",
+                     "(Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;[B)Ldev/boreale/lantern/"
+                          "HttpResponse;"),
+                 new_string(env, request->method_name), new_string(env, request->url), header_lines(env, request),
+                 body);
+    }
     if ((*env)->ExceptionCheck(env) || answer == NULL)
     {
         (*env)->ExceptionClear(env);
         lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "the app's transport threw");
         return LANTERN_ERROR_TRANSPORT;
     }
-    jclass answer_type = (*env)->GetObjectClass(env, answer);
-    const jint status
-        = (*env)->CallIntMethod(env, answer, (*env)->GetMethodID(env, answer_type, "getStatus", "()I"));
-    jobjectArray lines = (jobjectArray)(*env)->CallObjectMethod(
-        env, answer, (*env)->GetMethodID(env, answer_type, "getHeaders", "()[Ljava/lang/String;"));
-    jbyteArray bytes = (jbyteArray)(*env)->CallObjectMethod(
-        env, answer, (*env)->GetMethodID(env, answer_type, "getBody", "()[B"));
-    if (!lantern_response_status(response, (uint16_t)status))
-        return LANTERN_OK;
-    const jsize count = lines == NULL ? 0 : (*env)->GetArrayLength(env, lines);
-    for (jsize i = 0; i + 1 < count; i += 2)
+    if (!give_answer(env, answer, response))
     {
-        jstring name     = (jstring)(*env)->GetObjectArrayElement(env, lines, i);
-        jstring value    = (jstring)(*env)->GetObjectArrayElement(env, lines, i + 1);
-        const char* n    = (*env)->GetStringUTFChars(env, name, NULL);
-        const char* v    = (*env)->GetStringUTFChars(env, value, NULL);
-        const bool go_on = lantern_response_header(response, n, strlen(n), v, strlen(v));
-        (*env)->ReleaseStringUTFChars(env, name, n);
-        (*env)->ReleaseStringUTFChars(env, value, v);
-        if (!go_on)
-            return LANTERN_OK;
-    }
-    if (bytes != NULL)
-    {
-        jbyte* data      = (*env)->GetByteArrayElements(env, bytes, NULL);
-        const jsize size = (*env)->GetArrayLength(env, bytes);
-        lantern_response_body(response, (const uint8_t*)data, (size_t)size);
-        (*env)->ReleaseByteArrayElements(env, bytes, data, JNI_ABORT);
+        lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "the answer was cut");
+        return LANTERN_ERROR_TRANSPORT;
     }
     return LANTERN_OK;
 }
 
+/* lantern_transport_callbacks.send */
+static lantern_status transport_send(
+    void* user, const lantern_request* request, lantern_response* response, lantern_error* error)
+{
+    const native_client* native = user;
+    JNIEnv* env                 = NULL;
+    /* One native call may send many requests: what each one makes is freed with it */
+    if ((*native->vm)->GetEnv(native->vm, (void**)&env, JNI_VERSION_1_6) != JNI_OK)
+    {
+        lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "not on a thread the JVM knows");
+        return LANTERN_ERROR_TRANSPORT;
+    }
+    if ((*env)->PushLocalFrame(env, (jint)(32 + 2 * request->header_count)) != 0)
+    {
+        (*env)->ExceptionClear(env);
+        lantern_error_set(error, LANTERN_ERROR_TRANSPORT, "no memory left");
+        return LANTERN_ERROR_TRANSPORT;
+    }
+    const lantern_status status = send_request(env, native, request, response, error);
+    (void)(*env)->PopLocalFrame(env, NULL);
+    return status;
+}
+
 static void free_native(JNIEnv* env, native_client* native)
 {
+    forget_messages(native);
+    lantern_saves_free(native->saves);
     lantern_client_free(native->client);
+    lantern_pace_watch_free(native->lantern_pace);
     lantern_transport_free(native->lantern_transport);
     lantern_random_free(native->random);
     if (native->transport != NULL)
         (*env)->DeleteGlobalRef(env, native->transport);
+    if (native->mirrors != NULL)
+        (*env)->DeleteGlobalRef(env, native->mirrors);
+    if (native->pace != NULL)
+        (*env)->DeleteGlobalRef(env, native->pace);
+    if (native->pace_thrown != NULL)
+        (*env)->DeleteGlobalRef(env, native->pace_thrown);
     free(native);
 }
 
@@ -162,8 +257,9 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_shortForm(
     return (*env)->NewStringUTF(env, out);
 }
 
-JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(
-    JNIEnv* env, jobject self, jstring origin, jstring user_agent, jstring platform, jobject transport)
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(JNIEnv* env, jobject self,
+    jstring origin, jstring user_agent, jstring platform, jobject transport, jobject mirrors, jobject pace,
+    jint longest_wait, jlong line)
 {
     (void)self;
     lantern_error error   = LANTERN_INIT(lantern_error);
@@ -172,12 +268,18 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(
         return 0;
     (*env)->GetJavaVM(env, &native->vm);
     native->transport                     = (*env)->NewGlobalRef(env, transport);
+    native->mirrors                       = mirrors == NULL ? NULL : (*env)->NewGlobalRef(env, mirrors);
     lantern_transport_callbacks callbacks = LANTERN_INIT(lantern_transport_callbacks);
     callbacks.user                        = native;
     callbacks.send                        = transport_send;
-    lantern_status status = lantern_transport_create(&callbacks, NULL, &native->lantern_transport, &error);
+    /* Without a MirrorTransport no mirror is asked: files come from the server */
+    callbacks.checks_peers   = mirrors != NULL;
+    callbacks.judges_mirrors = mirrors != NULL;
+    lantern_status status    = lantern_transport_create(&callbacks, NULL, &native->lantern_transport, &error);
     if (status == LANTERN_OK)
         status = lantern_random_create_system(NULL, &native->random, &error);
+    if (status == LANTERN_OK && pace != NULL)
+        status = make_pace_watch(env, native, pace, &error);
     if (status == LANTERN_OK)
     {
         const char* o = (*env)->GetStringUTFChars(env, origin, NULL);
@@ -189,6 +291,9 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientCreate(
         config.platform              = p;
         config.transport             = native->lantern_transport;
         config.random                = native->random;
+        config.pace                  = native->lantern_pace;
+        config.longest_wait_s        = (uint32_t)longest_wait;
+        config.line                  = (lantern_server_line*)(intptr_t)line;
         /* The client copies the strings */
         status = lantern_client_create(&config, &native->client, &error);
         (*env)->ReleaseStringUTFChars(env, origin, o);
@@ -235,26 +340,107 @@ JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientFree(JNIEnv* env, j
         free_native(env, (native_client*)(intptr_t)handle);
 }
 
-/* A Java string as UTF-8, NULL for null; released with release_text */
-static const char* text_of(JNIEnv* env, jstring text)
+const char* text_of(JNIEnv* env, jstring text)
 {
     return text == NULL ? NULL : (*env)->GetStringUTFChars(env, text, NULL);
 }
 
-static void release_text(JNIEnv* env, jstring text, const char* chars)
+void release_text(JNIEnv* env, jstring text, const char* chars)
 {
     if (chars != NULL)
         (*env)->ReleaseStringUTFChars(env, text, chars);
 }
 
+jbyteArray new_bytes(JNIEnv* env, lantern_str bytes)
+{
+    jbyteArray out = (*env)->NewByteArray(env, (jsize)bytes.size);
+    if (out != NULL && bytes.size > 0)
+        (*env)->SetByteArrayRegion(env, out, 0, (jsize)bytes.size, (const jbyte*)bytes.data);
+    return out; /* NULL: an OutOfMemoryError is pending */
+}
+
+field_list new_fields(JNIEnv* env)
+{
+    const jclass type    = (*env)->FindClass(env, "java/util/ArrayList");
+    const field_list out = {
+        env,
+        (*env)->NewObject(env, type, (*env)->GetMethodID(env, type, "<init>", "()V")),
+        (*env)->GetMethodID(env, type, "add", "(Ljava/lang/Object;)Z"),
+    };
+    return out;
+}
+
+void add_text(const field_list* out, lantern_str text)
+{
+    JNIEnv* env = out->env;
+    if ((*env)->ExceptionCheck(env))
+        return;
+    jbyteArray bytes = new_bytes(env, text);
+    if (bytes == NULL)
+        return;
+    (void)(*env)->CallBooleanMethod(env, out->list, out->add, bytes);
+    (*env)->DeleteLocalRef(env, bytes);
+}
+
+void add_chars(const field_list* out, const char* chars)
+{
+    const lantern_str text = { chars, strlen(chars) };
+    add_text(out, text);
+}
+
+void add_count(const field_list* out, uint64_t count)
+{
+    char digits[24];
+    snprintf(digits, sizeof digits, "%llu", (unsigned long long)count);
+    add_chars(out, digits);
+}
+
+void add_flag(const field_list* out, bool flag)
+{
+    add_chars(out, flag ? "true" : "false");
+}
+
+text_list read_texts(JNIEnv* env, jobjectArray array)
+{
+    text_list out     = { NULL, 0, false };
+    const jsize count = array == NULL ? 0 : (*env)->GetArrayLength(env, array);
+    if (count == 0)
+        return out;
+    out.items  = calloc((size_t)count, sizeof(char*));
+    out.failed = out.items == NULL;
+    for (jsize i = 0; !out.failed && i < count; ++i)
+    {
+        out.count        = (size_t)i + 1;
+        jbyteArray bytes = (jbyteArray)(*env)->GetObjectArrayElement(env, array, i);
+        if (bytes == NULL)
+            continue;
+        const jsize size = (*env)->GetArrayLength(env, bytes);
+        out.items[i]     = calloc((size_t)size + 1, 1);
+        out.failed       = out.items[i] == NULL;
+        if (!out.failed)
+            (*env)->GetByteArrayRegion(env, bytes, 0, size, (jbyte*)out.items[i]);
+        (*env)->DeleteLocalRef(env, bytes);
+    }
+    return out;
+}
+
+void free_texts(text_list* texts)
+{
+    for (size_t i = 0; i < texts->count; ++i)
+        free(texts->items[i]);
+    free(texts->items);
+    texts->items = NULL;
+    texts->count = 0;
+}
+
 /*
- * § 6.2, one page of apps, flattened for the Kotlin side: [next, then id,
- * app_id, name and version_code (as text) of each app]. `next` is "" on the
- * last page.
+ * § 6.2, one page of apps, flattened for the Kotlin side: `next` ("" on the
+ * last page), then id, app_id, name, version_code, lantern_app_console_check()
+ * against `console` and add_app_file() of each app.
  */
-JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self,
-    jlong handle, jstring platform, jstring type, jstring title_id, jstring q, jstring sort, jint page_size,
-    jstring cursor)
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv* env, jobject self, jlong handle,
+    jstring platform, jstring type, jstring title_id, jstring q, jstring sort, jint page_size, jstring cursor,
+    jstring console)
 {
     (void)self;
     native_client* native    = (native_client*)(intptr_t)handle;
@@ -289,25 +475,134 @@ JNIEXPORT jobjectArray JNICALL Java_dev_boreale_lantern_Native_clientApps(JNIEnv
         throw_error(env, &error);
         return NULL;
     }
+    const field_list out = new_fields(env);
+    add_text(&out, lantern_apps_page_get_next(page));
+    const char* mine   = text_of(env, console);
     const size_t count = lantern_apps_page_get_items_count(page);
-    jobjectArray out   = (*env)->NewObjectArray(
-        env, (jsize)(1 + 4 * count), (*env)->FindClass(env, "java/lang/String"), NULL);
-    (*env)->SetObjectArrayElement(env, out, 0, new_string(env, lantern_apps_page_get_next(page)));
     for (size_t n = 0; n < count; ++n)
     {
         const lantern_app* app = lantern_apps_page_get_items_at(page, n);
         uint64_t version_code  = 0;
         (void)lantern_app_get_version_code(app, &version_code);
-        char digits[24];
-        snprintf(digits, sizeof digits, "%llu", (unsigned long long)version_code);
-        const jsize at = (jsize)(1 + 4 * n);
-        (*env)->SetObjectArrayElement(env, out, at, new_string(env, lantern_app_get_id(app)));
-        (*env)->SetObjectArrayElement(env, out, at + 1, new_string(env, lantern_app_get_app_id(app)));
-        (*env)->SetObjectArrayElement(env, out, at + 2, new_string(env, lantern_app_get_name(app)));
-        (*env)->SetObjectArrayElement(env, out, at + 3, (*env)->NewStringUTF(env, digits));
+        add_text(&out, lantern_app_get_id(app));
+        add_text(&out, lantern_app_get_app_id(app));
+        add_text(&out, lantern_app_get_name(app));
+        add_count(&out, version_code);
+        add_count(&out, (uint64_t)lantern_app_console_check(app, mine, NULL));
+        add_app_file(&out, app);
     }
+    release_text(env, console, mine);
     lantern_apps_page_free(page);
+    return out.list;
+}
+
+/* § 4.2: the icon's bytes, checked by the library; NULL without one */
+JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientServerIcon(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    lantern_string* icon        = NULL;
+    const lantern_status status = lantern_client_server_icon(native->client, &icon, &error);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    jbyteArray out = new_bytes(env, lantern_string_view(icon));
+    lantern_string_free(icon);
     return out;
+}
+
+/* --------------------------------------- The account and its messages */
+
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientSetToken(
+    JNIEnv* env, jobject self, jlong handle, jstring token)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    const char* chars           = text_of(env, token);
+    const lantern_status status = lantern_client_set_bearer_token(native->client, chars, &error);
+    release_text(env, token, chars);
+    if (status != LANTERN_OK)
+        throw_error(env, &error);
+}
+
+/* § 5.8, flattened: [name, state, the device's name, the unread messages, then each scope] */
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientAccount(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native            = (native_client*)(intptr_t)handle;
+    lantern_error error              = LANTERN_INIT(lantern_error);
+    lantern_account_details* account = NULL;
+    const lantern_status status      = lantern_client_account(native->client, &account, &error);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    const field_list out = new_fields(env);
+    uint64_t unread      = 0;
+    add_text(&out, lantern_account_details_get_name(account));
+    add_text(&out, lantern_account_details_get_state(account));
+    add_text(&out, lantern_account_device_get_device(lantern_account_details_get_device(account)));
+    if (lantern_account_totals_get_unread(lantern_account_details_get_totals(account), &unread))
+        add_count(&out, unread);
+    else
+        add_chars(&out, "");
+    const size_t scopes = lantern_account_details_get_scopes_count(account);
+    for (size_t i = 0; i < scopes; ++i)
+        add_text(&out, lantern_account_details_get_scopes_at(account, i));
+    lantern_account_details_free(account);
+    return out.list;
+}
+
+/* No credential store: the app keeps the token itself, and erases it */
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSignOut(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native = (native_client*)(intptr_t)handle;
+    lantern_error error   = LANTERN_INIT(lantern_error);
+    bool revoked          = false;
+    if (lantern_client_sign_out(native->client, NULL, &revoked, &error) != LANTERN_OK)
+        throw_error(env, &error);
+    return revoked ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_clientNewClientId(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    native_client* native = (native_client*)(intptr_t)handle;
+    lantern_error error   = LANTERN_INIT(lantern_error);
+    char id[LANTERN_CLIENT_ID_SIZE];
+    if (lantern_client_new_client_id(native->client, id, &error) != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    return (*env)->NewStringUTF(env, id);
+}
+
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientMarkMessagesRead(
+    JNIEnv* env, jobject self, jlong handle, jstring up_to)
+{
+    (void)self;
+    native_client* native       = (native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    const char* chars           = text_of(env, up_to);
+    const lantern_status status = lantern_client_mark_messages_read(native->client, chars, &error);
+    release_text(env, up_to, chars);
+    if (status != LANTERN_OK)
+        throw_error(env, &error);
 }
 
 /* ------------------------------------------------------------ The server */

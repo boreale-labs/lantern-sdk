@@ -81,7 +81,8 @@ jobs:
   gcc:
     name: linux (gcc 16, ${{ matrix.preset }})
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # Under ASan on a slow runner: eleven minutes to build without ccache, nine of tests
+    timeout-minutes: 30
     container:
       image: gcc:16.2.0@sha256:07280eb2e744f1b7a2d8d4a3894c089ea07266c109758afc388a634bd098e4eb
       options: --cap-add=SYS_PTRACE

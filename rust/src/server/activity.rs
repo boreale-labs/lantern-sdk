@@ -219,7 +219,7 @@ struct What {
 /// The activity as the server keeps it.
 pub(super) struct Activity {
     /// `None` without a store, or with 0 days: nothing is kept.
-    store: Option<Arc<dyn ActivityStore>>,
+    pub(super) store: Option<Arc<dyn ActivityStore>>,
     pub(super) days: u32,
     purged: Mutex<Option<i64>>,
     files: Mutex<HashMap<String, What>>,
@@ -281,6 +281,10 @@ impl Server {
         let (Some(store), Some(gate)) = (&self.activity.store, &self.gate) else {
             return;
         };
+        let _work = self.underway.begin();
+        if !self.remains(user) {
+            return;
+        }
         let now = self.now();
         let id = format!("a_{}", to_base64url(&random(gate.auth.entropy.as_ref(), 9)));
         let mut item = StoredActivity::new(&id, user, kind, now, device, device_id);
@@ -295,6 +299,21 @@ impl Server {
             .and_then(|()| store.add(item, now - DAY));
         if let Err(error) = kept {
             self.failed(&Request::internal(), &error.to_string());
+        }
+    }
+
+    /// Whether something may still be kept for `user`: not for an account deleted meanwhile
+    /// (L-5.7-7). A store that fails is told, and keeps nothing.
+    pub(super) fn remains(&self, user: &str) -> bool {
+        let Some(gate) = &self.gate else {
+            return true;
+        };
+        match gate.auth.accounts.account(user) {
+            Ok(found) => found.is_some(),
+            Err(error) => {
+                self.failed(&Request::internal(), &error.to_string());
+                false
+            }
         }
     }
 
@@ -408,7 +427,7 @@ impl Server {
         };
         self.purge_activity(store.as_ref())
             .and_then(|()| store.activity(user, self.now() - i64::from(self.activity.days) * DAY))
-            .map_err(|e| self.failed(request, &e.to_string()))
+            .map_err(|e| self.store_error(request, &e))
     }
 
     /// Erases an account's activity (L-5.8-14), its own `DELETE` or its account's.
@@ -417,7 +436,7 @@ impl Server {
             None => Ok(()),
             Some(store) => store
                 .forget(user)
-                .map_err(|e| self.failed(request, &e.to_string())),
+                .map_err(|e| self.store_error(request, &e)),
         }
     }
 
@@ -425,24 +444,32 @@ impl Server {
     /// streams end (SPEC.md § 5.8, L-5.8-6). It is noted in its account's
     /// activity. For an application's own pages too; false when there is no
     /// such device.
-    pub fn revoke_device(&self, id: &str) -> bool {
+    ///
+    /// # Errors
+    ///
+    /// [`Problem`] 500 when the tokens' store fails: the token may then still
+    /// work.
+    pub fn revoke_device(&self, id: &str) -> Result<bool, Problem> {
         let Ok(gate) = self.pairing_gate() else {
-            return false;
+            return Ok(false);
         };
+        let failed = |e: StoreError| self.store_error(&Request::internal(), &e);
         let record = gate
             .auth
             .tokens
             .list()
+            .map_err(failed)?
             .into_iter()
             .map(|(_, record)| record)
             .find(|record| record.id == id);
-        if !gate.auth.tokens.revoke_device(id) {
-            return false;
+        if !gate.auth.tokens.revoke_device(id).map_err(failed)? {
+            return Ok(false);
         }
         if let Some(record) = record {
             self.note_device(&record.account, &record.id, &record.device, "signed_out");
+            self.telemetry_device_gone(&record.account, &record.id);
         }
         self.wake_streams();
-        true
+        Ok(true)
     }
 }

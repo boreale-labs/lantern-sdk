@@ -28,6 +28,7 @@ export const REQUIRED_DATA = 256;
 export const ACCEPT = 32;
 export const CHEAT_SET = 1 << 20;
 export const UPLOAD_CHUNK = 16 << 20; // an upload's `chunk_size`, in bytes (the largest chunk SPEC.md § 13 allows anywhere)
+export const APP_BACKUP = 64 << 20; // an app's own backup, in bytes: the most a server's limit may say (§ 9.5)
 export const DATAGRAM = 1200;
 export const SIGNATURE_HEADER = 1024;
 

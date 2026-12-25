@@ -64,7 +64,9 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) *Problem 
 	// The position is read first, so that a change made while the answer is built is in the next one.
 	token := s.sinceToken("s", j.Epoch(), j.Position())
 	if s.events != nil { // a long poll waits from it too (§ 18.3): it says which event is the last
-		_, token, _ = s.eventStart("")
+		if _, token, p = s.eventStart(r, ""); p != nil {
+			return p
+		}
 	}
 	doc := lantern.Changes{Schema: lantern.Schema, Added: []lantern.App{}, Removed: []string{}, Since: token}
 	if since, asked := q["since"]; asked {
@@ -291,9 +293,12 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) *Problem
 	if p != nil {
 		return p
 	}
-	shelves, err := s.sectionSource().Sections(r.Context(), languagesOf(r))
-	if err != nil {
-		return s.fail(r, err)
+	var shelves []lantern.Section
+	if source := s.sectionSource(); source != nil {
+		var err error
+		if shelves, err = source.Sections(r.Context(), languagesOf(r)); err != nil {
+			return s.fail(r, err)
+		}
 	}
 	all, err := s.visibleApps(r)
 	if err != nil {
@@ -305,6 +310,9 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) *Problem
 	}
 	doc := lantern.Sections{Schema: lantern.Schema, Sections: []lantern.Section{}}
 	for _, section := range shelves {
+		if lantern.RankingOf(&section) != "" { // not the library's to make: who agreed to it is known here (L-5.10-57)
+			continue
+		}
 		ids := []string{}
 		for _, id := range section.Apps {
 			if a, ok := apps[id]; ok && (platform == "" || a.Platform == platform) && !slices.Contains(ids, id) {
@@ -312,9 +320,15 @@ func (s *Server) handleSections(w http.ResponseWriter, r *http.Request) *Problem
 			}
 		}
 		if len(ids) > 0 { // a shelf of nothing this caller sees is left out
-			doc.Sections = append(doc.Sections, lantern.Section{ID: section.ID, Title: section.Title, Apps: ids})
+			section.Apps, section.Extra = ids, nil
+			doc.Sections = append(doc.Sections, section)
 		}
 	}
+	ranked, err := s.rankingSections(r, platform)
+	if err != nil {
+		return s.fail(r, err)
+	}
+	doc.Sections = append(doc.Sections, ranked...)
 	s.writeJSON(w, r, http.StatusOK, doc)
 	return nil
 }

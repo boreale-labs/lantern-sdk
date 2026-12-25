@@ -22,13 +22,22 @@ const Duration _liveStall = Duration(seconds: 30);
 /// loopback address only: that is the caller's to keep to, as is the choice of
 /// a certificate (a pinned one, SPEC.md § 5.3).
 ///
+/// [trustedProxies] are the networks of the reverse proxies in front of the
+/// server (`['10.0.0.0/8']`): the limits by address then count a client by its
+/// `X-Forwarded-For` address, as far as these proxies vouch for it
+/// ([TrustedProxies]). None by default. [secure] says whether clients come over
+/// TLS, when a proxy ends it; by default, whether there is a [context].
+///
 /// Returns the `HttpServer`: `close()` stops it.
 Future<io.HttpServer> serve(
   LanternServer server, {
   Object address = '127.0.0.1',
   int port = 0,
   io.SecurityContext? context,
+  Iterable<String> trustedProxies = const [],
+  bool? secure,
 }) async {
+  final proxies = TrustedProxies(trustedProxies);
   final http = context == null
       ? await io.HttpServer.bind(address, port)
       : await io.HttpServer.bindSecure(address, port, context);
@@ -40,7 +49,7 @@ Future<io.HttpServer> serve(
   // A failed accept (a TLS negotiation that breaks, a file limit reached) is not the
   // end of the listener: `serve` returns it open
   http.listen(
-    (request) => _handle(server, request, context != null),
+    (request) => _handle(server, request, proxies, secure ?? context != null),
     onError: (Object _) {},
   );
   return http;
@@ -49,6 +58,7 @@ Future<io.HttpServer> serve(
 Future<void> _handle(
   LanternServer server,
   io.HttpRequest request,
+  TrustedProxies proxies,
   bool secure,
 ) async {
   try {
@@ -58,6 +68,10 @@ Future<void> _handle(
         headers.add(name, value);
       }
     });
+    final (remote, :shared) = proxies.caller(
+      request.connectionInfo?.remoteAddress.address,
+      headers,
+    );
     final length = request.contentLength;
     final (body, fault) = await readRequestBody(
       server,
@@ -73,7 +87,8 @@ Future<void> _handle(
         body: body,
         bodyFault: fault,
         secure: secure,
-        remote: request.connectionInfo?.remoteAddress.address,
+        remote: remote,
+        remoteShared: shared,
       ),
     );
     final response = request.response..statusCode = reply.status;

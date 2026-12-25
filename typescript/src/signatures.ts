@@ -157,9 +157,18 @@ export function receivedUri(scheme: string, host: string, target: string): strin
   return targetUri(`${scheme}://${h}${target.startsWith("/") ? target : `/${target}`}`);
 }
 
-/** The components a request covers, in their order. */
-export function components(withToken: boolean, withBody: boolean): string[] {
-  return ["@method", "@target-uri", ...(withToken ? ["authorization"] : []), ...(withBody ? ["content-digest"] : [])];
+/**
+ * The components a request covers, in their order. `named`: headers that a kind of request adds after the address, in
+ * lower case (a permit's, SPEC.md § 27.4).
+ */
+export function components(withToken: boolean, withBody: boolean, named: readonly string[] = []): string[] {
+  return [
+    "@method",
+    "@target-uri",
+    ...named,
+    ...(withToken ? ["authorization"] : []),
+    ...(withBody ? ["content-digest"] : []),
+  ];
 }
 
 /** `@signature-params`: the `lantern` member's value of Signature-Input. */
@@ -168,15 +177,16 @@ export function signatureParams(covered: readonly string[], created: number, non
   return `(${inner});created=${created};nonce="${nonce}";keyid="${keyId}";alg="${ALG}"`;
 }
 
-/** The signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components. */
+/** The signature base (RFC 9421 § 2.5) of SPEC.md § 5.4's components; `named`: those of more headers, with their values. */
 export function signatureBase(
   method: string,
   uri: string,
   authorization: string | undefined,
   digest: string | undefined,
   params: string,
+  named: readonly (readonly [string, string])[] = [],
 ): string {
-  const lines = [`"@method": ${method}`, `"@target-uri": ${uri}`];
+  const lines = [`"@method": ${method}`, `"@target-uri": ${uri}`, ...named.map(([k, v]) => `"${k}": ${v}`)];
   if (authorization !== undefined) lines.push(`"authorization": ${authorization}`);
   if (digest !== undefined) lines.push(`"content-digest": ${digest}`);
   lines.push(`"@signature-params": ${params}`);
@@ -187,6 +197,19 @@ export interface SignOptions {
   /** Unix seconds; the clock's when absent. */
   created?: number;
   nonce?: string;
+  /** Headers to cover too, after the address, in lower case and this order: `headers` has each. */
+  named?: readonly string[];
+}
+
+/** Each of these headers and its value, or undefined when one is absent. */
+function namedValues(names: readonly string[], headers: Headers): [string, string][] | undefined {
+  const out: [string, string][] = [];
+  for (const name of names) {
+    const value = headers.get(name);
+    if (value === null) return undefined;
+    out.push([name, value]);
+  }
+  return out;
 }
 
 /**
@@ -215,8 +238,11 @@ export async function signRequest(
   const nonce = options.nonce ?? newNonce();
   if (!NONCE.test(nonce)) throw new RangeError("a nonce is 22 to 64 characters of base64url");
   const created = Math.trunc(options.created ?? Date.now() / 1000);
-  const params = signatureParams(components(authorization !== undefined, withBody), created, nonce, key.keyid);
-  const base = signatureBase(method.toUpperCase(), targetUri(url), authorization, digest, params);
+  const names = options.named ?? [];
+  const named = namedValues(names, headers);
+  if (named === undefined) throw new TypeError(`a request that signs ${names.join(", ")} carries them`);
+  const params = signatureParams(components(authorization !== undefined, withBody, names), created, nonce, key.keyid);
+  const base = signatureBase(method.toUpperCase(), targetUri(url), authorization, digest, params, named);
   headers.set("Signature-Input", `${LABEL}=${params}`);
   headers.set("Signature", `${LABEL}=:${toBase64(await key.sign(utf8(base)))}:`);
 }
@@ -252,47 +278,61 @@ export class NonceCacheFull extends Error {
  * SPEC.md § 5.4): a nonce is never taken twice within them. Bounded: the
  * expired go first, and past `limit` live ones, or `perKey` of one key's, a
  * new nonce is refused (NonceCacheFull), never one evicted before its time.
- * The quota per key keeps one device from filling the cache for all the others.
+ * The quota per key keeps one device from filling the cache for all the others,
+ * and `perNetwork` one network, whatever the number of its keys.
  */
 export class NonceCache {
   readonly keep: number;
   readonly limit: number;
   readonly clock: () => number;
   readonly perKey: number;
+  readonly perNetwork: number;
   #count = new Map<string, number>();
+  #countOfNetwork = new Map<string, number>();
   // Oldest first: every nonce is kept as long as another, so the order of
   // insertion is the order of expiry and the expired are at the front.
-  #seen = new Map<string, number>();
+  #seen = new Map<string, { until: number; network: string | undefined }>();
 
   constructor(
     keep: number = 2 * SKEW,
     limit = 200_000,
     clock: () => number = () => performance.now() / 1000,
     perKey: number = limit,
+    perNetwork: number = limit,
   ) {
     this.keep = keep;
     this.limit = limit;
     this.clock = clock;
     this.perKey = perKey;
+    this.perNetwork = perNetwork;
   }
 
-  /** True the first time; false when it was taken within the window. Throws NonceCacheFull when `limit` nonces are still live. */
-  take(keyId: string, nonce: string): boolean {
+  static #release(counts: Map<string, number>, owner: string): void {
+    const left = (counts.get(owner) ?? 1) - 1;
+    if (left > 0) counts.set(owner, left);
+    else counts.delete(owner);
+  }
+
+  /**
+   * True the first time; false when it was taken within the window. Throws NonceCacheFull when `limit` nonces are
+   * still live, or when this key, or the `network` it comes from, holds its share of them.
+   */
+  take(keyId: string, nonce: string, network?: string): boolean {
     const now = this.clock();
-    for (const [k, until] of this.#seen) {
-      if (until > now) break;
+    for (const [k, kept] of this.#seen) {
+      if (kept.until > now) break;
       this.#seen.delete(k);
-      const owner = k.slice(0, k.indexOf(" "));
-      const left = (this.#count.get(owner) ?? 1) - 1;
-      if (left > 0) this.#count.set(owner, left);
-      else this.#count.delete(owner);
+      NonceCache.#release(this.#count, k.slice(0, k.indexOf(" ")));
+      if (kept.network !== undefined) NonceCache.#release(this.#countOfNetwork, kept.network);
     }
     const entry = `${keyId} ${nonce}`;
     if (this.#seen.has(entry)) return false;
     const mine = this.#count.get(keyId) ?? 0;
-    if (this.#seen.size >= this.limit || mine >= this.perKey) throw new NonceCacheFull();
+    const near = network === undefined ? 0 : (this.#countOfNetwork.get(network) ?? 0);
+    if (this.#seen.size >= this.limit || mine >= this.perKey || near >= this.perNetwork) throw new NonceCacheFull();
     this.#count.set(keyId, mine + 1);
-    this.#seen.set(entry, now + this.keep);
+    if (network !== undefined) this.#countOfNetwork.set(network, near + 1);
+    this.#seen.set(entry, { until: now + this.keep, network });
     return true;
   }
 
@@ -312,9 +352,13 @@ export interface VerifyOptions {
   withToken: boolean;
   withBody: boolean;
   nonces: NonceCache;
+  /** The network the request comes from, for its share of `nonces`; none when it is not known, or a proxy's. */
+  network?: string;
   skew?: number;
   /** The server's clock, Unix seconds. */
   now?: number;
+  /** Headers the signature covers too, after the address, in lower case and this order. */
+  named?: readonly string[];
 }
 
 /**
@@ -350,10 +394,13 @@ export async function verifyRequest(
     );
   }
   const covered = (m[1] ?? "").split(" ").map((c) => c.replaceAll('"', ""));
-  const wanted = components(options.withToken, options.withBody);
+  const names = options.named ?? [];
+  const named = namedValues(names, headers);
+  const wanted = components(options.withToken, options.withBody, names);
   if (covered.join(" ") !== wanted.join(" ")) {
     throw new Refused("signature_invalid", `The signature covers ${covered.join(" ")}, not ${wanted.join(" ")}`);
   }
+  if (named === undefined) throw new Refused("signature_invalid", `The request carries no ${names.join(", ")}.`);
   const digest = headers.get("Content-Digest") ?? undefined;
   if (options.withBody && !digest) {
     throw new Refused("signature_invalid", "A signed request with a body carries its Content-Digest.");
@@ -367,6 +414,7 @@ export async function verifyRequest(
     options.withToken ? (headers.get("Authorization") ?? undefined) : undefined,
     options.withBody ? digest : undefined,
     params,
+    named,
   );
   const signature = fromBase64(v[1] ?? "");
   if (signature === undefined || !(await ed25519.verify(publicKey, utf8(base), signature))) {
@@ -382,7 +430,7 @@ export async function verifyRequest(
     );
   }
   const nonce = m[3] ?? "";
-  if (!options.nonces.take(kid, nonce)) {
+  if (!options.nonces.take(kid, nonce, options.network)) {
     throw new Refused("signature_replayed", "This nonce was taken already: a new one for each request.");
   }
   return { keyid: kid, created, nonce };

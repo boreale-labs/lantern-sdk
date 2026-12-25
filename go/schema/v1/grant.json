@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/grant.json",
   "title": "A grant",
-  "description": "GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.",
+  "description": "GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.",
   "type": "object",
   "properties": {
     "schema": {
@@ -21,6 +21,9 @@
     },
     "expires": {
       "$ref": "common.json#/$defs/time"
+    },
+    "sources": {
+      "$ref": "common.json#/$defs/sources"
     }
   },
   "required": [

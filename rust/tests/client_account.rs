@@ -16,7 +16,10 @@ use std::time::Duration;
 use lantern_protocol::client::{AdminList, Client, ClientOptions, Entropy};
 use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::error::{Error, Result};
-use lantern_protocol::generated::models::{AdminMessageCreate, ClientApp, MessageCreate};
+use lantern_protocol::generated::models::{
+    AdminMessageCreate, AdminMessageCreateImage, ClientApp, MessageAction, MessageBlock,
+    MessageCreate,
+};
 use lantern_protocol::icon::ICON_LIMIT;
 use lantern_protocol::transport::{Headers, Request, Response, Transport};
 use serde_json::{Value, json};
@@ -312,4 +315,138 @@ fn an_icon_that_fails_is_none_and_no_error() {
         let fake = Fake::new(json!({ "about": about }), |r| panic!("{} was asked", r.url));
         assert_eq!(client(&fake).server_icon().unwrap(), None);
     }
+}
+
+/// A 128x72 PNG as far as its header says.
+fn small_png() -> Vec<u8> {
+    let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    data.extend([0, 0, 0, 128, 0, 0, 0, 72, 1, 0, 0, 0, 0]);
+    data
+}
+
+fn with_limits(limits: Value) -> Fake {
+    let mut all = example("handshake")["limits"].clone();
+    let all = all.as_object_mut().unwrap();
+    all.retain(|key, _| !key.starts_with("message_"));
+    all.insert("message_size".to_owned(), json!(2048));
+    for (key, value) in limits.as_object().unwrap() {
+        all.insert(key.clone(), value.clone());
+    }
+    Fake::new(json!({ "limits": all }), |_| Ok(problem(500, "internal")))
+}
+
+#[test]
+fn only_what_the_server_announces_is_sent() {
+    // L-5.9-27: an older server would drop it in silence
+    let link = || MessageAction::link("https://games.example.org/", None);
+    let block = || MessageBlock::paragraph(&[("Hello", false)]);
+    let with = |change: &dyn Fn(&mut AdminMessageCreate)| {
+        let mut message = AdminMessageCreate::to("lea", "Hello", CLIENT_ID);
+        change(&mut message);
+        message
+    };
+    let older = with_limits(json!({}));
+    let mut c = client(&older);
+    refuses(
+        c.send_admin_message(&with(&|m| m.level = Some("quiet".to_owned()))),
+        "level",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| m.display = Some("brief".to_owned()))),
+        "display",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| m.rich = Some(vec![block()]))),
+        "rich",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| {
+            m.image = Some(AdminMessageCreateImage::new(&"ab".repeat(32)));
+        })),
+        "image",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| m.actions = Some(vec![link()]))),
+        "actions",
+    );
+    refuses(c.keep_message_image(&small_png()), "image");
+
+    let some = with_limits(json!({
+        "message_rich": 1, "message_image": 65536,
+        "message_displays": ["list", "banner"], "message_actions": ["answer"],
+    }));
+    let mut c = client(&some);
+    let soon = || Some("2027-01-05T18:00:00Z".to_owned());
+    refuses(
+        c.send_admin_message(&with(&|m| m.rich = Some(vec![block(), block()]))),
+        "rich",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| {
+            m.rich = Some(vec![block()]);
+            m.body = "Hello!".to_owned();
+        })),
+        "body",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| m.display = Some("banner".to_owned()))),
+        "expires",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| {
+            m.display = Some("poster".to_owned());
+            m.expires = soon();
+        })),
+        "display",
+    );
+    refuses(
+        c.send_admin_message(&with(&|m| m.actions = Some(vec![link()]))),
+        "actions",
+    );
+    let large = [small_png(), vec![0; 65536]].concat();
+    refuses(c.keep_message_image(&large), "image");
+    refuses(c.keep_message_image(b"GIF89a"), "image");
+    refuses(c.answer_message("", "yes"), "id");
+    assert!(older.calls().is_empty() && some.calls().is_empty());
+}
+
+#[test]
+fn messages_are_said_seen_a_hundred_at_once() {
+    // L-5.9-56
+    let said = |views: bool| {
+        Fake::new(json!({}), move |r| {
+            if r.url.ends_with("/account") {
+                let mut account = example("account");
+                account["views"] = json!(views);
+                return Ok(reply(
+                    200,
+                    "application/json",
+                    account.to_string().as_bytes(),
+                ));
+            }
+            Ok(reply(204, "text/plain", b""))
+        })
+    };
+    let fake = said(true);
+    let mut c = client(&fake);
+    assert!(c.say_seen::<&str>(&[]).unwrap());
+    assert!(fake.calls().is_empty());
+    let mut ids: Vec<String> = (0..150).map(|n| format!("m_{n}")).collect();
+    ids.push("m_0".to_owned());
+    assert!(c.say_seen(&ids).unwrap());
+    let sent: Vec<Value> = fake
+        .calls()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect();
+    let counts: Vec<usize> = sent
+        .iter()
+        .map(|d| d["seen"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(counts, [100, 50]);
+    assert!(sent.iter().all(|d| d.get("up_to").is_none()));
+    let fake = said(false);
+    assert!(!client(&fake).say_seen(&ids).unwrap());
+    assert!(fake.calls().iter().all(|r| r.method == "GET"));
 }

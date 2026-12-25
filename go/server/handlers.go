@@ -111,6 +111,9 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		body, size, kept := s.saveLimits.Body, s.saveLimits.Size, int64(s.saveLimits.Kept)
 		limits.SaveBody, limits.SaveSize, limits.SavesKeptPerTitle = &body, &size, &kept
 	}
+	if s.allow(c, "app_backups") == nil {
+		s.announceAppBackups(limits)
+	}
 	if s.deviceKeeper() != nil {
 		limits.ActivityDays = ptr(int64(s.activityDays)) // the same for every caller (L-5.8-12)
 	}
@@ -118,6 +121,7 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		m := s.messageLimits
 		limits.MessageSize, limits.MessagesPerMinute, limits.MessagesPerDay = ptr(int64(m.Size)), ptr(int64(m.PerMinute)), ptr(int64(m.PerDay))
 		limits.MessagesKept, limits.MessageDays = ptr(int64(m.Kept)), ptr(int64(m.Days))
+		s.MessageParts().announce(limits)
 	}
 	hello := lantern.Handshake{
 		Schema: lantern.Schema, UID: s.uid, Name: s.name, Base: s.base, Versions: []int64{1},
@@ -126,6 +130,12 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 		Features:  features,
 		Limits:    limits,
 		Peers:     s.peersDoc(),
+	}
+	if features["offline"] > 0 {
+		hello.Offline = s.offlineDoc()
+	}
+	if features["telemetry"] > 0 {
+		s.announceTelemetry(&hello)
 	}
 	if s.accounts != nil {
 		hello.Auth = &lantern.HandshakeAuth{BearerOnly: !s.boundOnly, Skew: int64(s.skew / time.Second)}
@@ -148,6 +158,17 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 			hello.Motd = ptr(s.motd.in(language))
 		}
 		w.Header().Set("Content-Language", language)
+	}
+	wanted := languagesOf(r)
+	if hello.Language != nil {
+		wanted = []string{*hello.Language}
+	}
+	if said, language := s.maintenanceFor(c, wanted); said != nil {
+		hello.Maintenance = said
+		if language != "" {
+			hello.Language = &language
+			w.Header().Set("Content-Language", language)
+		}
 	}
 	if s.about != nil {
 		hello.About = s.about.Document(s.iconURL(), deref(hello.Language))
@@ -285,6 +306,15 @@ func document(r *http.Request) (map[string]any, *Problem) {
 	return documentOf(r, bodyLimit, nil)
 }
 
+// bodyFailed is the Problem of a body that could not be read: the caller's own when its account went meanwhile.
+func bodyFailed(err error) *Problem {
+	var p *Problem
+	if errors.As(err, &p) {
+		return p
+	}
+	return badRequest("The body could not be read.")
+}
+
 // documentOf is document with its own limit on the body, and its own bounds on strings (nil: SPEC.md § 13's).
 func documentOf(r *http.Request, limit int, caps map[string]int) (map[string]any, *Problem) {
 	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
@@ -293,7 +323,7 @@ func documentOf(r *http.Request, limit int, caps map[string]int) (map[string]any
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(limit)+1))
 	if err != nil {
-		return nil, badRequest("The body could not be read.")
+		return nil, bodyFailed(err)
 	}
 	if len(body) > limit {
 		return nil, NewProblem(413, "too_large", "At most "+strconv.Itoa(limit)+" bytes here.")
@@ -419,9 +449,35 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) *Problem {
 	if err != nil {
 		return s.fail(r, err)
 	}
+	if status, first, last := rangeOf(r, file); status != http.StatusRequestedRangeNotSatisfiable {
+		about := &sending{file: id}
+		if r.Method == http.MethodGet {
+			about.length = last - first + 1
+		}
+		if p := s.checkOpen(r, callerOf(r), "library", about); p != nil {
+			return p
+		}
+	}
 	if r.Method == http.MethodGet {
+		if p := s.sayPace(w, r, file); p != nil {
+			return p
+		}
+		if status, first, last := rangeOf(r, file); status != http.StatusRequestedRangeNotSatisfiable && last >= first {
+			slow, p := s.inLine(r, file, last-first+1)
+			if p != nil {
+				w.Header().Del(lantern.PaceHeader)
+				return p
+			}
+			if slow && w.Header().Get(lantern.PaceHeader) == "" { // what the application says of it goes first
+				w.Header().Set(lantern.PaceHeader, lantern.PaceBusy)
+			}
+		}
 		// noted as the answer begins, so that a client that has read the file finds it in its activity
 		w = &noting{ResponseWriter: w, note: func() { s.noteDownload(r, id) }}
 	}
-	return s.serveFile(w, r, file)
+	p := s.serveFile(w, r, file)
+	if p != nil { // none of its bytes go
+		w.Header().Del(lantern.PaceHeader)
+	}
+	return p
 }

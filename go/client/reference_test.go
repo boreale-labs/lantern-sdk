@@ -46,8 +46,15 @@ type reference struct {
 
 func startReference(t *testing.T, args ...string) *reference {
 	t.Helper()
+	var ref reference
+	startHarness(t, &ref, filepath.Join(testutil.SpecDir(t), "..", "typescript", "test", "fixtures", "reference.py"), args...)
+	return &ref
+}
+
+// startHarness runs a Python harness until the end of the test, and reads the JSON line it says once it listens.
+func startHarness(t *testing.T, said any, harness string, args ...string) {
+	t.Helper()
 	python := testutil.Python(t, "reference server")
-	harness := filepath.Join(testutil.SpecDir(t), "..", "typescript", "test", "fixtures", "reference.py")
 	cmd := exec.Command(python, append([]string{harness}, args...)...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -77,16 +84,14 @@ func startReference(t *testing.T, args ...string) *reference {
 		s, _ := bufio.NewReader(out).ReadString('\n')
 		line <- s
 	}()
-	var ref reference
 	select {
 	case s := <-line:
-		if err := json.Unmarshal([]byte(s), &ref); err != nil {
+		if err := json.Unmarshal([]byte(s), said); err != nil {
 			t.Fatalf("the harness said %q: %v\n%s", s, err, stderr.String())
 		}
 	case <-time.After(60 * time.Second):
 		t.Fatalf("the reference server is not ready\n%s", stderr.String())
 	}
-	return &ref
 }
 
 func TestReferencePublicLibrary(t *testing.T) {

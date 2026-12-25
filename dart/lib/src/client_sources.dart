@@ -9,8 +9,9 @@ part of 'client.dart';
 // Mirrors and peers are untrusted: nothing they say (a size, a header, a
 // redirect) decides anything, the bytes are checked against the server's
 // document before anything is kept (L-19.1-1), and they get none of the
-// server's credentials (L-19.1-2): no token, no signature, no cookie. A peer
-// gets a grant (§ 19.3) and nothing else.
+// server's credentials (L-19.1-2): no token, no signature, no cookie. A peer,
+// or a mirror a grant names (§ 19.7, client_route.dart), gets a grant (§ 19.3)
+// and nothing else.
 //
 // They are reached through transports of their own: a mirror's certificate is
 // checked as any site's, a peer's is its own and nobody pins it (§ 19.4), so
@@ -27,6 +28,9 @@ enum Source {
 
   /// One of the file's mirrors (§ 19.2).
   mirror,
+
+  /// A mirror the server named in the file's grant (§ 19.7).
+  named,
 
   /// The server.
   server,
@@ -52,12 +56,24 @@ final class Sources {
   /// (L-19.6-5), and none is remembered.
   final PeerTrust trust;
 
+  /// The transport that reaches the mirrors the server names in the file's
+  /// grant (SPEC.md § 19.7), which are then tried before any other, in the
+  /// server's order. `null`: they are not used.
+  final SourceTransport? sourceTransport;
+
+  /// What is remembered of those mirrors for an hour: which one lied, and how
+  /// fast each was. Keep one per server for as long as the application runs;
+  /// `null` remembers nothing after the call.
+  final MirrorMemory? memory;
+
   /// Sources: none, the server alone, by default.
   const Sources({
     this.peers = const <Peer>[],
     this.peerTransport,
     this.mirrorTransport,
     this.trust = const PeerTrust(),
+    this.sourceTransport,
+    this.memory,
   });
 }
 
@@ -151,6 +167,7 @@ extension ClientSources on Client {
       Expected(sha256: app.sha256, size: app.size),
       sink,
       sources,
+      chunks: app.chunks,
     );
   }
 
@@ -158,11 +175,30 @@ extension ClientSources on Client {
   /// from a peer or a mirror when it can, and from the server when none gives
   /// it (L-19.1-3): a source that fails, or whose bytes fail the check, is
   /// passed by. A copy a source left half done is resumed from the next one.
-  /// It gives the source the file came from.
+  /// It gives the source the file came from, or its end.
+  ///
+  /// With [Sources.sourceTransport], and a server that names mirrors in the
+  /// file's grant (SPEC.md § 19.7), those come first. The file is then read as
+  /// ranges, each chunk checked by the server's index ([chunks], the `chunks`
+  /// of its app or package) before it is kept, and what an interrupted call
+  /// left in [sink] is taken again as far as it is right. A source that lies,
+  /// refuses, stalls or slows down is left for the next one, then for the
+  /// server, from the last chunk checked (L-19.7-9 to L-19.7-11): only what the
+  /// server itself answers is an error. Without [chunks] the file is checked at
+  /// its end alone, and read again whole when a source lied.
   ///
   /// [url] is the file's route on the server, [mirrors] its own mirrors (those
   /// a client may not read are passed by), [expected] its size and SHA-256
   /// from the server's document.
+  ///
+  /// A mirror the grant names that asks to come back later (`429`, or `503` with
+  /// `Retry-After`: Annex B.2) is passed by until then, and asked again; the
+  /// server is waited for with a [ClientOptions.onPace].
+  ///
+  /// A maintenance of the server (SPEC.md § 4.4) leaves the mirrors as they are;
+  /// what only the server gives is waited for as [ClientOptions.onMaintenance]
+  /// says. Without one its error is thrown, and the next call goes on from what
+  /// [sink] holds.
   ///
   /// Throws as [download], when the server's turn comes; a
   /// [PinMismatchException] at once, whatever the source.
@@ -171,20 +207,45 @@ extension ClientSources on Client {
     List<Mirror> mirrors,
     Expected expected,
     DownloadSink sink,
+    Sources sources, {
+    ChunksRef? chunks,
+  }) =>
+      _told(() => _downloadVia(url, mirrors, expected, sink, sources, chunks));
+
+  Future<Source> _downloadVia(
+    String url,
+    List<Mirror> mirrors,
+    Expected expected,
+    DownloadSink sink,
     Sources sources,
+    ChunksRef? chunks,
   ) async {
     var tried = false;
+    var (grant, unanswered) = await _grantFor(expected, sources);
+    while (unanswered &&
+        (sources.mirrorTransport == null || usableMirrors(mirrors).isEmpty) &&
+        _waiting.holds('library') != null) {
+      await _waitOver(expected.sha256, _join(url, 'download'), _heldBack());
+      // Its mirrors spare a server that has just come back
+      (grant, unanswered) = await _grantFor(expected, sources);
+    }
+    final named = sources.sourceTransport == null ? null : grant?.sources;
+    if (expected.size > 0 &&
+        named != null &&
+        named.any((s) => !(sources.memory?.banned(s.url) ?? false))) {
+      return _downloadRoute(
+        url,
+        mirrors,
+        expected,
+        sink,
+        sources,
+        grant,
+        chunks,
+      );
+    }
     final peerTransport = sources.peerTransport;
-    if (peerTransport != null && sources.peers.isNotEmpty) {
-      Grant? grant;
-      try {
-        grant = await this.grant(expected.sha256);
-      } on PinMismatchException {
-        rethrow;
-      } on Exception {
-        grant = null; // no grant: the peers are passed by
-      }
-      if (grant != null && grant.size == expected.size) {
+    if (peerTransport != null) {
+      if (grant != null) {
         for (final peer in sources.peers) {
           final String target;
           try {
@@ -198,7 +259,14 @@ extension ClientSources on Client {
           }
           tried = true;
           final extra = Headers()..set(grantHeader, grant.grant);
-          if (await _readSource(peerTransport, target, extra, sink, expected)) {
+          if (await _readSource(
+            Source.peer,
+            peerTransport,
+            target,
+            extra,
+            sink,
+            expected,
+          )) {
             return Source.peer;
           }
         }
@@ -209,6 +277,7 @@ extension ClientSources on Client {
       for (final address in usableMirrors(mirrors)) {
         tried = true;
         if (await _readSource(
+          Source.mirror,
           mirrorTransport,
           address,
           Headers(),
@@ -220,14 +289,14 @@ extension ClientSources on Client {
       }
     }
     try {
-      await download(url, sink, expected);
+      await _download(url, sink, expected);
     } on IntegrityException {
       if (!tried) {
         rethrow;
       }
       // What a source left half done was not the file's: the sink is clean
       // now, and the server gives the whole.
-      await download(url, sink, expected);
+      await _download(url, sink, expected);
     }
     return Source.server;
   }
@@ -304,6 +373,7 @@ extension ClientSources on Client {
   /// server's credentials goes, a redirect is not followed, and the answer is
   /// checked as the server's is. Whether it gave the file.
   Future<bool> _readSource(
+    Source source,
     Transport transport,
     String target,
     Headers extra,
@@ -334,8 +404,11 @@ extension ClientSources on Client {
         },
         _sourceFailure,
         needDigest: false,
+        opened: (response) => _begins(expected.sha256, source, response),
       );
       return true;
+    } on _Stopped {
+      rethrow;
     } on Exception {
       return false;
     }

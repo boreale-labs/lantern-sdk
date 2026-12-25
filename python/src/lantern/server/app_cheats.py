@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from dataclasses import replace
 from typing import cast
 
 from lantern._base import SCHEMA, DocumentError, JSONValue
@@ -27,6 +28,7 @@ from lantern.server.http import (
     read_document,
 )
 from lantern.server.library import Account, CheatWriter, SectionSource
+from lantern.telemetry import ranking_of
 from lantern.vocabulary import (
     BUILD_ID,
     CORE_ID,
@@ -75,20 +77,21 @@ class CheatRoutes(AppBase):
 
     def h_sections(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         platform = platform_of(request)
-        source = cast("SectionSource", self.library)
-        hide = self.hides(account)
+        source = cast("SectionSource", self.library).sections(request.languages) if self.curates() else ()
+        hide = self.hides_app(account)
         apps = {a.id: a for a in self.library.apps()}
         shelves: list[JSONValue] = []
-        for section in source.sections(request.languages):
-            ids: list[JSONValue] = [
+        for section in source:
+            if ranking_of(section) is not None:  # not the library's to make: who agreed to it is known here (L-5.10-57)
+                continue
+            ids = [
                 i
                 for i in dict.fromkeys(section.apps)
-                if i in apps
-                and (platform is None or apps[i].platform == platform)
-                and not hide(apps[i].platform, apps[i].title_id)
+                if i in apps and (platform is None or apps[i].platform == platform) and not hide(apps[i])
             ]
             if ids:  # a shelf of nothing this caller sees is left out
-                shelves.append({"id": section.id, "title": section.title, "apps": ids})
+                shelves.append(replace(section, apps=ids, extra={}).to_json())
+        shelves += [s.to_json() for s in self.ranking_sections(account, platform, request.languages)]
         return json_response(request, {"schema": SCHEMA, "sections": shelves})
 
     # Cheats, written (SPEC.md § 10).

@@ -95,7 +95,7 @@ class TelemetryRoutes(AppBase):
 
     def _hide_games(self, account: Account, platform: str, document: JSONObject) -> None:
         """Leaves out of a document the games that the caller's rating cap hides, in `apps` and in `play`."""
-        hide, play = self.hides(account), document.get("play")
+        hide, play = self.caps(account), document.get("play")
 
         def shown(games: JSONValue) -> list[JSONValue]:
             listed = games if isinstance(games, list) else []

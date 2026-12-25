@@ -1303,7 +1303,7 @@ internal static class GeneratedSchemas
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/chunk-index.json",
   "title": "A chunk index",
-  "description": "GET <base>/v1/chunks/sha256/{hex}, or a static library's v1/chunks/sha256/<hex>.json (SPEC.md § 22.1): the file whose SHA-256 and size it gives, cut into chunks by the chunker it names, each chunk its size and SHA-256, in the file's order. Written in canonical JSON (SPEC.md § 2.3), its bytes those whose size and SHA-256 the app's or package's chunks gives. A chunk is at most 4 times the chunker's size.",
+  "description": "GET <base>/v1/chunks/sha256/{hex}, or a static library's v1/chunks/sha256/<hex>.json (SPEC.md § 22.1): the file whose SHA-256 and size it gives, cut into chunks by the chunker it names, each chunk its size and SHA-256, in the file's order. Written in canonical JSON (SPEC.md § 2.3), its bytes those whose size and SHA-256 the app's or package's chunks gives. A chunk is at most 4 times the chunker's size, or that size with lantern-fixed-1.",
   "type": "object",
   "properties": {
     "schema": {
@@ -1318,7 +1318,7 @@ internal static class GeneratedSchemas
       "description": "The file's size: its chunks' sizes add up to it."
     },
     "chunker": {
-      "description": "How the file was cut (SPEC.md § 22.2): lantern-cdc-1, with a size from 64 KiB to 4 MiB, a power of two; a chunk is at most 4 times it. A later version may add chunkers: a client that does not know one reads the file whole.",
+      "description": "How the file was cut: lantern-cdc-1 (SPEC.md § 22.2), whose chunks are at most 4 times its size, or lantern-fixed-1 (§ 22.4), whose chunks are its size but the last; the size from 64 KiB to 4 MiB, a power of two. A later version may add chunkers: a client that does not know one reads the file whole.",
       "type": "object",
       "properties": {
         "alg": {
@@ -1338,7 +1338,10 @@ internal static class GeneratedSchemas
           "if": {
             "properties": {
               "alg": {
-                "const": "lantern-cdc-1"
+                "enum": [
+                  "lantern-cdc-1",
+                  "lantern-fixed-1"
+                ]
               }
             }
           },
@@ -1612,6 +1615,258 @@ internal static class GeneratedSchemas
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 65536
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 65536
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 131072
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 131072
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 262144
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 262144
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 524288
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 524288
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 1048576
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 1048576
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 2097152
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 2097152
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "chunker": {
+            "properties": {
+              "alg": {
+                "const": "lantern-fixed-1"
+              },
+              "size": {
+                "const": 4194304
+              }
+            },
+            "required": [
+              "alg",
+              "size"
+            ]
+          }
+        },
+        "required": [
+          "chunker"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunks": {
+            "items": {
+              "prefixItems": [
+                {
+                  "maximum": 4194304
+                }
+              ]
+            }
+          }
+        }
+      }
     }
   ]
 }
@@ -1773,7 +2028,8 @@ internal static class GeneratedSchemas
         "sync.write",
         "account",
         "messages",
-        "app_backups"
+        "app_backups",
+        "pickups"
       ]
     },
     "app": {
@@ -3958,6 +4214,52 @@ internal static class GeneratedSchemas
         "$ref": "common.json#/$defs/mirror"
       }
     },
+    "source": {
+      "description": "A mirror that serves one file to the holder of a grant (SPEC.md § 19.7): the file's address there, of a mirror's form, and, with https only, the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it. A client skips one it cannot use and keeps the others.",
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^(https://[^/?#\\s]+|http://(10(\\.[0-9]{1,3}){3}|127(\\.[0-9]{1,3}){3}|\\[::1\\]|192\\.168(\\.[0-9]{1,3}){2}|172\\.(1[6-9]|2[0-9]|3[01])(\\.[0-9]{1,3}){2}|\\[[fF][cdCD][0-9a-fA-F:]*\\]|\\[[fF][eE][89abAB][0-9a-fA-F:%.a-zA-Z]*\\])(:[0-9]{1,5})?)(/[^\\s]*)?$"
+        },
+        "spki": {
+          "$ref": "common.json#/$defs/sha256"
+        },
+        "load": {
+          "description": "How busy the mirror is when the server answers; a reader takes a value it does not know as none.",
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "if": {
+        "required": [
+          "spki"
+        ]
+      },
+      "then": {
+        "properties": {
+          "url": {
+            "pattern": "^https://"
+          }
+        }
+      }
+    },
+    "sources": {
+      "description": "The mirrors that serve this file to the holder of the grant (SPEC.md § 19.7), in the order to try them, 8 at most.",
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "$ref": "common.json#/$defs/source"
+      }
+    },
     "chunks_ref": {
       "description": "Where a file's chunk index is (SPEC.md § 22.1): its url (a route of the server, or a path relative to a static library's root), and the index's size and SHA-256, which a client checks before it uses it.",
       "type": "object",
@@ -4073,12 +4375,12 @@ internal static class GeneratedSchemas
       "pattern": "^[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])$"
     },
     "telemetry_section": {
-      "description": "A section of telemetry (SPEC.md § 5.10): system, apps, homebrew or play. A later version adds some: a client sends none that it does not know.",
+      "description": "A section of telemetry (SPEC.md § 5.10): system, apps, homebrew, play or transfers. A later version adds some: a client sends none that it does not know.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
     "telemetry_use": {
-      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, downloads or history. A later version adds some: a client agrees to none that it does not know.",
+      "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, rankings, downloads or history. A later version adds some: a client agrees to none that it does not know.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
     },
@@ -4105,6 +4407,11 @@ internal static class GeneratedSchemas
           "type": "null"
         }
       ]
+    },
+    "rankings_accounts": {
+      "description": "The accounts that must count for a game before a ranking holds it (SPEC.md § 5.10): 1 or more.",
+      "type": "integer",
+      "minimum": 1
     },
     "telemetry_module": {
       "description": "What runs in the background of a console (SPEC.md § 5.10).",
@@ -4284,6 +4591,132 @@ internal static class GeneratedSchemas
         "titles"
       ]
     },
+    "telemetry_transfer_group": {
+      "description": "The downloads of one link and one storage, each pair once (SPEC.md § 5.10).",
+      "type": "object",
+      "properties": {
+        "link": {
+          "type": "string",
+          "enum": [
+            "wifi",
+            "wired"
+          ],
+          "description": "Absent when it is not known, or changed."
+        },
+        "bars": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "The signal, with wifi only: the median."
+        },
+        "storage": {
+          "type": "string",
+          "enum": [
+            "internal",
+            "card"
+          ],
+          "description": "Absent when it is not known, or changed."
+        },
+        "downloads": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "rate": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "description": "The median of the downloads' rates, in bytes per second, of two significant digits."
+        },
+        "slowed_by": {
+          "type": "object",
+          "description": "How many downloads each cause slowed: together, not more than there are. A server leaves out one it does not know.",
+          "properties": {
+            "network": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "limited": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "busy": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "cold": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "processing": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "storage": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "required": [
+        "downloads",
+        "rate",
+        "slowed_by"
+      ],
+      "if": {
+        "required": [
+          "bars"
+        ]
+      },
+      "then": {
+        "required": [
+          "link"
+        ],
+        "properties": {
+          "link": {
+            "const": "wifi"
+          }
+        }
+      }
+    },
+    "telemetry_transfers": {
+      "description": "How fast a console downloads from this server, and what slows it (SPEC.md § 5.10), without a game, a network or a day. A server leaves out the groups and the causes whose words it does not know.",
+      "type": "object",
+      "properties": {
+        "first_week": {
+          "$ref": "common.json#/$defs/week"
+        },
+        "last_week": {
+          "$ref": "common.json#/$defs/week"
+        },
+        "groups": {
+          "type": "array",
+          "maxItems": 9,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_transfer_group"
+          }
+        },
+        "network": false,
+        "titles": false
+      },
+      "required": [
+        "first_week",
+        "last_week",
+        "groups"
+      ]
+    },
     "telemetry": {
       "description": "What a console tells a server about itself (SPEC.md § 5.10), once its user agreed.",
       "type": "object",
@@ -4298,17 +4731,13 @@ internal static class GeneratedSchemas
           "items": {
             "$ref": "common.json#/$defs/telemetry_use"
           },
-          "minItems": 1,
-          "contains": {
-            "enum": [
-              "view",
-              "statistics",
-              "messages"
-            ]
-          }
+          "description": "Those its user accepted; in an entry, those in effect, which may be none."
         },
         "history_days": {
           "$ref": "common.json#/$defs/history_days"
+        },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts"
         },
         "refused": {
           "type": "array",
@@ -4338,6 +4767,9 @@ internal static class GeneratedSchemas
         },
         "play": {
           "$ref": "common.json#/$defs/telemetry_play"
+        },
+        "transfers": {
+          "$ref": "common.json#/$defs/telemetry_transfers"
         }
       },
       "required": [
@@ -4362,6 +4794,25 @@ internal static class GeneratedSchemas
           "then": {
             "required": [
               "history_days"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          },
+          "then": {
+            "required": [
+              "rankings_accounts"
             ]
           }
         },
@@ -4438,6 +4889,25 @@ internal static class GeneratedSchemas
           "then": {
             "properties": {
               "play": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "refused": {
+                "contains": {
+                  "const": "transfers"
+                }
+              }
+            },
+            "required": [
+              "refused"
+            ]
+          },
+          "then": {
+            "properties": {
+              "transfers": false
             }
           }
         }
@@ -4955,6 +5425,67 @@ internal static class GeneratedSchemas
           "if": {
             "properties": {
               "event": {
+                "const": "maintenance"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  },
+                  "spread": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 3600
+                  },
+                  "text": false
+                },
+                "required": [
+                  "active",
+                  "spread"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "turn"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "hold": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 600
+                  }
+                },
+                "required": [
+                  "hold"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
                 "const": "shutdown"
               }
             },
@@ -5036,6 +5567,72 @@ internal static class GeneratedSchemas
                     "properties": {
                       "id": false
                     }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "event": {
+                "const": "pickup"
+              }
+            },
+            "required": [
+              "event"
+            ]
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "properties": {
+                  "id": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "console": {
+                    "$ref": "common.json#/$defs/opaque"
+                  },
+                  "platform": {
+                    "$ref": "common.json#/$defs/platform"
+                  },
+                  "title_id": {
+                    "$ref": "common.json#/$defs/id"
+                  },
+                  "state": {
+                    "enum": [
+                      "waiting",
+                      "seen",
+                      "queued",
+                      "installed",
+                      "declined",
+                      "failed",
+                      "expired"
+                    ]
+                  },
+                  "deleted": {
+                    "const": true
+                  },
+                  "name": false,
+                  "by": false
+                },
+                "required": [
+                  "id",
+                  "console",
+                  "platform",
+                  "title_id"
+                ],
+                "oneOf": [
+                  {
+                    "required": [
+                      "state"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "deleted"
+                    ]
                   }
                 ]
               }
@@ -5249,6 +5846,63 @@ internal static class GeneratedSchemas
         "account_url": {
           "$ref": "common.json#/$defs/https_url"
         }
+      }
+    },
+    "maintenance": {
+      "description": "A server's maintenance, planned or under way (SPEC.md § 4.4).",
+      "type": "object",
+      "properties": {
+        "active": {
+          "type": "boolean",
+          "description": "Whether it is under way; false, it is planned."
+        },
+        "start": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "end": {
+          "$ref": "common.json#/$defs/time",
+          "description": "When the server expects to be back, still to come."
+        },
+        "text": {
+          "$ref": "common.json#/$defs/name",
+          "description": "A few words for people (SPEC.md § 13: 512 bytes at most)."
+        },
+        "open": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The families of features this caller may go on using."
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "In how many seconds to ask again."
+        }
+      },
+      "required": [
+        "active"
+      ],
+      "if": {
+        "properties": {
+          "active": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "retry"
+        ]
+      },
+      "else": {
+        "required": [
+          "start"
+        ]
       }
     },
     "account_device": {
@@ -6003,8 +6657,522 @@ internal static class GeneratedSchemas
           }
         }
       ]
+    },
+    "pickup_accept": {
+      "description": "What a console does with a game left for it (SPEC.md § 23.1).",
+      "enum": [
+        "none",
+        "ask",
+        "auto"
+      ]
+    },
+    "pickup_reason": {
+      "description": "Why a pickup failed (SPEC.md § 23.3).",
+      "enum": [
+        "space",
+        "incompatible",
+        "gone",
+        "download",
+        "install",
+        "other"
+      ]
+    },
+    "title_ids_of_platform": {
+      "description": "The form of the ids of title_ids on the platforms that have one (SPEC.md Annex A).",
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "switch"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/switch_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "3ds"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/3ds_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "vita"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/vita_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "ps4"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/ps4_title_id"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "platform": {
+                "const": "android"
+              }
+            },
+            "required": [
+              "platform"
+            ]
+          },
+          "then": {
+            "properties": {
+              "title_ids": {
+                "items": {
+                  "$ref": "common.json#/$defs/android_package"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "pickup_console": {
+      "description": "A console of the account that said what it does with a pickup (SPEC.md § 23.1).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "device": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "accept": {
+          "$ref": "common.json#/$defs/pickup_accept"
+        },
+        "current": {
+          "const": true,
+          "description": "On the calling device only."
+        },
+        "last_used": {
+          "$ref": "common.json#/$defs/minute"
+        },
+        "address": false,
+        "token": false,
+        "key": false,
+        "rating_cap": false
+      },
+      "required": [
+        "id",
+        "device",
+        "platform",
+        "accept"
+      ]
+    },
+    "pickup": {
+      "description": "A game left for a console (SPEC.md § 23).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "platform": {
+          "$ref": "common.json#/$defs/served_platform"
+        },
+        "title_id": {
+          "$ref": "common.json#/$defs/id"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name"
+        },
+        "console": {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        "state": {
+          "enum": [
+            "waiting",
+            "seen",
+            "queued",
+            "installed",
+            "declined",
+            "failed",
+            "expired"
+          ]
+        },
+        "reason": {
+          "$ref": "common.json#/$defs/pickup_reason"
+        },
+        "by": {
+          "$ref": "common.json#/$defs/name",
+          "description": "The device that left it; absent when a page of the server did."
+        },
+        "created": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "updated": {
+          "$ref": "common.json#/$defs/time"
+        },
+        "expires": {
+          "$ref": "common.json#/$defs/time",
+          "description": "While it is open."
+        }
+      },
+      "required": [
+        "id",
+        "platform",
+        "title_id",
+        "console",
+        "state",
+        "created",
+        "updated"
+      ],
+      "allOf": [
+        {
+          "$ref": "common.json#/$defs/profile_ids"
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "failed"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "reason"
+            ]
+          },
+          "else": {
+            "properties": {
+              "reason": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "waiting",
+                  "seen",
+                  "queued"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "expires"
+            ]
+          },
+          "else": {
+            "properties": {
+              "expires": false
+            }
+          }
+        }
+      ]
+    },
+    "queue": {
+      "description": "Where the calling device stands in the line for files (SPEC.md § 25).",
+      "type": "object",
+      "properties": {
+        "state": {
+          "enum": [
+            "free",
+            "full",
+            "waiting",
+            "turn"
+          ]
+        },
+        "position": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "description": "Its place, 1 for the next to be served; with full, the one it would get."
+        },
+        "wait": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 604800,
+          "description": "In about how many seconds its turn comes."
+        },
+        "retry": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 300,
+          "description": "In how many seconds to ask again."
+        },
+        "keep": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 86400,
+          "description": "For how many seconds the place is kept for a device that does not ask."
+        },
+        "priority": {
+          "type": "boolean",
+          "description": "Whether the place goes before the others (SPEC.md § 25.4)."
+        },
+        "passes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000,
+          "description": "How many times the account may still ask for that."
+        },
+        "waiting": false,
+        "ahead": false
+      },
+      "required": [
+        "state"
+      ],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "required": [
+              "retry",
+              "keep"
+            ]
+          },
+          "else": {
+            "properties": {
+              "retry": false,
+              "keep": false,
+              "priority": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "free",
+                  "turn"
+                ]
+              }
+            },
+            "required": [
+              "state"
+            ]
+          },
+          "then": {
+            "properties": {
+              "position": false,
+              "wait": false
+            }
+          }
+        }
+      ]
+    },
+    "companion": {
+      "description": "Another server that a server names to its devices (SPEC.md § 26.1): its uid, a name for people, the origins where it answers, in the order to try them, and the SHA-256 of its certificate's SubjectPublicKeyInfo when no authority vouches for it. It says nothing of who paired there.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "name": {
+          "$ref": "common.json#/$defs/name",
+          "minLength": 1
+        },
+        "urls": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {
+            "description": "An https origin: a host in lower case, a port if need be, and nothing after.",
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^https://([a-z0-9][a-z0-9.-]{0,252}|\\[[0-9a-f:]{2,45}\\])(:[1-9][0-9]{0,4})?$"
+          }
+        },
+        "spki": {
+          "$ref": "common.json#/$defs/sha256"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "urls"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "code"
+            ]
+          },
+          {
+            "required": [
+              "token"
+            ]
+          },
+          {
+            "required": [
+              "invitation"
+            ]
+          },
+          {
+            "required": [
+              "paired"
+            ]
+          }
+        ]
+      }
+    },
+    "invited_scopes": {
+      "description": "What an invitation to a companion opens (SPEC.md § 26.2): never admin.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "allOf": [
+          {
+            "$ref": "common.json#/$defs/scope"
+          },
+          {
+            "not": {
+              "const": "admin"
+            }
+          }
+        ]
+      }
     }
   }
+}
+""",
+        ["companion-invitation"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/companion-invitation.json",
+  "title": "An invitation to a companion",
+  "description": "POST <base>/v1/companions/{uid}/invitation → 201 (SPEC.md § 26.2): an invitation of § 5.5, for the calling device alone.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "uid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "code": {
+      "$ref": "common.json#/$defs/invitation_code"
+    },
+    "scopes": {
+      "$ref": "common.json#/$defs/invited_scopes"
+    },
+    "rating_cap": {
+      "$ref": "common.json#/$defs/rating_cap"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    }
+  },
+  "required": [
+    "schema",
+    "uid",
+    "code",
+    "scopes",
+    "expires"
+  ]
+}
+""",
+        ["companions"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/companions.json",
+  "title": "A server's companions",
+  "description": "GET <base>/v1/companions (SPEC.md § 26.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "$ref": "common.json#/$defs/companion"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "items"
+  ]
 }
 """,
         ["discovery-peer"] = """
@@ -6175,7 +7343,7 @@ internal static class GeneratedSchemas
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/grant.json",
   "title": "A grant",
-  "description": "GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer checks before it serves the file.",
+  "description": "GET <base>/v1/grants/sha256/{hex} (SPEC.md § 19.3): a statement signed by the server's grant key, which a peer or a source checks before it serves the file, and the sources that serve it.",
   "type": "object",
   "properties": {
     "schema": {
@@ -6194,6 +7362,9 @@ internal static class GeneratedSchemas
     },
     "expires": {
       "$ref": "common.json#/$defs/time"
+    },
+    "sources": {
+      "$ref": "common.json#/$defs/sources"
     }
   },
   "required": [
@@ -6372,6 +7543,22 @@ internal static class GeneratedSchemas
         "telemetry": {
           "type": "integer",
           "minimum": 0
+        },
+        "pickups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "companions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "offline": {
+          "type": "integer",
+          "minimum": 0
         }
       },
       "additionalProperties": {
@@ -6548,6 +7735,28 @@ internal static class GeneratedSchemas
           "type": "integer",
           "minimum": 1,
           "description": "Days a console's history is kept; absent where history is offered, without a limit (SPEC.md § 5.10)."
+        },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts",
+          "description": "The accounts a game needs to be in a ranking; absent, read as 1 (SPEC.md § 5.10)."
+        },
+        "pickup_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30,
+          "description": "Days an open pickup waits, and a final one is kept (SPEC.md § 23.3)."
+        },
+        "pickups_per_console": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "Open pickups for one console (SPEC.md § 23.3)."
+        },
+        "pickups_per_account": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "description": "Open pickups of the account (SPEC.md § 23.3)."
         }
       }
     },
@@ -6639,6 +7848,36 @@ internal static class GeneratedSchemas
       "required": [
         "sections",
         "uses"
+      ]
+    },
+    "maintenance": {
+      "$ref": "common.json#/$defs/maintenance"
+    },
+    "pages": {
+      "type": "array",
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      },
+      "description": "The pages a web site may link to: title, share (SPEC.md § 24). A reader skips another name."
+    },
+    "offline": {
+      "type": "object",
+      "description": "Permits, for when the server is away (SPEC.md § 27): how many seconds one is good, and whether consoles take them.",
+      "properties": {
+        "lifetime": {
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 2592000
+        },
+        "peers": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "lifetime"
       ]
     }
   },
@@ -6822,6 +8061,84 @@ internal static class GeneratedSchemas
         "properties": {
           "features": {
             "properties": {
+              "pickups": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "pickups"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "pickup_days",
+              "pickups_per_console",
+              "pickups_per_account"
+            ]
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "telemetry": {
+            "properties": {
+              "uses": {
+                "contains": {
+                  "const": "rankings"
+                }
+              }
+            },
+            "required": [
+              "uses"
+            ]
+          }
+        },
+        "required": [
+          "telemetry"
+        ]
+      },
+      "then": {
+        "properties": {
+          "limits": {
+            "required": [
+              "rankings_accounts"
+            ]
+          },
+          "telemetry": {
+            "properties": {
+              "sections": {
+                "contains": {
+                  "enum": [
+                    "play",
+                    "apps"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "limits"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
               "peers": {
                 "minimum": 1
               }
@@ -6837,6 +8154,50 @@ internal static class GeneratedSchemas
       },
       "then": {
         "required": [
+          "peers"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "features": {
+            "properties": {
+              "offline": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "offline"
+            ]
+          }
+        },
+        "required": [
+          "features"
+        ]
+      },
+      "then": {
+        "properties": {
+          "features": {
+            "properties": {
+              "peers": {
+                "minimum": 1
+              }
+            },
+            "required": [
+              "peers"
+            ]
+          },
+          "account": {
+            "properties": {
+              "bound": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "offline",
           "peers"
         ]
       }
@@ -6902,6 +8263,15 @@ internal static class GeneratedSchemas
               },
               "telemetry": {
                 "const": 0
+              },
+              "pickups": {
+                "const": 0
+              },
+              "queue": {
+                "const": 0
+              },
+              "offline": {
+                "const": 0
               }
             }
           },
@@ -6909,7 +8279,9 @@ internal static class GeneratedSchemas
             "properties": {
               "account_url": false
             }
-          }
+          },
+          "pages": false,
+          "offline": false
         }
       }
     }
@@ -7429,6 +8801,223 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["offline-card-request"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-card-request.json",
+  "title": "A console that shares",
+  "description": "PUT <base>/v1/offline/card (SPEC.md § 27.5): the peer's uid and its certificate's fingerprint.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "peer": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "spki": {
+      "$ref": "common.json#/$defs/sha256"
+    }
+  },
+  "required": [
+    "schema",
+    "peer",
+    "spki"
+  ]
+}
+""",
+        ["offline-card"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-card.json",
+  "title": "A console's card",
+  "description": "PUT <base>/v1/offline/card and, from the console itself, GET <peer base>/v1/offline/cards/{uid} (SPEC.md § 27.5): the word of a server that a certificate is that console's.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "card": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    }
+  },
+  "required": [
+    "schema",
+    "card"
+  ]
+}
+""",
+        ["offline-files"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-files.json",
+  "title": "The files of a permit",
+  "description": "GET <base>/v1/offline/files/{root} (SPEC.md § 27.2): each file by its SHA-256, once, in ascending order.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 100000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/sha256"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "files"
+  ]
+}
+""",
+        ["offline-withdrawn"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline-withdrawn.json",
+  "title": "What was withdrawn",
+  "description": "GET <base>/v1/offline/withdrawn (SPEC.md § 27.3): the permits that no longer count, signed by the server's grant key.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "purpose": {
+      "const": "lantern-withdrawn-1"
+    },
+    "uid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[47][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "iat": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "keys": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          {
+            "$ref": "common.json#/$defs/uint53"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 50000,
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "$ref": "common.json#/$defs/sha256"
+          },
+          {
+            "$ref": "common.json#/$defs/uint53"
+          }
+        ],
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9+/]{86}==$"
+    }
+  },
+  "required": [
+    "schema",
+    "purpose",
+    "uid",
+    "iat",
+    "keys",
+    "files",
+    "signature"
+  ]
+}
+""",
+        ["offline"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/offline.json",
+  "title": "A permit",
+  "description": "GET <base>/v1/offline (SPEC.md § 27.1): what a mirror or a peer takes while the server is away, bound to the calling device's key.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "permit": {
+      "type": "string",
+      "maxLength": 1024,
+      "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]{86}$"
+    },
+    "expires": {
+      "$ref": "common.json#/$defs/time"
+    },
+    "files": {
+      "type": "object",
+      "description": "The list of files that the permit stands for (SPEC.md § 27.2).",
+      "properties": {
+        "url": {
+          "$ref": "common.json#/$defs/url"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100000
+        }
+      },
+      "required": [
+        "url",
+        "count"
+      ]
+    },
+    "mirrors": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "The mirrors that take permits, in the order to try them.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^https://[^/?#@\\s]+(?:/[^?#\\s]*[^/?#\\s])?$"
+          },
+          "spki": {
+            "$ref": "common.json#/$defs/sha256"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "permit",
+    "expires",
+    "files"
+  ]
+}
+""",
         ["pairing-code"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7563,6 +9152,322 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["pickup-console-update"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-console-update.json",
+  "title": "What this console does with a game left for it",
+  "description": "PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "accept": {
+      "$ref": "common.json#/$defs/pickup_accept"
+    }
+  },
+  "required": [
+    "schema",
+    "accept"
+  ]
+}
+""",
+        ["pickup-console"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-console.json",
+  "title": "A console that takes games",
+  "description": "The answer to PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).",
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/pickup_console"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "common.json#/$defs/schema1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    }
+  ]
+}
+""",
+        ["pickup-consoles"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-consoles.json",
+  "title": "The consoles that take games",
+  "description": "GET <base>/v1/pickups/consoles (SPEC.md § 23.1).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/pickup_console"
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
+        ["pickup-create"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-create.json",
+  "title": "Games to leave for consoles",
+  "description": "POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "client_id": {
+      "$ref": "common.json#/$defs/client_id"
+    },
+    "platform": {
+      "$ref": "common.json#/$defs/served_platform"
+    },
+    "title_ids": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "consoles": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
+    },
+    "all": {
+      "const": true
+    }
+  },
+  "required": [
+    "schema",
+    "client_id",
+    "platform",
+    "title_ids"
+  ],
+  "oneOf": [
+    {
+      "required": [
+        "consoles"
+      ]
+    },
+    {
+      "required": [
+        "all"
+      ]
+    }
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/title_ids_of_platform"
+    }
+  ]
+}
+""",
+        ["pickup-created"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-created.json",
+  "title": "What was left, and what was not",
+  "description": "The answer to POST <base>/v1/pickups (SPEC.md § 23.2).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/pickup"
+      }
+    },
+    "refused": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "title_id": {
+            "$ref": "common.json#/$defs/id"
+          },
+          "console": {
+            "$ref": "common.json#/$defs/opaque"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$",
+            "description": "title, console, rating_cap, waiting or full; a later version may add one."
+          }
+        },
+        "required": [
+          "title_id",
+          "console",
+          "reason"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "refused"
+  ]
+}
+""",
+        ["pickup-state"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup-state.json",
+  "title": "What became of a game left for a console",
+  "description": "PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "state": {
+      "enum": [
+        "seen",
+        "queued",
+        "installed",
+        "declined",
+        "failed"
+      ]
+    },
+    "reason": {
+      "$ref": "common.json#/$defs/pickup_reason"
+    }
+  },
+  "required": [
+    "schema",
+    "state"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ]
+      },
+      "else": {
+        "properties": {
+          "reason": false
+        }
+      }
+    }
+  ]
+}
+""",
+        ["pickup"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup.json",
+  "title": "A game left for a console",
+  "description": "The answer to PUT <base>/v1/pickups/{id}/state (SPEC.md § 23.3).",
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/pickup"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "common.json#/$defs/schema1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    }
+  ]
+}
+""",
+        ["pickups"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickups.json",
+  "title": "Games left for consoles",
+  "description": "GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "$ref": "common.json#/$defs/pickup"
+      }
+    },
+    "total": {
+      "$ref": "common.json#/$defs/uint53"
+    },
+    "next": {
+      "oneOf": [
+        {
+          "$ref": "common.json#/$defs/opaque"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "items",
+    "next"
+  ]
+}
+""",
         ["problem"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7608,18 +9513,110 @@ internal static class GeneratedSchemas
         "digest_mismatch",
         "slow_down",
         "internal",
-        "unavailable"
+        "unavailable",
+        "maintenance",
+        "queued"
       ]
     },
     "language": {
       "$ref": "common.json#/$defs/language",
       "description": "The language of title and detail (SPEC.md § 2.2)."
+    },
+    "maintenance": {
+      "$ref": "common.json#/$defs/maintenance",
+      "description": "With the code maintenance: what the handshake gives this caller (SPEC.md § 4.4)."
+    },
+    "queue": {
+      "$ref": "common.json#/$defs/queue",
+      "description": "With the code queued: where the device stands in the line (SPEC.md § 25)."
     }
   },
   "required": [
     "schema",
     "status",
     "code"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "maintenance"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "maintenance": {
+            "properties": {
+              "active": {
+                "const": true
+              }
+            }
+          }
+        },
+        "required": [
+          "maintenance"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "queued"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 503
+          },
+          "queue": {
+            "properties": {
+              "state": {
+                "const": "waiting"
+              }
+            }
+          }
+        },
+        "required": [
+          "queue"
+        ]
+      }
+    }
+  ]
+}
+""",
+        ["queue"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/queue.json",
+  "title": "Where a device stands in the line",
+  "description": "GET <base>/v1/queue and PUT <base>/v1/queue/pass (SPEC.md § 25.2, § 25.4).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    }
+  },
+  "required": [
+    "schema"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/queue"
+    }
   ]
 }
 """,
@@ -7770,12 +9767,95 @@ internal static class GeneratedSchemas
             "items": {
               "$ref": "common.json#/$defs/opaque"
             }
+          },
+          "kind": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,31}$",
+            "description": "What the section is: most-played, rising, most-installed or most-downloaded (SPEC.md § 5.10). A later version adds some: a section of a kind that is not known is read as one without."
+          },
+          "period": {
+            "type": "object",
+            "description": "The first and the last week counted.",
+            "properties": {
+              "first_week": {
+                "$ref": "common.json#/$defs/week"
+              },
+              "last_week": {
+                "$ref": "common.json#/$defs/week"
+              }
+            },
+            "required": [
+              "first_week",
+              "last_week"
+            ]
+          },
+          "calculated": {
+            "type": "string",
+            "format": "date",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "description": "The day of the count, in UTC."
           }
         },
         "required": [
           "id",
           "title",
           "apps"
+        ],
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "most-played",
+                    "rising",
+                    "most-installed",
+                    "most-downloaded"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "description": "A ranking says neither who, nor how many, nor how much.",
+              "properties": {
+                "apps": {
+                  "minItems": 3,
+                  "maxItems": 20,
+                  "uniqueItems": true
+                },
+                "accounts": false,
+                "minutes": false,
+                "counts": false
+              },
+              "required": [
+                "calculated"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "kind": {
+                  "enum": [
+                    "most-played",
+                    "rising",
+                    "most-downloaded"
+                  ]
+                }
+              },
+              "required": [
+                "kind"
+              ]
+            },
+            "then": {
+              "required": [
+                "period"
+              ]
+            }
+          }
         ]
       }
     }
@@ -7783,6 +9863,64 @@ internal static class GeneratedSchemas
   "required": [
     "schema",
     "sections"
+  ]
+}
+""",
+        ["shared-titles"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/shared-titles.json",
+  "title": "The list of games sent to a web site",
+  "description": "The message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "lantern": {
+      "const": "titles"
+    },
+    "state": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,64}$"
+    },
+    "platform": {
+      "$ref": "common.json#/$defs/served_platform"
+    },
+    "title_ids": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 50000,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/id"
+      }
+    },
+    "complete": {
+      "type": "boolean",
+      "description": "false only when 50,000 ids were not enough."
+    },
+    "name": false,
+    "names": false,
+    "uid": false,
+    "server": false,
+    "account": false,
+    "token": false,
+    "total": false,
+    "hidden": false
+  },
+  "required": [
+    "schema",
+    "lantern",
+    "state",
+    "platform",
+    "title_ids",
+    "complete"
+  ],
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/title_ids_of_platform"
+    }
   ]
 }
 """,
@@ -8063,6 +10201,22 @@ internal static class GeneratedSchemas
   "allOf": [
     {
       "$ref": "common.json#/$defs/telemetry"
+    },
+    {
+      "description": "What is sent is for a use at least: downloads and history only add to the others.",
+      "properties": {
+        "uses": {
+          "minItems": 1,
+          "contains": {
+            "enum": [
+              "view",
+              "statistics",
+              "messages",
+              "rankings"
+            ]
+          }
+        }
+      }
     }
   ]
 }

@@ -22,7 +22,7 @@ from conftest import SPEC
 from demo import DEMO_KEY, DEMO_TOKEN, build_library, demo_accounts, make_lantern, serve
 from fakes import FakeTransport, hello
 from fakes import doc as answer_doc
-from lantern import DocumentError, Gone, LanternError, NewerSchema, NotFound
+from lantern import DocumentError, Gone, LanternError, NewerSchema, NotFound, schema
 from lantern import telemetry as tm
 from lantern.client import AsyncLanternClient, LanternClient
 from lantern.client.transport import Request
@@ -82,26 +82,41 @@ def choice(c: tm.Choice | None) -> Any:
     if c is None:
         return None
     out: dict[str, Any] = {"sections": [*c.sections], "uses": [*c.uses]}
-    return out | ({"history_days": c.history_days} if "history" in c.uses else {})
+    if "history" in c.uses:
+        out["history_days"] = c.history_days
+    return out | ({"rankings_accounts": c.rankings_accounts} if "rankings" in c.uses else {})
 
 
 @named(VECTORS["plans"])
 def test_the_plans(case: dict[str, Any]) -> None:
-    """L-5.10-4, L-5.10-6, L-5.10-10"""
+    """L-5.10-4, L-5.10-6, L-5.10-10, L-5.10-45, L-5.10-47, L-5.10-50"""
     agreed = tm.Agreement.from_json({"consent": FIRST, **case["agreed"]}) if case["agreed"] else None
-    found = tm.plan(HandshakeTelemetry.from_json(case["telemetry"]), case["history_days"], agreed)
+    offer = HandshakeTelemetry.from_json(case["telemetry"])
+    found = tm.plan(offer, case["history_days"], agreed, case["rankings_accounts"])
     assert (choice(found.ask), choice(found.send)) == (case["ask"], case["send"])
 
 
 @named(VECTORS["documents"])
 def test_the_documents(case: dict[str, Any]) -> None:
-    """L-5.10-15, L-5.10-20, L-5.10-21"""
+    """L-5.10-15, L-5.10-20, L-5.10-21, L-5.10-48"""
     if "kept" in case:
         assert {"schema": 1, **tm.read(case["document"])} == case["kept"]
     else:
         assert (case["status"], case["code"]) == (400, "bad_request")
         with pytest.raises(DocumentError):
             tm.read(case["document"])
+
+
+@named(VECTORS["entries"])
+def test_the_entries(case: dict[str, Any]) -> None:
+    """L-5.10-43: an entry none of whose uses is left is read like another; a document sent needs one."""
+    entry = TelemetryEntry.from_json(case["entry"])
+    assert entry.telemetry is not None
+    assert (entry.uses, entry.telemetry.uses) == (case["entry"]["uses"], case["entry"]["uses"])
+    assert entry.to_json() == case["entry"]
+    assert schema.validate("telemetry-entry", case["entry"]) == []
+    sent = {"schema": 1, **case["entry"]["telemetry"]}
+    assert (schema.validate("telemetry", sent) == []) is bool(entry.uses)
 
 
 OFFER = HandshakeTelemetry(sections=["system", "apps", "play"], uses=["view", "statistics", "history"])
@@ -316,6 +331,7 @@ class Shelf:
     def entry(self, console: str = CONSOLE, homebrew: str = SHELF) -> Any:
         r = self("lea", "GET", f"/telemetry/{console}/{homebrew}")
         assert r.status == 200, r.body
+        assert schema.validate("telemetry-entry", read(r)) == []
         return read(r)
 
     def erase(self, path: str = "", who: str = "lea") -> int:
@@ -561,6 +577,7 @@ def test_turned_off_still_erased(store: TelemetryStore) -> None:
     said = desk.hello()
     assert (said["features"]["telemetry"], said["telemetry"]["uses"]) == (1, [])
     assert (desk.entry()["uses"], desk.records.entries(use="view")) == ([], [])
+    assert desk.entry()["telemetry"] == document(uses=[])
     r = desk.send()
     assert (r.status, code(r)) == (403, "forbidden")
     assert desk.erase(f"/{CONSOLE}/{SHELF}/play") == 204
@@ -595,6 +612,21 @@ def test_what_the_owner_no_longer_offers_is_erased(store: TelemetryStore) -> Non
     held = store.history(kept.key)
     assert held is not None
     assert ({c["part"] for c in held.changes}, held.play) == ({"app", "system"}, {})
+
+
+def test_no_history_holds_what_slows_a_console(store: TelemetryStore) -> None:
+    """L-5.10-64: from one document to the next, it would tell the days of its downloads."""
+    desk = Shelf(store, history_days=None)
+    group = {"link": "wifi", "bars": 1, "downloads": 3, "rate": 9400000, "slowed_by": {"network": 2}}
+    slow = {"first_week": "2026-W49", "last_week": "2026-W52", "groups": [group]}
+    desk.sent(201, document(**HISTORY, transfers=slow))
+    desk.at += timedelta(days=1)
+    desk.sent(200, document(**HISTORY, transfers={**slow, "groups": [{**group, "downloads": 4}]}))
+    assert desk.entry()["telemetry"]["transfers"]["groups"][0]["downloads"] == 4
+    held = desk.records.history("lea", CONSOLE, SHELF)
+    assert held is not None
+    assert "9400000" not in json.dumps(held.to_json())
+    assert {c["part"] for c in held.changes} <= {"app", "system", "apps", "homebrew"}
 
 
 def test_the_history(store: TelemetryStore) -> None:
@@ -633,6 +665,22 @@ def test_the_history(store: TelemetryStore) -> None:
     assert "history" not in desk.sent(200, document(uses=["view"]))
     assert "before" not in desk.everything()
     assert desk.sent(200, document(**HISTORY))["history"]["since"] == "2026-12-23"
+
+
+@pytest.mark.parametrize("days", [800_000, 10**9, (1 << 53) - 1])
+def test_a_history_of_more_days_than_a_calendar_holds(store: TelemetryStore, days: int) -> None:
+    """L-5.10-15, L-5.10-36: taken, given back as it was told, and nothing is erased for it."""
+    desk = Shelf(store, history_days=None)
+    history = {**HISTORY, "history_days": days}
+    assert desk.sent(201, document(**history))["history"] == {"since": "2026-12-21", "days": days}
+    desk.at += timedelta(days=100)
+    assert desk.sent(200, document(**history, apps=[]))["history"] == {"since": "2026-12-21", "days": days}
+    assert desk.entry()["telemetry"]["history_days"] == days
+    held = desk.records.history("lea", CONSOLE, SHELF)
+    assert held is not None
+    assert {c["day"] for c in held.changes} == {"2026-12-21", "2027-03-31"}
+    desk.records.settings = dataclasses.replace(desk.records.settings, history_days=days)  # the server's own too
+    assert desk.entry()["history"] == {"since": "2026-12-21", "days": days}
 
 
 def test_what_is_too_old(store: TelemetryStore) -> None:
@@ -901,7 +949,7 @@ def test_the_client(kind: str) -> None:
         assert tm.minutes_played(kept, GAME, "2026-W40") == (None, False)
         c.stop_telemetry(CONSOLE, SHELF, "play")
         agreed = agreed.taking(c.telemetry_entry(CONSOLE, SHELF))
-        assert agreed.sections == ("system", "apps", "homebrew")
+        assert agreed.sections == ("system", "apps", "homebrew", "transfers")
         made = tm.document(c.plan_telemetry(agreed), APP, system=SYSTEM, play=play)
         assert made is not None
         assert (made.play, made.refused) == (None, ["play"])
@@ -942,13 +990,21 @@ def test_the_client_awaited() -> None:
 @pytest.mark.conformance
 @pytest.mark.parametrize("uses", [("view", "history"), ("statistics",), ()], ids=lambda u: "-".join(u) or "off")
 def test_the_suite_with_other_settings(uses: tuple[str, ...], tmp_path: Path) -> None:
-    """L-5.10-5, L-5.10-23, L-5.10-36"""
+    """L-5.10-5, L-5.10-23, L-5.10-36, L-5.10-43: the account has an entry for the use `view`, offered before."""
     pytest.importorskip("flask")
     run, out, key = suite(), io.StringIO(), tmp_path / "demo.key"
     key.write_text(DEMO_KEY.seed_b64(), encoding="ascii")
     with SqliteTelemetry(tmp_path / "telemetry.db") as store:
-        settings = TelemetrySettings(uses=uses, history_days=None, size=1 << 16)
-        app = make_lantern(build_library(), accounts=demo_accounts(), telemetry=store, telemetry_settings=settings)
+        accounts = demo_accounts()
+        settings = TelemetrySettings(uses=("view",), history_days=None, size=1 << 16)
+        app = make_lantern(build_library(), accounts=accounts, telemetry=store, telemetry_settings=settings)
+        assert app.telemetry is not None
+        (console,) = accounts.devices("mira")
+        before = tm.read(document(uses=["view"]))
+        app.telemetry.put(
+            "mira", CONSOLE, SHELF, before, platform="switch", device=console.device, device_id=console.id
+        )
+        app.telemetry.settings = dataclasses.replace(settings, uses=uses)
         with serve("flask", app) as url:
             run.main([url, "--token", DEMO_TOKEN, "--key", str(key), "--discover-port", str(free_udp())], out=out)
     report = out.getvalue()
@@ -957,3 +1013,5 @@ def test_the_suite_with_other_settings(uses: tuple[str, ...], tmp_path: Path) ->
     assert mine, report
     assert "FAIL" not in mine.values(), report
     assert (mine.get("telemetry.cycle") == "PASS") is bool(uses), report
+    assert mine["telemetry.list"] == "PASS", report
+    assert ("1 entries, 1 without a use in effect" in report) is ("view" not in uses), report

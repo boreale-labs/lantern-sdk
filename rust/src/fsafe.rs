@@ -20,6 +20,17 @@ pub(crate) fn open_part(path: &Path, mode: u32) -> io::Result<File> {
     }
 }
 
+/// Cuts the part at `path` to `size` bytes; never through a link.
+pub(crate) fn truncate_part(path: &Path, size: u64) -> io::Result<()> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a part is a regular file: a link or a folder is not opened",
+        ));
+    }
+    OpenOptions::new().write(true).open(path)?.set_len(size)
+}
+
 /// A file made new at `path`, `mode` before the umask on Unix; never through a link.
 pub(crate) fn create_new(path: &Path, mode: u32) -> io::Result<File> {
     let mut options = OpenOptions::new();

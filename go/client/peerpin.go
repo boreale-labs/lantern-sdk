@@ -93,7 +93,7 @@ func (a *peerAccess) tlsClient(ctx context.Context) *http.Client {
 			},
 		},
 	}
-	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &http.Client{Transport: tr, CheckRedirect: noRedirect}
 }
 
 // peerGate puts a peer in its state and acts on it (SPEC.md § 19.6): it goes on in Known, pins in

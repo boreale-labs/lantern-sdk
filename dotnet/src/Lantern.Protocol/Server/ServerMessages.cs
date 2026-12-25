@@ -41,6 +41,13 @@ public sealed class ServerRequest
     /// § 5.2); <c>null</c> puts every caller in one.
     /// </summary>
     public string? Remote { get; init; }
+
+    /// <summary>
+    /// Whether <see cref="Remote"/> is known to be a proxy's address, which many clients share
+    /// (<see cref="TrustedProxies.Caller"/>): it then has no share of the remembered signatures
+    /// (<see cref="ServerAuth.NonceNetworkLimit"/>), and says nothing of how near they are.
+    /// </summary>
+    public bool RemoteShared { get; init; }
 }
 
 /// <summary>The body of a <see cref="ServerReply"/>.</summary>

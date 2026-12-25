@@ -18,6 +18,9 @@ public static partial class Documents
     /// <summary>The scheme of end-to-end encrypted save backups (SPEC.md § 9.4), named in a save's <c>encryption</c> and in <c>Lantern-Save-Encryption</c>.</summary>
     public const string E2eScheme = "lantern-save-e2e-1";
 
+    /// <summary>The scheme of an app's own backups (SPEC.md § 9.5), always encrypted, named in their <c>encryption</c> and in <c>Lantern-Save-Encryption</c>.</summary>
+    public const string E2eAppScheme = "lantern-app-e2e-1";
+
     /// <summary>A document's <c>schema</c>: an integer, 1 or more.</summary>
     /// <exception cref="DocumentException"><paramref name="data"/> is not an object with one.</exception>
     public static long SchemaOf(JsonElement data, string where = "document")

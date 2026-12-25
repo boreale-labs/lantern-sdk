@@ -19,7 +19,7 @@ class Shape(unittest.TestCase):
         self.assertEqual(DOC["schema"], 1)
         self.assertRegex(DOC["sdk"]["version"], r"^\d+\.\d+\.\d+$")
         self.assertRegex(DOC["sdk"]["spec_draft"], r"^\d+\.\d+$")
-        self.assertIsNone(DOC["sdk"]["release"])  # nothing is published yet
+        self.assertEqual(DOC["sdk"]["release"], DOC["sdk"]["version"])  # the release pull request raises both
 
     def test_c_readme_states_the_header_versions(self) -> None:
         text = (site_data.ROOT / "c" / "README.md").read_text(encoding="utf-8")
@@ -62,7 +62,7 @@ class Drift(unittest.TestCase):
         real = site_data.text
         try:
             site_data.text = lambda path: (  # type: ignore[assignment]
-                json.dumps({"gestures": [{"id": "x", "spec": "1", "calls": {"python": "no_such_call_anywhere"}}]})
+                json.dumps({"gestures": [{"id": "x", "spec": "1", "calls": {"python": "no_such_call"}, "where": {"python": "README.md"}}]})
                 if path == "tools/sdk-calls.json"
                 else real(path)
             )

@@ -7,10 +7,14 @@
  * answers the administration API (deleting accounts included), streams
  * events, signs grants, serves chunk indexes (differential updates, § 22),
  * answers a browser's page (CORS, § 2.5), and keeps sync data, save backups (encrypted ones as
- * sent; MemorySaveStore, FileSaveStore), requests (MemoryRequestStore), each
- * account's activity (MemoryActivityStore) and its messages with the
- * administrators (MemoryMessageStore);
- * PeerServer is a console's sharing (§ 19.4). The
+ * sent; MemorySaveStore, FileSaveStore), the apps' own backups (§ 9.5, encrypted on
+ * the device; MemoryAppBackupStore, FileAppBackupStore), requests (MemoryRequestStore), each
+ * account's activity (MemoryActivityStore), its messages with the
+ * administrators (MemoryMessageStore) and what its consoles say of themselves
+ * once their user agreed (telemetry, MemoryTelemetryStore), from which it
+ * ranks its games (countRankings());
+ * PeerServer is a console's sharing (§ 19.4), or a mirror that asks for a
+ * grant (§ 19.7), which a server names in its grants (spread()). The
  * pieces it is made of (problem+json, cursors, files with ranges and digests,
  * the platform filter, the pairing desk, LAN discovery) are usable on their own.
  */
@@ -49,7 +53,18 @@ export {
 } from "./activity.ts";
 export { type AdapterOptions, fetchHandler, listen, nodeHandler } from "./adapters.ts";
 export { CHEAT_BODY, checkContentDigest, LanternApp, type LanternAppOptions } from "./app.ts";
-export type { WriteMessageOptions } from "./app_messages.ts";
+export {
+  APP_BACKUPS_MODES,
+  type AppBackupLimits,
+  type AppBackupStore,
+  type AppBackupsMode,
+  appBackupLimits,
+  FileAppBackupStore,
+  MemoryAppBackupStore,
+  newAppBackupId,
+  type StoredAppBackup,
+} from "./app_backups.ts";
+export type { WriteMessageOptions, WriteToConsolesOptions } from "./app_messages.ts";
 export { archiveConsole, packageConsoles } from "./consoles.ts";
 export { Deprecated, type DeprecatedOptions } from "./deprecation.ts";
 export { DiscoveryResponder, discoveryReply, isLocalAddress } from "./discovery.ts";
@@ -98,6 +113,9 @@ export {
   makePackage,
   zipManifest,
 } from "./library.ts";
+export type { FileLine, LineCaller, LineFile } from "./line.ts";
+export { Maintenance, type MaintenanceListener, type PlannedMaintenance } from "./maintenance.ts";
+export { type MessageParts, messageParts } from "./message_parts.ts";
 export {
   MemoryMessageStore,
   type MessageLimits,
@@ -105,13 +123,47 @@ export {
   messageLimits,
   type NewMessage,
   newMessageId,
+  type Recipient,
+  type StoredImage,
   type StoredMessage,
   type Subject,
   sameContent,
+  type Target,
 } from "./messages.ts";
+export {
+  type KeptStoredPermit,
+  MemoryOfflineStore,
+  type MirrorNamer,
+  type MirrorQuery,
+  newAccountValue,
+  OfflineSettings,
+  type OfflineState,
+  type OfflineStore,
+  type StoredCard,
+  type StoredPermit,
+} from "./offline.ts";
+export type { PaceQuery, Pacer } from "./pace.ts";
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
 export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
-export { type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
+export { OfflineLink, type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
+export { type Caller, TrustedProxies } from "./proxies.ts";
+export {
+  countRankings,
+  FEWEST_APPS,
+  type Game,
+  type GameDownload,
+  gameKey,
+  MOST_APPS,
+  type NamedGame,
+  PERIOD_WEEKS,
+  PLAYED_MINUTES,
+  periodOf,
+  RANKING_TITLES,
+  type Rankings,
+  rankingsDoc,
+  rankingsOf,
+  type Shared,
+} from "./rankings.ts";
 export {
   MemoryRequestStore,
   REQUEST_STATUSES,
@@ -127,5 +179,21 @@ export {
   saveContentType,
   type UploadState,
 } from "./saves.ts";
+export { type SourceNamer, type SourceQuery, spread } from "./sources.ts";
 export { MemorySyncStore, publicItem, type SentItem, type StoredItem, type SyncStore } from "./sync.ts";
+export {
+  historyOf,
+  MemoryTelemetryStore,
+  type StoredTelemetry,
+  TELEMETRY_MOST,
+  type TelemetryAccounts,
+  type TelemetryChange,
+  type TelemetryHistory,
+  type TelemetryKey,
+  TelemetryRecords,
+  type TelemetrySender,
+  type TelemetrySettings,
+  type TelemetryStore,
+  telemetrySettings,
+} from "./telemetry.ts";
 export { readZip, writeZip, type ZipFile } from "./zip.ts";

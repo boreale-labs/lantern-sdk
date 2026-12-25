@@ -1,10 +1,10 @@
 """The contracts of the stores a server plugs into LanternApp, as checks a server runs against its own.
 
-A server that keeps its accounts, their activity, messages, telemetry, requests, change log, sync data or file hashes
-in its own database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `TelemetryStore`, a `RequestStore`, a
-`ChangeLog`, a `SyncStore` or an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.10, § 6.4, § 11, § 20).
-Each check here takes a fresh, empty store and fails with an AssertionError when the store does not behave as the
-toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
+A server that keeps its accounts, their activity, messages, telemetry, pickups, requests, change log, sync data or file
+hashes in its own database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `TelemetryStore`, a
+`PickupStore`, a `RequestStore`, a `ChangeLog`, a `SyncStore` or an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.10, § 6.4,
+§ 11, § 20, § 23). Each check here takes a fresh, empty store and fails with an AssertionError when the store does not
+behave as the toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
 
     @pytest.mark.parametrize("check", ACCOUNTS_CONTRACT)
     def test_my_accounts(check, tmp_path):
@@ -16,6 +16,7 @@ create, with the names `lea` and `ada`, so they need an empty store.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import functools
 from collections.abc import Callable, Sequence
@@ -27,16 +28,19 @@ from lantern import sync as syncing
 from lantern._base import JSONObject
 from lantern.digest import sha256_hex
 from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap
+from lantern.offline import Withdrawn
 from lantern.server.accounts import AccountError, Accounts, token_hash, typed_code
 from lantern.server.activity import ACTIVITY_LIMIT, ActivityStore, StoredActivity
 from lantern.server.app_backups import AppBackupStore
 from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
-from lantern.server.messages import MessageStore, StoredMessage, Subject
+from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject, Target
+from lantern.server.offline import OfflineStore, StoredCard, StoredPermit
+from lantern.server.pickups import PickupRefusal, PickupStore, SentPickups, StoredConsole, StoredPickup
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
-from lantern.server.title_requests import RequestStore, StoredRequest
+from lantern.server.title_requests import RequestDecider, RequestStore, StoredRequest
 
 S = TypeVar("S")
 
@@ -255,6 +259,28 @@ def a_request_changes_status(store: RequestStore) -> None:
     assert store.set_status("r_missing", "done") is None
 
 
+def many_requests_are_decided_at_once(store: RequestStore) -> None:
+    """For a store that is a RequestDecider; one that is not has nothing to show here."""
+    if not isinstance(store, RequestDecider):
+        return
+    for rid, user in (("r_1", "lea"), ("r_2", "ada"), ("r_3", "lea")):
+        store.add(_request(rid, user, f"01000000000{rid[-1]}0000"))
+    store.set_status("r_2", "declined", reason="not for sale", updated="2026-11-07T10:00:00Z")
+    asked = ["r_3", "r_missing", "r_2", "r_1", "r_3"]
+    decided, final = store.decide(asked, "done", updated="2026-11-08T10:00:00Z")
+    assert [(r.id, r.status, r.updated) for r in decided] == [
+        ("r_3", "done", "2026-11-08T10:00:00Z"),
+        ("r_1", "done", "2026-11-08T10:00:00Z"),
+    ]
+    assert [(r.id, r.status, r.reason) for r in final] == [("r_2", "declined", "not for sale")]
+    kept = {r.id: r for r in store.requests()}
+    assert kept == {r.id: r for r in (*decided, *final)}
+    decided, final = store.decide(asked, "declined", reason="too late", updated="2026-11-09T10:00:00Z")
+    assert decided == [] and [r.id for r in final] == ["r_3", "r_2", "r_1"]
+    assert {r.id: r for r in store.requests()} == kept
+    assert store.decide([], "done") == ([], [])
+
+
 def a_request_is_removed_by_its_owner_only(store: RequestStore) -> None:
     store.add(_request("r_1", "lea"))
     assert store.remove("ada", "r_1") is None and len(store.requests()) == 1
@@ -275,6 +301,7 @@ def forgetting_an_account(store: RequestStore) -> None:
 REQUESTS_CONTRACT: tuple[Callable[[RequestStore], None], ...] = (
     requests_are_kept_per_account,
     a_request_changes_status,
+    many_requests_are_decided_at_once,
     a_request_is_removed_by_its_owner_only,
     forgetting_an_account,
 )
@@ -544,6 +571,9 @@ def a_message_is_kept_whole_and_once(store: MessageStore) -> None:
         expires="2027-01-01T00:00:00Z",
         author="Ada",
         device="console",
+        display="banner",
+        rich=[{"kind": "paragraph", "runs": [{"text": "Message 1\nof two lines", "bold": True}]}],
+        actions=[{"kind": "link", "url": "https://games.example.org/", "label": "Été"}],
     )
     kept = store.add(full)
     assert kept == dataclasses.replace(full, seq=kept.seq) and kept.seq > 0
@@ -597,9 +627,129 @@ def an_account_deleted_leaves_no_message(store: MessageStore) -> None:
     store.add(_letter(1))
     last = store.add(_letter(2, None, "server"), ["lea", "ada"])
     store.mark_read("lea", last.seq)
+    store.share_views("lea", True)
+    store.saw("lea", [last.id], MINUTES[0])
+    store.answer("lea", last.id, "yes", MINUTES[0])
+    store.hide("lea", last.id)
     store.forget("lea")
     assert list(store.view("lea")) == [] and store.read_up_to("lea") == 0
+    assert not store.shares_views("lea") and dict(store.answers("lea")) == {}
+    assert list(store.recipients(last.id)) == [Recipient("ada")]
     assert _ids(store.view("ada")) == [2] and _ids(store.every()) == [2]
+
+
+DAYS = ("2026-12-22T09:00:00Z", "2026-12-23T09:00:00Z", "2026-12-24T09:00:00Z")
+MINUTES = ("2026-12-22T18:42:00Z", "2026-12-22T18:43:00Z")
+
+
+def an_answer_is_the_accounts_last(store: MessageStore) -> None:
+    """L-5.9-46"""
+    said = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    asked = store.add(_letter(2, sender="server", created=DAYS[1]))
+    assert dict(store.answers("lea")) == {}
+    assert store.answer("lea", said.id, "yes", MINUTES[0]) is True
+    assert store.answer("lea", said.id, "yes", MINUTES[1]) is False  # and its time stays
+    assert store.answer("ada", said.id, "no", MINUTES[0]) is True and store.answer("lea", asked.id, "a", MINUTES[0])
+    assert list(store.recipients(said.id)) == [
+        Recipient("ada", choice="no", answered=MINUTES[0]),
+        Recipient("lea", choice="yes", answered=MINUTES[0]),
+    ]
+    assert store.answer("lea", said.id, "no", MINUTES[1]) is True
+    assert dict(store.answers("lea")) == {said.id: "no", asked.id: "a"} and dict(store.answers("ada")) == {
+        said.id: "no"
+    }
+    assert store.answer("lea", "m_none", "yes", MINUTES[0]) is False
+    store.purge(DAYS[0], DAYS[0])
+    assert dict(store.answers("lea")) == {asked.id: "a"} and list(store.recipients(said.id)) == []
+
+
+def what_was_seen_is_kept_for_who_agreed(store: MessageStore) -> None:
+    """L-5.9-53, L-5.9-57, L-5.9-58"""
+    said = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    store.saw("lea", [said.id], MINUTES[0])
+    assert store.shares_views("lea") is False
+    store.share_views("lea", True)
+    store.share_views("lea", True)
+    assert store.shares_views("lea") is True and store.shares_views("ada") is False
+    assert list(store.recipients(said.id)) == [Recipient("ada"), Recipient("lea", views=True)]
+    store.saw("lea", [said.id, "m_none"], MINUTES[0])
+    store.saw("lea", {said.id}, MINUTES[1])  # the first time alone
+    assert store.recipients(said.id)[1] == Recipient("lea", views=True, seen=MINUTES[0])
+    store.share_views("lea", False)
+    store.share_views("lea", True)
+    assert store.recipients(said.id)[1] == Recipient("lea", views=True)
+    store.saw("lea", [said.id], MINUTES[1])
+    store.share_views("ada", True)
+    store.stop_views()
+    assert not store.shares_views("lea") and not store.shares_views("ada")
+    store.share_views("lea", True)
+    assert store.recipients(said.id)[1] == Recipient("lea", views=True)
+
+
+def whom_a_message_was_written_to(store: MessageStore) -> None:
+    """L-5.9-59: who removed it is listed as any other."""
+    said = store.add(_letter(1, None, "server"), ["lea", "ada"])
+    mine = store.add(_letter(2, sender="server"))
+    store.answer("lea", said.id, "yes", MINUTES[0])
+    store.hide("lea", said.id)
+    store.hide("lea", mine.id)
+    store.hide("bob", said.id)  # it never had it
+    assert [r.user for r in store.recipients(said.id)] == ["ada", "lea"]
+    assert store.recipients(said.id)[1].choice == "yes"
+    assert [r.user for r in store.recipients(mine.id)] == ["lea"] and list(store.recipients("m_none")) == []
+
+
+def an_image_goes_with_its_last_message(store: MessageStore) -> None:
+    """L-5.9-36"""
+    day, later, last = DAYS
+    data = b"\x89PNG" + bytes(200)
+    images = [StoredImage(sha256_hex(data + bytes([n])), "image/png", 128, 72, len(data) + 1) for n in range(3)]
+    for n, image in enumerate(images[:2]):
+        store.keep_image(image, data + bytes([n]), day)
+    first, second, unknown = images
+    assert store.image(first.sha256) == first and store.image_data(first.sha256) == data + b"\0"
+    assert store.image(unknown.sha256) is None and store.image_data(unknown.sha256) is None
+    try:
+        store.add(_letter(9, sender="server", image=unknown.sha256))
+    except LookupError:
+        pass
+    else:
+        raise AssertionError("expected LookupError")
+    assert list(store.every()) == []
+    kept = store.add(_letter(1, sender="server", image=first.sha256))
+    assert kept.image == first.sha256 and list(store.view("lea")) == [kept]
+    store.add(_letter(2, None, "server", image=first.sha256, created=later), ["ada"])
+    store.sweep_images(day)
+    assert store.image(first.sha256) and store.image(second.sha256)  # it came at `day`, not before
+    store.keep_image(second, data + b"\1", later)  # it comes again: a day more
+    store.purge(day, day)
+    store.sweep_images(later)
+    assert store.image(first.sha256) and store.image(second.sha256)  # an announcement holds the first
+    store.purge(later, day)
+    store.sweep_images(day)
+    assert store.image(first.sha256) is None and store.image(second.sha256)
+    store.sweep_images(last)
+    assert store.image(second.sha256) is None and store.image_data(second.sha256) is None
+
+
+def the_consoles_a_message_was_chosen_for(store: MessageStore) -> None:
+    """L-5.9-48, L-5.9-51"""
+    shelf, notes = (
+        Target("console-1", "org.example.shelf", "Switch"),
+        Target("console-1", "org.example.notes", "Switch"),
+    )
+    other = Target("console-2", "org.example.shelf", "Deck")
+    first = store.add(_letter(1, sender="server"), targets=[shelf, notes, other])
+    hers = store.add(_letter(2, "ada", "server"), targets=[shelf])
+    store.add(_letter(3, sender="server"))
+    assert {i: [*t] for i, t in store.targets("lea").items()} == {first.id: [shelf, notes, other]}
+    assert set(store.targets()) == {first.id, hers.id}
+    store.untarget("lea", shelf.console, shelf.homebrew)
+    assert {i: [*t] for i, t in store.targets().items()} == {first.id: [notes, other], hers.id: [shelf]}
+    store.untarget()
+    assert {i: [*t] for i, t in store.targets().items()} == {first.id: [], hers.id: []}
+    store.forget("ada")
+    assert set(store.targets()) == {first.id}
 
 
 MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
@@ -608,6 +758,11 @@ MESSAGES_CONTRACT: tuple[Callable[[MessageStore], None], ...] = (
     removing_and_reading_are_the_accounts_own,
     messages_are_erased_in_number_and_in_time,
     an_account_deleted_leaves_no_message,
+    an_answer_is_the_accounts_last,
+    what_was_seen_is_kept_for_who_agreed,
+    whom_a_message_was_written_to,
+    an_image_goes_with_its_last_message,
+    the_consoles_a_message_was_chosen_for,
 )
 
 
@@ -765,13 +920,203 @@ def an_account_deleted_leaves_no_telemetry(store: TelemetryStore) -> None:
     assert store.ended(key) is None
 
 
+def the_rankings_are_kept(store: TelemetryStore) -> None:
+    ranked = dataclasses.replace(_TELEMETRY, uses=("rankings",), since=None, rankings_accounts=3)
+    kept = store.save(ranked, {}, None)
+    assert [*store.entries()] == [kept]
+    assert kept.rankings_accounts == 3
+    assert store.rankings() is None
+    for week in ("2026-W51", "2026-W52"):
+        store.keep_rankings({"period": [week]})
+        assert store.rankings() == {"period": [week]}
+    store.forget("lea")
+    assert store.rankings() == {"period": ["2026-W52"]}, "they name nobody"
+    store.keep_rankings(None)
+    assert store.rankings() is None
+
+
 TELEMETRY_CONTRACT: tuple[Callable[[TelemetryStore], None], ...] = (
     an_entry_is_kept_whole,
     an_entry_received_again_comes_last,
     an_agreement_that_ended_is_remembered,
     an_account_deleted_leaves_no_telemetry,
+    the_rankings_are_kept,
 )
 
+
+# Games left for a console (SPEC.md § 23).
+
+_PICKUP = StoredPickup(
+    id="pk_1",
+    user="lea",
+    platform="switch",
+    title_id="0100ABCD00010000",
+    console="d_1",
+    state="waiting",
+    created="2026-12-24T09:12:00Z",
+    updated="2026-12-24T09:12:00Z",
+    name="Frostline Tales",
+    by="Lea's phone",
+)
+_SENT = SentPickups(
+    user="lea",
+    device="d_9",
+    client_id="n5Yw0Kq2Zr8Tb1Lx",
+    content="c1",
+    ids=("pk_1",),
+    refused=(PickupRefusal("0100ABCD00010000", "d_2", "console"),),
+    at="2026-12-24T09:12:00Z",
+)
+
+
+def a_pickup_is_kept_whole(store: PickupStore) -> None:
+    assert store.pickups("lea") == [] and list(store.users()) == []
+    second = dataclasses.replace(_PICKUP, id="pk_2", name=None, by=None)
+    made = store.leave([_PICKUP, second], _SENT)
+    assert [dataclasses.replace(p, seq=0) for p in made] == [_PICKUP, second]
+    assert 0 < made[0].seq < made[1].seq
+    assert store.pickups("lea") == made and store.pickups("ada") == []
+    assert store.sent("lea", "d_9", _SENT.client_id) == _SENT
+    assert store.sent("lea", "d_8", _SENT.client_id) is None and store.sent("ada", "d_9", _SENT.client_id) is None
+    assert set(store.users()) == {"lea"}
+
+
+def a_pickup_changes_and_goes(store: PickupStore) -> None:
+    """L-23.3-1: its state, its reason and its date alone change; one that is gone does not come back."""
+    made = store.leave([_PICKUP, dataclasses.replace(_PICKUP, id="pk_2")], None)
+    failed = dataclasses.replace(made[0], state="failed", reason="space", updated="2026-12-24T10:00:00Z")
+    store.update([dataclasses.replace(failed, name="Another")])
+    assert store.pickups("lea") == [failed, made[1]]
+    store.remove("ada", {"pk_1"})
+    assert len(store.pickups("lea")) == 2, "another account's"
+    store.remove("lea", {"pk_1", "pk_0"})
+    store.update([failed])
+    assert store.pickups("lea") == [made[1]]
+    store.remove("lea", {"pk_2"})
+    assert store.leave([_PICKUP], None)[0].seq > made[1].seq, "an order given once is not given again"
+
+
+def a_console_says_one_thing(store: PickupStore) -> None:
+    """L-23.1-6"""
+    store.set_console("lea", StoredConsole("d_1", "switch", "ask"))
+    store.set_console("lea", StoredConsole("d_2", "vita", "none"))
+    store.set_console("lea", StoredConsole("d_1", "switch", "auto"))
+    kept = sorted(store.consoles("lea"), key=lambda c: c.device)
+    assert kept == [StoredConsole("d_1", "switch", "auto"), StoredConsole("d_2", "vita", "none")]
+    assert store.consoles("ada") == [] and set(store.users()) == {"lea"}
+    store.drop_console("ada", "d_1")
+    store.drop_console("lea", "d_1")
+    assert store.consoles("lea") == [StoredConsole("d_2", "vita", "none")]
+
+
+def what_a_request_was_answered_goes_in_time(store: PickupStore) -> None:
+    store.leave([], _SENT)
+    store.leave([], dataclasses.replace(_SENT, client_id="b" * 16, at="2026-12-25T09:12:00Z", ids=(), refused=()))
+    store.forget_sent("ada", "2027-01-01T00:00:00Z")
+    store.forget_sent("lea", _SENT.at)
+    assert store.sent("lea", "d_9", _SENT.client_id) is None
+    later = store.sent("lea", "d_9", "b" * 16)
+    assert later is not None and later.ids == () and later.refused == ()
+
+
+def an_account_deleted_leaves_no_pickup(store: PickupStore) -> None:
+    """L-5.7-7"""
+    store.leave([_PICKUP], _SENT)
+    store.set_console("lea", StoredConsole("d_1", "switch", "ask"))
+    hers = store.leave([dataclasses.replace(_PICKUP, id="pk_3", user="ada")], None)
+    store.forget("lea")
+    assert store.pickups("lea") == [] and store.consoles("lea") == []
+    assert store.sent("lea", "d_9", _SENT.client_id) is None
+    assert store.pickups("ada") == hers and set(store.users()) == {"ada"}
+
+
+PICKUPS_CONTRACT: tuple[Callable[[PickupStore], None], ...] = (
+    a_pickup_is_kept_whole,
+    a_pickup_changes_and_goes,
+    a_console_says_one_thing,
+    what_a_request_was_answered_goes_in_time,
+    an_account_deleted_leaves_no_pickup,
+)
+
+# What a server signed for when it is away (SPEC.md § 27): an empty store.
+
+_LISTED = ["11" * 32, "22" * 32]
+_PERMIT = StoredPermit("d_1", None, "k1", 1000, 2000, "aa" * 32)
+
+
+def a_permit_is_followed_until_it_is_dropped(store: OfflineStore) -> None:
+    """L-27.3-2: with its list, which goes with the last permit that has it."""
+    other = dataclasses.replace(_PERMIT, device="d_2", platform="switch", key="k2")
+    with store.changing() as state:
+        assert state.permits() == [] and state.files(_PERMIT.root) == []
+        state.add(_PERMIT, _LISTED)
+        state.add(other, _LISTED)
+    with store.changing() as state:
+        kept = state.permits()
+        assert [dataclasses.replace(p, id=0) for p in kept] == [_PERMIT, other]
+        assert kept[0].id != kept[1].id and 0 not in {p.id for p in kept}
+        assert state.files(_PERMIT.root) == _LISTED
+        state.drop(kept[0])
+        assert state.permits() == [kept[1]] and state.files(_PERMIT.root) == _LISTED
+        state.drop(kept[1])
+        assert state.permits() == [] and state.files(_PERMIT.root) == []
+
+
+def what_is_withdrawn_is_put_later_never_earlier(store: OfflineStore) -> None:
+    """L-27.3-2, L-27.3-4"""
+    with store.changing() as state:
+        assert state.withdrawn_at() == 0 and state.withdrawn() == Withdrawn(0, {}, {})
+        state.withdraw(10, {"k1": 10}, {"11" * 32: 5})
+        state.withdraw(12, {"k1": 9, "k2": 12}, {})
+    with store.changing() as state:
+        assert state.withdrawn() == Withdrawn(12, {"k1": 10, "k2": 12}, {"11" * 32: 5})
+        assert not state.forget_withdrawn(13, 5) and state.withdrawn_at() == 12
+        assert state.forget_withdrawn(13, 11)
+        assert state.withdrawn() == Withdrawn(13, {"k2": 12}, {}) and state.withdrawn_at() == 13
+
+
+def a_change_that_fails_leaves_nothing(store: OfflineStore) -> None:
+    """A change is whole, or not at all: a permit whose withdrawal is half kept would never be taken back."""
+    with contextlib.suppress(ZeroDivisionError), store.changing() as state:
+        state.add(_PERMIT, _LISTED)
+        state.withdraw(10, {"k1": 10}, {})
+        state.keep_card(StoredCard("p1", "d_1", 100))
+        raise ZeroDivisionError
+    with store.changing() as state:
+        assert state.permits() == [] and state.cards() == [] and state.withdrawn_at() == 0
+
+
+def a_card_is_kept_for_its_peer(store: OfflineStore) -> None:
+    """L-27.5-2"""
+    with store.changing() as state:
+        state.keep_card(StoredCard("p1", "d_1", 100))
+        state.keep_card(StoredCard("p2", "d_1", 100))
+        state.keep_card(StoredCard("p1", "d_1", 200))
+        assert sorted(state.cards(), key=lambda c: c.peer) == [
+            StoredCard("p1", "d_1", 200),
+            StoredCard("p2", "d_1", 100),
+        ]
+        state.drop_card("p1")
+        state.drop_card("p0")
+        assert state.cards() == [StoredCard("p2", "d_1", 100)]
+
+
+def an_account_has_a_value_that_says_nothing(store: OfflineStore) -> None:
+    """L-27.1-4: the same each time, and another one for the next account of that name."""
+    with store.changing() as state:
+        lea, ada = state.account("lea"), state.account("ada")
+        assert lea != ada and "lea" not in lea and state.account("lea") == lea
+        state.forget_account("lea")
+        assert state.account("lea") != lea and state.account("ada") == ada
+
+
+OFFLINE_CONTRACT: tuple[Callable[[OfflineStore], None], ...] = (
+    a_permit_is_followed_until_it_is_dropped,
+    what_is_withdrawn_is_put_later_never_earlier,
+    a_change_that_fails_leaves_nothing,
+    a_card_is_kept_for_its_peer,
+    an_account_has_a_value_that_says_nothing,
+)
 
 __all__ = [
     "ACCOUNTS_CONTRACT",
@@ -780,6 +1125,8 @@ __all__ = [
     "CHANGELOG_CONTRACT",
     "INDEX_CONTRACT",
     "MESSAGES_CONTRACT",
+    "OFFLINE_CONTRACT",
+    "PICKUPS_CONTRACT",
     "REQUESTS_CONTRACT",
     "SYNC_CONTRACT",
     "TELEMETRY_CONTRACT",

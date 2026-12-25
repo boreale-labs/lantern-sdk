@@ -142,6 +142,8 @@ class EventLog
     // What it kept, or nothing when it kept nothing (a first start, or a log of a later version).
     [[nodiscard]] virtual Result<std::optional<EventLogContents>> load(const Allocator& allocator) = 0;
     // Starts the log over with `epoch`, the events up to `floor` gone, and `lines`.
+    // The server also calls it when an account is deleted, to erase what its events said (§ 5.7): the lines
+    // the log had are gone for good once it returns.
     [[nodiscard]] virtual Result<void> reset(
         std::string_view epoch, std::uint64_t floor, std::span<const String> lines)
         = 0;

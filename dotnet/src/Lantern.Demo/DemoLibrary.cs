@@ -44,9 +44,9 @@ public static class DemoLibrary
     /// The demo's library: Switch games (a base, two updates and an add-on, a second game, variants that need what
     /// a device may lack, a package that includes an update, a name with accents) and an Android app.
     /// </summary>
-    public static MemoryLibrary Create(Action<Span<byte>>? entropy = null, Func<long>? clock = null)
+    public static MemoryLibrary Create(Action<Span<byte>>? entropy = null, Func<long>? clock = null, IChangeLog? journal = null)
     {
-        var library = new MemoryLibrary(Base, entropy, clock);
+        var library = new MemoryLibrary(Base, entropy, clock, journal: journal);
 
         // name, title id, app id, type, version code, version name, format, size
         (string Name, string TitleId, string AppId, string Type, long Code, string VersionName, string Format, int Size)[] games =

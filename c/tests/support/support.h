@@ -96,4 +96,19 @@ void memory_sink_clear(memory_sink* sink);
 /* A key from a hex seed. */
 bool hex_to_bytes(const char* hex, uint8_t* out, size_t size);
 
+/* What a console sends: its firmware, and an hour of each of `titles` (with their apps) in week 2026-W51. */
+typedef struct telemetry_sample
+{
+    const char* console;
+    const char* homebrew;
+    const char* system_version;
+    const char* const* titles;
+    size_t title_count;
+} telemetry_sample;
+/* Agrees to every section offered, for `uses`, when `*agreed` is NULL (the caller frees it), then prepares
+ * and sends the sample under that agreement. */
+lantern_status telemetry_agree_and_send(lantern_client* client, lantern_random* random,
+    const telemetry_sample* sample, uint32_t uses, lantern_telemetry_agreement** agreed,
+    lantern_error* error);
+
 #endif

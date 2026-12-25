@@ -41,7 +41,8 @@ const MaxPageSize = 1000
 // NotStatic are the families a static library cannot offer (SPEC.md § 21.2): 0 in its handshake.
 var NotStatic = []string{
 	"changes", "sections", "saves", "encrypted_saves", "requests", "pairing", "signatures", "admin",
-	"events", "peers", "sync", "account", "messages", "app_backups", "telemetry",
+	"events", "peers", "sync", "account", "messages", "app_backups", "telemetry", "pickups",
+	"queue", "companions", "offline",
 }
 
 // Kind is a read route of a static library (SPEC.md § 21.1), for Layout.

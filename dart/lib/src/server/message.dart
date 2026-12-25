@@ -50,6 +50,11 @@ final class ServerRequest {
   /// the limits on pairing, SPEC.md § 5.2); `null` puts every caller in one.
   final String? remote;
 
+  /// Whether [remote] is known to be a proxy's address, which many clients
+  /// share: it then has no share of the remembered signatures
+  /// (`ServerAuth.nonceNetworkLimit`), and says nothing of how near they are.
+  final bool remoteShared;
+
   /// A request.
   ServerRequest({
     required this.method,
@@ -59,6 +64,7 @@ final class ServerRequest {
     Uint8List? body,
     this.secure = false,
     this.remote,
+    this.remoteShared = false,
     this.bodyFault,
   }) : headers = headers ?? Headers(),
        body = body ?? Uint8List(0);

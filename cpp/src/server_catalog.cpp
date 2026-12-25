@@ -1,8 +1,12 @@
 // The routes of the library's other families (SPEC.md § 6.4, § 6.5, § 7):
 // changes, sections, and the titles with their changes.
 #include <algorithm>
+#include <optional>
+#include <span>
+#include <string_view>
 
 #include <lantern/profiles.hpp>
+#include <lantern/telemetry.hpp>
 
 #include "server_internal.hpp"
 
@@ -419,32 +423,61 @@ Answer title_changes_route(const ServerState& state, const ServerRequest& reques
     return json_response(state, request, std::move(out));
 }
 
-Answer sections_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
+namespace
 {
-    const auto platform = platform_param(state, request);
-    if (!platform)
-        return std::unexpected(platform.error());
-    const auto cap = CapFilter::of(state, caller);
-    if (!cap)
-        return std::unexpected(cap.error());
-    AppsFilter filter;
-    filter.platform = platform->value_or(std::string_view {});
-    auto apps       = state.library->apps(filter, state.allocator);
-    if (!apps)
-        return std::unexpected(internal_error(state));
-    auto sections = state.library->sections(languages_of(request), state.allocator);
-    if (!sections)
-        return std::unexpected(internal_error(state));
 
-    String out(state.allocator);
-    json::Writer w(out);
+void write_section(json::Writer& w, const Section& section, std::span<const std::string_view> apps)
+{
     w.begin_object();
-    w.key("schema");
-    w.number(known_schema);
-    w.key("sections");
+    w.key("id");
+    w.string(section.id);
+    w.key("title");
+    w.string(section.title);
+    w.key("apps");
     w.begin_array();
+    for (const std::string_view id : apps)
+        w.string(id);
+    w.end_array();
+    if (!section.kind.empty())
+    {
+        w.key("kind");
+        w.string(section.kind);
+    }
+    if (section.period)
+    {
+        w.key("period");
+        w.begin_object();
+        w.key("first_week");
+        w.string(section.period->first_week);
+        w.key("last_week");
+        w.string(section.period->last_week);
+        w.end_object();
+    }
+    if (!section.calculated.empty())
+    {
+        w.key("calculated");
+        w.string(section.calculated);
+    }
+    w.end_object();
+}
+
+// The shelves the library curates, as the caller sees them.
+Result<void> write_shelves(json::Writer& w, const ServerState& state, const ServerRequest& request,
+    const CapFilter& cap, std::optional<std::string_view> platform)
+{
+    AppsFilter filter;
+    filter.platform = platform.value_or(std::string_view {});
+    const auto apps = state.library->apps(filter, state.allocator);
+    if (!apps)
+        return std::unexpected(apps.error());
+    const auto sections = state.library->sections(languages_of(request), state.allocator);
+    if (!sections)
+        return std::unexpected(sections.error());
     for (const Section& section : *sections)
     {
+        // A ranking counts the accounts that agreed to it, which a library does not know (L-5.10-57)
+        if (ranking_of(section))
+            continue;
         // The apps this caller sees, each once; a shelf of none is left out
         Vector<std::string_view> ids(state.allocator);
         for (const String& id : section.apps)
@@ -453,27 +486,55 @@ Answer sections_route(const ServerState& state, const ServerRequest& request, co
                 continue;
             for (const App& app : *apps)
             {
-                if (app.id == id && (!platform->has_value() || app.platform == **platform)
-                    && !cap->hides_title(app.platform, app.title_id))
+                if (app.id == id && (!platform || app.platform == *platform)
+                    && !cap.hides_title(app.platform, app.title_id))
                 {
                     ids.push_back(id);
                     break;
                 }
             }
         }
-        if (ids.empty())
-            continue;
-        w.begin_object();
-        w.key("id");
-        w.string(section.id);
-        w.key("title");
-        w.string(section.title);
-        w.key("apps");
-        w.begin_array();
-        for (const std::string_view id : ids)
-            w.string(id);
-        w.end_array();
-        w.end_object();
+        if (!ids.empty())
+            write_section(w, section, ids);
+    }
+    return {};
+}
+
+} // namespace
+
+Answer sections_route(const ServerState& state, const ServerRequest& request, const Caller& caller)
+{
+    // The rankings are for the accounts, even where the library is public (L-5.10-55)
+    const bool curated = state.library->offers_sections();
+    const bool known   = caller.state != Caller::State::anonymous;
+    if (!curated && !known)
+        return std::unexpected(token_problem(state, "This asks for a token: pair this device first.", false));
+    const auto platform = platform_param(state, request);
+    if (!platform)
+        return std::unexpected(platform.error());
+    const auto cap = CapFilter::of(state, caller);
+    if (!cap)
+        return std::unexpected(cap.error());
+
+    String out(state.allocator);
+    json::Writer w(out);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("sections");
+    w.begin_array();
+    if (curated && !write_shelves(w, state, request, *cap, *platform))
+        return std::unexpected(internal_error(state));
+    if (known && ranks_games(state))
+    {
+        const auto rankings = ranking_sections(state, request, *cap, *platform);
+        if (!rankings)
+            return std::unexpected(internal_error(state));
+        for (const Section& section : *rankings)
+        {
+            Vector<std::string_view> ids(section.apps.begin(), section.apps.end(), state.allocator);
+            write_section(w, section, ids);
+        }
     }
     w.end_array();
     w.end_object();

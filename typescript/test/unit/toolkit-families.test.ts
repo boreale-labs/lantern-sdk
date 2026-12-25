@@ -162,8 +162,8 @@ describe("the handshake of the families that write", () => {
   });
 
   test("the adapters read a body as large as the largest the app takes", async () => {
-    const app = await lantern({ saveBody: 3 << 20 });
-    assert.equal(app.bodyLimit, (3 << 20) + 1024);
+    const app = await lantern({ saveBody: 5 << 20, appBackupLimits: { size: 1 << 20 } });
+    assert.equal(app.bodyLimit, (5 << 20) + 1024);
     const data = archive("big", 2 << 20);
     const init = (body: Uint8Array): RequestInit => ({
       method: "POST",
@@ -179,13 +179,13 @@ describe("the handshake of the families that write", () => {
     const target = `api/lantern/v1/saves/${OWN}`;
     assert.equal((await handler(new Request(`http://shelf.example.org/${target}`, init(data)))).status, 201);
     assert.equal(
-      (await handler(new Request(`http://shelf.example.org/${target}`, init(new Uint8Array(4 << 20))))).status,
+      (await handler(new Request(`http://shelf.example.org/${target}`, init(new Uint8Array(6 << 20))))).status,
       413,
     );
     const served = await listen(app);
     try {
       assert.equal((await fetch(`${served.url}${target}`, init(data))).status, 201);
-      assert.equal((await fetch(`${served.url}${target}`, init(new Uint8Array(4 << 20)))).status, 413);
+      assert.equal((await fetch(`${served.url}${target}`, init(new Uint8Array(6 << 20)))).status, 413);
     } finally {
       await served.close();
     }

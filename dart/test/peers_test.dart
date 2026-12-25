@@ -772,6 +772,42 @@ void main() {
       expect(sink.bytes, file);
     });
 
+    // L-6.7-6
+    test('a mirror says its pace, and onPace stops the download', () async {
+      final heard = <Heard>[];
+      var stops = false;
+      final client = Client(
+        shelf,
+        Scripted((_, _) => fail('the server is not asked')),
+        ClientOptions(
+          onPace: (h) => stops ? throw StateError('stopped') : heard.add(h),
+        ),
+      );
+      Future<Source> read() => client.downloadVia(
+        '$shelf/api/lantern/v1/files/f_1',
+        const [
+          Mirror(url: 'https://mirror.example.org/f_1'),
+          Mirror(url: 'https://other.example.org/f_1'),
+        ],
+        Expected(sha256: fileSha, size: file.length),
+        MemorySink(),
+        Sources(
+          mirrorTransport: Scripted(
+            (request, _) => bytesAnswer(
+              file,
+              request,
+              headers: Headers.of({paceHeader: 'limited;on=device'}),
+            ),
+          ),
+        ),
+      );
+      expect(await read(), Source.mirror);
+      expect(heard.single.source, Source.mirror);
+      expect(heard.single.pace, const Pace.limited());
+      stops = true;
+      await expectLater(read(), throwsStateError);
+    });
+
     test('a redirect from a mirror is not followed', () async {
       final client = await clientWith(
         shelfHello(),

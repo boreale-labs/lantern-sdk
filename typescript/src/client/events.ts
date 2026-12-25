@@ -8,11 +8,12 @@
  * What it gives up on, it throws to the loop that reads it: a stream that
  * breaks the limits of § 13 (DocumentError), a token the server no longer
  * takes, an id too old (Gone: read the library again, then open a stream
- * without a token), or five failures in a row.
+ * without a token), or five failures in a row. A maintenance that closes the stream (§ 4.4) is no failure: it is asked
+ * again once the server says, however long, unless `tries` is 1.
  */
 
 import { DocumentError } from "../base.ts";
-import { ServerError, SlowDown, TransportError } from "../errors.ts";
+import { InMaintenance, ServerError, SlowDown, TransportError } from "../errors.ts";
 import { backoff, readEvent, type ServerEvent, type SseBlock, SseParser } from "../events.ts";
 import type { TransportResponse } from "./transport.ts";
 
@@ -66,11 +67,14 @@ export class EventStream implements AsyncIterable<ServerEvent> {
   readonly #connect: Connect;
   readonly #tries: number;
   readonly #onReconnect: EventStreamOptions["onReconnect"];
+  readonly #heard: ((event: ServerEvent) => void) | undefined;
   readonly #abort = new AbortController();
   #response: TransportResponse | undefined;
   #iterator: AsyncGenerator<ServerEvent> | undefined;
 
-  constructor(connect: Connect, options: EventStreamOptions = {}) {
+  /** `heard` is told of each event before the loop that reads the stream. */
+  constructor(connect: Connect, options: EventStreamOptions = {}, heard?: (event: ServerEvent) => void) {
+    this.#heard = heard;
     this.#connect = connect;
     this.lastId = options.since;
     this.#tries = options.tries ?? 5;
@@ -127,6 +131,7 @@ export class EventStream implements AsyncIterable<ServerEvent> {
                 if (Number.isFinite(seconds) && seconds > 0)
                   this.retry = Math.max(this.retry, boundRetry(seconds * 1000));
               }
+              this.#heard?.(event);
               yield event;
               if (this.closed) return;
               if (this.serverStopping) break;
@@ -136,16 +141,19 @@ export class EventStream implements AsyncIterable<ServerEvent> {
           }
         } catch (e) {
           if (this.closed) return;
-          if (e instanceof DocumentError || !transient(e)) throw e;
           ended = e;
-          failures++;
-          if (failures >= this.#tries) throw e;
+          if (!(e instanceof InMaintenance)) {
+            if (e instanceof DocumentError || !transient(e)) throw e;
+            failures++;
+            if (failures >= this.#tries) throw e;
+          } else if (this.#tries <= 1) throw e;
         } finally {
           await this.#response?.cancel();
           this.#response = undefined;
         }
         // The stream ended (or failed): wait `retry` at least, and back off while connecting fails.
-        const floor = ended instanceof SlowDown && ended.retryAfter !== undefined ? ended.retryAfter * 1000 : 0;
+        const later = ended instanceof SlowDown || ended instanceof InMaintenance ? ended.retryAfter : undefined;
+        const floor = (later ?? 0) * 1000;
         wait = Math.max(this.retry, floor, failures > 0 ? backoff(failures) * 1000 : 0);
         this.#onReconnect?.(ended, wait / 1000);
       }

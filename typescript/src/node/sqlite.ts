@@ -47,6 +47,28 @@ function createPrivate(path: string): void {
   }
 }
 
+/** SQLite's SQLITE_BUSY and SQLITE_LOCKED: another connection has the file for now. */
+const BUSY = [5, 6];
+
+/**
+ * Turns WAL on. SQLite does not wait here as `busy_timeout` says: of two processes that create the same file at once,
+ * the second is told at once that it is locked. So it is asked again, for as long as a write waits.
+ */
+export function writeAhead(db: Pick<DatabaseSync, "exec">, milliseconds = 5000): void {
+  const until = performance.now() + milliseconds;
+  for (;;) {
+    try {
+      db.exec("PRAGMA journal_mode = WAL");
+      return;
+    } catch (e) {
+      // The primary code of an extended one (SQLITE_BUSY_RECOVERY, SQLITE_BUSY_SNAPSHOT…)
+      const code = (e as { errcode?: number }).errcode ?? 0;
+      if (!BUSY.includes(code & 0xff) || performance.now() >= until) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); // the stores are synchronous
+    }
+  }
+}
+
 /** One SQLite file of a store. `path` is the file (created readable by its owner alone) or ":memory:". */
 export class SqliteFile {
   readonly db: DatabaseSync;
@@ -59,16 +81,14 @@ export class SqliteFile {
     if (sqlite === undefined) throw new LanternError("node:sqlite is not in this Node: 22.18 or later is needed");
     this.db = new sqlite.DatabaseSync(path);
     try {
-      const version = Number(this.db.prepare("PRAGMA user_version").get()?.["user_version"] ?? 0);
-      if (version > options.schema)
-        throw new StoreSchemaError(
-          `This ${options.what} file is of schema ${version}, newer than the ${options.schema} this version knows: it is left as it is.`,
-        );
       this.db.exec("PRAGMA busy_timeout = 5000");
-      this.db.exec("PRAGMA journal_mode = WAL");
+      const found = this.#version(options);
+      writeAhead(this.db);
       this.db.exec("PRAGMA synchronous = NORMAL"); // safe in WAL, and the setting of the Python stores
-      if (version < options.schema) {
+      if (found < options.schema) {
         this.transaction((db) => {
+          const version = this.#version(options); // read again: another process may have created it meanwhile
+          if (version === options.schema) return;
           if (version === 0) {
             if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = ?").get(options.sentinel) === undefined)
               for (const statement of options.tables.split(";")) if (statement.trim() !== "") db.exec(statement);
@@ -82,6 +102,16 @@ export class SqliteFile {
     }
   }
 
+  /** The file's schema; StoreSchemaError when it is newer than this version's, and nothing was written. */
+  #version({ what, schema }: SqliteFileOptions): number {
+    const version = Number(this.db.prepare("PRAGMA user_version").get()?.["user_version"] ?? 0);
+    if (version > schema)
+      throw new StoreSchemaError(
+        `This ${what} file is of schema ${version}, newer than the ${schema} this version knows: it is left as it is.`,
+      );
+    return version;
+  }
+
   /** Everything `work` does, or nothing: a write transaction taken at once (the work is synchronous). */
   transaction<T>(work: (db: DatabaseSync) => T): T {
     this.db.exec("BEGIN IMMEDIATE");
@@ -93,6 +123,11 @@ export class SqliteFile {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+
+  /** What was erased leaves the write-ahead log too; another connection that reads puts it off, no more. */
+  emptyLog(): void {
+    this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").all();
   }
 
   close(): void {

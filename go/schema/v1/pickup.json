@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pickup.json",
+  "title": "A game left for a console",
+  "description": "The answer to PUT <base>/v1/pickups/{id}/state (SPEC.md § 23.3).",
+  "allOf": [
+    {
+      "$ref": "common.json#/$defs/pickup"
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "$ref": "common.json#/$defs/schema1"
+        }
+      },
+      "required": [
+        "schema"
+      ]
+    }
+  ]
+}

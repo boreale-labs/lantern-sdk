@@ -38,8 +38,16 @@ abstract interface class DownloadSink {
   Future<void> commit();
 }
 
+/// A sink that can drop its end: what a source left of a file, some of it
+/// wrong, is then read on from the last bytes that are right, and not again
+/// from the start (SPEC.md § 19.7).
+abstract interface class TruncatingSink implements DownloadSink {
+  /// Keeps the first [size] bytes it holds, and drops the others.
+  Future<void> truncate(int size);
+}
+
 /// A sink in memory.
-final class MemorySink implements DownloadSink {
+final class MemorySink implements TruncatingSink {
   final BytesBuilder _data = BytesBuilder(copy: false);
   bool _done = false;
 
@@ -65,6 +73,12 @@ final class MemorySink implements DownloadSink {
   Future<void> reset() async {
     _data.clear();
     _done = false;
+  }
+
+  @override
+  Future<void> truncate(int size) async {
+    final kept = _data.takeBytes();
+    _data.add(Uint8List.sublistView(kept, 0, size));
   }
 
   @override
@@ -96,7 +110,8 @@ typedef Failure =
 /// to resume from; `0` for the whole file): resumed with a `Range` from what
 /// the sink holds when [resume], hashed as it arrives, and committed only once
 /// its size and SHA-256 are right (SPEC.md § 6.6). [failure] makes the error of
-/// a status that is neither `200` nor `206`.
+/// a status that is neither `200` nor `206`. [opened] is given each answer whose
+/// bytes are about to be read.
 ///
 /// Throws an [IntegrityException] for a file that is not what its document says
 /// (the sink is reset); a [TransportException] for a cut connection (what
@@ -109,6 +124,7 @@ Future<void> runDownload(
   Future<Response> Function(int offset) fetch,
   Failure failure, {
   bool needDigest = true,
+  void Function(Response response)? opened,
 }) async {
   for (var attempt = 0; attempt < 3; attempt++) {
     var offset = resume ? await sink.heldSize() : 0;
@@ -161,6 +177,7 @@ Future<void> runDownload(
       await sink.reset();
       rethrow;
     }
+    opened?.call(response);
     if (start == 0 && offset > 0) {
       await sink.reset();
       hasher = Sha256Sink();

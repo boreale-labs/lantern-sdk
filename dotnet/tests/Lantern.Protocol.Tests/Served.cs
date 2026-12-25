@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -48,10 +49,17 @@ internal sealed class Served : IAsyncDisposable
         CorsOrigins = [DemoLibrary.Origin],
     };
 
-    public static async Task<Served> StartAsync(ServerOptions? options = null, MemoryLibrary? library = null)
+    public static async Task<Served> StartAsync(
+        ServerOptions? options = null, MemoryLibrary? library = null, Func<HttpContext, RequestDelegate, Task>? before = null,
+        string[]? trustedProxies = null, bool? secure = null)
     {
         library ??= DemoLibrary.Create();
         var server = new LanternServer(library, options ?? Options());
+        if (server.Queue is DemoLine line)
+        {
+            line.Tell = server.TurnCame;
+        }
+
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(kestrel =>
@@ -60,7 +68,14 @@ internal sealed class Served : IAsyncDisposable
             kestrel.Listen(IPAddress.Loopback, 0);
         });
         var app = builder.Build();
-        app.MapLantern(server);
+        if (before is not null)
+        {
+            // Routing is asked for by name, or it would run before what a test puts in front of the server
+            app.Use(next => context => before(context, next));
+            app.UseRouting();
+        }
+
+        app.MapLantern(server, trustedProxies, secure);
         await app.StartAsync();
         var address = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.First();
         return new Served(app, server, library, address.Replace("[::]", "127.0.0.1", StringComparison.Ordinal) + "/");

@@ -19,6 +19,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::hash::Hash;
+use std::net::IpAddr;
 use std::sync::LazyLock;
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -207,6 +209,22 @@ impl DeviceKey {
         created: u64,
         nonce: &str,
     ) -> Result<SignedHeaders> {
+        self.sign_naming(method, url, &[], authorization, body, created, nonce)
+    }
+
+    /// As [`Self::sign_request`], for a kind of request that also covers `named`, each a
+    /// header's name in lower case and its value, after the address (a permit's, SPEC.md § 27.4).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sign_naming(
+        &self,
+        method: &str,
+        url: &str,
+        named: &[(&str, &str)],
+        authorization: Option<&str>,
+        body: &[u8],
+        created: u64,
+        nonce: &str,
+    ) -> Result<SignedHeaders> {
         if !NONCE.is_match(nonce) {
             return Err(Error::field(
                 "a nonce is 22 to 64 characters of base64url",
@@ -216,14 +234,15 @@ impl DeviceKey {
         let with_body = !body.is_empty();
         let digest = with_body.then(|| content_digest(body));
         let params = signature_params(
-            &components(authorization.is_some(), with_body),
+            &components_naming(named, authorization.is_some(), with_body),
             created,
             nonce,
             &self.keyid,
         );
-        let base = signature_base(
+        let base = signature_base_naming(
             &method.to_ascii_uppercase(),
             &target_uri(url)?,
+            named,
             authorization,
             digest.as_deref(),
             &params,
@@ -322,7 +341,16 @@ pub fn received_uri(scheme: &str, host: &str, target: &str) -> Result<String> {
 /// The components a request covers, in their order.
 #[must_use]
 pub fn components(with_token: bool, with_body: bool) -> Vec<&'static str> {
+    components_naming(&[], with_token, with_body)
+}
+
+fn components_naming<'a>(
+    named: &[(&'a str, &str)],
+    with_token: bool,
+    with_body: bool,
+) -> Vec<&'a str> {
     let mut out = vec!["@method", "@target-uri"];
+    out.extend(named.iter().map(|(name, _)| *name));
     if with_token {
         out.push("authorization");
     }
@@ -352,10 +380,26 @@ pub fn signature_base(
     digest: Option<&str>,
     params: &str,
 ) -> String {
+    signature_base_naming(method, uri, &[], authorization, digest, params)
+}
+
+fn signature_base_naming(
+    method: &str,
+    uri: &str,
+    named: &[(&str, &str)],
+    authorization: Option<&str>,
+    digest: Option<&str>,
+    params: &str,
+) -> String {
     let mut lines = vec![
         format!("\"@method\": {method}"),
         format!("\"@target-uri\": {uri}"),
     ];
+    lines.extend(
+        named
+            .iter()
+            .map(|(name, value)| format!("\"{name}\": {value}")),
+    );
     if let Some(a) = authorization {
         lines.push(format!("\"authorization\": {a}"));
     }
@@ -408,20 +452,43 @@ pub enum Take {
 /// The nonces taken, per key, kept `keep` seconds (twice `auth.skew` at
 /// least, SPEC.md § 5.4): a nonce is never taken twice within them. Bounded:
 /// the expired go first, and past `limit` live ones a new nonce is refused
-/// ([`Take::Full`]), never one evicted before its time. One key holds three
-/// quarters of `limit` at most.
+/// ([`Take::Full`]), never one evicted before its time. One key holds a
+/// tenth of `limit` at most, and one network a quarter, whatever the number of
+/// its keys.
 #[derive(Debug)]
 pub struct NonceCache {
     keep: f64,
     limit: usize,
-    /// Live nonces one key may hold: three quarters of `limit`, so that a
-    /// device that signs without end cannot leave the others a 429.
+    /// Live nonces one key may hold: a tenth of `limit`, so that a device that
+    /// signs without end is refused alone.
     per_key: usize,
     held: HashMap<String, usize>,
+    /// The same for one network: a quarter of `limit` unless told.
+    per_network: usize,
+    held_by_network: HashMap<IpAddr, usize>,
     seen: HashSet<String>,
     /// Oldest first: every nonce is kept as long as another, so the order of
     /// insertion is the order of expiry and the expired are at the front.
-    order: VecDeque<(f64, String, String)>,
+    order: VecDeque<Kept>,
+}
+
+/// A live nonce: until when, whose, and from which network.
+#[derive(Debug)]
+struct Kept {
+    until: f64,
+    owner: String,
+    entry: String,
+    network: Option<IpAddr>,
+}
+
+/// One nonce less for `owner`.
+fn release<K: Eq + Hash>(held: &mut HashMap<K, usize>, owner: &K) {
+    if let Some(count) = held.get_mut(owner) {
+        *count -= 1;
+        if *count == 0 {
+            held.remove(owner);
+        }
+    }
 }
 
 impl Default for NonceCache {
@@ -438,26 +505,43 @@ impl NonceCache {
         Self {
             keep,
             limit: limit.max(1),
-            per_key: (limit.max(1) * 3).div_ceil(4),
+            per_key: (limit / 10).max(1),
             held: HashMap::new(),
+            per_network: (limit / 4).max(1),
+            held_by_network: HashMap::new(),
             seen: HashSet::new(),
             order: VecDeque::new(),
         }
     }
 
-    /// Takes a nonce. `now` is the server's clock, in seconds.
+    /// The same, where one network holds `limit` nonces at most.
+    #[must_use]
+    pub fn with_network_limit(mut self, limit: usize) -> Self {
+        self.per_network = limit.max(1);
+        self
+    }
+
+    /// Takes a nonce of no network known, which has no network's share. `now`
+    /// is the server's clock, in seconds.
     pub fn take(&mut self, key_id: &str, nonce: &str, now: f64) -> Take {
-        while let Some((until, _, _)) = self.order.front() {
-            if *until > now {
-                break;
-            }
-            if let Some((_, owner, entry)) = self.order.pop_front() {
-                self.seen.remove(&entry);
-                if let Some(count) = self.held.get_mut(&owner) {
-                    *count -= 1;
-                    if *count == 0 {
-                        self.held.remove(&owner);
-                    }
+        self.take_from(key_id, nonce, now, None)
+    }
+
+    /// Takes a nonce that comes from `network`: an IPv4 address, or the first
+    /// address of an IPv6 /64.
+    pub fn take_from(
+        &mut self,
+        key_id: &str,
+        nonce: &str,
+        now: f64,
+        network: Option<IpAddr>,
+    ) -> Take {
+        while self.order.front().is_some_and(|kept| kept.until <= now) {
+            if let Some(kept) = self.order.pop_front() {
+                self.seen.remove(&kept.entry);
+                release(&mut self.held, &kept.owner);
+                if let Some(network) = kept.network {
+                    release(&mut self.held_by_network, &network);
                 }
             }
         }
@@ -467,13 +551,23 @@ impl NonceCache {
         }
         if self.seen.len() >= self.limit
             || self.held.get(key_id).copied().unwrap_or(0) >= self.per_key
+            || network
+                .and_then(|network| self.held_by_network.get(&network))
+                .is_some_and(|held| *held >= self.per_network)
         {
             return Take::Full;
         }
         *self.held.entry(key_id.to_owned()).or_insert(0) += 1;
         self.seen.insert(entry.clone());
-        self.order
-            .push_back((now + self.keep, key_id.to_owned(), entry));
+        if let Some(network) = network {
+            *self.held_by_network.entry(network).or_insert(0) += 1;
+        }
+        self.order.push_back(Kept {
+            until: now + self.keep,
+            owner: key_id.to_owned(),
+            entry,
+            network,
+        });
         Take::Taken
     }
 
@@ -510,6 +604,9 @@ pub struct VerifyOptions<'a> {
     pub with_body: bool,
     /// The nonces taken.
     pub nonces: &'a mut NonceCache,
+    /// The network the request comes from, for its share of `nonces`
+    /// ([`NonceCache::take_from`]); `None` when it is not known, or a proxy's.
+    pub network: Option<IpAddr>,
     /// `auth.skew`, seconds ([`SKEW`] when the server announces none).
     pub skew: u64,
     /// The server's clock, Unix seconds.
@@ -641,7 +738,10 @@ pub fn verify_request(
         ));
     }
     let nonce = group(&m, 3);
-    match options.nonces.take(&kid, &nonce, options.now) {
+    match options
+        .nonces
+        .take_from(&kid, &nonce, options.now, options.network)
+    {
         Take::Taken => {}
         Take::Replayed => {
             return Err(refuse(
@@ -660,6 +760,45 @@ pub fn verify_request(
         keyid: kid,
         created,
         nonce,
+    })
+}
+
+/// Checks the signature, by the key `public_key`, of a request without a token nor a body
+/// that also covers `named` (a permit's, SPEC.md § 27.4). Its time and its nonce are the
+/// caller's to check; `None` when it does not verify.
+#[cfg(feature = "server")]
+pub(crate) fn verify_naming(
+    method: &str,
+    uri: &str,
+    named: &[(&str, &str)],
+    input: &str,
+    value: &str,
+    public_key: &[u8],
+) -> Option<Verified> {
+    let (input, value) = (input.trim(), value.trim());
+    if input.len() > HEADER_LIMIT || value.len() > HEADER_LIMIT {
+        return None;
+    }
+    let (m, v) = (INPUT.captures(input)?, VALUE.captures(value)?);
+    let wanted = components_naming(named, false, false)
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let keyid = keyid(public_key);
+    if m.get(1)?.as_str() != wanted || m.get(4)?.as_str() != keyid {
+        return None;
+    }
+    let params = input.get(LABEL.len() + 1..)?;
+    let base = signature_base_naming(method, uri, named, None, None, params);
+    let signature = from_base64(v.get(1)?.as_str())?;
+    if !ed25519_verify(public_key, base.as_bytes(), &signature) {
+        return None;
+    }
+    Some(Verified {
+        keyid,
+        created: m.get(2)?.as_str().parse().ok()?,
+        nonce: m.get(3)?.as_str().to_owned(),
     })
 }
 

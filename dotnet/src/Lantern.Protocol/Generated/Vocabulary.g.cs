@@ -41,6 +41,7 @@ public static partial class Vocabulary
         "account",
         "messages",
         "app_backups",
+        "pickups",
     ];
 
     /// <summary>A save's kinds (SPEC.md § 9.1).</summary>
@@ -81,6 +82,8 @@ public static partial class Vocabulary
         "slow_down",
         "internal",
         "unavailable",
+        "maintenance",
+        "queued",
     ];
 
     /// <summary>An account's states (SPEC.md § 4.2).</summary>

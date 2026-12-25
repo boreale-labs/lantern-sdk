@@ -259,8 +259,10 @@ static void a_stream_says_ready_then_what_the_library_changes(void)
     CHECK(lantern_server_response_step(response, 60, &said, &error));
     CHECK(has(said, "event: library"));
 
-    /* Silence for a heartbeat: a comment keeps the stream alive */
-    CHECK(lantern_server_response_step(response, 60 + 16000, &said, &error));
+    /* Silence: a comment keeps the stream alive, before the 15 seconds of a heartbeat are over */
+    CHECK(lantern_server_response_step(response, 60 + 11000, &said, &error));
+    CHECK(said.size == 0);
+    CHECK(lantern_server_response_step(response, 60 + 12000, &said, &error));
     CHECK(said.size > 0);
     CHECK(has(said, ":"));
     lantern_server_response_free(response);

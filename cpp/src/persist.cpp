@@ -105,6 +105,12 @@ void ExtrasMap::keep(
         kept_.emplace(String(path, allocator_), std::move(extras));
 }
 
+void ExtrasMap::keep_raw(std::string_view path, std::string_view key, std::string_view raw)
+{
+    kept_.try_emplace(String(path, allocator_))
+        .first->second.members.emplace_back(String(key, allocator_), String(raw, allocator_));
+}
+
 void ExtrasMap::write(json::Writer& w, std::string_view path) const
 {
     const auto found = kept_.find(path);

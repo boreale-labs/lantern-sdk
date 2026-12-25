@@ -8,6 +8,7 @@ library;
 
 export 'src/folder_source.dart' show FolderSource;
 export 'src/io_discovery.dart' show UdpDatagram;
-export 'src/io_transport.dart' show FileSink, IoPeerTransport, IoTransport;
+export 'src/io_transport.dart'
+    show FileSink, IoPeerTransport, IoSourceTransport, IoTransport;
 export 'src/static_export.dart'
     show StaticInput, StaticSummary, StaticWriter, exportStatic, libraryInput;

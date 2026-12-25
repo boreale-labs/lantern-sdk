@@ -3,10 +3,11 @@
  * started from its command line as any language's CI does: for each scenario,
  * the client refuses what it must, and sends nothing it must not.
  *
- * The scenarios are read from the server's `--list`: each one listed runs its
- * test here, a scenario this file has no test for fails by its name, what it
- * does and what a client must do, and a test of a scenario the server does not
- * list (yet) is not defined.
+ * The scenarios are read from the server's `--list`: a scenario this file has
+ * no test for fails by its name, what it does and what a client must do.
+ * `--list --all` adds those that some language's library has no test for yet: a
+ * test here of one of them runs, and a test of a scenario the server does not
+ * have (yet) is not defined.
  */
 
 import assert from "node:assert/strict";
@@ -21,6 +22,7 @@ import {
   DocumentError,
   FetchTransport,
   homebrew as hb,
+  InMaintenance,
   IntegrityError as Integrity,
   IntegrityError,
   LanternClient,
@@ -28,10 +30,14 @@ import {
   NewerSchema as Newer,
   NewerSchema,
   PinMismatch,
+  Queued,
+  type QueuePlace,
   SignatureExpired,
   SignatureReplayed,
+  SlowDown,
   StaticLibrary,
   TransportError,
+  transfers,
   UnexpectedResponse,
 } from "../../src/index.ts";
 import { NodeLanternClient, NodeTransport } from "../../src/node/index.ts";
@@ -55,7 +61,9 @@ interface Scenario {
   expect?: string;
 }
 
-const SCENARIOS = JSON.parse(execFileSync(PYTHON, [TOOL, "--list"], { encoding: "utf8" })) as Scenario[];
+const scenarios = (...more: string[]): Scenario[] =>
+  JSON.parse(execFileSync(PYTHON, [TOOL, "--list", ...more], { encoding: "utf8" })) as Scenario[];
+const SCENARIOS = scenarios();
 const folder = mkdtempSync(join(tmpdir(), "lantern-hostile-"));
 after(() => rmSync(folder, { recursive: true, force: true }));
 
@@ -81,7 +89,7 @@ function client(
 }
 
 const TESTED = new Set<string>();
-const LISTED = new Set(SCENARIOS.map((s) => s.name));
+const LISTED = new Set(scenarios("--all").map((s) => s.name));
 
 function covers(...names: string[]): void {
   for (const n of names) TESTED.add(n);
@@ -200,6 +208,81 @@ describe("the malicious test server", () => {
       assert.equal(createHash("sha256").update(readFileSync(dest)).digest("hex"), app.sha256);
       assert.equal(requestsOf(server.log).at(-1)?.path, "/api/lantern/v1/files/f_frost");
       await c.close();
+    });
+  });
+
+  when("later-for-ever", "nobody waits for thirty years: the app is told, and nothing is written", async () => {
+    await scenario("later-for-ever", async (server) => {
+      for (const onPace of [undefined, () => assert.fail("the client waits")]) {
+        const dest = join(folder, "later.nsp");
+        const c = client(server, onPace !== undefined ? { onPace } : {});
+        const app = (await c.apps()).items[0];
+        assert.ok(app);
+        const before = requestsOf(server.log).length;
+        await assert.rejects(c.downloadAppTo(app, dest), (e: unknown) => {
+          assert.ok(e instanceof SlowDown);
+          assert.equal(e.retryAfter, 999999999);
+          assert.equal(transfers.readPace(e.headers.get("Lantern-Pace")), undefined);
+          return true;
+        });
+        assert.ok(!existsSync(dest) && !existsSync(`${dest}.part`));
+        await c.close();
+        await until(() => requestsOf(server.log).length > before);
+        const files = requestsOf(server.log)
+          .slice(before)
+          .filter((r) => r.path.includes("/files/"));
+        assert.equal(files.length, 1);
+      }
+    });
+  });
+
+  when("maintenance-hostile", "a maintenance that is wrong everywhere is one, and nothing is forgotten", async () => {
+    await scenario("maintenance-hostile", async (server) => {
+      const c = client(server);
+      const app = (await c.apps()).items[0];
+      assert.ok(app);
+      for (let i = 0; i < 3; i++)
+        await assert.rejects(c.downloadAppTo(app, join(folder, "maintenance.nsp")), (e: unknown) => {
+          assert.ok(e instanceof InMaintenance);
+          const { active, end, text, open } = e.maintenance;
+          assert.deepEqual([active, end, text, open], [true, undefined, undefined, []]);
+          assert.ok(e.retryAfter >= 598 && e.retryAfter <= 600);
+          return true;
+        });
+      await c.handshake(); // the user asks: it says nothing of a maintenance, so that calls go on, with the token
+      assert.deepEqual((await c.apps()).items[0], app);
+      await c.close();
+      await until(() => requestsOf(server.log).filter((r) => r.path.endsWith("/apps")).length === 2);
+      const seen = requestsOf(server.log);
+      assert.equal(seen.filter((r) => r.path.includes("/files/")).length, 1);
+      assert.ok(seen.every((r) => r.authorization));
+    });
+  });
+
+  when("queue-hostile", "a place that is wrong everywhere is a wait of a minute", async () => {
+    await scenario("queue-hostile", async (server) => {
+      const told: QueuePlace[] = [];
+      let now = 1000;
+      const c = client(server, { onQueue: (place) => told.push(place) < 3 });
+      c["line"].clock = () => now;
+      Object.assign(c, {
+        sleep: async (s: number) => {
+          now += s;
+        },
+      });
+      const app = (await c.apps()).items[0];
+      assert.ok(app);
+      await assert.rejects(
+        c.downloadAppTo(app, join(folder, "queue.nsp")),
+        (e: unknown) => e instanceof Queued && e.left,
+      );
+      const place = { state: "waiting", retry: 60, keep: 120, priority: false };
+      assert.deepEqual(told, [place, place, place]);
+      assert.equal(now, 1120);
+      await c.close();
+      const files = () => requestsOf(server.log).filter((r) => r.path.includes("/files/")).length;
+      await until(() => files() === 3);
+      assert.equal(files(), 3);
     });
   });
 
@@ -394,6 +477,37 @@ describe("the malicious test server", () => {
   );
 
   when(
+    "sources-hostile",
+    "the mirrors a grant names that redirect, serve half a file or another one: each left, sent the grant and no token; the server's file taken",
+    async () => {
+      await scenario("sources-hostile", async (server) => {
+        const dest = join(folder, "sources.nsp");
+        const c = client(server);
+        await c.handshake();
+        const app = (await c.apps()).items[0];
+        assert.ok(app);
+        const sources: string[] = [];
+        await c.downloadAppTo(app, dest, { onSource: (s) => sources.push(s) });
+        assert.deepEqual(sources, ["server"]);
+        assert.equal(createHash("sha256").update(readFileSync(dest)).digest("hex"), app.sha256);
+        assert.ok(!existsSync(`${dest}.part`));
+        await c.close();
+        await until(() => requestsOf(server.log).at(-1)?.path === "/api/lantern/v1/files/f_frost");
+        const seen = requestsOf(server.log);
+        const asked = seen.filter((r) => r.path.startsWith("/source/"));
+        assert.deepEqual(
+          asked.map((r) => r.path),
+          ["/source/moved", "/source/half", "/source/other"],
+        );
+        assert.ok(asked.every((r) => r.grant !== null && r.authorization === null));
+        assert.ok(seen.every((r) => !r.path.startsWith("/elsewhere/")));
+        const last = seen.at(-1);
+        assert.deepEqual([last?.path, last?.grant], ["/api/lantern/v1/files/f_frost", null]);
+      });
+    },
+  );
+
+  when(
     "mirror-url-injection",
     "mirrors with a space or a control character in the URL: passed by, no header smuggled; the server's file taken",
     async () => {
@@ -469,6 +583,33 @@ describe("the malicious test server", () => {
       await assert.rejects(StaticLibrary.open(new URL("/static/", server.info.url).toString()), Newer);
     });
   });
+
+  when(
+    "message-image",
+    "a message whose image is not the one said: shown without it, and no error (L-5.9-38)",
+    async () => {
+      await scenario("message-image", async (server) => {
+        const c = client(server);
+        const found = (await c.messages()).items;
+        assert.equal(found.length, 6);
+        for (const m of found) {
+          assert.ok(m.body && m.image !== undefined, m.id);
+          const data = await c.messageImage(m.image);
+          if (m.id !== "m_right") assert.equal(data, undefined, m.id);
+          else
+            assert.equal(
+              createHash("sha256")
+                .update(data ?? "")
+                .digest("hex"),
+              m.image.sha256,
+            );
+        }
+        await c.close();
+        assert.ok(found.some((m) => m.id === "m_right"));
+        assert.ok(requestsOf(server.log).every((r) => !r.path.startsWith("/elsewhere/")));
+      });
+    },
+  );
 
   test("every scenario the server lists is tested", () => {
     const untested = SCENARIOS.filter((s) => !TESTED.has(s.name)).map(

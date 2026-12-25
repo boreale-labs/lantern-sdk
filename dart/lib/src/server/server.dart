@@ -15,7 +15,8 @@
 /// `homebrew`, `cheats`, which a [LanternLibrary] offers), the way to a
 /// token: pairing (SPEC.md § 5.2), invitations (§ 5.5) and signed requests
 /// (§ 5.4), and what belongs to accounts: save backups (`saves`,
-/// `encrypted_saves`, § 9, in [ServerOptions.saves]), `requests` (§ 11, in
+/// `encrypted_saves`, § 9, in [ServerOptions.saves]), the apps' own backups
+/// (`app_backups`, § 9.5, in [ServerOptions.appBackups]), `requests` (§ 11, in
 /// [ServerOptions.requests]), the account itself (`account`, § 5.8, its
 /// activity in [ServerOptions.activity]), its messages with the administrators
 /// (`messages`, § 5.9, in [ServerOptions.messages]) and the administration
@@ -33,6 +34,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' as io;
+import 'dart:math' show max;
 import 'dart:typed_data';
 
 import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
@@ -40,44 +42,70 @@ import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
 import '../bytes.dart' show fromBase64, toBase64, toHex;
 import '../client.dart' show Entropy, secureEntropy;
 import '../digest.dart' show digestSha256, formatDigest, sha256Hex;
+import '../documents.dart' show e2eAppScheme;
 import '../documents.dart' as docs show schema, schemaOf;
+import '../e2e.dart' show e2eHeader, e2eTag, keyIdOf;
 import '../error.dart';
 import '../generated/models.dart' hide scopes;
 import '../generated/models.dart' as gen show scopes;
 import '../homebrew.dart' show caselessKey, packagesOf;
 import '../limits.dart' as limits;
+import '../maintenance.dart' show familyOfRoute;
+import '../messages.dart' show seenAtOnce;
 import '../missing.dart' show missingApps;
-import '../peers.dart' show signGrant;
+import '../peers.dart' show plainHttpToPeer, signGrant;
 import '../profiles.dart' show profile, titleIdOk;
+import '../queue.dart';
 import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
 import '../signatures.dart';
+import '../sources.dart' show sourceUsable, sourcesLimit;
 import '../sync.dart' show parseSyncTime, syncCollections, syncWriteLimit;
+import '../telemetry.dart'
+    show
+        isConsoleId,
+        rankingKinds,
+        rankingOf,
+        readTelemetry,
+        telemetrySections,
+        telemetryUses;
+import '../transfers.dart' show Pace, paceHeader;
 import '../transport.dart' show Headers;
 import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
 import 'about.dart';
 import 'activity.dart';
+import 'app_backups.dart';
 import 'auth.dart';
 import 'compression_cache.dart';
 import 'events.dart';
 import 'library.dart';
+import 'maintenance.dart';
 import 'message.dart';
+import 'message_parts.dart';
 import 'messages.dart';
 import 'problem.dart';
+import 'queue.dart';
+import 'rankings.dart';
 import 'requests.dart';
 import 'saves.dart';
 import 'seal.dart';
 import 'sync.dart';
+import 'telemetry.dart';
 import 'time.dart';
 
 part 'account_routes.dart';
+part 'app_backups_routes.dart';
 part 'cors.dart';
 part 'events_routes.dart';
+part 'maintenance_routes.dart';
 part 'messages_routes.dart';
 part 'peers_routes.dart';
+part 'queue_routes.dart';
 part 'sync_routes.dart';
+part 'telemetry_routes.dart';
 part 'families.dart';
 part 'files.dart';
+part 'pace.dart';
 part 'pairing.dart';
 part 'respond.dart';
 part 'saves_routes.dart';
@@ -136,7 +164,7 @@ final class ServerOptions {
   /// What a request without `page_size` gets (100 by default).
   final int defaultPageSize;
 
-  /// The secret that seals cursors; random bytes by default, so a cursor given
+  /// The secret that seals cursors and the ids of events; random bytes by default, so a cursor given
   /// before a restart is then refused as one the server never gave. Keep one
   /// for cursors that survive restarts.
   final Uint8List secret;
@@ -179,6 +207,12 @@ final class ServerOptions {
   /// belong to accounts: it needs [auth].
   final SaveOptions? saves;
 
+  /// The apps' own backups (SPEC.md § 9.5), which this server cannot read: it
+  /// takes none in clear, and asks for no key. `null` offers none, and so does
+  /// their [AppBackupOptions.mode] until the server's owner changes it. They
+  /// belong to the accounts that hold the scope `app_backups`: it needs [auth].
+  final AppBackupOptions? appBackups;
+
   /// Where the requests of the accounts are kept (SPEC.md § 11); `null` offers
   /// none. They belong to accounts: it needs [auth].
   final RequestStore? requests;
@@ -197,6 +231,27 @@ final class ServerOptions {
   /// What is allowed of messages.
   final MessageLimits messageLimits;
 
+  /// What the administrators' messages may hold beyond a text, and whether the
+  /// accounts may say which they saw (SPEC.md § 5.9): a text alone by default,
+  /// everything with `MessageParts()`. [LanternServer.setMessageParts] changes
+  /// it while the server runs.
+  final MessageParts messageParts;
+
+  /// Where what the consoles say of themselves is kept, for the accounts that
+  /// agreed (SPEC.md § 5.10); `null` offers none. It needs [auth], and a use
+  /// named in [telemetrySettings].
+  final TelemetryStore? telemetry;
+
+  /// What the server's owner decides of telemetry; off by default, until it
+  /// names a use. [TelemetryRecords.setSettings] changes it while the server
+  /// runs.
+  final TelemetrySettings telemetrySettings;
+
+  /// What the rankings are called, by kind (`rankingKinds`) then by language:
+  /// `{'most-played': {'fr': 'Les plus joués'}}`; in English for those left out
+  /// ([defaultRankingTitles]). A title says neither who nor how many.
+  final Map<String, Map<String, String>> rankingTitles;
+
   /// Where the random bytes of the server's own come from: the cursors' secret
   /// when none is given, the epoch of the events.
   final Entropy entropy;
@@ -212,6 +267,26 @@ final class ServerOptions {
   /// Grants (SPEC.md § 19.3), with these options; `null` offers none: the
   /// family `peers` needs them.
   final PeersOptions? peers;
+
+  /// Says of the bytes a caller gets that the server holds them back, is busy or
+  /// reads them from a slower place (`Lantern-Pace`, SPEC.md § 6.7); `null` says
+  /// nothing.
+  final Pacer? pace;
+
+  /// What the server's owner plans, starts and ends (SPEC.md § 4.4),
+  /// [LanternServer.maintenance] in any case. While it lasts, the handshake says
+  /// so, the routes it closes answer 503 `maintenance`, and the files begun go on
+  /// for a while; every stream hears when it begins, changes and ends. An
+  /// application that adds routes of its own asks [LanternServer.checkOpen]
+  /// first.
+  final ServerMaintenance? maintenance;
+
+  /// The application's line for the files of the library, which offers `queue`
+  /// (SPEC.md § 25): asked before the bytes of an app or of a homebrew are sent,
+  /// it says who waits. [LanternServer.turnCame] tells a device that its turn has
+  /// come, and [LanternServer.queue] changes the line while the server runs. A
+  /// server without one sends the files as they are asked.
+  final FileLine? queue;
 
   /// Events (SPEC.md § 18): the stream and the long poll, with these limits;
   /// `null`, the default, offers none.
@@ -246,15 +321,23 @@ final class ServerOptions {
     this.onError,
     this.auth,
     this.saves,
+    this.appBackups,
     this.requests,
     this.activity,
     this.activityDays = 30,
     this.messages,
     this.messageLimits = const MessageLimits(),
+    this.messageParts = const MessageParts.none(),
+    this.telemetry,
+    this.telemetrySettings = const TelemetrySettings(),
+    this.rankingTitles = const <String, Map<String, String>>{},
     this.events,
     this.sync,
     this.syncItems = 10000,
     this.peers,
+    this.pace,
+    this.maintenance,
+    this.queue,
     int Function()? clock,
     this.entropy = secureEntropy,
   }) : secret = secret ?? _drawSecret(entropy),
@@ -348,6 +431,7 @@ abstract class _Core {
   bool get _hsts;
   int get _hstsAge;
   _Gate? get _gate;
+  ServerMaintenance get maintenance;
   int get _bodyMax;
   int _now();
   ServerProblem _failed(ServerRequest request, Object error);
@@ -364,7 +448,7 @@ abstract class _Core {
 
 /// The server: an answer for each [ServerRequest].
 final class LanternServer extends _Core
-    with _CorsPart, _FilesPart, _AuthPart, _PairingPart {
+    with _CorsPart, _FilesPart, _PacePart, _AuthPart, _PairingPart {
   final LanternLibrary _lib;
   final String _uid;
   final String _name;
@@ -374,6 +458,15 @@ final class LanternServer extends _Core
 
   /// The server's name.
   String get name => _name;
+
+  /// What the server's owner plans, starts and ends (SPEC.md § 4.4).
+  @override
+  final ServerMaintenance maintenance;
+  void Function()? _unwatched;
+
+  /// The line for the files, [ServerOptions.queue] at first: it may be changed,
+  /// or removed with `null`, while the server runs.
+  FileLine? queue;
 
   /// The path every route lives under.
   @override
@@ -403,16 +496,22 @@ final class LanternServer extends _Core
   final int Function() _clock;
   Future<void> _cheatsTail = Future<void>.value();
   final SaveOptions? _saves;
+  final AppBackupOptions? _appBackups;
+  AppBackupsMode _appBackupsMode;
   final RequestStore? _requests;
   final SyncStore? _sync;
   final int _syncItems;
   final _Serial _syncLock = _Serial();
   final Future<SigningKey>? _grantKey;
   final int _grantLifetime;
+  final SourceNamer? _sourceNamer;
+  @override
+  final Pacer? _pacer;
   final EventHub? _hub;
   final EventOptions? _eventOptions;
   final Map<String, int> _openStreams = <String, int>{};
   final _Serial _savesLock = _Serial();
+  final _Serial _appBackupsLock = _Serial();
   final _Serial _requestsLock = _Serial();
   final ActivityStore? _activity;
   final int _activityDays;
@@ -423,7 +522,19 @@ final class LanternServer extends _Core
   final _Limiter _messageMinute;
   final _Limiter _messageDay;
   final _Serial _messagesLock = _Serial();
+  final _Underway _underway = _Underway();
   int? _messagesPurged;
+  MessageParts _parts;
+  // Whether the views kept are still to be erased, the server taking none
+  bool _viewsToErase;
+  // Whether the consoles messages were chosen for are, it having no telemetry
+  bool _targetsToErase;
+  final Map<String, Map<String, String>> _rankingTitles;
+
+  /// What the consoles say of themselves (SPEC.md § 5.10), for the server's own
+  /// pages; `null` without [ServerOptions.telemetry]. Call its
+  /// [TelemetryRecords.sweep] once a day.
+  late final TelemetryRecords? telemetry;
 
   LanternServer._(this._lib, ServerOptions o, this._fixed, this._origins)
     : _uid = o.uid,
@@ -450,11 +561,17 @@ final class LanternServer extends _Core
       _bodyIdle = o.bodyIdleTimeout,
       _gate = o.auth == null ? null : _Gate(o.auth!),
       _saves = o.saves,
+      _appBackups = o.appBackups,
+      _appBackupsMode = o.appBackups?.mode ?? AppBackupsMode.off,
       _requests = o.requests,
       _activity = o.activityDays > 0 ? o.activity : null,
       _activityDays = o.activity == null ? 0 : o.activityDays,
       _messages = o.messages,
       _messageLimits = o.messageLimits,
+      _parts = o.messageParts,
+      _viewsToErase = o.messages != null && !o.messageParts.views,
+      _targetsToErase = o.messages != null && o.telemetry == null,
+      _rankingTitles = {...defaultRankingTitles, ...o.rankingTitles},
       _messageMinute = _Limiter(o.messageLimits.perMinute, 60),
       _messageDay = _Limiter(o.messageLimits.perDay, 86400),
       _sync = o.sync,
@@ -465,11 +582,46 @@ final class LanternServer extends _Core
           ? SigningKey.fromSeed(_drawSecret(o.entropy))
           : SigningKey.fromSeed(o.peers!.seed!),
       _grantLifetime = o.peers?.lifetime ?? 600,
+      _sourceNamer = o.peers?.sources,
+      _pacer = o.pace,
       _hub = o.events == null
           ? null
-          : EventHub(keep: o.events!.keep, entropy: o.entropy),
+          : EventHub(
+              o.events!.store ?? MemoryEvents(entropy: o.entropy),
+              keep: o.events!.keep,
+            ),
       _eventOptions = o.events,
+      maintenance =
+          o.maintenance ??
+          ServerMaintenance(
+            clock: identical(o.clock, _systemClock)
+                ? null
+                : () => DateTime.fromMillisecondsSinceEpoch(
+                    o.clock() * 1000,
+                    isUtc: true,
+                  ),
+          ),
+      queue = o.queue,
       _clock = o.clock {
+    if (_hub != null) {
+      _unwatched = maintenance.listen(_announceMaintenance);
+    }
+    final kept = o.telemetry;
+    telemetry = kept == null
+        ? null
+        : TelemetryRecords(
+            kept,
+            devices: _deviceIds,
+            exists: (user) async =>
+                await _pairingGate().auth.accounts.account(user) != null,
+            clock: _now,
+            unchosen: _unchosen,
+            settings: o.telemetrySettings,
+          );
+    if (_viewsToErase || _targetsToErase) {
+      // At once; what fails is tried again with the next message
+      unawaited(_messagesLock.run(_eraseUnshared).catchError((Object _) {}));
+    }
     final hub = _hub;
     if (hub != null || _requests != null) {
       _lib.subscribe((List<LibraryChange> changes) {
@@ -558,13 +710,15 @@ final class LanternServer extends _Core
     final saves = options.saves;
     if (auth == null &&
         (saves != null ||
+            options.appBackups != null ||
             options.requests != null ||
             options.sync != null ||
             options.activity != null ||
-            options.messages != null)) {
+            options.messages != null ||
+            options.telemetry != null)) {
       throw const DocumentException(
-        'backups, requests, sync, activity and messages belong to accounts: '
-            'give auth',
+        "backups, the apps' own ones, requests, sync, activity, messages and "
+            'telemetry belong to accounts: give auth',
         'auth',
       );
     }
@@ -577,6 +731,29 @@ final class LanternServer extends _Core
     final messageProblem = options.messageLimits.problem;
     if (messageProblem != null) {
       throw DocumentException(messageProblem.$2, messageProblem.$1);
+    }
+    _checkParts(options.messageParts);
+    if (options.telemetry == null &&
+        options.telemetrySettings.uses.isNotEmpty) {
+      throw const DocumentException(
+        'uses of telemetry need a store: give telemetry',
+        'telemetry',
+      );
+    }
+    for (final MapEntry(key: kind, value: titles)
+        in options.rankingTitles.entries) {
+      if (!rankingKinds.contains(kind)) {
+        throw DocumentException(
+          'of ${rankingKinds.join(', ')}',
+          'ranking_titles',
+        );
+      }
+      if (titles.isEmpty || titles.values.any((t) => t.isEmpty)) {
+        throw const DocumentException(
+          'a title by language for each',
+          'ranking_titles',
+        );
+      }
     }
     final motds = options.motds;
     if (motds != null &&
@@ -602,6 +779,10 @@ final class LanternServer extends _Core
           'saves.limits.chunk',
         );
       }
+    }
+    final appProblem = options.appBackups?.limits.problem;
+    if (appProblem != null) {
+      throw DocumentException(appProblem.$2, appProblem.$1);
     }
     List<String>? fixed;
     final platforms = options.platforms;
@@ -637,14 +818,7 @@ final class LanternServer extends _Core
     String event,
     Map<String, Object?> data, [
     EventAudience audience = const EventAudience(),
-  ]) {
-    _hub?.emit(
-      event,
-      data,
-      audience: audience,
-      position: _lib.journal?.position ?? 0,
-    );
-  }
+  ]) => _hub?.emit(event, data, _token, audience: audience);
 
   /// Tells the streams something of the application's own happened (an event
   /// of [type], with [data]); [audience] says who may see it.
@@ -654,12 +828,69 @@ final class LanternServer extends _Core
     EventAudience audience = const EventAudience(),
   }) => _record(type, data, audience);
 
+  /// Says that a turn has come for a device, the [LineCaller.key] of its caller,
+  /// and waits [hold] seconds for it (10 to 600): it learns it by the event
+  /// `turn` (SPEC.md § 18.2), when it listens, and asks for its file again
+  /// without waiting. Nothing without [ServerOptions.events].
+  void turnCame(String key, int hold) {
+    RangeError.checkValueInInterval(
+      hold,
+      queueHoldLeast,
+      queueHoldMost,
+      'hold',
+    );
+    _record('turn', {'schema': docs.schema, 'hold': hold, 'key': key});
+  }
+
+  /// The rankings of the week (SPEC.md § 5.10), whole, for the server's own
+  /// pages: a caller of `GET /sections` gets of each what it may see. `null`
+  /// without the use `rankings` of [telemetry].
+  ///
+  /// The first call of a week counts them: make one each Monday (UTC), or the
+  /// activity, kept for [ServerOptions.activityDays], may no longer hold the
+  /// four weeks that `most-downloaded` needs.
+  Future<Rankings?> rankings() async => (await _ranked()).$1;
+
   /// The server stops: every stream gets `shutdown`, then ends (SPEC.md § 18.2,
   /// L-18.2-2). A client connects again after [retry] seconds at least.
-  void shutdown({int retry = 30}) => _hub?.shutdown(retry);
+  void shutdown({int retry = 30}) {
+    _unwatched?.call(); // no timer of its maintenance keeps the program alive
+    _hub?.shutdown(retry);
+  }
+
+  /// For the routes an application adds beside the server's, once it checked the
+  /// caller and before it answers: `null` when [family] (one of the handshake's
+  /// features) goes on, else the answer to give, the 503 of a maintenance
+  /// (L-4.4-3) or the 401 of a token the server does not know. The server does it
+  /// for its own routes.
+  ///
+  /// [file] is the id of the file about to be sent, if any, and [length] how many
+  /// of its bytes: it goes on when it was begun before the maintenance
+  /// (L-4.4-10).
+  Future<ServerReply?> checkOpen(
+    ServerRequest request,
+    String family, {
+    String? file,
+    int length = 0,
+  }) async {
+    maintenance.follow();
+    ServerReply reply;
+    try {
+      final caller = await _caller(request, signed: false);
+      _checkFamily(request, caller, family, file, length);
+      return null;
+    } on ServerProblem catch (problem) {
+      reply = _problemReply(request, problem);
+    } on Object catch (error) {
+      reply = _problemReply(request, _failed(request, error));
+    }
+    _decorate(request, reply);
+    return reply;
+  }
 
   /// The most a request body may be: a longer one is a 413. Save backups sent
-  /// in one request may make it longer than [bodyLimit].
+  /// in one request, the apps' own ones and telemetry may make it longer than
+  /// [bodyLimit].
   int get requestBodyLimit => _bodyMax;
 
   /// The most a request body may take in all ([ServerOptions.bodyTimeout]).
@@ -670,8 +901,13 @@ final class LanternServer extends _Core
 
   @override
   int get _bodyMax {
-    final body = _saves?.limits.body ?? 0;
-    return body > bodyLimit ? body : bodyLimit;
+    // The settings of telemetry and the mode of the apps' own backups may
+    // change while the server runs
+    return [
+      telemetry == null ? bodyLimit : telemetrySizeLimit,
+      _saves?.limits.body ?? 0,
+      _appBackups?.limits.size ?? 0,
+    ].reduce(max);
   }
 
   /// Whether [path] is one of the server's: the handshake, or below its base.
@@ -739,6 +975,8 @@ final class LanternServer extends _Core
   }
 
   Future<ServerReply> _route(ServerRequest request) async {
+    // What it tells is told before any answer says it (L-4.4-13)
+    maintenance.follow();
     final path = request.path;
     final notFound = ServerProblem.notFound('No such route on this server.');
     final gate = _gate;
@@ -776,6 +1014,7 @@ final class LanternServer extends _Core
         if (request.method != 'POST') {
           throw ServerProblem.methodNotAllowed(['POST']);
         }
+        _checkFamily(request, _anonymous(gate.auth.public), 'pairing');
         return _pairStart(request);
       }
       if (segments.length == 2 &&
@@ -784,6 +1023,7 @@ final class LanternServer extends _Core
         if (request.method != 'GET') {
           throw ServerProblem.methodNotAllowed(['GET']);
         }
+        _checkFamily(request, _anonymous(gate.auth.public), 'pairing');
         return _pairPoll(request, segments[1]);
       }
     }
@@ -800,19 +1040,54 @@ final class LanternServer extends _Core
         _Route('library', ['GET', 'HEAD'], (r, c, s) => _file(r, c, s[1])),
       ..._familyRoutes(segments),
     ];
+    if (segments.first == 'telemetry') {
+      await telemetry?.refresh();
+    }
     // A route of a family the server does not have is not one; so a method of
     // a family it has not (writing cheat sets) is one the route does not take.
     routes.removeWhere((r) => !_offers(r.family));
     if (routes.isEmpty) {
       throw notFound;
     }
+    // A long poll waits, and writes nothing; deleting an account waits for the
+    // others
+    final waits =
+        segments[0] == 'events' ||
+        segments[0] == 'changes' ||
+        (request.method == 'DELETE' &&
+            segments.length == 3 &&
+            segments[0] == 'admin' &&
+            segments[1] == 'users');
+    Future<ServerReply> answer() => _answer(request, routes, segments);
+    return waits ? answer() : _underway.run(answer);
+  }
+
+  /// The answer of the route of [routes] that takes [request], for the caller
+  /// its token says.
+  Future<ServerReply> _answer(
+    ServerRequest request,
+    List<_Route> routes,
+    List<String> segments,
+  ) async {
     final caller = await _caller(request);
     final route = routes.where((r) => r.methods.contains(request.method));
     if (route.isEmpty) {
       final allowed = <String>{for (final r in routes) ...r.methods}.toList();
       throw ServerProblem.methodNotAllowed(allowed);
     }
-    _allow(caller, _scopeOfFamily(route.first.family));
+    _allow(caller, _scopeHere(route.first.family));
+    // A file begun before the maintenance goes on: _file looks
+    if (segments.first != 'files') {
+      final waits =
+          segments.length == 1 &&
+          segments.first == 'changes' &&
+          _query(request).containsKey('wait');
+      _checkFamily(
+        request,
+        caller,
+        familyOfRoute(segments.first, waits: waits) ?? route.first.family,
+      );
+    }
     return route.first.handler(request, caller, segments);
   }
 
@@ -872,36 +1147,9 @@ final class LanternServer extends _Core
   /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
   /// `<base>/v1/`, for every caller.
   Future<ServerReply> _handshake(ServerRequest request, Caller caller) async {
+    await telemetry?.refresh();
     final apps = await _allApps();
-    final features = <String, int>{for (final f in vocabulary.families) f: 0};
-    // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-    for (final family in const [
-      'library',
-      'titles',
-      'changes',
-      'sections',
-      'homebrew',
-      'cheats',
-      'saves',
-      'encrypted_saves',
-      'requests',
-      'admin',
-      'account',
-      'messages',
-      'events',
-      'sync',
-      'peers',
-      'deltas',
-    ]) {
-      if (_offers(family) && _allows(caller, _scopeOfFamily(family))) {
-        features[family] = docs.schema;
-      }
-    }
-    // Whoever reaches the server may pair, with a key (SPEC.md § 4.2).
-    if (_gate != null) {
-      features['pairing'] = docs.schema;
-      features['signatures'] = docs.schema;
-    }
+    final features = _featuresOf(caller);
     final gate = _gate;
     final about = _about;
     final texts = _motds ?? (_motd == null ? about?.texts : null);
@@ -913,10 +1161,21 @@ final class LanternServer extends _Core
     final language = motd != null || about?.text != null || about?.texts != null
         ? chosen
         : null;
+    final (said, spoken) = _maintenanceFor(
+      caller,
+      language == null ? _languages(request) : [language],
+      features,
+    );
     final messages =
         _messages != null &&
             (_allows(caller, 'messages') || _allows(caller, 'admin'))
         ? _messageLimits
+        : null;
+    final parts = messages == null ? const MessageParts.none() : _parts;
+    final telemetered = features['telemetry'] == docs.schema ? telemetry : null;
+    final asked = telemetered?.settings;
+    final appLimits = features['app_backups'] == docs.schema
+        ? _appBackups?.limits
         : null;
     final hello = Handshake(
       schema: docs.schema,
@@ -964,6 +1223,28 @@ final class LanternServer extends _Core
         messagesPerDay: messages?.perDay,
         messagesKept: messages?.kept,
         messageDays: messages?.days,
+        messageLevels: parts.quiet ? parts.levels : null,
+        messageDisplays: parts.displays.isEmpty ? null : parts.displays,
+        messageActions: parts.actions.isEmpty ? null : parts.actions,
+        messageRich: parts.rich == 0 ? null : parts.rich,
+        messageImage: parts.image == 0 ? null : parts.image,
+        messageViews: parts.views ? true : null,
+        appBackupSize: appLimits?.size,
+        appBackupsKept: appLimits?.kept,
+        appBackupsNew:
+            appLimits != null && _appBackupsMode == AppBackupsMode.closed
+            ? false
+            : null,
+        telemetrySize: asked?.size,
+        telemetryDays: asked?.days,
+        // Without it, there is no limit (L-5.10-35)
+        telemetryHistoryDays: asked != null && asked.uses.contains('history')
+            ? asked.historyDays
+            : null,
+        // L-5.10-46
+        rankingsAccounts: asked != null && asked.uses.contains('rankings')
+            ? asked.rankingsAccounts
+            : null,
       ),
       peers: features['peers'] == docs.schema
           ? HandshakePeers(
@@ -971,10 +1252,12 @@ final class LanternServer extends _Core
               grantLifetime: _grantLifetime,
             )
           : null,
-      language: language,
+      telemetry: telemetered?.announced,
+      language: spoken ?? language,
+      maintenance: said,
     );
     final reply = await _jsonReply(request, 200, hello.toJson());
-    if (language != null) {
+    if (hello.language case final language?) {
       reply.headers.set('Content-Language', language);
     }
     return reply;
@@ -1127,8 +1410,25 @@ final class LanternServer extends _Core
       throw ServerProblem.notFound('No such file.');
     }
     final file = await _lib.file(id);
+    final asked = _rangeOf(request, file);
+    var length = 0;
+    if (asked is! _Unsatisfiable) {
+      length = switch (asked) {
+        _ when request.method != 'GET' => 0,
+        _Bytes(:final first, :final last) => last - first + 1,
+        _ => file.size,
+      };
+      _checkFamily(request, caller, 'library', id, length);
+    }
+    final waits = length > 0 && await _inLine(request, caller, file, length);
     final reply = _serveFile(request, file);
     if (request.method == 'GET' && reply.status < 300) {
+      // What the application says of it goes first
+      final said =
+          await _saidPace(request, caller, file) ?? (waits ? 'busy' : null);
+      if (said != null) {
+        reply.headers.set(paceHeader, said);
+      }
       await _noteDownload(caller, id);
     }
     return reply;
@@ -1173,6 +1473,34 @@ final class _Serial {
       done.complete();
     }
   }
+}
+
+/// What is being done with what the accounts have, so that what a deleted
+/// account leaves is erased after it.
+///
+/// A request reads its token, then writes. An account deleted in between would
+/// leave what the request writes to whoever is given its name next (L-5.7-7).
+/// So the account goes first, which no request that starts later passes; then
+/// [settle] waits for those that had started, and only then is what is kept of
+/// it erased.
+final class _Underway {
+  final Set<Future<void>> _open = {};
+
+  /// Runs [work], which reads whether an account is there, then writes for it.
+  /// Nothing holds it back.
+  Future<T> run<T>(Future<T> Function() work) async {
+    final over = Completer<void>();
+    _open.add(over.future);
+    try {
+      return await work();
+    } finally {
+      _open.remove(over.future);
+      over.complete();
+    }
+  }
+
+  /// Once all the work open now has ended; what starts meanwhile is let be.
+  Future<void> settle() => Future.wait(_open.toList());
 }
 
 enum _Sort {

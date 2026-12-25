@@ -9,11 +9,12 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'client.dart' show SourceTransport;
 import 'download.dart';
 import 'error.dart';
 import 'http.dart' show isLoopback;
 import 'limits.dart' show clip;
-import 'peers.dart' show PeerTransport;
+import 'peers.dart' show PeerTransport, isPrivateAddress;
 import 'safe_files.dart';
 import 'spki.dart';
 import 'transport.dart';
@@ -52,7 +53,15 @@ final class IoTransport implements Transport {
     String? pin,
     List<List<int>> ca = const <List<int>>[],
     Duration timeout = const Duration(seconds: 30),
-  }) {
+  }) => IoTransport._made(verify, pin, ca, timeout, isLoopback);
+
+  factory IoTransport._made(
+    bool verify,
+    String? pin,
+    List<List<int>> ca,
+    Duration timeout,
+    bool Function(String host) direct,
+  ) {
     if (pin != null && !isSha256Hex(pin.toLowerCase())) {
       throw const DocumentException(
         "pin is the SHA-256 of the server key's SPKI, hex",
@@ -73,7 +82,7 @@ final class IoTransport implements Transport {
         ..userAgent = null
         // The platform's proxy settings apply, except to a server on this
         // machine (a proxy cannot reach it, and it is what the tests are).
-        ..findProxy = (uri) => isLoopback(uri.host)
+        ..findProxy = (uri) => direct(uri.host)
             ? 'DIRECT'
             : HttpClient.findProxyFromEnvironment(uri),
       verify,
@@ -264,9 +273,51 @@ final class IoPeerTransport implements PeerTransport {
   void pinSeen(String spki) {}
 }
 
+/// An HTTP transport to the mirrors a grant names, over `dart:io` (SPEC.md
+/// § 19.7): the certificate of the very connection is checked before a byte of
+/// the request is written, by the key the server gave (`spki`) or, without one,
+/// by the CA store. Give the application one, and [close] it.
+final class IoSourceTransport implements SourceTransport {
+  final Duration _timeout;
+  final IoTransport _vouched;
+
+  /// A transport; [ca] holds CA certificates (PEM) to trust beyond the
+  /// platform's roots, [timeout] bounds the wait to connect.
+  IoSourceTransport({
+    List<List<int>> ca = const <List<int>>[],
+    Duration timeout = const Duration(seconds: 10),
+  }) : _timeout = timeout,
+       _vouched = IoTransport._made(true, null, ca, timeout, _direct);
+
+  // No proxy reaches a private network, and it would read the grant.
+  static bool _direct(String host) =>
+      isLoopback(host) || isPrivateAddress(host);
+
+  @override
+  Future<Response> send(
+    Request request, {
+    required Duration timeout,
+    String? spki,
+  }) async {
+    if (spki == null) {
+      return _vouched.send(request, timeout: timeout);
+    }
+    // One client for the request, over the key given and no other
+    final one = IoTransport._made(true, spki, const [], _timeout, _direct);
+    try {
+      return await one.send(request, timeout: timeout);
+    } finally {
+      one.close();
+    }
+  }
+
+  /// Closes the transport; [force] ends the requests under way.
+  void close({bool force = false}) => _vouched.close(force: force);
+}
+
 /// A sink in a file: the download goes to `<path>.part`, which a cut
 /// connection leaves for the next try, and is renamed to `path` on commit.
-final class FileSink implements DownloadSink {
+final class FileSink implements TruncatingSink {
   final File _path;
   final File _part;
   // Closed by _flush, before anything reads the file or moves it.
@@ -328,6 +379,22 @@ final class FileSink implements DownloadSink {
       await _flush();
       if (await _part.exists()) {
         await _part.delete();
+      }
+    } on IOException catch (error) {
+      _fail(error);
+    }
+  }
+
+  @override
+  Future<void> truncate(int size) async {
+    try {
+      await _flush();
+      await refuseLink(_part.path);
+      final file = await _part.open(mode: FileMode.append);
+      try {
+        await file.truncate(size);
+      } finally {
+        await file.close();
       }
     } on IOException catch (error) {
       _fail(error);

@@ -71,6 +71,34 @@ void _checkArchive(Uint8List head, Encryption? encryption) {
 ServerProblem _digestMismatch(String detail) =>
     ServerProblem(422, 'digest_mismatch', detail, title: 'Digest mismatch');
 
+/// The SHA-256 a backup sent in one request must announce (SPEC.md § 9.2); 400
+/// without one, naming the [section].
+String _announcedDigest(ServerRequest request, String section) {
+  final header = request.headers['Content-Digest'];
+  if (header == null) {
+    throw ServerProblem.badRequest(
+      'Content-Digest: sha-256=:<base64>: is required (SPEC.md $section).',
+    );
+  }
+  return digestSha256(header) ??
+      (throw ServerProblem.badRequest(
+        'Content-Digest gives no sha-256 this server reads.',
+      ));
+}
+
+/// The scheme and the key id of a `Lantern-Save-Encryption`, as they come: each
+/// empty when it is not there.
+(String, String) _encryptionField(String raw) {
+  final parts = raw.split(';');
+  for (final part in parts.skip(1)) {
+    final eq = part.indexOf('=');
+    if (eq >= 0 && part.substring(0, eq).trim() == 'key_id') {
+      return (parts.first.trim(), part.substring(eq + 1).trim());
+    }
+  }
+  return (parts.first.trim(), '');
+}
+
 /// A backup's fields, as they come, to check and complete.
 final class _Fields {
   final String? kind;
@@ -288,18 +316,7 @@ extension _Backups on LanternServer {
     final q = _query(request);
     final saves = _savesOf();
     final platform = _saveTarget(request, q, titleId);
-    final header = request.headers['Content-Digest'];
-    if (header == null) {
-      throw ServerProblem.badRequest(
-        'Content-Digest: sha-256=:<base64>: is required (SPEC.md § 9.2).',
-      );
-    }
-    final announced = digestSha256(header);
-    if (announced == null) {
-      throw ServerProblem.badRequest(
-        'Content-Digest gives no sha-256 this server reads.',
-      );
-    }
+    final announced = _announcedDigest(request, '§ 9.2');
     int? version;
     final rawVersion = request.headers['Lantern-Game-Version']?.trim();
     if (rawVersion != null) {
@@ -313,21 +330,8 @@ extension _Backups on LanternServer {
     Encryption? encryption;
     final rawEncryption = request.headers['Lantern-Save-Encryption'];
     if (rawEncryption != null) {
-      final cut = rawEncryption.indexOf(';');
-      final scheme = cut < 0 ? rawEncryption : rawEncryption.substring(0, cut);
-      var keyId = '';
-      if (cut >= 0) {
-        for (final part in rawEncryption.substring(cut + 1).split(';')) {
-          final eq = part.indexOf('=');
-          if (eq >= 0 && part.substring(0, eq).trim() == 'key_id') {
-            keyId = part.substring(eq + 1).trim();
-            break;
-          }
-        }
-      }
-      encryption = _encryptionOf(
-        Encryption(scheme: scheme.trim(), keyId: keyId),
-      );
+      final (scheme, keyId) = _encryptionField(rawEncryption);
+      encryption = _encryptionOf(Encryption(scheme: scheme, keyId: keyId));
     }
     final kind = request.headers['Lantern-Save-Kind'];
     final slot = request.headers['Lantern-Save-Slot'];

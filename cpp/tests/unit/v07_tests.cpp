@@ -579,7 +579,7 @@ namespace
 constexpr std::string_view deltas_handshake = R"({"schema":1,"uid":"6f1c2a8e-4b7d-4e2a-9c31-8d5e2f0a7b14",
     "name":"Living room shelf","base":"/api/lantern","versions":[1],"platforms":["switch"],
     "account":{"state":"active","scopes":["library"],"bound":false},
-    "features":{"library":1,"titles":1,"changes":1,"sections":0,"homebrew":1,"saves":1,"cheats":1,"requests":1,
+    "features":{"library":1,"queue":1,"titles":1,"changes":1,"sections":0,"homebrew":1,"saves":1,"cheats":1,"requests":1,
                 "pairing":1,"signatures":1,"admin":0,"events":1,"peers":1,"sync":0,"encrypted_saves":0,"deltas":1},
     "auth":{"bearer_only":true,"skew":300},
     "peers":{"key":"FkDVKwFG57y5KAWiHAahZeQ1pO2FxI5AehF/nZjLXq8=","grant_lifetime":600},
@@ -619,16 +619,20 @@ struct Sources
     Sources(const Sources&)            = delete;
     Sources& operator=(const Sources&) = delete;
 
-    Sources()
+    explicit Sources(
+        PaceWatch* watch = nullptr, ServerMaintenance* maintenance = nullptr, ServerLine* line = nullptr)
         : update(make_update())
         , index_body(update.index)
     {
         update.target.url = update.target_url;
         ClientConfig config;
-        config.origin     = "https://shelf.example.org";
-        config.user_agent = "LanternTests/0.7";
-        config.platform   = "switch";
-        auto made         = Client::create(transport, config);
+        config.origin      = "https://shelf.example.org";
+        config.user_agent  = "LanternTests/0.7";
+        config.platform    = "switch";
+        config.pace        = watch;
+        config.maintenance = maintenance;
+        config.line        = line;
+        auto made          = Client::create(transport, config);
         REQUIRE(made);
         client.emplace(std::move(*made));
         transport.respond = [this](const Recorded& r) { return answer(r); };
@@ -831,6 +835,125 @@ TEST_CASE("client: a file put together from a seed and two ranges")
     CHECK(same.bytes == s.update.new_file);
     CHECK(nothing->from_ranges == 0);
     CHECK(s.transport.requests.size() == 1);
+}
+
+TEST_CASE("client: a maintenance stops a differential download, which then goes on (4.4)")
+{
+    lantern::test::TestMaintenance maintenance;
+    lantern::test::Patient watch(maintenance);
+    Sources s(&watch, &maintenance);
+    const std::array<Seed, 1> seeds { Seed(s.update.old_file) };
+    bool active         = false;
+    s.transport.respond = [&](const Recorded& r)
+    {
+        // It begins with the second range
+        active
+            = active || (s.server_ranges == 1 && r.header("Range") != nullptr && watch.waited.count() == 0);
+        if (!active || r.url.ends_with("/.well-known/lantern"))
+            return s.answer(r);
+        Answer a;
+        a.status = 503;
+        a.body = R"({"schema":1,"status":503,"code":"maintenance","maintenance":{"active":true,"retry":60}})";
+        return a;
+    };
+    watch.each = [&] { active = false; };
+    Collect sink;
+    SUBCASE("waited for")
+    {
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, s.options());
+        REQUIRE(report);
+        CHECK_FALSE(report->whole_file);
+        CHECK(sink.bytes == s.update.new_file);
+        CHECK(sink.restarts == 0);
+        CHECK(s.server_ranges == 2);
+        CHECK(watch.waited == std::chrono::minutes(1));
+    }
+    SUBCASE("or not: what came is kept, not thrown away to read the file whole")
+    {
+        watch.waits = false;
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, s.options());
+        REQUIRE_FALSE(report);
+        CHECK(report.error().code() == Code::maintenance);
+        CHECK(sink.restarts == 0);
+        CHECK_FALSE(sink.bytes.empty());
+        CHECK(s.server_wholes == 0);
+    }
+}
+
+TEST_CASE("client: a differential download waits for its turn, and goes on (25.5)")
+{
+    lantern::test::TestLine line;
+    lantern::test::Queued watch(line);
+    Sources s(&watch, nullptr, &line);
+    const std::array<Seed, 1> seeds { Seed(s.update.old_file) };
+    bool open           = false;
+    bool ended          = false;
+    s.transport.respond = [&](const Recorded& r)
+    {
+        const bool range = r.header("Range") != nullptr;
+        // The turn ends with the second range
+        open = open || (s.server_ranges == 1 && range && !ended);
+        if (r.url.ends_with("/v1/queue"))
+        {
+            Answer a;
+            a.status = r.method == "DELETE" ? 204 : 200;
+            a.body   = open ? R"({"schema":1,"state":"waiting","position":2,"retry":30,"keep":900})"
+                            : R"({"schema":1,"state":"turn"})";
+            if (a.status == 204)
+                a.body.clear();
+            return a;
+        }
+        if (!open || !range)
+            return s.answer(r);
+        CHECK(r.header("Lantern-Queue") != nullptr);
+        Answer a;
+        a.status = 503;
+        a.headers.emplace_back("Retry-After", "30");
+        a.body = R"({"schema":1,"status":503,"code":"queued",)"
+                 R"("queue":{"state":"waiting","position":2,"retry":30,"keep":900}})";
+        return a;
+    };
+    Collect sink;
+    SUBCASE("waited for")
+    {
+        watch.each = [&]
+        {
+            if (watch.waited >= std::chrono::hours(1))
+            {
+                open  = false;
+                ended = true;
+            }
+        };
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, s.options());
+        REQUIRE(report);
+        CHECK_FALSE(report->whole_file);
+        CHECK(sink.bytes == s.update.new_file);
+        CHECK(sink.restarts == 0);
+        CHECK(watch.waited >= std::chrono::hours(1));
+        CHECK(watch.waited <= std::chrono::hours(1) + std::chrono::seconds(30));
+    }
+    SUBCASE("or given up: what came is kept, and the place given back")
+    {
+        SUBCASE("by its place")
+        {
+            watch.waits = false;
+        }
+        SUBCASE("in a pause")
+        {
+            watch.goes_on = false;
+        }
+        const auto report
+            = s.client->download_with_seeds(s.update.target, s.update.chunks, seeds, sink, s.options());
+        REQUIRE_FALSE(report);
+        CHECK(report.error().category() == (watch.waits ? Category::usage : Category::protocol));
+        CHECK(sink.restarts == 0);
+        CHECK_FALSE(sink.bytes.empty());
+        CHECK(s.server_wholes == 0);
+        CHECK(s.transport.requests.back().method == "DELETE");
+    }
 }
 
 TEST_CASE("client: a verified prefix kept by the app is one more seed (Annex B.4)")

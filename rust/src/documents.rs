@@ -79,3 +79,13 @@ pub fn parse<T: DeserializeOwned>(raw: &[u8], known: i64, location: &str) -> Res
 /// The scheme of end-to-end encrypted save backups (SPEC.md § 9.4), named in a
 /// save's `encryption` and in `Lantern-Save-Encryption`.
 pub(crate) const E2E_SCHEME: &str = "lantern-save-e2e-1";
+/// The scheme of the apps' own backups (SPEC.md § 9.5), named in a backup's
+/// `encryption` and in `Lantern-Save-Encryption`.
+pub(crate) const APP_E2E_SCHEME: &str = "lantern-app-e2e-1";
+/// The first 8 bytes of an app's own backup.
+pub(crate) const APP_MAGIC: &[u8; 8] = b"LTNAPP01";
+/// The bytes of the smallest one: its header and an empty chunk's tag.
+pub(crate) const APP_BACKUP_LEAST: usize = 104;
+/// The bytes of the largest one a server may take (SPEC.md § 9.5): 64 MiB.
+#[cfg(any(feature = "e2e", feature = "server"))]
+pub(crate) const APP_BACKUP_MOST: u64 = 64 << 20;

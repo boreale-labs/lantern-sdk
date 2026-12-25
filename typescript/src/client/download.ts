@@ -85,6 +85,11 @@ export interface DownloadSink {
   reset(): Promise<void>;
   commit(): Promise<void>;
   /**
+   * Optional, for a download checked chunk by chunk (SPEC.md § 22.5) that resumes: keeps the first `size` bytes it
+   * holds alone. A sink without it starts again when a part of what it holds is not whole chunks of the file.
+   */
+  truncate?(size: number): Promise<void>;
+  /**
    * Optional, for a differential download (SPEC.md § 22.3) that resumes from what a cut one left: how many bytes
    * a leftover holds. A sink without it is asked `heldSize()`.
    */
@@ -125,6 +130,17 @@ export class MemorySink implements DownloadSink {
   }
   async commit(): Promise<void> {
     this.#committed = true;
+  }
+  async truncate(size: number): Promise<void> {
+    let last = this.#chunks.pop();
+    while (last !== undefined && this.#size - last.length >= size) {
+      this.#size -= last.length;
+      last = this.#chunks.pop();
+    }
+    if (last === undefined) return;
+    const cut = last.subarray(0, last.length - Math.max(0, this.#size - size));
+    this.#size += cut.length - last.length;
+    this.#chunks.push(cut);
   }
 
   /** The whole file, once the client committed it; a TypeError before. */

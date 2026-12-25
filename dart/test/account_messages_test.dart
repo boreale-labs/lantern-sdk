@@ -16,158 +16,7 @@ import '../example/_demo_library.dart';
 import 'support/scripted.dart' as scripted;
 import 'support/scripted.dart' show Scripted, document, hello, shelf;
 import 'support/served.dart';
-
-const String api = '$demoBase/v1';
-const String game = '0100AB1200010000';
-const String absent = '0500ABCDEF120000';
-const List<String> all = [
-  'library',
-  'saves',
-  'requests',
-  'account',
-  'messages',
-];
-
-Map<String, Object?> map(Object? v) =>
-    (v! as Map<Object?, Object?>).cast<String, Object?>();
-List<Map<String, Object?>> items(Raw r) => [
-  for (final i in r.json['items']! as List<Object?>) map(i),
-];
-
-/// A server with two accounts, `lea` and `noa`, each with a device, and an
-/// administrator, `ada`.
-final class Shelf {
-  final Running running;
-  final Map<String, String> ids = <String, String>{};
-  int now = 1800000000;
-  int _drawn = 0;
-
-  Shelf._(this.running);
-
-  static Future<Shelf> start({
-    ActivityStore? activity,
-    int activityDays = 30,
-    MessageStore? messages,
-    MessageLimits limits = const MessageLimits(),
-    EventOptions? events,
-  }) async {
-    late Shelf shelf;
-    final running = await _start(
-      () => shelf.now,
-      activity,
-      activityDays,
-      messages,
-      limits,
-      events,
-    );
-    shelf = Shelf._(running);
-    addTearDown(running.stop);
-    for (final (name, scopes) in [
-      ('lea', all),
-      ('noa', all),
-      ('ada', const ['library', 'admin']),
-    ]) {
-      running.accounts.insert(AccountInfo(name, scopes, created: shelf.now));
-      shelf.pair(name, name, scopes: scopes);
-    }
-    return shelf;
-  }
-
-  static Future<Running> _start(
-    int Function() clock,
-    ActivityStore? activity,
-    int activityDays,
-    MessageStore? messages,
-    MessageLimits limits,
-    EventOptions? events,
-  ) {
-    var ready = false;
-    final started = startServer(
-      () => ready ? clock() : 1800000000,
-      activity,
-      activityDays,
-      messages,
-      limits,
-      events,
-    );
-    return started.whenComplete(() => ready = true);
-  }
-
-  LanternServer get server => running.server;
-
-  void pair(
-    String user,
-    String device, {
-    List<String> scopes = all,
-    RatingCap? cap,
-    ClientApp? app,
-  }) {
-    running.tokens.insert(
-      tokenHash('tok_$device'),
-      TokenRecord(
-        id: ids[device] = 'd_$device',
-        account: user,
-        device: device,
-        scopes: scopes,
-        created: now,
-        ratingCap: cap,
-        app: app,
-      ),
-    );
-  }
-
-  Future<Raw> call(
-    String who,
-    String method,
-    String path, [
-    Object? json,
-    Map<String, String> headers = const {},
-  ]) => raw(
-    running,
-    method,
-    path.startsWith('/api') ? path : '$api$path',
-    headers: {'Authorization': 'Bearer tok_$who', ...headers},
-    json: json,
-  );
-
-  String cid() => 'client-id-${'${++_drawn}'.padLeft(10, '0')}';
-
-  Future<Raw> write([
-    String text = 'Hello',
-    Map<String, Object?> more = const {},
-    String who = 'lea',
-  ]) => call(who, 'POST', '/messages', {
-    'schema': 1,
-    'client_id': cid(),
-    'body': text,
-    ...more,
-  });
-
-  Future<Raw> answer(String text, Map<String, Object?> more) => call(
-    'ada',
-    'POST',
-    '/admin/messages',
-    {'schema': 1, 'client_id': cid(), 'body': text, ...more},
-  );
-}
-
-Future<Running> startServer(
-  int Function() clock,
-  ActivityStore? activity,
-  int activityDays,
-  MessageStore? messages,
-  MessageLimits limits,
-  EventOptions? events,
-) => start(
-  pairs: true,
-  backups: true,
-  clock: clock,
-  activity: activity,
-  activityDays: activityDays,
-  messages: messages,
-  messageLimits: limits,
-  events: events,
-);
+import 'support/shelf.dart';
 
 void main() {
   group('the account (SPEC.md § 5.8)', () {
@@ -187,6 +36,8 @@ void main() {
         'requests': 0,
         'messages': 0,
         'unread': 0,
+        'unread_quiet': 0,
+        'telemetry': 0,
       });
       final little = (await s.call('phone', 'GET', '/account')).json;
       expect(little.containsKey('scopes'), isFalse);
@@ -738,7 +589,13 @@ void main() {
       }
       final wrote = (await s.write()).json['id'];
       expect(await events('lea'), [
-        {'schema': 1, 'id': wrote, 'from': 'account', 'unread': 0},
+        {
+          'schema': 1,
+          'id': wrote,
+          'from': 'account',
+          'unread': 0,
+          'unread_quiet': 0,
+        },
       ]);
       expect(await events('ada'), [
         {'schema': 1, 'id': wrote, 'from': 'account', 'user': 'lea'},
@@ -746,10 +603,17 @@ void main() {
       expect(await events('noa'), isEmpty);
       final said = (await s.answer('Hi all', {'everyone': true})).json['id'];
       expect(await events('noa'), [
-        {'schema': 1, 'id': said, 'from': 'server', 'unread': 1},
+        {
+          'schema': 1,
+          'id': said,
+          'from': 'server',
+          'level': 'info',
+          'unread': 1,
+          'unread_quiet': 0,
+        },
       ]);
       expect(await events('ada'), [
-        {'schema': 1, 'id': said, 'from': 'server'},
+        {'schema': 1, 'id': said, 'from': 'server', 'level': 'info'},
       ]);
       await events('lea');
       await s.call('lea', 'POST', '/messages/read', {
@@ -757,7 +621,7 @@ void main() {
         'up_to': said,
       });
       expect(await events('lea'), [
-        {'schema': 1, 'unread': 0},
+        {'schema': 1, 'unread': 0, 'unread_quiet': 0},
       ]);
       expect(await events('ada'), isEmpty);
       expect(await events('noa'), isEmpty);

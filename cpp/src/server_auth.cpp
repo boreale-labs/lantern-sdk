@@ -121,40 +121,72 @@ enum class NonceResult : std::uint8_t
     full,
 };
 
-// A nonce is kept for twice the window, per key (L-5.4-9), and taken once.
-NonceResult take_nonce(
-    const ServerState& state, std::string_view keyid, std::string_view nonce, std::int64_t now)
+// Forgets the nonces whose time is over, the oldest first: the others are not looked at. The caller holds the
+// mutex.
+void forget_nonces(detail::AuthRuntime& runtime, std::int64_t now)
+{
+    const auto later = [](const auto& a, const auto& b) { return a.until > b.until; };
+    const auto leave = [](auto& counts, auto* count)
+    {
+        if (count == nullptr || --count->second != 0)
+            return;
+        if (const auto found = counts.find(count->first); found != counts.end())
+            counts.erase(found);
+    };
+    while (!runtime.nonce_ends.empty() && runtime.nonce_ends.front().until <= now)
+    {
+        std::ranges::pop_heap(runtime.nonce_ends, later);
+        const detail::AuthRuntime::NonceEnd over = runtime.nonce_ends.back();
+        runtime.nonce_ends.pop_back();
+        leave(runtime.nonce_counts, over.of_key);
+        leave(runtime.nonce_networks, over.of_network);
+        if (const auto found = runtime.nonces.find(*over.nonce); found != runtime.nonces.end())
+            runtime.nonces.erase(found);
+    }
+}
+
+// A nonce is kept for twice the window, per key (L-5.4-9), and taken once. One key holds a tenth of the
+// memory at most and one network its own share, so that a device, or one that pairs many keys, is refused
+// alone; the memory as a whole stays bounded, and nothing live is dropped.
+NonceResult take_nonce(const ServerState& state, const ServerRequest& request, std::string_view keyid,
+    std::string_view nonce, std::int64_t now)
 {
     String key(keyid, state.allocator);
     key.push_back(' ');
     key.append(nonce);
+    // An address that many clients share has no share of its own: a fleet behind a proxy is not one device
+    const String network         = request.remote_shared ? String(state.allocator)
+                                                         : detail::limiter_key(request.remote, state.allocator);
     detail::AuthRuntime& runtime = state.runtime;
     const std::scoped_lock lock(runtime.mutex);
-    if (now >= runtime.next_prune || runtime.nonces.size() >= state.nonce_limit)
-    {
-        std::erase_if(runtime.nonces, [&](const auto& entry) { return entry.second <= now; });
-        runtime.next_prune = now + static_cast<std::int64_t>(state.skew);
-        // The counts follow what is left
-        runtime.nonce_counts.clear();
-        for (const auto& entry : runtime.nonces)
-            ++runtime.nonce_counts[String(entry.first.substr(0, entry.first.find(' ')), state.allocator)];
-    }
-    const auto found = runtime.nonces.find(key);
-    if (found != runtime.nonces.end() && found->second > now)
+    forget_nonces(runtime, now);
+    if (runtime.nonces.contains(key))
         return NonceResult::replayed;
-    if (found == runtime.nonces.end())
+    if (runtime.nonces.size() >= state.nonce_limit)
+        return NonceResult::full;
+    const auto held = [](const auto& counts, const String& of)
     {
-        if (runtime.nonces.size() >= state.nonce_limit)
-            return NonceResult::full;
-        // One key holds three quarters of the memory at most, so that a device that signs without end
-        // cannot leave the others a 429 (the memory as a whole stays bounded, and nothing live is dropped)
-        const std::uint64_t share = (std::uint64_t { state.nonce_limit } * 3 + 3) / 4;
-        std::uint32_t& held       = runtime.nonce_counts[String(keyid, state.allocator)];
-        if (held >= share)
-            return NonceResult::full;
-        ++held;
+        const auto found = counts.find(of);
+        return found == counts.end() ? std::uint32_t { 0 } : found->second;
+    };
+    const String keyed(keyid, state.allocator);
+    if (held(runtime.nonce_counts, keyed) >= std::max<std::uint32_t>(state.nonce_limit / 10, 1)
+        || (!network.empty() && held(runtime.nonce_networks, network) >= state.nonce_network_limit))
+        return NonceResult::full;
+
+    detail::AuthRuntime::NonceEnd end;
+    end.until  = now + 2 * static_cast<std::int64_t>(state.skew);
+    end.nonce  = &*runtime.nonces.insert(std::move(key)).first;
+    end.of_key = &*runtime.nonce_counts.try_emplace(keyed, 0U).first;
+    ++end.of_key->second;
+    if (!network.empty())
+    {
+        end.of_network = &*runtime.nonce_networks.try_emplace(network, 0U).first;
+        ++end.of_network->second;
     }
-    runtime.nonces.insert_or_assign(std::move(key), now + 2 * static_cast<std::int64_t>(state.skew));
+    runtime.nonce_ends.push_back(end);
+    std::ranges::push_heap(
+        runtime.nonce_ends, [](const auto& a, const auto& b) { return a.until > b.until; });
     return NonceResult::taken;
 }
 
@@ -245,7 +277,7 @@ std::optional<ProblemError> verify_signature(
                 "The signature is not of the form SPEC.md 5.4 gives, or does not verify.", with_token,
                 has_body, key);
     }
-    switch (take_nonce(state, verdict.keyid, verdict.nonce, now))
+    switch (take_nonce(state, request, verdict.keyid, verdict.nonce, now))
     {
         case NonceResult::taken:
             break;
@@ -364,144 +396,6 @@ std::int64_t rate_wait(std::pmr::unordered_map<String, Vector<std::int64_t>>& hi
     return rate_limit(hits, swept, key, count, window, now, record, allocator);
 }
 
-namespace
-{
-
-// An IPv6 address as text (a zone and brackets are dropped; the last two groups may be dotted), as 16 bytes.
-std::optional<std::array<std::uint8_t, 16>> ipv6_bytes(std::string_view text)
-{
-    if (text.size() > 2 && text.front() == '[' && text.back() == ']')
-        text = text.substr(1, text.size() - 2);
-    if (const auto zone = text.find('%'); zone != std::string_view::npos)
-        text = text.substr(0, zone);
-    if (!text.contains(':'))
-        return std::nullopt;
-    std::array<std::uint16_t, 8> before {};
-    std::array<std::uint16_t, 8> after {};
-    std::size_t n_before = 0;
-    std::size_t n_after  = 0;
-    bool gap             = false;
-    std::size_t at       = 0;
-    const auto push      = [&](std::uint16_t group)
-    {
-        auto& list = gap ? after : before;
-        auto& size = gap ? n_after : n_before;
-        if (n_before + n_after >= 8)
-            return false;
-        list[size++] = group;
-        return true;
-    };
-    if (text.starts_with("::"))
-    {
-        gap = true;
-        at  = 2;
-    }
-    else if (text.front() == ':')
-        return std::nullopt;
-    while (at < text.size())
-    {
-        std::size_t end = text.find(':', at);
-        if (end == std::string_view::npos)
-            end = text.size();
-        const std::string_view part = text.substr(at, end - at);
-        if (part.empty())
-            return std::nullopt;
-        if (part.contains('.'))
-        {
-            // A dotted IPv4 address ends the text
-            if (end != text.size())
-                return std::nullopt;
-            std::array<unsigned, 4> octets {};
-            std::size_t index = 0;
-            std::size_t from  = 0;
-            for (;;)
-            {
-                const std::size_t dot = part.find('.', from);
-                const auto piece      = part.substr(from, dot == std::string_view::npos ? dot : dot - from);
-                unsigned value        = 0;
-                const auto parsed     = std::from_chars(piece.data(), piece.data() + piece.size(), value);
-                if (piece.empty() || piece.size() > 3 || parsed.ec != std::errc {}
-                    || parsed.ptr != piece.data() + piece.size() || value > 255 || index == 4)
-                    return std::nullopt;
-                octets[index++] = value;
-                if (dot == std::string_view::npos)
-                    break;
-                from = dot + 1;
-            }
-            if (index != 4 || !push(static_cast<std::uint16_t>(octets[0] << 8U | octets[1]))
-                || !push(static_cast<std::uint16_t>(octets[2] << 8U | octets[3])))
-                return std::nullopt;
-            break;
-        }
-        unsigned value    = 0;
-        const auto parsed = std::from_chars(part.data(), part.data() + part.size(), value, 16);
-        if (part.size() > 4 || parsed.ec != std::errc {} || parsed.ptr != part.data() + part.size()
-            || !push(static_cast<std::uint16_t>(value)))
-            return std::nullopt;
-        at = end;
-        if (at == text.size())
-            break;
-        ++at; // the colon
-        if (at < text.size() && text[at] == ':')
-        {
-            if (gap)
-                return std::nullopt;
-            gap = true;
-            ++at;
-        }
-        else if (at == text.size())
-            return std::nullopt;
-    }
-    if (gap ? n_before + n_after > 7 : n_before != 8)
-        return std::nullopt;
-    std::array<std::uint16_t, 8> groups {};
-    for (std::size_t i = 0; i < n_before; ++i)
-        groups[i] = before[i];
-    for (std::size_t i = 0; i < n_after; ++i)
-        groups[8 - n_after + i] = after[i];
-    std::array<std::uint8_t, 16> bytes {};
-    for (std::size_t i = 0; i < 8; ++i)
-    {
-        bytes[2 * i]     = static_cast<std::uint8_t>(groups[i] >> 8U);
-        bytes[2 * i + 1] = static_cast<std::uint8_t>(groups[i] & 0xFFU);
-    }
-    return bytes;
-}
-
-} // namespace
-
-String limiter_key(std::string_view remote, const Allocator& allocator)
-{
-    const auto bytes = ipv6_bytes(remote);
-    if (!bytes)
-        return String(remote, allocator);
-    const auto& b     = *bytes;
-    const bool mapped = std::all_of(b.begin(), b.begin() + 10, [](std::uint8_t v) { return v == 0; })
-        && b[10] == 0xFF && b[11] == 0xFF;
-    String key(allocator);
-    if (mapped)
-    {
-        for (std::size_t i = 12; i < 16; ++i)
-        {
-            if (i != 12)
-                key.push_back('.');
-            key.append(std::to_string(b[i]));
-        }
-        return key;
-    }
-    // The /64: the first four groups, in full, so that two writings of one network are one key
-    constexpr std::string_view digits = "0123456789abcdef";
-    for (std::size_t i = 0; i < 8; ++i)
-    {
-        if (i != 0 && i % 2 == 0)
-            key.push_back(':');
-        key.push_back(digits[b[i] >> 4U]);
-        key.push_back(digits[b[i] & 0x0FU]);
-    }
-    key.append("::/64");
-    return key;
-}
-
 bool Caller::has(std::string_view scope) const noexcept
 {
     return std::ranges::any_of(scopes, [&](const String& item) { return item == scope; });
@@ -520,6 +414,8 @@ std::expected<Caller, ProblemError> identify(const ServerState& state, const Ser
         = space == std::string_view::npos ? std::string_view {} : trim(text.substr(space + 1));
     if (!equal_fold(scheme, "bearer") || value.empty())
         return std::unexpected(unauthorized(state, "Send a token: Authorization: Bearer <token>.", false));
+    if (auto unread = accounts_unread(state))
+        return std::unexpected(std::move(*unread));
     // A server without accounts issues no token: every one is unknown
     if (state.accounts == nullptr)
         return std::unexpected(unauthorized(state, "Unknown, revoked or expired token.", true));
@@ -594,6 +490,18 @@ std::optional<ProblemError> check_scope(
     return std::nullopt;
 }
 
+std::optional<ProblemError> check_again(const ServerState& state, const ServerRequest& request,
+    std::string_view scope, std::optional<Underway::Work>& work)
+{
+    if (request.stream == nullptr)
+        return std::nullopt;
+    work.emplace(state.underway);
+    const auto still = identify(state, request);
+    if (!still)
+        return still.error();
+    return check_scope(state, *still, scope);
+}
+
 std::optional<ProblemError> check_library(const ServerState& state, const Caller& caller)
 {
     return check_scope(state, caller, "library");
@@ -624,7 +532,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     if (scopes.empty())
         return std::unexpected(bad_request(state,
             "scopes names none of library, saves, cheats, cheats.write, requests, admin, sync.read, "
-            "sync.write, account, messages."));
+            "sync.write, account, messages, app_backups."));
     std::optional<PublicKey> key;
     if (doc.key)
     {
@@ -983,6 +891,7 @@ Result<std::optional<Vector<String>>> Server::approve_pairing(std::string_view c
     const ServerState& state = *state_;
     if (state.accounts == nullptr)
         return fail(Category::usage, "the server has no accounts");
+    const detail::Underway::Work work(state.underway);
     const std::int64_t now = state.clock->unix_seconds();
     const auto account     = state.accounts->account(user, allocator);
     if (!account)

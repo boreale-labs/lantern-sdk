@@ -4,7 +4,7 @@
 //! The server does no input or output of its own: whatever listens (the
 //! [`axum_adapter`], or a few lines over any HTTP server) hands it requests.
 //! It draws no random bytes and reads no clock but the ones it is given
-//! ([`Options`]).
+//! ([`Options`]), and starts no thread.
 //!
 //! ```
 //! use std::sync::Arc;
@@ -37,8 +37,8 @@
 //!
 //! This version serves the family `library` (the handshake, the platforms, the
 //! apps, what a device is missing, and the files with ranges and their
-//! digest), the other families that read it, saves, requests, the
-//! administration, events, the grants of `peers` and `sync`, and the way to a token. Given no [`Auth`], it serves the library
+//! digest), the other families that read it, saves, the apps' own backups, requests, the
+//! administration, events, the grants of `peers`, `sync` and telemetry, and the way to a token. Given no [`Auth`], it serves the library
 //! anonymously, the scope `library` for everyone, and refuses a request that
 //! carries a token with 401, as SPEC.md § 4.2 says of a token the server does
 //! not know. Given an [`Auth`] (accounts and tokens the application keeps), it
@@ -48,7 +48,7 @@
 //! (SPEC.md § 2): the server does not check that a plain request comes from a
 //! loopback address, whatever listens does.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -66,6 +66,8 @@ use crate::generated::models::{
 use crate::homebrew::caseless_key;
 use crate::limits::{NAME, PAGE_ITEMS, clip, load_json_but};
 use crate::missing::missing;
+use crate::telemetry::RANKINGS;
+use crate::transfers::PACE_HEADER;
 use crate::transport::Headers;
 use crate::variants::{FORMAT_WORD, REQUIRES_TOKEN, WORDS_MAX};
 use crate::vocabulary::{CORE_ID, FAMILIES, WORD, is_platform};
@@ -74,58 +76,121 @@ mod about;
 mod account;
 mod activity;
 mod admin;
+mod app_backups;
 mod auth;
 #[cfg(feature = "axum")]
 pub mod axum_adapter;
 mod caps;
+mod change_log;
 mod coding_cache;
 mod cors;
 mod deltas;
 mod discovery;
+mod event_store;
 mod events;
 mod families;
+mod file_app_backups;
+mod file_saves;
 mod files;
+mod folder;
+mod holder;
 mod library;
+mod line;
+mod maintenance;
 pub mod mdns;
+mod message_parts;
 mod messages;
+mod offline;
+mod pace;
 mod paging;
 mod pairing;
 mod peers;
 mod problem;
+mod proxies;
+pub mod rankings;
 mod requests;
 mod respond;
 mod saves;
+mod sources;
 #[cfg(feature = "sqlite")]
 mod sqlite;
+#[cfg(feature = "sqlite")]
+mod sqlite_accounts;
+#[cfg(feature = "sqlite")]
+mod sqlite_events;
+#[cfg(feature = "sqlite")]
+mod sqlite_offline;
+#[cfg(feature = "sqlite")]
+mod sqlite_requests;
+#[cfg(feature = "sqlite")]
+mod sqlite_sync;
 pub mod static_export;
 mod sync;
+mod telemetry;
 mod time;
+mod underway;
 
 pub use about::{ServerAbout, Text};
 pub use activity::{
     ACTIVITY_DAYS_LIMIT, ACTIVITY_LIMIT, ActivityStore, MemoryActivity, StoredActivity,
 };
 pub use admin::{AccountAdmin, AdminError, Invitation};
+pub use app_backups::{
+    AppBackupLimits, AppBackupStore, AppBackupsMode, MemoryAppBackups, StoredAppBackup,
+};
 pub use auth::{
     AccountInfo, Accounts, Approver, Auth, MemoryAccounts, MemoryTokens, StoreError, TokenRecord,
     Tokens, token_hash,
 };
+pub use change_log::{ChangeKind, ChangeLog, LoggedChange, MemoryJournal};
 pub use discovery::Discovery;
+pub use event_store::{EventStore, MemoryEvents, StoredEvent};
 pub use events::{ChangeListener, EventOptions, LibraryChange};
+pub use file_app_backups::FileAppBackups;
+pub use file_saves::FileSaves;
+pub use holder::{Holder, HolderAsk, HolderError, HolderOptions, HolderSave, HolderState, Why};
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
 };
-pub use messages::{MemoryMessages, MessageLimits, MessageStore, StoredMessage, Subject};
+pub use line::{FileLine, LineCaller, LineFile};
+pub use maintenance::{Maintenance, MaintenanceListener, PlannedMaintenance};
+pub use message_parts::MessageParts;
+pub use messages::{
+    MemoryMessages, MessageLimits, MessageStore, NoSuchImage, Recipient, StoredImage,
+    StoredMessage, Subject, Target,
+};
+pub use offline::{
+    MemoryOffline, OfflineAway, OfflineMirrorNamer, OfflineOptions, OfflineQuery, OfflineSettings,
+    OfflineState, OfflineStore, OfflineWork, StoredCard, StoredPermit,
+};
+pub use pace::{PaceQuery, Pacer};
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
-pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem};
+pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem, SaidMaintenance};
+pub use proxies::{CallerAddress, TrustedProxies};
+pub use rankings::Rankings;
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
 pub use saves::{MemorySaves, SAVE_SCHEME, SaveLimits, SaveOptions, SaveStore, UploadSession};
+pub use sources::{SourceNamer, SourceQuery, spread};
 #[cfg(feature = "sqlite")]
-pub use sqlite::{SqliteActivity, SqliteMessages, StoreSchemaError};
+pub use sqlite::{SqliteActivity, SqliteMessages, SqliteTelemetry, StoreSchemaError};
+#[cfg(feature = "sqlite")]
+pub use sqlite_accounts::SqliteAccounts;
+#[cfg(feature = "sqlite")]
+pub use sqlite_events::{SqliteEvents, SqliteJournal};
+#[cfg(feature = "sqlite")]
+pub use sqlite_offline::SqliteOffline;
+#[cfg(feature = "sqlite")]
+pub use sqlite_requests::SqliteRequests;
+#[cfg(feature = "sqlite")]
+pub use sqlite_sync::SqliteSync;
 pub use sync::{
     MemorySync, SYNC_ITEMS, SYNC_ITEMS_LIMIT, SyncError, SyncOverview, SyncRead, SyncStore,
     SyncWriteRequest,
+};
+pub use telemetry::{
+    MemoryTelemetry, StoredTelemetry, TELEMETRY_MOST, TelemetryChange, TelemetryHistory,
+    TelemetryKey, TelemetryRecords, TelemetrySettings, TelemetryStore,
 };
 
 use auth::{Caller, Gate};
@@ -164,8 +229,10 @@ pub struct Request {
     pub body: Vec<u8>,
     /// Whether the request came over TLS: an answer then carries `Strict-Transport-Security`.
     pub secure: bool,
-    /// The address the request came from, when the listener knows it: the key of
-    /// the limits on pairing (SPEC.md § 5.2). `None` puts every caller in one.
+    /// The address the connection came from, when the listener knows it: the key
+    /// of the limits on pairing (SPEC.md § 5.2) and on remembered signatures
+    /// (§ 5.4), unless it is a proxy's ([`Options::trusted_proxies`]). `None`
+    /// puts every caller in one for pairing.
     pub remote: Option<IpAddr>,
 }
 
@@ -207,7 +274,7 @@ pub enum Body {
     Bytes(Vec<u8>),
     /// A body that is not over until the reader says so, and that may wait for its
     /// bytes: a stream of events (SPEC.md § 18.1). It has no length; whatever sends it
-    /// reads it on a thread that may wait. When the caller is gone, it calls `close` (and
+    /// reads it on a thread that may wait (the `axum_adapter` waits without one). When the caller is gone, it calls `close` (and
     /// drops the reader once it can): the stream frees what it held, such as its slot of
     /// [`EventOptions::streams`], and its reader ends.
     Stream {
@@ -294,7 +361,8 @@ pub struct Options {
     pub default_page_size: usize,
     /// The secret that seals cursors; the random bytes of [`Options::new`] by
     /// default, so a cursor given before a restart is then refused as one the
-    /// server never gave. Keep one for cursors that survive restarts.
+    /// server never gave, like the ids of the events and the `since` of the changes. Keep one
+    /// for those that survive restarts, with the stores that do ([`EventOptions::store`]).
     pub secret: Vec<u8>,
     /// How long a cursor is good (one hour by default).
     pub cursor_lifetime: Duration,
@@ -308,6 +376,14 @@ pub struct Options {
     pub hsts: bool,
     /// Its `max-age` in seconds (31536000 by default, six months at least).
     pub hsts_max_age: u32,
+    /// The networks of the reverse proxies in front of the server
+    /// (`10.0.0.0/8`): the limits by address then count a client by its
+    /// `X-Forwarded-For` address, as far as these proxies vouch for it
+    /// ([`TrustedProxies`]). None by default.
+    pub trusted_proxies: Vec<String>,
+    /// Says what slows the files of the library, in `Lantern-Pace` (SPEC.md
+    /// § 6.7, [`Pacer`]); `None`, the default, says nothing.
+    pub pace: Option<Pacer>,
     /// Told of what fails in the server (a library's error), before it answers 500.
     pub on_error: Option<ErrorHook>,
     /// How the server knows who calls and pairs devices (SPEC.md § 5); `None`,
@@ -316,6 +392,16 @@ pub struct Options {
     /// Save backups served (SPEC.md § 9): where they are kept and the limits;
     /// `None`, the default, serves none. They need [`Options::auth`].
     pub saves: Option<SaveOptions>,
+    /// Where the apps' own backups are kept (SPEC.md § 9.5), encrypted on the device under a
+    /// key the server never has, with the scope `app_backups`; `None`, the default, keeps
+    /// none. They need [`Options::auth`]; [`MemoryAppBackups`] keeps them in memory.
+    pub app_backups: Option<Arc<dyn AppBackupStore>>,
+    /// What the owner says of the apps' own backups: [`AppBackupsMode::Off`], the default,
+    /// until they turn them on (L-9.5-1). [`Server::set_app_backups_mode`] changes it while
+    /// the server runs.
+    pub app_backups_mode: AppBackupsMode,
+    /// The limits of the apps' own backups.
+    pub app_backup_limits: AppBackupLimits,
     /// Where the requests for games are kept (SPEC.md § 11); `None`, the
     /// default, serves none. They need [`Options::auth`].
     pub requests: Option<Arc<dyn RequestStore>>,
@@ -345,6 +431,44 @@ pub struct Options {
     pub messages: Option<Arc<dyn MessageStore>>,
     /// The limits of the messages.
     pub message_limits: MessageLimits,
+    /// What the administrators' messages may hold beyond a text (SPEC.md § 5.9):
+    /// levels, displays, blocks, an image, buttons, who saw them.
+    /// [`MessageParts::none`], the default, takes a text alone;
+    /// [`MessageParts::default`] is everything. [`Server::set_message_parts`]
+    /// changes it while the server runs.
+    pub message_parts: MessageParts,
+    /// Where what the accounts' consoles say of themselves is kept, once their user
+    /// agreed (SPEC.md § 5.10), which this server reads: the scope `account`; `None`, the
+    /// default, serves none. It needs [`Options::auth`]; [`MemoryTelemetry`] keeps it in
+    /// memory. What a device that has no token left sent is erased: a [`Tokens::list`] that
+    /// answers nothing when its store fails erases everyone's.
+    pub telemetry: Option<Arc<dyn TelemetryStore>>,
+    /// The sections of telemetry the server wants, every use it makes of them, none by
+    /// default (telemetry is then off), its size and how long it is kept.
+    /// [`TelemetryRecords::set_settings`] changes them while the server runs.
+    pub telemetry_settings: TelemetrySettings,
+    /// What the rankings are called (SPEC.md § 6.5), by kind, one of
+    /// [`RANKINGS`]: each a text or one by language, which says
+    /// neither who nor how many. In English for those it does not name.
+    pub ranking_titles: BTreeMap<String, Text>,
+    /// What the server's owner plans, starts and ends (SPEC.md § 4.4),
+    /// [`Server::maintenance`] in any case. While it lasts, the handshake says
+    /// so, the routes it closes answer 503 `maintenance`, and the files begun
+    /// go on for a while; every stream hears when it begins, changes and ends.
+    /// A host that adds routes of its own asks [`Server::check_open`] first.
+    pub maintenance: Option<Arc<Maintenance>>,
+    /// The application's line for the files of the library, which offers `queue`
+    /// (SPEC.md § 25): asked before the bytes of an app or of a homebrew are sent,
+    /// it says who waits. [`Server::turn_came`] tells a device that its turn has
+    /// come, and [`Server::set_queue`] changes the line while the server runs.
+    /// `None`, the default, sends the files as they are asked.
+    pub queue: Option<Arc<dyn FileLine>>,
+    /// What the server signs for when it is away, which offers `offline` (SPEC.md § 27)
+    /// to the devices whose token a key binds: permits, with which a client goes on with a
+    /// mirror or a console nearby. They need [`Options::auth`] and [`Options::peers`],
+    /// whose grant key signs them. [`Server::set_offline`] changes their settings while the
+    /// server runs; `None`, the default, signs none.
+    pub offline: Option<OfflineOptions>,
     /// The clock, in Unix seconds, for the cursors, the signatures and the
     /// pairings; the system's by default.
     pub clock: Arc<dyn Fn() -> i64 + Send + Sync>,
@@ -374,9 +498,14 @@ impl Options {
             cors_origins: Vec::new(),
             hsts: false,
             hsts_max_age: 31_536_000,
+            trusted_proxies: Vec::new(),
+            pace: None,
             on_error: None,
             auth: None,
             saves: None,
+            app_backups: None,
+            app_backups_mode: AppBackupsMode::Off,
+            app_backup_limits: AppBackupLimits::default(),
             requests: None,
             events: None,
             peers: None,
@@ -385,6 +514,13 @@ impl Options {
             activity_days: 30,
             messages: None,
             message_limits: MessageLimits::default(),
+            message_parts: MessageParts::none(),
+            telemetry: None,
+            telemetry_settings: TelemetrySettings::default(),
+            ranking_titles: BTreeMap::new(),
+            maintenance: None,
+            queue: None,
+            offline: None,
             clock: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -415,6 +551,8 @@ pub struct Server {
     about: Option<about::Presented>,
     activity: activity::Activity,
     messages: Option<messages::Mailbox>,
+    telemetry: Option<telemetry::Records>,
+    ranking_titles: BTreeMap<String, Text>,
     limit: usize,
     size: usize,
     fixed: Option<Vec<String>>,
@@ -424,14 +562,21 @@ pub struct Server {
     pub(crate) origins: HashSet<String>,
     pub(crate) hsts: bool,
     pub(crate) hsts_age: u32,
+    proxies: TrustedProxies,
+    pace: Option<Pacer>,
     on_error: Option<ErrorHook>,
     pub(crate) gate: Option<Gate>,
     saves: Option<SaveOptions>,
     saves_lock: std::sync::Mutex<()>,
+    app_backups: Option<app_backups::Kept>,
     requests: Option<requests::Requests>,
     events: Option<Arc<Hub>>,
     peers: Option<PeersOptions>,
     sync: Option<Arc<dyn SyncStore>>,
+    underway: underway::Underway,
+    maintenance: Arc<Maintenance>,
+    permits: Option<offline::Permits>,
+    queue: std::sync::RwLock<Option<Arc<dyn FileLine>>>,
     pub(crate) clock: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
 
@@ -482,13 +627,15 @@ impl Server {
         }
         if options.auth.is_none()
             && (options.saves.is_some()
+                || options.app_backups.is_some()
                 || options.requests.is_some()
                 || options.sync.is_some()
                 || options.activity.is_some()
-                || options.messages.is_some())
+                || options.messages.is_some()
+                || options.telemetry.is_some())
         {
             return Err(Error::field(
-                "backups, requests, sync data, activity and messages belong to accounts: give auth",
+                "backups, requests, sync data, activity, messages and telemetry belong to accounts: give auth",
                 "auth",
             ));
         }
@@ -498,8 +645,31 @@ impl Server {
                 "activity_days",
             ));
         }
-        if let Err((field, expected)) = options.message_limits.valid() {
+        if let Err((field, expected)) = options
+            .message_limits
+            .valid()
+            .and_then(|()| options.message_parts.valid())
+        {
             return Err(Error::field(expected, field));
+        }
+        let telemetry_settings = options
+            .telemetry_settings
+            .valid()
+            .map_err(|(field, expected)| Error::field(expected, field))?;
+        if options.telemetry.is_none() && !telemetry_settings.uses.is_empty() {
+            return Err(Error::field(
+                "they need telemetry, a store",
+                "telemetry_settings",
+            ));
+        }
+        let bad_title = |(kind, title): (&String, &Text)| {
+            !RANKINGS.contains(&kind.as_str()) || title.is_empty()
+        };
+        if options.ranking_titles.iter().any(bad_title) {
+            return Err(Error::field(
+                "a text for most-played, rising, most-installed or most-downloaded",
+                "ranking_titles",
+            ));
         }
         let about = options
             .about
@@ -509,6 +679,18 @@ impl Server {
         if let Some(peers) = &options.peers {
             peers.valid()?;
         }
+        let permits = match (options.offline, &options.auth, &options.peers) {
+            (None, ..) => None,
+            (Some(offline), Some(_), Some(peers)) => {
+                Some(offline::Permits::new(offline, peers.key.clone())?)
+            }
+            _ => {
+                return Err(Error::field(
+                    "permits need auth, whose devices they are for, and peers, whose key signs them",
+                    "offline",
+                ));
+            }
+        };
         if let Some(sync) = &options.sync
             && !(1..=SYNC_ITEMS_LIMIT).contains(&sync.limit())
         {
@@ -528,6 +710,12 @@ impl Server {
                 ));
             }
         }
+        let app_backups = app_backups::Kept::new(
+            options.app_backups,
+            options.app_backups_mode,
+            options.app_backup_limits,
+        )
+        .map_err(|(field, expected)| Error::field(expected, field))?;
         if let Some(events) = &options.events
             && let Err((field, expected)) = events.valid()
         {
@@ -546,6 +734,7 @@ impl Server {
             sorted.dedup();
             fixed = Some(sorted);
         }
+        let proxies = TrustedProxies::new(&options.trusted_proxies)?;
         let mut origins = HashSet::new();
         for origin in &options.cors_origins {
             if origin != "*" && !cors::ORIGIN.is_match(origin) {
@@ -556,18 +745,26 @@ impl Server {
             }
             origins.insert(origin.clone());
         }
+        let maintenance = options
+            .maintenance
+            .unwrap_or_else(|| Arc::new(Maintenance::new(Arc::clone(&options.clock))));
         let lifetime = i64::try_from(options.cursor_lifetime.as_secs()).unwrap_or(i64::MAX);
         let events = options.events.map(|opts| {
             Arc::new(Hub::new(
                 opts,
                 Since::new(Sealer::new(options.secret.clone())),
+                options.on_error.clone(),
             ))
         });
         if let Some(hub) = &events {
             let epoch = library.journal().map(Journal::epoch).unwrap_or_default();
             library.on_change(events::listener(hub, epoch));
+            maintenance.listen(events::maintenance_listener(hub, &library));
         }
         Ok(Self {
+            underway: underway::Underway::default(),
+            maintenance,
+            queue: std::sync::RwLock::new(options.queue),
             lib: library,
             uid: options.uid,
             name: clip(&options.name, NAME),
@@ -585,7 +782,20 @@ impl Server {
             activity: activity::Activity::new(options.activity, options.activity_days),
             messages: options
                 .messages
-                .map(|store| messages::Mailbox::new(store, options.message_limits)),
+                .map(|store| {
+                    messages::Mailbox::new(
+                        store,
+                        options.message_limits,
+                        options.message_parts,
+                        options.telemetry.is_some(),
+                    )
+                })
+                .transpose()
+                .map_err(|error| Error::Io(error.to_string()))?,
+            telemetry: options
+                .telemetry
+                .map(|store| telemetry::Records::new(store, telemetry_settings)),
+            ranking_titles: options.ranking_titles,
             limit: options.page_limit,
             size: options.default_page_size,
             fixed,
@@ -599,16 +809,20 @@ impl Server {
             origins,
             hsts: options.hsts,
             hsts_age: options.hsts_max_age,
+            proxies,
+            pace: options.pace,
             on_error: options.on_error,
             gate: options.auth.map(Gate::new),
             saves: options.saves,
             saves_lock: std::sync::Mutex::new(()),
+            app_backups,
             requests: options.requests.map(|store| requests::Requests {
                 store,
                 lock: std::sync::Mutex::new(()),
             }),
             events,
             peers: options.peers,
+            permits,
             sync: options.sync,
             clock: options.clock,
         })
@@ -633,14 +847,18 @@ impl Server {
     }
 
     /// The most a request's body may be (SPEC.md § 13): [`BODY_LIMIT`], or the
-    /// largest backup sent in one request when it is larger. A listener reads
+    /// largest backup sent in one request, a save's or an app's own, or telemetry's 4 MiB, when it is
+    /// larger. A listener reads
     /// no more than this, and hands the server one byte over for a body
     /// that is larger, so that it answers 413 without reading it.
     #[must_use]
     pub fn body_limit(&self) -> usize {
-        self.saves
-            .as_ref()
-            .map_or(BODY_LIMIT, |saves| BODY_LIMIT.max(saves.limits.body))
+        let saves = self.saves.as_ref().map_or(0, |saves| saves.limits.body);
+        // Whatever their mode, which may change while the server runs.
+        let app_backups = self.app_backups.as_ref().map_or(0, |b| b.limits.size);
+        // Its own limit may change while the server runs.
+        let telemetry = self.telemetry.as_ref().map_or(0, |_| TELEMETRY_MOST);
+        BODY_LIMIT.max(saves).max(app_backups).max(telemetry)
     }
 
     /// Whether `path` is one of the server's: the handshake, or below its base.
@@ -657,6 +875,14 @@ impl Server {
             on_error(request, message);
         }
         Problem::internal()
+    }
+
+    /// What a store failed with: the [`Problem`] it means, or a 500.
+    pub(crate) fn store_error(&self, request: &Request, error: &StoreError) -> Problem {
+        match error.downcast_ref::<Problem>() {
+            Some(problem) => problem.clone(),
+            None => self.failed(request, &error.to_string()),
+        }
     }
 
     fn fail(&self, request: &Request, error: LibraryError) -> Problem {
@@ -683,19 +909,28 @@ impl Server {
         if request.method == "OPTIONS" && self.cors_route(&request.path) {
             return self.preflight(request);
         }
-        match self.route(request) {
+        match self.route(request, None) {
             Ok(reply) => reply,
             Err(problem) => problem_reply(request, &problem),
         }
     }
 
-    fn route(&self, request: &Request) -> std::result::Result<Reply, Problem> {
+    /// The answer of the route of `request`. With `events`, the stream and the long poll of
+    /// events are answered by it, and not by their handlers, which hold the thread; it is told
+    /// whether the request is a long poll.
+    #[allow(clippy::too_many_lines)]
+    fn route<T: From<Reply>>(
+        &self,
+        request: &Request,
+        events: Option<EventsHandler<T>>,
+    ) -> std::result::Result<T, Problem> {
+        self.maintenance.follow(); // what it tells is told before any answer says it (L-4.4-13)
         let path = request.path.as_str();
         let not_found = || Problem::not_found("No such route on this server.");
         if let Some(gate) = &self.gate
             && path == gate.auth.pair_path
         {
-            return Ok(self.handle_pair_page(request));
+            return Ok(self.handle_pair_page(request).into());
         }
         let v1 = format!("{}/v1", self.base);
         if path == WELL_KNOWN || path == v1 || path == format!("{v1}/") {
@@ -705,7 +940,7 @@ impl Server {
             }
             query(request)?;
             self.device_used(request, &caller);
-            return self.handle_handshake(request, &caller);
+            return self.handle_handshake(request, &caller).map(T::from);
         }
         let rest = path.strip_prefix(&format!("{v1}/")).ok_or_else(not_found)?;
         let segments: Vec<String> = rest
@@ -722,22 +957,32 @@ impl Server {
             if request.method != "GET" && request.method != "HEAD" {
                 return Err(Problem::method_not_allowed(&["GET", "HEAD"]));
             }
-            return self.handle_server_icon(request, name);
+            return self.handle_server_icon(request, name).map(T::from);
         }
-        if self.gate.is_some() {
+        if let Some(gate) = &self.gate {
             // Pairing is for whoever reaches the server (SPEC.md § 4.2): it takes no token.
+            let pairs = || {
+                self.go_on(
+                    request,
+                    &Caller::anonymous(gate.auth.public),
+                    "pairing",
+                    None,
+                )
+            };
             match segments.as_slice() {
                 ["pairing"] => {
                     if request.method != "POST" {
                         return Err(Problem::method_not_allowed(&["POST"]));
                     }
-                    return self.handle_pair_start(request);
+                    pairs()?;
+                    return self.handle_pair_start(request).map(T::from);
                 }
                 ["pairing", poll] if !poll.is_empty() => {
                     if request.method != "GET" {
                         return Err(Problem::method_not_allowed(&["GET"]));
                     }
-                    return self.handle_pair_poll(request, poll);
+                    pairs()?;
+                    return self.handle_pair_poll(request, poll).map(T::from);
                 }
                 _ => {}
             }
@@ -768,6 +1013,10 @@ impl Server {
         if routes.is_empty() {
             return Err(not_found());
         }
+        // A long poll waits, and writes nothing; deleting an account waits for the others.
+        let waits = routes.iter().any(|(family, _, _)| *family == "events")
+            || (request.method == "DELETE" && matches!(segments.as_slice(), ["admin", "users", _]));
+        let _work = (!waits).then(|| self.underway.begin());
         let caller = self.caller(request)?;
         self.device_used(request, &caller);
         let Some((family, _, handler)) = routes
@@ -778,8 +1027,15 @@ impl Server {
             allowed.dedup();
             return Err(Problem::method_not_allowed(&allowed));
         };
-        Self::permit(&caller, family)?;
-        handler(self, request, &caller, &segments)
+        self.admit(&caller, family)?;
+        if segments.first() != Some(&"files") {
+            // A file begun before the maintenance goes on: `handle_file` looks.
+            self.go_on(request, &caller, family, None)?;
+        }
+        if let Some(events) = events.filter(|_| *family == "events") {
+            return events(self, request, &caller, long_poll);
+        }
+        handler(self, request, &caller, &segments).map(T::from)
     }
 
     /// The platforms the server has something for (SPEC.md § 4.2): those of its
@@ -846,16 +1102,9 @@ impl Server {
             .collect())
     }
 
-    /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
-    /// `<base>/v1/`, for every caller.
-    #[allow(clippy::too_many_lines)]
-    fn handle_handshake(
-        &self,
-        request: &Request,
-        caller: &Caller,
-    ) -> std::result::Result<Reply, Problem> {
-        let apps = self.apps(request)?;
-        let mut features: std::collections::BTreeMap<String, i64> =
+    /// The levels of the families this caller is offered, 0 for the others (SPEC.md § 4.2).
+    fn features(&self, caller: &Caller) -> BTreeMap<String, i64> {
+        let mut features: BTreeMap<String, i64> =
             FAMILIES.iter().map(|f| ((*f).to_owned(), 0)).collect();
         for family in [
             "library",
@@ -866,15 +1115,19 @@ impl Server {
             "cheats",
             "saves",
             "encrypted_saves",
+            "app_backups",
             "requests",
             "account",
             "messages",
             "admin",
             "peers",
             "sync",
+            "telemetry",
+            "queue",
+            "offline",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
-            if self.offers(family) && Self::permit(caller, family).is_ok() {
+            if self.offers(family) && self.admit(caller, family).is_ok() {
                 features.insert(family.to_owned(), SCHEMA);
             }
         }
@@ -890,17 +1143,56 @@ impl Server {
             features.insert("pairing".to_owned(), SCHEMA);
             features.insert("signatures".to_owned(), SCHEMA);
         }
+        features
+    }
+
+    /// The handshake (SPEC.md § 4.2): the same at `/.well-known/lantern` and at
+    /// `<base>/v1/`, for every caller.
+    #[allow(clippy::too_many_lines)]
+    fn handle_handshake(
+        &self,
+        request: &Request,
+        caller: &Caller,
+    ) -> std::result::Result<Reply, Problem> {
+        let apps = self.apps(request)?;
+        let features = self.features(caller);
+        let offline = (features.get("offline").is_some_and(|level| *level > 0))
+            .then(|| self.offline_document());
         // One language for both texts (SPEC.md § 4.2).
         let text = Some(&self.motd)
             .filter(|motd| !motd.is_empty())
             .or_else(|| self.about.as_ref().map(about::Presented::text))
             .filter(|text| !text.is_empty());
-        let language = text.map(|t| t.language_for(&Self::languages(request), &self.language));
+        let wanted = Self::languages(request);
+        let language = text.map(|t| t.language_for(&wanted, &self.language));
+        let wanted = language.clone().map_or(wanted, |spoken| vec![spoken]);
+        let (maintenance, language) = match self.maintenance_for(caller, &features, &wanted) {
+            Some((said, words)) => (Some(said), words.or(language)),
+            None => (None, language),
+        };
         let spoken = language.as_deref().unwrap_or(&self.language);
         let mail = self.messages.as_ref().map(|m| m.limits).filter(|_| {
             Self::permit(caller, "messages").is_ok() || Self::permit(caller, "admin").is_ok()
         });
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        // A part that is off is absent (SPEC.md § 5.9).
+        let parts = mail.map(|_| self.parts_now());
+        let parts = parts.as_deref();
+        let offered = features.get("telemetry").is_some_and(|level| *level > 0);
+        let (telemetry, telemetry_limits) = self
+            .telemetry_said()
+            .filter(|_| offered)
+            .map_or((None, [None; 4]), |(said, limits)| (Some(said), limits));
+        let [
+            telemetry_size,
+            telemetry_days,
+            telemetry_history_days,
+            rankings_accounts,
+        ] = telemetry_limits;
+        let backups = self
+            .app_backups
+            .as_ref()
+            .filter(|_| features.get("app_backups").is_some_and(|level| *level > 0));
         let hello = Handshake {
             schema: SCHEMA,
             uid: self.uid.clone(),
@@ -964,10 +1256,34 @@ impl Server {
                 messages_per_day: mail.map(|m| count(m.per_day)),
                 messages_kept: mail.map(|m| count(m.kept)),
                 message_days: mail.map(|m| i64::from(m.days)),
+                message_levels: parts
+                    .filter(|p| p.quiet)
+                    .map(|p| p.levels().into_iter().map(str::to_owned).collect()),
+                message_displays: parts
+                    .map(|p| p.displays.clone())
+                    .filter(|displays| !displays.is_empty()),
+                message_actions: parts
+                    .map(|p| p.actions.clone())
+                    .filter(|actions| !actions.is_empty()),
+                message_rich: parts.map(|p| count(p.rich)).filter(|n| *n > 0),
+                message_image: parts.map(|p| count(p.image)).filter(|n| *n > 0),
+                message_views: parts.filter(|p| p.views).map(|_| true),
+                telemetry_size,
+                telemetry_days,
+                telemetry_history_days,
+                rankings_accounts,
+                app_backup_size: backups.map(|b| count(b.limits.size)),
+                app_backups_kept: backups.map(|b| count(b.limits.kept)),
+                app_backups_new: backups
+                    .filter(|b| b.mode() == AppBackupsMode::Closed)
+                    .map(|_| false),
                 ..Limits::default()
             }),
+            offline,
             peers: self.peers_document(),
+            telemetry,
             language: language.clone(),
+            maintenance,
             ..Handshake::default()
         };
         let mut reply = json_reply(request, 200, &hello)?;
@@ -1128,13 +1444,29 @@ impl Server {
             return Err(Problem::not_found("No such file."));
         }
         let file = self.lib.file(id).map_err(|e| self.fail(request, e))?;
-        let reply = self.serve_file(request, &file)?;
-        if request.method == "GET" {
-            self.note_download(request, caller, id);
+        let length = files::length_of(request, &file);
+        if let Some(length) = length {
+            self.go_on(request, caller, "library", Some((id, length)))?;
         }
+        let reply = self.serve_file(request, &file)?;
+        if request.method != "GET" {
+            return Ok(reply);
+        }
+        let mut reply = self.paced(request, caller, &file, reply)?;
+        // What the application says of its pace goes first.
+        if let Some(length) = length.filter(|n| *n > 0)
+            && self.in_line(request, caller, &file, length)?
+            && !reply.headers.contains(PACE_HEADER)
+        {
+            reply.headers.set(PACE_HEADER, "busy");
+        }
+        self.note_download(request, caller, id);
         Ok(reply)
     }
 }
+
+/// What answers the stream of events (`false`) and the long poll (`true`).
+type EventsHandler<T> = fn(&Server, &Request, &Caller, bool) -> std::result::Result<T, Problem>;
 
 /// A route's handler: the server, the request, who calls, and the path's segments after `v1`.
 type Handler = fn(&Server, &Request, &Caller, &[&str]) -> std::result::Result<Reply, Problem>;

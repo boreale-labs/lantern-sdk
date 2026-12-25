@@ -8,8 +8,9 @@
  *     python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --token et_demo-… --key /tmp/demo.key
  *
  * It offers events (a heartbeat every 5 seconds), grants of a fixed key,
- * sync, save backups (encrypted ones too), requests, the accounts' activity and
- * their messages in memory, cheat writes and two shelves (sections). It says
+ * sync, save backups (encrypted ones too), the apps' own backups, requests, the accounts' activity,
+ * their messages (with all they may hold) and their consoles' telemetry (for every use) in memory, permits for when it is
+ * away, a line for its files, cheat writes and two shelves (sections). It says
  * who it is (a provider, a text in two languages, an icon drawn here). Its accounts are the toolkit's own: mira holds every scope it serves, and
  * DEMO_TOKEN, her console's, is bound to the device key DEMO_KEY: every
  * request it carries is signed. `--key-file` writes DEMO_KEY's seed (base64)
@@ -30,10 +31,14 @@ import {
   listen,
   MemoryAccounts,
   MemoryLibrary,
+  MemoryOfflineStore,
   makePackage,
+  OfflineSettings,
   ServerAbout,
   writeZip,
 } from "../src/server/index.ts";
+import { USES } from "../src/telemetry.ts";
+import { DemoLine } from "./line.ts";
 
 export const UID = "3d5c7e1a-0b2f-4c6d-9e8a-1f2b3c4d5e6f";
 export const DEMO_TOKEN = "et_demo-0123456789abcdef0123456789abcdef";
@@ -51,6 +56,7 @@ export const EVERY_SCOPE = [
   "sync.write",
   "account",
   "messages",
+  "app_backups",
 ];
 /** The demo's grant key (SPEC.md § 19.3), from a fixed phrase: the demo's alone. */
 export const GRANT_SEED = new Uint8Array(createHash("sha256").update("Demo shelf's fictional grant key").digest());
@@ -519,15 +525,24 @@ export function demoAbout(): ServerAbout {
 export async function makeLantern(
   options: Partial<LanternAppOptions> = {},
   extras: { deltas?: boolean; variants?: boolean } = {},
+  library?: MemoryLibrary,
 ): Promise<LanternApp> {
-  return new LanternApp(await buildLibrary(extras), {
+  const queue = options.queue ?? new DemoLine();
+  // Permits need accounts, and a grant key that is kept.
+  const signs =
+    ("accounts" in options ? options.accounts !== undefined : true) &&
+    ("peers" in options ? options.peers?.seed !== undefined : true);
+  const permits = signs
+    ? { offline: new MemoryOfflineStore(), offlineSettings: new OfflineSettings({ peers: true }) }
+    : {};
+  const app = new LanternApp(library ?? (await buildLibrary(extras)), {
     uid: UID,
     name: "Demo shelf",
     base: BASE,
     software: ["lantern-protocol demo (TypeScript)", "0.1"],
     accounts: await demoAccounts(),
-    // Events with the shortest heartbeat (the suite waits for one), grants, and in memory sync, saves, requests, activity and
-    // messages.
+    // Events with the shortest heartbeat (the suite waits for one), grants, and in memory sync, saves, requests, activity,
+    // messages and telemetry.
     events: { heartbeat: 5 },
     peers: { seed: GRANT_SEED },
     sync: true,
@@ -536,9 +551,20 @@ export async function makeLantern(
     about: demoAbout(),
     activity: true,
     messages: true,
+    messageParts: true,
+    appBackups: true,
+    ...(options.appBackupsMode === undefined ? { appBackupsMode: "open" as const } : {}),
+    ...(options.telemetry === undefined ? { telemetry: true, telemetrySettings: { uses: USES } } : {}),
+    ...permits,
     corsOrigins: [DEMO_ORIGIN],
+    queue,
+    // A cursor says when it was made, to a sixtieth of its lifetime: a page the conformance suite reads twice would
+    // differ, and its ETag, when that time passes in between. One that lasts for ever says nothing.
+    cursorLifetime: 2 ** 40,
     ...options,
   });
+  if (queue instanceof DemoLine) queue.app = app;
+  return app;
 }
 
 async function main(): Promise<void> {

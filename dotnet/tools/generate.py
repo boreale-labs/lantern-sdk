@@ -334,10 +334,15 @@ class CSharpGenerator(py.Generator):  # type: ignore[misc]
             "        {",
         ]
         for f, name in params:
+            if (model.name, f.key) == ("Grant", "sources"):
+                # SPEC.md § 19.7, L-19.7-5: a source that cannot be used is skipped, and the others kept
+                out.append(f"            {name} = SourceRules.Listed(data),")
+                continue
             if f.required:
                 fn = "Read.Required"
             elif (model.name, f.key) in py.IGNORED:
-                fn = "Read.Lenient"  # SPEC.md § 6.1: a min_system that is not of its form says nothing
+                # SPEC.md § 6.1: a min_system that is not of its form says nothing
+                fn = "Read.LenientValue" if is_value(str(f.type.annotation)) else "Read.Lenient"
             elif is_value(str(f.type.annotation)):
                 fn = "Read.OptionalValue"
             else:

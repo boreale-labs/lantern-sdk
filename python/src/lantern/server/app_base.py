@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import dataclasses
+import functools
 import hashlib
 import re
 import secrets
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import parse_qsl
 
 from lantern import ed25519, ratings
@@ -23,11 +23,16 @@ from lantern._generated.models import (
     Homebrew,
     MissingRequest,
     Rating,
+    Section,
+    SectionsSectionsPeriod,
 )
+from lantern.digest import sha256_hex
 from lantern.grants import LIFETIME_LIMIT, make_grant
 from lantern.homebrew import packages_of
 from lantern.http import Headers
 from lantern.limits import WORDS
+from lantern.line import QUEUE_HEADER, can_wait
+from lantern.links import PAGES
 from lantern.missing import missing
 from lantern.profiles import served
 from lantern.server.about import ServerAbout, Text, in_language, language_of
@@ -59,19 +64,22 @@ from lantern.server.app_common import (
     SCOPE_OF,
     Handler,
     Route,
+    Underway,
     _epoch,
     _ordinal,
     check_content_digest,
 )
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
-from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, Recorded
-from lantern.server.files import file_response
+from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, NewEvent, Recorded, once
+from lantern.server.files import FileRef, file_response
 from lantern.server.http import (
     BODY_LIMIT,
     ProblemError,
     ServerRequest,
     ServerResponse,
+    WaitingResponse,
     bad_request,
+    gone,
     html_response,
     json_bytes_response,
     json_response,
@@ -83,18 +91,35 @@ from lantern.server.http import (
     unauthorized,
 )
 from lantern.server.library import Account, Authenticate, CheatWriter, ChunkSource, Library, SectionSource
+from lantern.server.line import FileLine, LineCaller, LineFile, queued
+from lantern.server.maintenance import Maintenance
+from lantern.server.message_parts import MessageParts
 from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
+from lantern.server.offline import MirrorNamer, OfflineSettings, OfflineStore, Permits
+from lantern.server.pace import PaceQuery, Pacer, pace_header
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
+from lantern.server.pickups import PickupLimits, PickupStore, StoredPickup
+from lantern.server.rankings import FEWEST_APPS, MOST_APPS, TITLES, Download, Game, Rankings
 from lantern.server.saves import (
     SaveLimits,
     SaveStore,
 )
+from lantern.server.sources import SourceNamer, SourceQuery, answer_sources
 from lantern.server.sync import SyncStore
-from lantern.server.telemetry import TELEMETRY_MOST, TelemetryRecords, TelemetrySettings, TelemetryStore
-from lantern.server.title_requests import RequestStore, StoredRequest
+from lantern.server.telemetry import (
+    TELEMETRY_MOST,
+    StoredTelemetry,
+    TelemetryRecords,
+    TelemetrySettings,
+    TelemetryStore,
+)
+from lantern.server.title_requests import RequestAnswers, RequestDecider, RequestStore, StoredRequest
+from lantern.server.views import View, Viewer
 from lantern.spki import short as spki_short
+from lantern.telemetry import RANKINGS
 from lantern.text import caseless
+from lantern.transfers import PACE_HEADER
 from lantern.uid import check_uid
 from lantern.vocabulary import (
     CORE_ID,
@@ -132,6 +157,8 @@ class AppBase:
         accounts: Accounts | None = None,
         bound_only: bool = False,
         skew: int = sig.SKEW,
+        nonce_limit: int = 200_000,
+        nonce_network_limit: int | None = None,
         verify: str = "/pair",
         spki: str | None = None,
         token_lifetime: float | None = None,
@@ -145,6 +172,8 @@ class AppBase:
         stream_lifetime: float = 3600.0,
         grant_seed: bytes | None = None,
         grant_lifetime: int = 600,
+        sources: SourceNamer | None = None,
+        pace: Pacer | None = None,
         sync: SyncStore | None = None,
         saves: SaveStore | None = None,
         save_limits: SaveLimits | None = None,
@@ -154,22 +183,36 @@ class AppBase:
         activity_days: int = ACTIVITY_DAYS,
         messages: MessageStore | None = None,
         message_limits: MessageLimits | None = None,
+        message_parts: MessageParts | None = None,
         app_backups: AppBackupStore | None = None,
         app_backups_mode: str = "off",
         app_backup_limits: AppBackupLimits | None = None,
         telemetry: TelemetryStore | None = None,
         telemetry_settings: TelemetrySettings | None = None,
+        ranking_titles: Mapping[str, Text] | None = None,
         cheat_writes: bool = True,
         cors_origins: Iterable[str] = (),
         hsts: bool = False,
         hsts_max_age: int = 31536000,
         deprecated: Mapping[str, Deprecated] | None = None,
+        maintenance: Maintenance | None = None,
+        pickups: PickupStore | None = None,
+        pickup_limits: PickupLimits | None = None,
+        pages: Iterable[str] = (),
+        queue: FileLine | None = None,
+        offline: OfflineStore | None = None,
+        offline_settings: OfflineSettings | None = None,
+        offline_mirrors: MirrorNamer | None = None,
+        offline_away: Callable[[], Collection[str] | None] | None = None,
+        view: Viewer | None = None,
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
             raise ValueError("hsts_max_age is 15552000 seconds (six months) or more (SPEC.md § 2, L-2-11)")
         if not sig.SKEW_RANGE[0] <= skew <= sig.SKEW_RANGE[1]:
             raise ValueError("skew is 60 to 900 seconds (SPEC.md § 5.4)")
+        if nonce_limit < 1 or (nonce_network_limit is not None and nonce_network_limit < 1):
+            raise ValueError("nonce_limit and nonce_network_limit are 1 or more")
         if accounts is not None and authenticate is not None:
             raise ValueError("accounts or authenticate, not both")
         if not base.startswith("/"):
@@ -182,10 +225,16 @@ class AppBase:
             raise ValueError("grant_seed is an Ed25519 seed of 32 bytes")
         if not 1 <= grant_lifetime <= LIFETIME_LIMIT:
             raise ValueError("grant_lifetime is 1 to 900 seconds (SPEC.md § 19.3)")
-        if accounts is None and any(s is not None for s in (activity, messages, app_backups, telemetry)):
-            raise ValueError("activity, messages, app_backups and telemetry are an account's: give accounts too")
+        if accounts is None and any(s is not None for s in (activity, messages, app_backups, telemetry, pickups)):
+            raise ValueError(
+                "activity, messages, app_backups, telemetry and pickups are an account's: give accounts too"
+            )
+        if bad := sorted(set(pages) - set(PAGES)):
+            raise ValueError(f"pages are {', '.join(PAGES)}, not {bad[0]!r} (SPEC.md § 24)")
         if telemetry is None and telemetry_settings is not None:
             raise ValueError("telemetry_settings needs telemetry, a store")
+        if bad := sorted(set(ranking_titles or ()) - set(RANKINGS)):
+            raise ValueError(f"ranking_titles are of {', '.join(RANKINGS)}, not {bad[0]}")
         if not 0 <= activity_days <= ACTIVITY_DAYS_LIMIT:
             raise ValueError(f"activity_days is 0 to {ACTIVITY_DAYS_LIMIT} (SPEC.md § 5.8)")
         origins = frozenset(cors_origins)
@@ -209,7 +258,7 @@ class AppBase:
         self.accounts, self.bound_only, self.skew = accounts, bound_only, skew
         self.verify, self.spki, self.scheme = verify, spki, scheme
         self.pair_page = pair_page
-        self.nonces = sig.NonceCache(2 * skew)
+        self.nonces = sig.NonceCache(2 * skew, nonce_limit, group_share=nonce_network_limit)
         self.desk = (
             PairingDesk(accounts, lifetime=token_lifetime, announce=self._announce_pairing, paired=self._device_paired)
             if accounts is not None
@@ -218,7 +267,14 @@ class AppBase:
         self.hub = events if isinstance(events, EventHub) else (EventHub() if events else None)
         self.heartbeat, self.event_streams, self.wait_limit = heartbeat, event_streams, wait_limit
         self.stream_probe, self.stream_lifetime = stream_probe, stream_lifetime
-        self.grant_seed, self.grant_lifetime = grant_seed, grant_lifetime
+        if sources is not None and grant_seed is None:
+            raise ValueError("sources are named in a grant's answer: give grant_seed too (SPEC.md § 19.7)")
+        self.grant_seed, self.grant_lifetime, self.sources = grant_seed, grant_lifetime, sources
+        if view is not None and self.hub is None:
+            raise ValueError("view needs events: they are how a caller learns that what it sees changed")
+        self.view = view
+        self._view_floors: dict[str | None, int] = {}  # whose view changed -> the first event since (None: everyone's)
+        self.pace = pace
         self.grant_public = ed25519.public_key(grant_seed) if grant_seed is not None else None
         self.sync = sync
         self.saves, self.save_limits = saves, save_limits or SaveLimits()
@@ -239,14 +295,36 @@ class AppBase:
                 telemetry_settings,
                 devices=lambda user: {d.id for d in accounts.devices(user)},
                 exists=lambda user: accounts.user(user) is not None,
+                unchosen=self._unchosen,
             )
             if telemetry is not None and accounts is not None
             else None
         )
+        self.ranking_titles: dict[str, Text] = {**TITLES, **(ranking_titles or {})}
         self._used: tuple[str, set[str]] = ("", set())  # the devices whose last_used is this minute already
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
+        self._underway = Underway()
+        #: Games left for a console (SPEC.md § 23), and whether they are offered: its owner may turn them off (L-23-1).
+        self.pickups, self.pickup_limits, self.pickups_on = pickups, pickup_limits or PickupLimits(), True
+        self._pickups_lock = threading.RLock()
+        self.pages = tuple(p for p in PAGES if p in pages)
+        #: Who waits for the bytes of a file (SPEC.md § 25): None, nobody does. It may be set while the server runs.
+        self.queue = queue
+        if offline is not None and (accounts is None or grant_seed is None):
+            raise ValueError("a permit is a device's, signed by the grant key: give accounts and grant_seed (§ 27)")
+        #: Permits, for when the server is away (SPEC.md § 27): what its owner chose, which may change while it runs.
+        self.offline_settings = offline_settings or OfflineSettings()
+        self.offline_mirrors, self.offline_away = offline_mirrors, offline_away
+        self.permits = (
+            Permits(offline, self.offline_settings, uid=uid, seed=grant_seed)
+            if offline is not None and grant_seed is not None
+            else None
+        )
         self._messages_lock = threading.RLock()
+        self.message_parts = message_parts or MessageParts.none()
+        if messages is not None and self.telemetry is None:  # nothing is shared any more (L-5.9-51)
+            messages.untarget()
         self._saves_lock = threading.RLock()
         self._app_backups_lock = threading.RLock()
         self._requests_lock = threading.RLock()
@@ -254,6 +332,10 @@ class AppBase:
         subscribe = getattr(library, "subscribe", None)
         if callable(subscribe) and (self.hub is not None or requests is not None):
             subscribe(self._library_change)
+        #: What the server's owner plans, starts and ends (SPEC.md § 4.4), while the server runs too.
+        self.maintenance = maintenance or Maintenance()
+        if self.hub is not None:
+            self.maintenance.listen(self._announce_maintenance)
         self.pair_limiter = Limiter(30, 60.0)  # pairing requests per address, as the reference server
         self.attempts = Limiter(10, 600.0)  # wrong invitation codes per address
 
@@ -272,15 +354,33 @@ class AppBase:
             raise ValueError("app_backups_mode needs app_backups, a store")
         self._app_backups_mode = mode
 
+    @property
+    def message_parts(self) -> MessageParts:
+        """What the administrators' messages may hold beyond a text (SPEC.md § 5.9), and whether views are taken. It may
+        be set while the server runs: a part turned off leaves every message, those written before included (L-5.9-25),
+        and turning `views` off erases every view and every agreement to give them (L-5.9-58)."""
+        return self._message_parts
+
+    @message_parts.setter
+    def message_parts(self, parts: MessageParts) -> None:
+        with self._messages_lock:
+            self._message_parts = parts
+            if self.messages is not None and not parts.views:
+                self.messages.stop_views()
+
     # Dispatch.
 
     def handle(self, request: ServerRequest) -> ServerResponse:
         """The answer to `request`: never raises (a failure of the server answers 500 `internal`)."""
+        if request.method == "OPTIONS" and self.cors_route(request.path):
+            return self._answered(request, lambda: self.preflight(request))
+        return self._answered(request, lambda: self.route(request))
+
+    def _answered(self, request: ServerRequest, work: Callable[[], ServerResponse]) -> ServerResponse:
         try:
-            if request.method == "OPTIONS" and self.cors_route(request.path):
-                response = self.preflight(request)
-            else:
-                response = self.route(request)
+            response = work()
+            if isinstance(response, WaitingResponse):  # not an answer yet: what every answer gets comes with it
+                return dataclasses.replace(response, again=functools.partial(self._answered, request, response.again))
         except ProblemError as e:
             response = problem_response(request, e)
         except Exception as e:  # noqa: BLE001 - any failure of the server answers 500 (SPEC.md § 12)
@@ -395,6 +495,7 @@ class AppBase:
 
     def route(self, request: ServerRequest) -> ServerResponse:
         request = self._plain_query(request)
+        self.maintenance.follow()
         path = request.path
         if self.verify_path is not None and path == self.verify_path:
             return self.approval(request)
@@ -404,6 +505,7 @@ class AppBase:
             if request.method not in ("GET", "HEAD"):
                 raise method_not_allowed(["GET", "HEAD"])
             self._device_used(account)
+            self._sweep_pickups()  # here too: what is kept goes in time, the family off or on
             return json_response(request, self.handshake(account, request.languages))
         prefix = self.base + "/v1/"
         if not path.startswith(prefix):
@@ -429,6 +531,17 @@ class AppBase:
                 raise method_not_allowed(list(route.methods))
             icon: Handler = getattr(self, "h_" + route.handler)
             return icon(request, Account(state="anonymous"), args)
+        # A long poll waits, and writes nothing; deleting an account waits for the others
+        if any(
+            self._family(r, request) == "events" or (r.handler == "admin_user" and request.method == "DELETE")
+            for r, _ in matched
+        ):
+            return self._answer(request, matched)
+        with self._underway.work():
+            return self._answer(request, matched)
+
+    def _answer(self, request: ServerRequest, matched: Sequence[tuple[Route, list[str]]]) -> ServerResponse:
+        """The answer of the route of `matched` that takes the request, for the caller its token says."""
         account = self.account(request)
         self.check_signature(request, account)
         self._device_used(account)
@@ -438,7 +551,10 @@ class AppBase:
         if chosen is None:
             raise method_not_allowed(list(dict.fromkeys(m for r, _ in offered for m in r.methods)))
         route, args = chosen
-        self.allow(account, self._family(route, request))
+        family = self._family(route, request)
+        self.allow(account, family)
+        if route.handler != "file":  # a file begun before the maintenance goes on: h_file() looks
+            self.check_open(request, account, family)
         handler: Handler = getattr(self, "h_" + route.handler)
         return handler(request, account, args)
 
@@ -458,6 +574,10 @@ class AppBase:
         scheme, _, value = header.strip().partition(" ")
         if scheme.lower() != "bearer" or not value.strip():
             raise unauthorized("Send a token: Authorization: Bearer <token>.")
+        planned = self.maintenance.planned
+        if planned is not None and not planned.accounts and (said := self.maintenance.document()) and said["active"]:
+            # Nobody can say what the token is worth: never 401 (L-4.4-5)
+            raise self._in_maintenance({"active": True, "retry": said["retry"]})
         if self.accounts is not None:
             account = self.account_of(value.strip())
         else:
@@ -482,6 +602,69 @@ class AppBase:
             device=device.id,
             device_name=device.device,
         )
+
+    # Maintenance (SPEC.md § 4.4).
+
+    def _announce_maintenance(self, active: bool, spread: int) -> None:
+        if self.hub is not None:  # straight to the hub: it is no account's, and waits for none
+            self.hub.emit("maintenance", {"schema": SCHEMA, "active": active, "spread": spread}, self._token_at)
+
+    def maintenance_for(self, account: Account, languages: Sequence[str] = ()) -> tuple[JSONObject | None, str | None]:
+        """The handshake's `maintenance` as this caller reads it (None: nothing to say), and its text's language. To who
+        is offered nothing beyond pairing, only that one is under way (L-4.4-6)."""
+        planned, doc = self.maintenance.planned, self.maintenance.document()
+        if planned is None or doc is None:
+            return None, None
+        offered = [f for f, v in self.features(account).items() if v]
+        if not set(offered) - {"pairing", "signatures"}:
+            return ({"active": True, "retry": doc["retry"]} if doc["active"] else None), None
+        language = None
+        if planned.text:
+            language = language_of(planned.text, languages, self.language)
+            doc["text"] = in_language(planned.text, language)
+        if doc["active"]:
+            everything = planned.admin and "admin" in account.scopes
+            doc["open"] = [f for f in offered if everything or f in planned.open]
+        return doc, language
+
+    @staticmethod
+    def _in_maintenance(doc: JSONObject, language: str | None = None) -> ProblemError:
+        text = doc.get("text")
+        return ProblemError(
+            503,
+            "maintenance",
+            text if isinstance(text, str) else "This server is in maintenance; try again later.",
+            title="Maintenance",
+            headers={"Retry-After": str(doc["retry"])},
+            language=language,
+            members={"maintenance": doc},
+        )
+
+    def closes(self, account: Account, family: str) -> bool:
+        """Whether a maintenance under way closes `family` to this caller."""
+        planned = self.maintenance.planned
+        if planned is None or not self.maintenance.active or (planned.admin and "admin" in account.scopes):
+            return False
+        return ("account" if family == "sign_out" else family.split(".", maxsplit=1)[0]) not in planned.open
+
+    def check_open(
+        self, request: ServerRequest, account: Account, family: str, *, file: str | None = None, length: int = 0
+    ) -> None:
+        """Raises the 503 of a maintenance that closes `family` to this caller (L-4.4-3). LanternApp does it for its own
+        routes; a host does it for those it adds, once the caller is known and allowed. `file`: the id of a file of
+        which `length` bytes are about to be sent, which goes on when it was begun before (L-4.4-10)."""
+        if file is not None:
+            caller = self._stream_key(request)
+            if not self.maintenance.active:
+                if length:
+                    self.maintenance.reads(caller, file, length)
+                return
+            if self.maintenance.begun(caller, file):
+                return
+        if self.closes(account, family):
+            doc, language = self.maintenance_for(account, request.languages)
+            if doc is not None and doc["active"]:  # it may have just ended
+                raise self._in_maintenance(doc, language)
 
     # Signed requests (SPEC.md § 5.4).
 
@@ -546,10 +729,18 @@ class AppBase:
             return self.accounts is not None
         if family in ("messages", "admin.messages"):
             return self.messages is not None
+        if family in ("messages.image", "admin.messages.image"):
+            return self.messages is not None and self.message_parts.image > 0
         if family == "app_backups":  # until the server's owner turns it on, nothing (L-9.5-1)
             return self.app_backups is not None and self.app_backups_mode != "off"
         if family == "telemetry":  # off, at 0 only once nothing is kept (L-5.10-5)
             return self.telemetry is not None and self.telemetry.offered()
+        if family == "pickups":
+            return self.pickups is not None and self.pickups_on and "library" in self.library.families
+        if family == "queue":
+            return self.queue is not None and "library" in self.library.families
+        if family == "offline":
+            return self.permits is not None and self.offline_settings.on and self.offered("peers")
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -567,7 +758,7 @@ class AppBase:
         if family == "requests":
             return self.requests is not None
         if family == "sections":
-            return "sections" in self.library.families and isinstance(self.library, SectionSource)
+            return self.curates() or self.ranks()
         if family == "cheats.write":
             return "cheats" in self.library.families and self.cheat_writes and isinstance(self.library, CheatWriter)
         return family in self.library.families
@@ -579,6 +770,8 @@ class AppBase:
             return
         if account.state == "anonymous" and (not self.public or family in ACCOUNT_FAMILIES):
             raise unauthorized("This server asks for a token.")
+        if family == "sections" and account.state == "anonymous" and not self.curates():
+            raise unauthorized("The rankings are for the accounts.")  # even where the library is public (L-5.10-55)
         if family == "sign_out":  # a frozen account's device too (L-5.8-7)
             return
         if account.state == "frozen":
@@ -589,8 +782,16 @@ class AppBase:
             return
         if family == "account":  # whatever the token's scopes (SPEC.md § 5.8)
             return
+        if family == "messages.image":  # who may see a message with it (L-5.9-37)
+            if not {"messages", "admin"} & account.scopes:
+                raise ProblemError(403, "forbidden", "This account lacks the scope messages.")
+            return
         if SCOPE_OF[family] not in account.scopes:
             raise ProblemError(403, "forbidden", f"This account lacks the scope {SCOPE_OF[family]}.")
+        if family == "pickups" and "library" not in account.scopes:  # a game to leave is one it reads (§ 23)
+            raise ProblemError(403, "forbidden", "This account lacks the scope library.")
+        if family == "offline" and (not account.bound or account.device is None):  # L-27-1, L-27.1-2
+            raise ProblemError(403, "forbidden", "A permit is for a device whose token is bound to its key.")
 
     def features(self, account: Account) -> dict[str, int]:
         out = {}
@@ -647,6 +848,11 @@ class AppBase:
             doc["about"] = self.about.document(
                 f"{self.base}/v1/server/icon/{self.about.icon_name()}", language
             ).to_json()
+        maintenance, spoken = self.maintenance_for(account, [language] if text else languages)
+        if maintenance is not None:
+            doc["maintenance"] = maintenance
+            if spoken is not None:
+                doc["language"] = spoken
         features: JSONObject = dict(self.features(account))
         doc.update({"account": acc, "features": features})
         if features["signatures"]:
@@ -674,6 +880,7 @@ class AppBase:
                 messages_per_day=m.per_day,
                 messages_kept=m.kept,
                 message_days=m.days,
+                **self.message_parts.limits(),
             )
         if self._may(account, "app_backups"):
             limits.update(app_backup_size=self.app_backup_limits.size, app_backups_kept=self.app_backup_limits.kept)
@@ -682,7 +889,13 @@ class AppBase:
         if self.telemetry is not None and features["telemetry"]:
             limits.update(self.telemetry.limits())
             doc["telemetry"] = self.telemetry.announce()
+        if features["pickups"]:
+            limits.update(self.pickup_limits.document())
         doc["limits"] = limits
+        if features["offline"]:
+            doc["offline"] = {"lifetime": self.offline_settings.lifetime, "peers": self.offline_settings.peers}
+        if self.pages:  # the same for every caller (L-4.2-18)
+            doc["pages"] = [*self.pages]
         return doc
 
     # What an account's devices did (SPEC.md § 5.8).
@@ -726,23 +939,32 @@ class AppBase:
         is the same one, however many requests it takes (L-5.8-11)."""
         if self.activity is None:
             return
-        self.activity_of(user)
-        item = StoredActivity(
-            id=new_activity_id(),
-            user=user,
-            kind=kind,
-            time=utc(),
-            device=device,
-            device_id=device_id,
-            platform=platform,
-            title_id=title_id,
-            homebrew=homebrew,
-            name=name,
-        )
-        self.activity.add(item, self._ago(86400))
+        with self._underway.work():
+            if not self._remains(user):
+                return
+            self.activity_of(user)
+            item = StoredActivity(
+                id=new_activity_id(),
+                user=user,
+                kind=kind,
+                time=utc(),
+                device=device,
+                device_id=device_id,
+                platform=platform,
+                title_id=title_id,
+                homebrew=homebrew,
+                name=name,
+            )
+            self.activity.add(item, self._ago(86400))
+
+    def _remains(self, user: str) -> bool:
+        """Whether something may still be kept for `user`: not for an account deleted meanwhile (L-5.7-7)."""
+        return self.accounts is None or user.startswith("device:") or self.accounts.user(user) is not None
 
     def _note(self, account: Account, kind: str, platform: str, *, title_id: str) -> None:
         if self.activity is not None and account.device is not None:
+            view = self.view_of(account)
+            named = view is None or view.title(platform, title_id)
             self.note_activity(
                 self.owner(account),
                 account.device,
@@ -750,7 +972,7 @@ class AppBase:
                 kind,
                 platform=platform,
                 title_id=title_id,
-                name=self.title_name(platform, title_id),
+                name=self.title_name(platform, title_id) if named else None,
             )
 
     def activity_of(self, user: str) -> Sequence[StoredActivity]:
@@ -762,13 +984,92 @@ class AppBase:
             self.activity.purge(since)
         return self.activity.activity(user, since)
 
+    # The rankings (SPEC.md § 5.10, § 6.5).
+
+    def curates(self) -> bool:
+        """Whether the library has shelves of its own."""
+        return "sections" in self.library.families and isinstance(self.library, SectionSource)
+
+    def ranks(self) -> bool:
+        """Whether this server ranks its games: the use `rankings` of its telemetry."""
+        return (
+            self.telemetry is not None
+            and "rankings" in self.telemetry.settings.uses
+            and "library" in self.library.families
+        )
+
+    def rankings(self) -> Rankings | None:
+        """The rankings of the week, whole, for this server's own pages: a caller gets of each what it may see. None
+        without the use `rankings`. The first call of a week counts them: make one each Monday (UTC), or the activity,
+        kept for `activity_days`, may no longer hold the four weeks that `most-downloaded` needs."""
+        return self._ranked()[0]
+
+    def _ranked(self) -> tuple[Rankings | None, dict[Game, App]]:
+        """The rankings, and the app that stands for each game: its newest base."""
+        if self.telemetry is None or not self.ranks():
+            return None, {}
+        bases: dict[Game, App] = {}
+        for a in self.library.apps():
+            game = (a.platform, a.title_id)
+            if a.type == "base" and (game not in bases or a.version_code > bases[game].version_code):
+                bases[game] = a
+        names = {g: a.name or g[1] for g, a in bases.items()}
+        if "titles" in self.library.families:
+            names.update({g: t.name for t in self.library.titles(()) if (g := (t.platform, t.title_id)) in bases})
+        found = self.telemetry.rankings(names, self._downloads)
+        if found is not None and self.activity is None:  # turned off since they were counted
+            found = dataclasses.replace(found, kinds={k: v for k, v in found.kinds.items() if k != "most-downloaded"})
+        return found, bases
+
+    def _downloads(self, first: date, users: Collection[str]) -> list[Download] | None:
+        """What these accounts downloaded since that day; None when the activity does not go back that far."""
+        assert self.telemetry is not None
+        start = datetime(first.year, first.month, first.day, tzinfo=UTC)
+        if self.activity is None or self.telemetry.now() - start > timedelta(days=self.activity_days):
+            return None
+        since = utc(start - timedelta(seconds=1))
+        return [
+            Download(user, i.device_id, i.time[:10], i.platform, i.title_id)
+            for user in users
+            for i in self.activity.activity(user, since)
+            if i.kind == "download" and i.platform is not None and i.title_id is not None
+        ]
+
+    def ranking_sections(self, account: Account, platform: str | None, languages: Sequence[str]) -> list[Section]:
+        """The rankings as this caller gets them (L-6.5-3): none without an account (L-5.10-55), nor of fewer than 3
+        games it may see."""
+        if account.state == "anonymous":
+            return []
+        found, bases = self._ranked()
+        hide, unseen, out = self.hides(account), self.hides_app(account), []
+        for kind, games in found.kinds.items() if found is not None else ():
+            there = [g for g in games if g in bases and platform in (None, g[0])]
+            seen = [g for g in there if not hide(*g) and not unseen(bases[g])][:MOST_APPS]
+            if found is None or len(seen) < FEWEST_APPS:
+                continue
+            title = self.ranking_titles[kind]
+            first, last = found.period
+            out.append(
+                Section(
+                    id=f"ranking-{kind}",
+                    title=in_language(title, language_of(title, languages, self.language)),
+                    apps=[bases[g].id for g in seen],
+                    kind=kind,
+                    period=SectionsSectionsPeriod(first_week=first, last_week=last)
+                    if kind != "most-installed"
+                    else None,
+                    calculated=found.calculated,
+                )
+            )
+        return out
+
     def _device_paired(self, device: Device) -> None:
         self.note_activity(device.user, device.id, device.device, "signed_in")
 
     def revoke_device(self, device_id: str) -> bool:
         """Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6); the telemetry it
-        sent last goes with it (L-5.10-33). Notes it in its account's activity. For a server's own pages too; False
-        when there is no such device."""
+        sent last goes with it (L-5.10-33), as does what was left for it (L-23.1-6). Notes it in its account's activity.
+        For a server's own pages too; False when there is no such device."""
         assert self.accounts is not None
         device = next((d for d in self.accounts.devices() if d.id == device_id), None)
         if not self.accounts.revoke(device_id):
@@ -777,6 +1078,7 @@ class AppBase:
             self.note_activity(device.user, device.id, device.device, "signed_out")
             if self.telemetry is not None:
                 self.telemetry.device_gone(device.user, device.id)
+            self._settle_pickups(device.user)
         if self.hub is not None:
             self.hub.wake()
         return True
@@ -845,6 +1147,18 @@ class AppBase:
         """Erases what is older than `message_days` or past its `expires` (L-5.9-19)."""
         if self._due("messages", now):
             self._message_store().purge(self._ago(self.message_limits.days * 86400), utc())
+            self._sweep_message_images()
+
+    def _unchosen(self, entry: StoredTelemetry) -> None:
+        """A console may be chosen no more: the messages that were for it say so no longer (L-5.9-51). Called under the
+        telemetry's lock, which is therefore always taken before the messages'."""
+        if self.messages is not None:
+            with self._messages_lock:
+                self.messages.untarget(entry.user, entry.console, entry.homebrew)
+
+    def _sweep_message_images(self) -> None:
+        """Erases the images whose last message is gone, and those no message named within a day (L-5.9-36)."""
+        self._message_store().sweep_images(self._ago(86400))
 
     def _live(self, found: Iterable[StoredMessage]) -> list[StoredMessage]:
         """Those not yet to be erased: none is shown past its time, whenever it is erased."""
@@ -866,14 +1180,119 @@ class AppBase:
 
     def message_counts(self, user: str) -> tuple[int, int]:
         """(the messages an account sees, those of the server it has not read)."""
+        total, unread, _ = self._message_totals(user)
+        return total, unread
+
+    def _message_totals(self, user: str) -> tuple[int, int, int | None]:
+        """message_counts(), then those of the level `quiet` among the unread ones: None on a server without it."""
         with self._messages_lock:
             seen, read = self.messages_of(user), self._message_store().read_up_to(user)
-        return len(seen), sum(m.sender == "server" and m.seq > read for m in seen)
+        unread = [m for m in seen if m.sender == "server" and m.seq > read]
+        quiet = sum(m.level == "quiet" for m in unread) if self.message_parts.quiet else None
+        return len(seen), len(unread), quiet
 
-    # Rating caps (SPEC.md § 5.6).
+    # Games left for a console (SPEC.md § 23), as the other families erase them.
+
+    def _pickup_store(self) -> PickupStore:
+        assert self.pickups is not None
+        return self.pickups
+
+    @staticmethod
+    def _pickup_news(p: StoredPickup, *, deleted: bool = False) -> NewEvent:
+        """The event `pickup` (L-23.3-8), for the account's devices: those of its platform when they name one."""
+        data: JSONObject = {
+            "schema": SCHEMA,
+            "id": p.id,
+            "console": p.console,
+            "platform": p.platform,
+            "title_id": p.title_id,
+        }
+        data.update({"deleted": True} if deleted else {"state": p.state})
+        return NewEvent("pickup", data, EVENT_SCOPES["pickup"], p.user, p.platform, p.title_id)
+
+    def _settle_pickups(self, user: str) -> None:
+        """What time and the devices gone change for an account: what was left for a device revoked, expired or signed
+        out is erased (L-23.1-6), an open pickup expires `days` after its last change, a final one is erased then
+        (L-23.3-5)."""
+        if self.pickups is None or self.accounts is None:
+            return
+        store, until, now = self.pickups, self._ago(self.pickup_limits.days * 86400), utc()
+        with self._pickups_lock:
+            said, kept = store.consoles(user), store.pickups(user)
+            live = {d.id for d in self.accounts.devices(user)}  # read last: a device just paired is there
+            for c in said:
+                if c.device not in live:
+                    store.drop_console(user, c.device)
+            gone = [p for p in kept if p.console not in live]
+            old = [p for p in kept if p.console in live and p.updated <= until]
+            expired = [dataclasses.replace(p, state="expired", updated=now) for p in old if p.open]
+            if erased := {p.id for p in (*gone, *old)} - {p.id for p in expired}:
+                store.remove(user, erased)
+            if expired:
+                store.update(expired)
+        news = [self._pickup_news(p, deleted=True) for p in gone] + [self._pickup_news(p) for p in expired]
+        if news:
+            self.emit_all(news)
+
+    def _sweep_pickups(self) -> None:
+        """The same for every account, once a minute at most, and what their requests were answered."""
+        if self.pickups is None or not self._due("pickups"):
+            return
+        until = self._ago(self.pickup_limits.days * 86400)
+        for user in self.pickups.users():
+            self._settle_pickups(user)
+            with self._pickups_lock:
+                self.pickups.forget_sent(user, until)
+
+    # What a caller sees: its rating cap (SPEC.md § 5.6), and its view (lantern.server.views).
+
+    def view_of(self, account: Account) -> View | None:
+        """What this caller sees of the library; None: all there is, within its rating cap."""
+        return self.view(account) if self.view is not None else None
 
     def hides(self, account: Account) -> Callable[[str, str], bool]:
-        """Whether the caller's rating cap hides the title (platform, title_id), its apps and cheat sets."""
+        """Whether the title (platform, title_id), its sheet and its cheat sets are hidden from the caller."""
+        capped, view = self.caps(account), self.view_of(account)
+        if view is None:
+            return capped
+        return lambda platform, title_id: not view.title(platform, title_id) or capped(platform, title_id)
+
+    def hides_app(self, account: Account) -> Callable[[App], bool]:
+        """Whether an app is hidden from the caller."""
+        capped, view = self.caps(account), self.view_of(account)
+        return lambda a: (view is not None and not view.app(a)) or capped(a.platform, a.title_id)
+
+    def hides_homebrew(self, account: Account) -> Callable[[Homebrew], bool]:
+        """Whether a homebrew is hidden from the caller."""
+        cap, view = account.rating_cap, self.view_of(account)
+        return lambda e: (view is not None and not view.homebrew(e)) or ratings.hidden(e.ratings, cap)
+
+    def view_changed(self, users: Iterable[str] | None = None) -> None:
+        """What these accounts see is not what it was (None: every account's): their clients read the library again.
+        Call it once `view` answers as it does from now on, in each process of the server."""
+        if self.hub is None:
+            return
+        whose: list[str | None] = [None] if users is None else [*dict.fromkeys(users)]
+        if not whose:
+            return
+        first = self.hub.seq + 1  # before the event: a client that it wakes finds its token too old
+        for user in whose:
+            self._view_floors[user] = first
+        changes = [LibraryChange("apps", p) for p in self.platforms()]
+        news = [NewEvent("library", {"schema": SCHEMA}, "library", user, changes=changes) for user in whose]
+        self.hub.emit_all(news, self._token_at)
+
+    def _check_view(self, account: Account, kind: str, since: str) -> None:
+        """410 for a token given before what its caller sees changed."""
+        if not self._view_floors or self.hub is None:
+            return
+        floor = max(self._view_floors.get(None, 0), self._view_floors.get(self.owner(account), 0))
+        seen = self.since.events(kind, since)
+        if floor and (seen is None or seen[0] != self.hub.epoch or seen[1] < floor):
+            raise gone("What this caller sees changed: read them all again.")
+
+    def caps(self, account: Account) -> Callable[[str, str], bool]:
+        """Whether the caller's rating cap hides the title (platform, title_id), whatever its view."""
         cap = account.rating_cap
         if cap is None:
             return lambda platform, title_id: False
@@ -884,17 +1303,17 @@ class AppBase:
 
     def file_hidden(self, account: Account, file_id: str) -> bool:
         """Whether the file is a hidden app's or a hidden homebrew's (SPEC.md § 5.6)."""
-        if account.rating_cap is None:
+        if account.rating_cap is None and self.view_of(account) is None:
             return False
-        hide = self.hides(account)
+        hide, hide_homebrew = self.hides_app(account), self.hides_homebrew(account)
         tail = "/files/" + file_id
         for a in self.library.apps():
-            if a.file.endswith(tail) and hide(a.platform, a.title_id):
+            if a.file.endswith(tail) and hide(a):
                 return True
         if "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
                 files = [p.file for p in packages_of(e)]
-                if any(f.endswith(tail) for f in files) and ratings.hidden(e.ratings, account.rating_cap):
+                if any(f.endswith(tail) for f in files) and hide_homebrew(e):
                     return True
         return False
 
@@ -949,11 +1368,11 @@ class AppBase:
             raise bad_request("title_id is 1 to 128 letters, digits, '.', '_' and '-'.")
         fmt = q.get("format")  # a format no app has gives an empty list, never an error (L-6.2-7)
         sort = self._sort(request)
-        hide = self.hides(account)
+        hide = self.hides_app(account)
         apps = [
             a
             for a in self.library.apps()
-            if not hide(a.platform, a.title_id)
+            if not hide(a)
             and (platform is None or a.platform == platform)
             and (kind is None or a.type == kind)
             and (fmt is None or a.format == fmt)
@@ -993,9 +1412,9 @@ class AppBase:
         if not doc.want or any(w not in ("base", "update", "dlc") for w in doc.want):
             raise bad_request("want lists base, update or dlc.")
         sort = self._sort(request)
-        hide = self.hides(account)
+        hide = self.hides_app(account)
         found = missing(
-            [a for a in self.library.apps() if a.platform == platform and not hide(a.platform, a.title_id)],
+            [a for a in self.library.apps() if a.platform == platform and not hide(a)],
             platform,
             [(i.app_id, i.version_code) for i in doc.installed],
             set(doc.want),
@@ -1018,9 +1437,49 @@ class AppBase:
         if file is None or self.file_hidden(account, args[0]):
             raise not_found("No such file; read the app again.")
         response = file_response(request, file)
+        length = int(response.headers["Content-Length"]) if request.method == "GET" else 0
+        self.check_open(request, account, "library", file=args[0], length=length)
         if request.method == "GET":
+            if self.pace is not None:
+                query = PaceQuery(file.sha256, file.size, request.remote, account)
+                said = pace_header(self.pace, query, known=account.state != "anonymous")
+                if said is not None:
+                    response.headers[PACE_HEADER] = said
+            if length and self._in_line(request, account, file, length):  # sent slowly (L-25.1-5)
+                response.headers.setdefault(PACE_HEADER, "busy")
             self._note_download(account, args[0])
         return response
+
+    # The line for files (SPEC.md § 25); its routes are in app_queue.
+
+    def _line_caller(self, request: ServerRequest, account: Account) -> LineCaller:
+        """Who the line knows a caller by: its device, else its token, else the address it calls from (§ 25.2)."""
+        if account.device is not None:
+            key = "d:" + account.device
+        else:
+            key = "h:" + sha256_hex(f"{self.uid} {self._stream_key(request)}".encode())[:32]
+        user = self.owner(account) if account.name is not None or account.device is not None else None
+        return LineCaller(key, user, request.remote, account)
+
+    def _in_line(self, request: ServerRequest, account: Account, file: FileRef, length: int) -> bool:
+        """Asks the application's line before a file is sent: raises `queued` when its device waits, and returns True
+        for one whose client did not say that it can (L-25.1-3). What is refused was, before (L-25.1-4)."""
+        if self.queue is None or not self._may(account, "queue"):
+            return False
+        waits = can_wait(request.header(QUEUE_HEADER))
+        try:
+            place = self.queue.place(
+                self._line_caller(request, account), LineFile(file.sha256, file.size, length, waits)
+            )
+            refusal = queued(place) if place is not None and place.state == "waiting" else None
+        except ProblemError:
+            raise
+        except Exception as e:  # noqa: BLE001 - the application's code: a line that fails never costs the file
+            self.on_error(e)
+            return False
+        if refusal is not None and waits:
+            raise refusal
+        return refusal is not None
 
     def changes_token(self) -> str:
         """The token of now (SPEC.md § 6.4): the journal's position, and the events' when there are."""
@@ -1041,10 +1500,12 @@ class AppBase:
         journal = self.library.journal()
         if journal is None or not self._may(account, "changes"):
             return [], []
+        self._check_view(account, "s", since)
         after = self.since.position("s", since, journal.epoch, journal.oldest(), journal.position())
         added, removed = journal.app_changes(after, platform)
-        hide = self.hides(account)
-        return [a.to_json() for a in added if not hide(a.platform, a.title_id)], list(removed)
+        hide, view = self.hides_app(account), self.view_of(account)
+        left: list[JSONValue] = [i for i in removed if view is None or view.app_gone(i)]
+        return [a.to_json() for a in added if not hide(a)], left
 
     def h_changes(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         if "wait" in request.query:
@@ -1080,12 +1541,18 @@ class AppBase:
     ) -> Recorded | None:
         """Sends an event of the server's own (a request done, a backup kept: SPEC.md § 18.2) to the streams
         that may see it: of its scope, of `user`'s account, of `platform`, within their rating cap for
-        `title_id`. None when the server offers no events."""
-        if self.hub is None:
-            return None
-        return self.hub.emit(
-            event, data, self._token_at, scope=EVENT_SCOPES.get(event), user=user, platform=platform, title_id=title_id
-        )
+        `title_id`. None when the server offers no events, or has no account `user` any more."""
+        found = self.emit_all([NewEvent(event, data, EVENT_SCOPES.get(event), user, platform, title_id)])
+        return found[0] if found else None
+
+    def emit_all(self, events: Sequence[NewEvent]) -> list[Recorded]:
+        """`emit()` for many events at once: recorded in order in one go, and the streams woken once. Those of an
+        account that is gone are left out."""
+        if self.hub is None or not events:
+            return []
+        with self._underway.work():
+            there = {user: self._remains(user) for user in {e.user for e in events if e.user is not None}}
+            return self.hub.emit_all([e for e in events if e.user is None or there[e.user]], self._token_at)
 
     def library_changed(self, changes: Sequence[LibraryChange]) -> None:
         """The library changed (MemoryLibrary says so by itself): the event `library`, each caller told only
@@ -1114,8 +1581,10 @@ class AppBase:
     def visible(self, account: Account, platform: str | None, rec: Recorded) -> JSONObject | None:
         """The data of an event for this caller, or None when it may not see it (SPEC.md § 18.2): of its
         scopes and account, of its platform when it named one, within its rating cap."""
-        if rec.event in ("ready", "shutdown"):
+        if rec.event in ("ready", "shutdown", "maintenance"):
             return rec.data
+        if rec.event == "turn":  # one device's: _heard_by() knows whose
+            return None
         if rec.event == "message":
             return self._visible_message(account, rec)
         # The event `request` also goes to the scope admin, whoever's request it is (SPEC.md § 11, L-11-6).
@@ -1123,7 +1592,9 @@ class AppBase:
         if rec.scope is None or (rec.scope not in account.scopes and not admin_sees):
             return None
         if rec.event == "library":
-            hide = self.hides(account) if account.rating_cap is not None else None
+            if rec.user is not None and rec.user != self.owner(account):
+                return None  # another's view changed
+            hide, view = self.caps(account) if account.rating_cap is not None else None, self.view_of(account)
             families, platforms = set(), set()
             for c in rec.changes:
                 if platform is not None and c.platform != platform:
@@ -1132,6 +1603,8 @@ class AppBase:
                     hidden = ratings.hidden(list(c.ratings), account.rating_cap)
                 else:
                     hidden = hide is not None and c.title_id is not None and hide(c.platform, c.title_id)
+                if view is not None and c.title_id is not None and not hidden:  # it may have left with this change
+                    hidden = not (view.title(c.platform, c.title_id) or view.title_gone(c.platform, c.title_id))
                 if not hidden:
                     families.add(c.family)
                     platforms.add(c.platform)
@@ -1145,16 +1618,27 @@ class AppBase:
         if platform is not None and rec.platform not in (None, platform):
             return None
         capped = rec.title_id is not None and rec.platform is not None and account.rating_cap is not None
-        if capped and self.hides(account)(str(rec.platform), str(rec.title_id)):
+        if capped and self.caps(account)(str(rec.platform), str(rec.title_id)):
             return None
         return {**rec.data, "user": rec.user} if admin_sees and rec.user is not None else rec.data
+
+    def _heard_by(
+        self, request: ServerRequest, account: Account, platform: str | None, rec: Recorded
+    ) -> JSONObject | None:
+        """visible(), for the device that listens: a turn is told to its own alone, and not whose it is (§ 18.2)."""
+        if rec.event != "turn":
+            return self.visible(account, platform, rec)
+        if "library" not in account.scopes or rec.data.get("key") != self._line_caller(request, account).key:
+            return None
+        return {k: v for k, v in rec.data.items() if k != "key"}
 
     def _visible_message(self, account: Account, rec: Recorded) -> JSONObject | None:
         """The event `message` for this caller (SPEC.md § 18.2): to an account it is about, with its own count; to an
         admin, with whose conversation it is, when a message was written."""
-        data = {k: v for k, v in rec.data.items() if k != "unread"}
-        counts = rec.data.get("unread")
-        unread = counts.get(self.owner(account)) if isinstance(counts, dict) else None
+        counts = {k: v for k, v in rec.data.items() if k in ("unread", "unread_quiet")}
+        data = {k: v for k, v in rec.data.items() if k not in counts}
+        own = {k: v.get(self.owner(account)) if isinstance(v, dict) else None for k, v in counts.items()}
+        unread = own.get("unread")
         mine = unread is not None and "messages" in account.scopes
         admin = "id" in data and "admin" in account.scopes
         if not mine and not admin:
@@ -1162,7 +1646,7 @@ class AppBase:
         if admin and rec.user is not None:
             data["user"] = rec.user
         if mine:
-            data["unread"] = unread
+            data.update({k: v for k, v in own.items() if v is not None})
         return data
 
     def _event_start(self, since: str | None) -> int:
@@ -1198,33 +1682,63 @@ class AppBase:
         key = "p:" + self._stream_key(request)
         if not hub.take_stream(key, self.event_streams):
             raise slow_down(self.heartbeat, f"At most {self.event_streams} event streams at once (SPEC.md § 18.4).")
-        try:
-            while True:
-                examined = hub.seq
-                found: list[JSONValue] = []
-                for e in hub.after(start):
-                    if e.seq > examined:
-                        break
-                    data = self.visible(account, platform, e)
-                    if data is not None and e.event not in ("ready", "shutdown"):
-                        found.append({"id": e.id, "event": e.event, "data": data})
-                left = deadline - time.monotonic()
-                if found or left <= 0 or hub.stopping.is_set():
+        release = once(lambda: hub.release_stream(key))
+
+        def look(account: Account) -> tuple[int, list[JSONValue], float]:
+            """The last event examined, those of this caller, and the seconds left to wait for one."""
+            examined = hub.seq
+            found: list[JSONValue] = []
+            for e in hub.after(start):
+                if e.seq > examined:
                     break
-                hub.wait(examined, min(left, 1.0))
-        finally:
-            hub.release_stream(key)
-        added, removed = self._app_changes(account, since, platform)
-        doc: JSONObject = {
-            "schema": SCHEMA,
-            "added": added,
-            "removed": removed,
-            "since": self._token_at(examined),
-            "events": found,
-        }
-        response = json_response(request, doc)
-        response.headers["Cache-Control"] = "no-store"
-        return response
+                data = self._heard_by(request, account, platform, e)
+                if data is not None and e.event not in ("ready", "shutdown"):
+                    found.append({"id": e.id, "event": e.event, "data": data})
+            left = 0.0 if found or hub.stopping.is_set() else deadline - time.monotonic()
+            return examined, found, min(left, 1.0)
+
+        def still() -> Account:
+            self.maintenance.follow()
+            account = self.account(request)  # its token may no longer hold: told nothing of what came since
+            self.allow(account, "events")
+            return account
+
+        def answer(account: Account | None) -> ServerResponse:
+            waiting = False
+            try:
+                while True:
+                    if account is None:
+                        account = still()
+                    turn = hub.turn
+                    examined, found, left = look(account)
+                    if left <= 0:
+                        break
+                    if request.waits:
+                        waiting = True
+                        return WaitingResponse(
+                            200,
+                            wait=functools.partial(hub.changed_since, turn, left),
+                            again=functools.partial(answer, None),
+                            release=release,
+                        )
+                    hub.wait(examined, left)
+                    account = None
+            finally:
+                if not waiting:
+                    release()
+            added, removed = self._app_changes(account, since, platform)
+            doc: JSONObject = {
+                "schema": SCHEMA,
+                "added": added,
+                "removed": removed,
+                "since": self._token_at(examined),
+                "events": found,
+            }
+            response = json_response(request, doc)
+            response.headers["Cache-Control"] = "no-store"
+            return response
+
+        return answer(account)
 
     def h_events(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         assert self.hub is not None
@@ -1240,21 +1754,22 @@ class AppBase:
         def alive() -> bool:
             try:
                 now = self.account(request)
-            except ProblemError:
-                return False
+            except ProblemError as e:
+                return e.status == 503  # a maintenance that keeps the accounts from being read: not a refusal
             return now.state != "frozen"
 
         body = EventStreamBody(
             hub,
             start=start,
             ready_id=ready,
-            visible=lambda rec: self.visible(account, platform, rec),
+            visible=lambda rec: self._heard_by(request, account, platform, rec),
             alive=alive,
             release=lambda: hub.release_stream(key),
             shutdown_id=lambda: self._token_at(hub.seq),
             heartbeat=self.heartbeat,
             probe=self.stream_probe,
             lifetime=self.stream_lifetime,
+            over=lambda: self.closes(account, "events"),
         )
         headers = Headers(
             {
@@ -1274,18 +1789,18 @@ class AppBase:
         if not SHA256.match(sha):
             raise not_found("A file is named by its SHA-256, lower-case hex.")
         platform = platform_of(request)
-        hide = self.hides(account)
+        hide, hide_homebrew = self.hides_app(account), self.hides_homebrew(account)
         size = next(
             (
                 a.size
                 for a in self.library.apps()
-                if a.sha256 == sha and (platform is None or a.platform == platform) and not hide(a.platform, a.title_id)
+                if a.sha256 == sha and (platform is None or a.platform == platform) and not hide(a)
             ),
             None,
         )
         if size is None and "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
-                if (platform is None or e.platform == platform) and not ratings.hidden(e.ratings, account.rating_cap):
+                if (platform is None or e.platform == platform) and not hide_homebrew(e):
                     size = next((p.size for p in packages_of(e) if p.sha256 == sha), size)
         if size is None:
             raise not_found("No such file for this caller.")
@@ -1297,6 +1812,10 @@ class AppBase:
             "grant": make_grant(self.grant_seed, self.uid, sha, size, exp),
             "expires": utc(datetime.fromtimestamp(exp, UTC)),
         }
+        if self.sources is not None:
+            named = answer_sources(self.sources, SourceQuery(sha, size, platform, request.remote, account))
+            if named:
+                doc["sources"] = [*named]
         response = json_response(request, doc)
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -1310,17 +1829,14 @@ class AppBase:
         if not SHA256.match(sha):
             raise not_found("A file is named by its SHA-256, lower-case hex.")
         platform = platform_of(request)
-        hide = self.hides(account)
+        hide, hide_homebrew = self.hides_app(account), self.hides_homebrew(account)
         found = any(
-            a.sha256 == sha
-            and a.chunks is not None
-            and (platform is None or a.platform == platform)
-            and not hide(a.platform, a.title_id)
+            a.sha256 == sha and a.chunks is not None and (platform is None or a.platform == platform) and not hide(a)
             for a in self.library.apps()
         )
         if not found and "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
-                if (platform is None or e.platform == platform) and not ratings.hidden(e.ratings, account.rating_cap):
+                if (platform is None or e.platform == platform) and not hide_homebrew(e):
                     found = found or any(p.sha256 == sha and p.chunks is not None for p in packages_of(e))
         raw = self.library.chunk_index(sha) if found and isinstance(self.library, ChunkSource) else None
         if raw is None:
@@ -1365,10 +1881,14 @@ class AppBase:
                 for r in self.requests.requests()
                 if r.status == "open" and (r.platform, r.title_id) == (change.platform, change.title_id)
             ]
-        if waiting and any((a.platform, a.title_id) == (change.platform, change.title_id) for a in self.library.apps()):
-            for r in waiting:
-                with contextlib.suppress(ProblemError):  # decided by an admin meanwhile: final (L-11-3)
-                    self.answer_request(r.id, "done")
+        came = [a for a in self.library.apps() if (a.platform, a.title_id) == (change.platform, change.title_id)]
+        if not waiting or not came:
+            return
+        views = {user: self.view_of(Account(name=user)) for user in {r.user for r in waiting}}
+        seen = {user for user, view in views.items() if view is None or any(view.app(a) for a in came)}
+        done = [r.id for r in waiting if r.user in seen]  # for the others, it is not there
+        if done:
+            self.answer_requests(done, "done")  # one decided meanwhile stays so (L-11-3)
 
     def _admin_page(
         self, request: ServerRequest, docs: list[JSONObject], scope: str, key: Callable[[JSONObject], SortKey]
@@ -1381,29 +1901,53 @@ class AppBase:
         assert self.requests is not None
         return self.requests
 
-    def _request_event(self, r: StoredRequest, *, deleted: bool = False) -> None:
+    @staticmethod
+    def _request_news(r: StoredRequest, *, deleted: bool = False) -> NewEvent:
         """The event `request` (SPEC.md § 18.2): the account's devices of its platform learn of it."""
         data: JSONObject = {"schema": SCHEMA, "id": r.id, "platform": r.platform, "title_id": r.title_id}
         if deleted:
             data["deleted"] = True
         else:
             data["status"] = r.status
-        self.emit("request", data, user=r.user, platform=r.platform, title_id=r.title_id)
+        return NewEvent("request", data, EVENT_SCOPES["request"], r.user, r.platform, r.title_id)
+
+    def _request_event(self, r: StoredRequest, *, deleted: bool = False) -> None:
+        self.emit_all([self._request_news(r, deleted=deleted)])
 
     def answer_request(self, request_id: str, status: str, reason: str | None = None) -> StoredRequest | None:
         """Decides an open request: `done`, or `declined` with a `reason` for its requester (SPEC.md § 11).
         `done` and `declined` are final (L-11-3): a request no longer open raises ProblemError 409 `conflict`.
-        The account's devices and the admins' get its event (§ 18.2). None when there is none."""
+        The account's devices and the admins' get its event (§ 18.2). None when there is none.
+        It is `answer_requests()` of one: a server that adds to what an answer does overrides that one."""
+        said = self.answer_requests([request_id], status, reason)
+        if said.final:
+            raise ProblemError(409, "conflict", f"The request is {said.final[0].status}: it is final.")
+        return said.answered[0] if said.answered else None
+
+    def answer_requests(self, request_ids: Iterable[str], status: str, reason: str | None = None) -> RequestAnswers:
+        """Decides many requests at once, as `answer_request()` does one: in one write of the store, all or none
+        (a RequestDecider), then the event of each, in one go. Those no longer open are left as they are and get no
+        event, so the same call made again changes nothing. Every answer goes through here, those of the
+        administration's route and of a title that arrives in the library too."""
         if status not in ("done", "declined"):
             raise ValueError("status is done or declined")
-        store = self._request_store()
-        with self._requests_lock:
-            before = next((r for r in store.requests() if r.id == request_id), None)
-            if before is None:
-                return None
-            if before.status != "open":
-                raise ProblemError(409, "conflict", f"The request is {before.status}: it is final.")
-            after = store.set_status(request_id, status, reason=reason, updated=utc())
-        if after is not None:
-            self._request_event(after)
-        return after
+        asked = list(dict.fromkeys(request_ids))
+        if not asked:
+            return RequestAnswers([], [], [])
+        store, now = self._request_store(), utc()
+        answered: list[StoredRequest] = []
+        try:
+            with self._requests_lock:
+                if isinstance(store, RequestDecider):
+                    answered, final = store.decide(asked, status, reason=reason, updated=now)
+                else:
+                    kept = {r.id: r for r in store.requests()}
+                    before = [kept[rid] for rid in asked if rid in kept]
+                    final = [r for r in before if r.status != "open"]
+                    for r in before:
+                        if r.status == "open" and (after := store.set_status(r.id, status, reason=reason, updated=now)):
+                            answered.append(after)
+        finally:  # a store without decide() may fail halfway: those it did decide are told
+            self.emit_all([self._request_news(r) for r in answered])
+        known = {r.id for r in (*answered, *final)}
+        return RequestAnswers(answered, final, [rid for rid in asked if rid not in known])

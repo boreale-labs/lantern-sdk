@@ -145,6 +145,8 @@ struct PeerAnnouncement
 
 // The peer's side.
 
+class OfflineHolder; // offline.hpp
+
 // The files a peer holds whole, whose size and SHA-256 it checked against
 // its server's document: apps and homebrew packages only, never a save, a
 // key or a document (L-19.4-2).
@@ -160,6 +162,12 @@ class HeldFiles
 
     // The size of the file of that SHA-256, or nothing when it holds none.
     [[nodiscard]] virtual std::optional<std::uint64_t> size_of(const Digest& sha256) = 0;
+    // The size of the chunk index it kept of that file (§ 22.4), as its server
+    // gave it; nothing when it has none. Asked with a holder alone (§ 27.4).
+    [[nodiscard]] virtual std::optional<std::uint64_t> index_size_of(const Digest& /*sha256*/)
+    {
+        return std::nullopt;
+    }
 };
 
 struct PeerRequest
@@ -170,15 +178,33 @@ struct PeerRequest
     std::string_view range; // Range, or empty
     std::string_view if_range; // If-Range, or empty
     std::string_view remote_address; // the client's address, as text
+    // For a permit alone (§ 27.4): what the request is signed over. Without
+    // them the gate takes grants only.
+    // Host, as received
+    std::string_view host {}; // NOLINT(readability-redundant-member-init)
+    // Lantern-Permit
+    std::string_view permit {}; // NOLINT(readability-redundant-member-init)
+    // Lantern-Proof
+    std::string_view proof {}; // NOLINT(readability-redundant-member-init)
+    // Lantern-Holder
+    std::string_view holder {}; // NOLINT(readability-redundant-member-init)
+    // Signature-Input
+    std::string_view signature_input {}; // NOLINT(readability-redundant-member-init)
+    // Signature
+    std::string_view signature {}; // NOLINT(readability-redundant-member-init)
+    bool tls = false; // whether it came over HTTPS
 };
 
-// What to answer: the status, then either a problem document (`body`) or
-// the file's bytes [offset, offset + length) (`serve`, never for HEAD).
+// What to answer: the status, then a problem document (`body`), a card
+// (`document`), or the bytes [offset, offset + length) of the file, or of its
+// chunk index (`index`) (`serve`, never for HEAD).
 struct PeerAnswer
 {
     std::uint16_t status = 0;
     std::string_view body; // a problem document (static text), or empty
+    String document; // the card of this console (§ 27.5), as JSON, or empty
     bool serve = false;
+    bool index = false; // the chunk index of `sha256`, not the file
     Digest sha256 {};
     std::uint64_t offset      = 0;
     std::uint64_t length      = 0;
@@ -186,9 +212,13 @@ struct PeerAnswer
     std::uint32_t retry_after = 0; // seconds, for a 429
     // A slot taken: give it back with PeerGate::release() once sent.
     bool slot = false;
+    // To a request on a permit: the holder's time, which headers() gives as
+    // Date, by which a client whose clock drifted signs again (L-27.4-3).
+    std::optional<std::int64_t> date;
 
     // The headers to send: Content-Type, Content-Length, and for a file
-    // Accept-Ranges, ETag, Repr-Digest and Content-Range (§ 6.6). Views of
+    // Accept-Ranges, ETag, Repr-Digest and Content-Range (§ 6.6); Date when
+    // `date` is set, in place of the app's own. Views of
     // this answer's own buffers: valid while it lives where it is.
     [[nodiscard]] std::span<const Header> headers() noexcept;
 
@@ -209,12 +239,19 @@ struct PeerLimits
 class PeerGate
 {
   public:
+    // `servers`, `files` and `clock` must outlive it.
     PeerGate(
         std::span<const GrantKey> servers, HeldFiles& files, Clock& clock, const PeerLimits& limits = {});
 
     // While its user allows sharing: off, every request is 403 (L-19.4-3).
     void set_enabled(bool enabled) noexcept { enabled_ = enabled; }
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }
+    // Takes permits too, which `holder` checks (§ 27.4), and gives its card to
+    // whoever connects (§ 27.5); null, as when made: grants alone. It must
+    // outlive this gate. Ask the user before (L-27.5-5), and call its follow()
+    // every few seconds from another thread: else handle() may wait 10 seconds
+    // for the server.
+    void set_offline(OfflineHolder* holder) noexcept { offline_ = holder; }
 
     [[nodiscard]] PeerAnswer handle(const PeerRequest& request);
     // A download ended (served, or cut).
@@ -231,13 +268,18 @@ class PeerGate
     };
 
     [[nodiscard]] bool too_fast(std::string_view address, std::int64_t now) noexcept;
+    [[nodiscard]] PeerAnswer give(const PeerRequest& request, const Digest& sha256, std::uint64_t size);
+    [[nodiscard]] PeerAnswer give_index(const PeerRequest& request, const Digest& sha256);
+    [[nodiscard]] PeerAnswer give_card(std::string_view uid) const;
+    [[nodiscard]] PeerAnswer on_permit(const PeerRequest& request, const Digest& sha256, bool index);
 
     std::span<const GrantKey> servers_;
     HeldFiles* files_;
     Clock* clock_;
     PeerLimits limits_;
-    bool enabled_         = true;
-    std::uint32_t active_ = 0;
+    OfflineHolder* offline_ = nullptr;
+    bool enabled_           = true;
+    std::uint32_t active_   = 0;
     std::array<Visitor, 32> visitors_ {};
 };
 

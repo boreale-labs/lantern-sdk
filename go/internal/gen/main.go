@@ -31,6 +31,8 @@ import (
 // for an array's items.
 var names = map[string]string{
 	"common#page":                             "AppsPage",
+	"common#source":                           "GrantSource",
+	"common#queue":                            "QueuePlace",
 	"common#title/players":                    "Players",
 	"common#ratings[]":                        "Rating",
 	"common#title/video":                      "Video",
@@ -58,6 +60,8 @@ var names = map[string]string{
 	"account/totals":                          "AccountTotals",
 	"account-activity/items[]":                "ActivityItem",
 	"common#about/website":                    "Website",
+	"offline/files":                           "OfflineList", // OfflineFiles is the list's own document
+	"offline/mirrors[]":                       "OfflineMirror",
 	"admin-message-recipients/items[]":        "MessageRecipient",
 	"admin-message-recipients/items[]/answer": "MessageRecipientAnswer",
 }
@@ -72,6 +76,20 @@ var tolerant = map[[2]string]bool{
 	{"App", "consoles"}:              true,
 	{"Package", "consoles"}:          true,
 	{"Homebrew", "console_packages"}: true,
+	{"Handshake", "maintenance"}:     true,
+	{"Problem", "maintenance"}:       true,
+	{"Maintenance", "start"}:         true,
+	{"Maintenance", "end"}:           true,
+	{"Maintenance", "text"}:          true,
+	{"Maintenance", "open"}:          true,
+	{"Maintenance", "retry"}:         true,
+	{"Problem", "queue"}:             true,
+	{"QueuePlace", "position"}:       true,
+	{"QueuePlace", "wait"}:           true,
+	{"QueuePlace", "retry"}:          true,
+	{"QueuePlace", "keep"}:           true,
+	{"QueuePlace", "priority"}:       true,
+	{"QueuePlace", "passes"}:         true,
 	{"Handshake", "about"}:           true,
 	{"Message", "subject"}:           true,
 	{"Message", "display"}:           true,
@@ -79,7 +97,12 @@ var tolerant = map[[2]string]bool{
 	{"Message", "image"}:             true,
 	{"Message", "actions"}:           true,
 	{"Message", "targets"}:           true,
+	{"Grant", "sources"}:             true,
 }
+
+// ownTypes are the fields whose type is written by hand, for a reader the generated one does not have: a grant's
+// sources are read one by one, and those a client cannot use left out (SPEC.md § 19.7, L-19.7-5).
+var ownTypes = map[[2]string]string{{"Grant", "sources"}: "GrantSources"}
 
 type effective struct{ method, vocab, def, section, why string }
 
@@ -443,10 +466,27 @@ func onlySchema(properties any) bool {
 	return true
 }
 
+// onlyNarrows is whether a part of an allOf is a definition that only narrows fields by others' values (if/then): it has
+// no field of its own to write.
+func (g *generator) onlyNarrows(part object) bool {
+	ref, ok := part["$ref"].(string)
+	if !ok {
+		return false
+	}
+	_, target := g.ref(ref)
+	conditions := anyList(target["allOf"])
+	for _, p := range conditions {
+		if o, ok := p.(object); !ok || o["if"] == nil {
+			return false
+		}
+	}
+	return target["properties"] == nil && len(conditions) > 0
+}
+
 // extends is whether a document is a definition of common.json with fields of its own.
-func extends(node object) bool {
+func (g *generator) extends(node object) bool {
 	for _, p := range anyList(node["allOf"]) {
-		if o, ok := p.(object); ok && o["$ref"] != nil {
+		if o, ok := p.(object); ok && o["$ref"] != nil && !g.onlyNarrows(o) {
 			return true
 		}
 	}
@@ -468,10 +508,10 @@ func (g *generator) run() {
 		case node["$ref"] != nil:
 			where, target := g.ref(node["$ref"].(string))
 			model = g.model(where, target)
-		case node["allOf"] != nil && (onlySchema(node["properties"]) || extends(node)):
+		case node["allOf"] != nil && (onlySchema(node["properties"]) || g.extends(node)):
 			var parts []object
 			for _, p := range anyList(node["allOf"]) {
-				if o, ok := p.(object); ok {
+				if o, ok := p.(object); ok && !g.onlyNarrows(o) {
 					parts = append(parts, o)
 				}
 			}
@@ -558,6 +598,9 @@ func (g *generator) source() string {
 			pointer := (f.t.kind == kScalar || f.t.kind == kModel || f.t.kind == kUnion) && (!f.required || f.t.nullable)
 			if pointer {
 				t = "*" + t
+			}
+			if own := ownTypes[[2]string{name, f.key}]; own != "" {
+				t = own
 			}
 			tag := fmt.Sprintf("json:%q", f.key)
 			var flags []string

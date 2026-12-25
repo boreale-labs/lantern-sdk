@@ -7,13 +7,14 @@ from collections.abc import Sequence
 
 from lantern import ratings
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
-from lantern._generated.models import AccountDeviceUpdate
+from lantern._generated.models import AccountDeviceUpdate, AccountUpdate
 from lantern.http import Headers
 from lantern.server.accounts import AccountError, Device, User, ordered_scopes
 from lantern.server.app_base import AppBase
 from lantern.server.app_common import IMMUTABLE, _client_app, _device_name, _epoch, _no_content
 from lantern.server.files import file_response
 from lantern.server.http import (
+    ProblemError,
     ServerRequest,
     ServerResponse,
     bad_request,
@@ -95,10 +96,26 @@ class AccountRoutes(AppBase):
         if self.telemetry is not None and self._may(account, "telemetry"):
             totals["telemetry"] = len(self.telemetry.entries(owner))
         if self._may(account, "messages"):
-            totals["messages"], totals["unread"] = self.message_counts(user.name)
+            totals["messages"], totals["unread"], quiet = self._message_totals(user.name)
+            if quiet is not None:
+                totals["unread_quiet"] = quiet
+            if self.message_parts.views:
+                doc["views"] = self._message_store().shares_views(user.name)
         doc["device"] = self._own_device(account, user, device)
         doc["totals"] = totals
         return json_response(request, doc)
+
+    def h_account_update(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
+        """`views`: whether the account says which messages it saw (SPEC.md § 5.9), which it alone sets (L-5.9-53)."""
+        try:
+            views = AccountUpdate.from_json(read_document(request), "the body").views
+        except DocumentError as e:
+            raise bad_request(f"views is true or false: {e}") from None
+        with self._messages_lock:
+            if views and not self.message_parts.views:
+                raise ProblemError(403, "forbidden", "This server does not keep which messages were seen.")
+            self._message_store().share_views(self.owner(account), views)
+        return self.h_account(request, account, args)
 
     def h_account_devices(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         assert self.accounts is not None
@@ -139,7 +156,7 @@ class AccountRoutes(AppBase):
             if self.activity is not None:
                 self.activity.forget(user)
             return _no_content(request)
-        hide, cap = self.hides(account), account.rating_cap
+        hide, cap = self.caps(account), account.rating_cap
         rated = {}
         if cap is not None and "homebrew" in self.library.families:
             rated = {(e.platform, e.id): e.ratings for e in self.library.homebrew(())}

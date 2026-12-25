@@ -63,10 +63,11 @@ struct Audience
     bool admin    = false;
     bool sync     = false;
     bool messages = false;
+    String line_key; // whose turns it hears of (§ 25.2)
 
-    static Audience of(const ServerState& state, const Caller& caller)
+    static Audience of(const ServerState& state, const Caller& caller, String&& line_key)
     {
-        Audience audience;
+        Audience audience { .line_key = std::move(line_key) };
         audience.library  = !detail::check_scope(state, caller, "library").has_value();
         audience.requests = !detail::check_scope(state, caller, "requests").has_value();
         audience.saves    = !detail::check_scope(state, caller, "saves").has_value();
@@ -125,6 +126,11 @@ std::optional<String> shown_message(
     {
         out.append(",\"unread\":");
         append_number(out, count->unread);
+        if (count->quiet)
+        {
+            out.append(",\"unread_quiet\":");
+            append_number(out, *count->quiet);
+        }
     }
     out.push_back('}');
     return out;
@@ -137,6 +143,8 @@ std::optional<String> shown(const ServerState& state, const Caller& caller, cons
 {
     if (record.event == "message")
         return shown_message(state, caller, audience, record);
+    if (record.event == "maintenance") // every stream's, like `ready` and `shutdown` (L-4.4-13)
+        return String(record.data, state.allocator);
     // The event `request` also goes to the scope admin, whoever's request it is (§ 11)
     const bool admin_sees = record.event == "request" && audience.admin;
     if (!audience.holds(record.scope) && !admin_sees)
@@ -180,6 +188,9 @@ std::optional<String> shown(const ServerState& state, const Caller& caller, cons
         w.end_object();
         return out;
     }
+    if (record.event == "turn") // its device's alone, whose key `user` is (L-25.2-5)
+        return record.user == audience.line_key ? std::optional(String(record.data, state.allocator))
+                                                : std::nullopt;
     if (!record.user.empty() && record.user != caller.name && !admin_sees)
         return std::nullopt;
     if (!platform.empty() && !record.platform.empty() && record.platform != platform)
@@ -273,25 +284,6 @@ bool take_slot(const ServerState& state, std::string_view key, bool force = fals
     return true;
 }
 
-// The key of a caller's slots: a token (a hash of its header) or an address (§ 18.4).
-String slot_key(const ServerState& state, const ServerRequest& request)
-{
-    String slot(state.allocator);
-    const std::string_view authorization = request.header("Authorization").value_or(std::string_view {});
-    if (authorization.empty())
-    {
-        slot.assign("a:");
-        slot.append(detail::limiter_key(request.remote, state.allocator));
-    }
-    else
-    {
-        const auto hex = to_hex(Sha256::of(authorization));
-        slot.assign("t:");
-        slot.append(hex.data(), hex.size());
-    }
-    return slot;
-}
-
 void release_slot(const ServerState& state, std::string_view key)
 {
     detail::EventHub& hub = state.hub;
@@ -336,14 +328,15 @@ class StreamBody final : public EventStream
 {
   public:
     StreamBody(std::shared_ptr<const ServerState> state, Caller caller, std::string_view platform,
-        std::string_view authorization, std::string_view slot, std::uint64_t after, std::string_view ready_id)
+        std::string_view authorization, std::string_view slot, String line_key, std::uint64_t after,
+        std::string_view ready_id)
         : state_(std::move(state))
         , caller_(std::move(caller))
         , platform_(platform, state_->allocator)
         , authorization_(authorization, state_->allocator)
         , slot_(slot, state_->allocator)
         , ready_id_(ready_id, state_->allocator)
-        , audience_(Audience::of(*state_, caller_))
+        , audience_(Audience::of(*state_, caller_, std::move(line_key)))
         , last_(after)
     {
     }
@@ -359,6 +352,9 @@ class StreamBody final : public EventStream
             return false;
         // The library changed: the requests it fills are settled, and their events come in this step
         detail::settle_if_pending(*state_);
+        // Asked first: what announces a maintenance is then told, and is among the events of this step
+        const bool closed = detail::maintenance_closes(*state_, caller_, "events");
+        detail::follow_maintenance(*state_);
         const std::size_t before = out.size();
         const bool first         = !started_;
         if (first)
@@ -402,7 +398,15 @@ class StreamBody final : public EventStream
         }
         if (out.size() != before)
             beat_ = now_ms;
-        else if (now_ms >= beat_ && now_ms - beat_ >= std::uint64_t { state_->heartbeat } * 1000)
+        else if (closed)
+        {
+            // It said why, and the client comes back when the maintenance is over
+            over_ = true;
+            return false;
+        }
+        // `heartbeat` is the longest silence promised (L-18.1-6): the comment leaves a fifth sooner, which
+        // leaves the adapter, a slow machine and the network the time to carry it
+        else if (now_ms >= beat_ && now_ms - beat_ >= std::uint64_t { state_->heartbeat } * 800)
         {
             // A token revoked, or an account frozen or deleted, ends its stream by its next heartbeat
             // (L-18.1-8)
@@ -427,10 +431,13 @@ class StreamBody final : public EventStream
         ServerRequest again;
         again.headers = std::span<const Header>(&header, 1);
         auto now      = detail::identify(*state_, again);
+        // A maintenance that keeps the accounts from being read refuses nobody
+        if (!now && now.error().maintenance)
+            return true;
         if (!now || now->state != Caller::State::active)
             return false;
         caller_   = std::move(*now);
-        audience_ = Audience::of(*state_, caller_);
+        audience_ = Audience::of(*state_, caller_, std::move(audience_.line_key));
         return true;
     }
 
@@ -475,6 +482,24 @@ bool all_digits(std::string_view text) noexcept
 namespace detail
 {
 
+String slot_key(const ServerState& state, const ServerRequest& request)
+{
+    String slot(state.allocator);
+    const std::string_view authorization = request.header("Authorization").value_or(std::string_view {});
+    if (authorization.empty())
+    {
+        slot.assign("a:");
+        slot.append(limiter_key(request.remote, state.allocator));
+    }
+    else
+    {
+        const auto hex = to_hex(Sha256::of(authorization));
+        slot.assign("t:");
+        slot.append(hex.data(), hex.size());
+    }
+    return slot;
+}
+
 // An event as a line of the event log (persist.hpp): one JSON document.
 String event_line(const EventRecord& record, const Allocator& allocator)
 {
@@ -515,6 +540,11 @@ String event_line(const EventRecord& record, const Allocator& allocator)
             w.string(count.user);
             w.key("unread");
             w.number(count.unread);
+            if (count.quiet)
+            {
+                w.key("unread_quiet");
+                w.number(*count.quiet);
+            }
             w.end_object();
         }
         w.end_array();
@@ -624,6 +654,8 @@ std::optional<EventRecord> read_event_line(std::string_view line, const Allocato
             UnreadCount& kept = record.counts.emplace_back();
             kept.user         = std::move(*name);
             kept.unread       = *unread;
+            if (const json::Value* quiet = item.find("unread_quiet"); quiet != nullptr && quiet->is_number())
+                kept.quiet = quiet->to_u64();
         }
     }
     if (const json::Value* changes = root.find("changes"); changes != nullptr)
@@ -720,6 +752,16 @@ Result<void> open_event_log(ServerState& state, RandomSource& random)
 namespace
 {
 
+// Writes the event log over with the events the hub holds. The caller holds the hub's lock.
+Result<void> rewrite_log(const ServerState& state)
+{
+    const EventHub& hub = state.hub;
+    Vector<String> lines(state.allocator);
+    for (const EventRecord& record : hub.events)
+        lines.push_back(event_line(record, state.allocator));
+    return state.event_log->reset(hub.epoch, hub.floor, lines);
+}
+
 void keep_event(const ServerState& state, std::string_view event, std::string_view data,
     std::string_view scope, std::string_view user, std::string_view platform, std::string_view title_id,
     std::span<const LibraryChange> changes, std::span<const UnreadCount> counts)
@@ -774,7 +816,9 @@ void keep_event(const ServerState& state, std::string_view event, std::string_vi
         dropped = true;
     }
     // A log that fails loses this event to a restart, not to the stream
-    if (logged)
+    if (logged && hub.log_behind)
+        hub.log_behind = !rewrite_log(state).has_value();
+    else if (logged)
     {
         journal_failed(state.event_log->append(line));
         if (dropped)
@@ -789,6 +833,12 @@ void record_event(const ServerState& state, std::string_view event, std::string_
     std::string_view scope, std::string_view user, std::string_view platform, std::string_view title_id,
     std::span<const LibraryChange> changes)
 {
+    // Nobody is told of an account that is gone, nor is the next of its name (L-5.7-7)
+    if (state.events && !user.empty() && state.accounts != nullptr)
+    {
+        if (const auto account = state.accounts->account(user, state.allocator); !account || !*account)
+            return;
+    }
     keep_event(state, event, data, scope, user, platform, title_id, changes, {});
 }
 
@@ -808,10 +858,50 @@ void record_message_event(
         w.string(message->id);
         w.key("from");
         w.string(message->from_server ? "server" : "account");
+        if (message->from_server)
+        {
+            w.key("level");
+            w.string(parts_now(state).has_level(message->level) ? std::string_view(message->level) : "info");
+        }
     }
     w.end_object();
     const std::string_view user = message != nullptr ? std::string_view(message->user) : std::string_view {};
     keep_event(state, "message", data, "messages", user, {}, {}, {}, counts);
+}
+
+Result<void> forget_events(const ServerState& state, std::string_view user)
+{
+    if (!state.events)
+        return {};
+    EventHub& hub = state.hub;
+    const std::scoped_lock lock(hub.mutex);
+    for (EventRecord& record : hub.events)
+    {
+        if (record.user == user)
+        {
+            // Its place stays, so that every id does: an event of a scope nobody holds, which says nothing
+            record.event.assign("erased");
+            record.data.assign("{}");
+            record.scope.assign("none");
+            record.user.clear();
+            record.platform.clear();
+            record.title_id.clear();
+            record.counts.clear();
+            hub.log_behind = true;
+        }
+        else if (std::erase_if(record.counts, [&](const UnreadCount& count) { return count.user == user; })
+            > 0)
+            hub.log_behind = true;
+    }
+    if (state.event_log == nullptr)
+        hub.log_behind = false;
+    if (!hub.log_behind)
+        return {};
+    // A log that fails is written over with the next event, or the next account deleted
+    auto written = rewrite_log(state);
+    if (written)
+        hub.log_behind = false;
+    return written;
 }
 
 void wake_streams(const ServerState& state)
@@ -904,6 +994,22 @@ void record_sync_event(
     w.number(rev);
     w.end_object();
     record_event(state, "sync", data, "sync.read", user, {}, {});
+}
+
+void record_turn(const ServerState& state, std::string_view key, std::uint32_t hold)
+{
+    if (!state.events)
+        return;
+    String data(state.allocator);
+    json::Writer w(data);
+    w.begin_object();
+    w.key("schema");
+    w.number(known_schema);
+    w.key("hold");
+    w.number(std::uint64_t { hold });
+    w.end_object();
+    // `key` names a device, not an account: record_event() would find none
+    keep_event(state, "turn", data, "library", key, {}, {}, {}, {});
 }
 
 void record_pairing_event(const ServerState& state, const PendingPairing& pairing)
@@ -1004,7 +1110,8 @@ Answer events_route(const ServerState& state, const ServerRequest& request, cons
     response.headers.set("Vary", "Authorization, Lantern-Platform");
     // From here the stream owns the slot, and frees it
     response.stream = std::make_shared<StreamBody>(state.shared_from_this(), caller,
-        platform->value_or(std::string_view {}), authorization, slot, *start, ready);
+        platform->value_or(std::string_view {}), authorization, slot, line_key(state, request, caller),
+        *start, ready);
     return response;
 }
 
@@ -1050,7 +1157,7 @@ Answer long_poll_route(const ServerState& state, const ServerRequest& request, c
     const auto cap = CapFilter::of(state, caller);
     if (!cap)
         return std::unexpected(cap.error());
-    const Audience audience = Audience::of(state, caller);
+    const Audience audience = Audience::of(state, caller, line_key(state, request, caller));
 
     // The poll holds a slot like a stream does, as many as a stream's and counted apart. A request the server
     // held and asks again has its place already: the response it replaces frees it, so this one is taken past
@@ -1103,6 +1210,8 @@ Answer long_poll_route(const ServerState& state, const ServerRequest& request, c
         held.status  = 200;
         held.hold_ms = static_cast<std::uint32_t>(
             std::min<std::uint64_t>(limit - request.waited_ms, std::numeric_limits<std::uint32_t>::max()));
+        // Asked again when a maintenance begins or ends, whose event it then hears (L-4.4-13)
+        held.hold_ms   = std::min(held.hold_ms, next_maintenance_ms(state).value_or(held.hold_ms));
         held.hold_mark = mark;
         held.keep      = lease;
         return held;

@@ -14,7 +14,9 @@ encrypted ones kept as sent (§ 9.4); requests (with a request store, § 11);
 messages (with a message store, § 5.9); the apps' own backups, always encrypted
 on the device (with their store, once the server's owner turns them on, § 9.5);
 what the consoles say of themselves once their user agreed (telemetry, with its
-store and the uses its owner makes of it, § 5.10);
+store and the uses its owner makes of it, § 5.10); games left for a console (with
+their store, § 23); the line of those who wait for a file (with the
+application's own, § 25); permits, for when the server is away (with their store, § 27);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -41,6 +43,9 @@ from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
 from lantern.server.app_messages import MessageRoutes
+from lantern.server.app_offline import OfflineRoutes
+from lantern.server.app_pickups import PickupRoutes
+from lantern.server.app_queue import QueueRoutes
 from lantern.server.app_requests import RequestRoutes
 from lantern.server.app_saves import SaveRoutes
 from lantern.server.app_sync import SyncRoutes
@@ -60,6 +65,9 @@ class LanternApp(
     MessageRoutes,
     AppBackupRoutes,
     TelemetryRoutes,
+    PickupRoutes,
+    QueueRoutes,
+    OfflineRoutes,
     AdminRoutes,
     AppBase,
 ):
@@ -70,7 +78,11 @@ class LanternApp(
       LanternApp pairs devices and issues, checks and revokes their tokens
       (features pairing, signatures and admin). `bound_only`: issue and take
       only tokens bound to a device key (SPEC.md § 5.4). `skew`: auth.skew,
-      60 to 900 seconds. `verify`: the server's approval page (a path on its
+      60 to 900 seconds. `nonce_limit`: how many signed requests are remembered
+      over twice the skew, so that none is taken twice (past it, 429); one
+      device holds a tenth of it at most, and one network `nonce_network_limit`,
+      a quarter unless told: raise it, or name the proxies, where many devices
+      come by one address. `verify`: the server's approval page (a path on its
       origin, or an absolute URL), `/pair` by default. `spki`: the SHA-256 of
       the server's TLS key, which invitation links carry when no CA vouches
       for it (§ 5.5). `token_lifetime`: seconds a new token lives (none: until
@@ -100,6 +112,11 @@ class LanternApp(
       § 19.3), which offers the family peers: grants for the files of the
       library, valid `grant_lifetime` seconds. Keep it, and keep it for
       grants alone: peers know its public key from the handshake.
+    - `sources`: names the mirrors that serve a file to the holder of its
+      grant (SPEC.md § 19.7), for the caller a SourceQuery describes; see
+      lantern.server.sources. The server still serves every file itself.
+    - `pace`: says of the bytes a caller gets that the server holds them back, is busy or reads them from a slower
+      place (Lantern-Pace, SPEC.md § 6.7), for the caller a PaceQuery describes; see lantern.server.pace.
     - `sync`: a SyncStore (MemorySync is one), which offers the family sync
       (SPEC.md § 20) to the accounts with sync.read and sync.write.
     - `saves`: a SaveStore (MemorySaveStore, FileSaveStore), which offers
@@ -108,7 +125,7 @@ class LanternApp(
       as they come (§ 9.4), which the server never decrypts.
     - `requests`: a RequestStore (MemoryRequests), which offers requests
       (SPEC.md § 11) to the accounts with the scope requests;
-      `answer_request()` decides one: done or declined.
+      `answer_request()` decides one, `answer_requests()` many at once: done or declined.
     - `motd`: a line for the users of the server, and `about`: what it says of itself (a ServerAbout, SPEC.md
       § 4.2), its icon served without a token. Both are given in `language`, or in the best the caller accepts of
       those they have when they are given by language (`{"en": …, "fr": …}`).
@@ -117,7 +134,9 @@ class LanternApp(
       empty: the family account comes with `accounts` anyway. `revoke_device()` signs a device out.
     - `messages`: a MessageStore (MemoryMessages, SqliteMessages), which offers messages (SPEC.md § 5.9) between the
       accounts with the scope messages and those with the scope admin, within `message_limits`; `write_message()`
-      writes as the administrators do, from a server's own pages.
+      writes as the administrators do, from a server's own pages. `message_parts`, a MessageParts, says what they may
+      put beyond the text (levels, displays, blocks, an image, buttons, who saw it): without one, nothing. With
+      `telemetry`, `write_to_consoles()` writes to the accounts of the consoles chosen by it.
     - `app_backups`: an AppBackupStore (MemoryAppBackups, FileAppBackups) for the apps' own backups (SPEC.md § 9.5),
       which this server cannot read: it takes none in clear, and asks for no key. They are offered to the accounts
       with the scope app_backups only once the server's owner says so: `app_backups_mode` is "off" by default,
@@ -127,7 +146,36 @@ class LanternApp(
       themselves, once their user agreed (SPEC.md § 5.10), which this server reads. `telemetry_settings`, a
       TelemetrySettings: the sections it wants, every use it makes of them (none by default: telemetry is then off),
       its size and how long it is kept. `app.telemetry` gives them to this server's own pages, and
-      `app.telemetry.settings` changes them while it runs.
+      `app.telemetry.settings` changes them while it runs. With the use `rankings`, /v1/sections gives the accounts
+      the week's rankings (SPEC.md § 6.5), and `app.rankings()` gives them to this server's own pages;
+      `ranking_titles` names them by kind, each a text or one by language, that says neither who nor how many.
+    - `pickups`: a PickupStore (MemoryPickups, SqlitePickups), which offers games left for a console (SPEC.md § 23) to
+      the accounts with the scopes pickups and library, within `pickup_limits`: a game chosen on a phone waits for a
+      console of the same account, which comes for it and has the last word. `pickups_on` turns the family off and on
+      while the server runs; what is kept stays. This server's own pages leave games with `leave_pickups()`, and read
+      `pickup_consoles()` and `pickups_of()`.
+    - `offline`: an OfflineStore (SqliteOffline; MemoryOffline for tests), which offers permits (SPEC.md § 27) to the
+      devices whose token is bound to a key: with one, a mirror or a console nearby goes on giving them the games they
+      could read while this server is away. It needs `accounts` and `grant_seed`. `offline_settings`, an
+      OfflineSettings, may be changed while the server runs: `on`, `lifetime` (7 days; the longest that a right taken
+      back can last at a holder cut off from the server: say so where the owner sets it, L-27.7-1) and `peers`,
+      whether consoles give files too, off by default. `offline_mirrors` names the mirrors that take permits, for the
+      caller a MirrorQuery describes. What a device may no longer read is withdrawn at the family's next request,
+      whatever took it away. `offline_away` gives the SHA-256 of the files that are away for a moment, on a disk that
+      was unplugged, which are not withdrawn, or None while the library is not whole, as during a scan: the family
+      then answers 503, rather than withdraw what is only not found yet.
+    - `view`: what each caller sees of the library beyond its rating cap (a Viewer, lantern.server.views): a part of it
+      for one account, all of it for another. What it hides does not exist for that caller. `view_changed()` says that
+      it is not the same any more. It needs `events`.
+    - `pages`: the pages a web site may link to (SPEC.md § 24) that this server has at its origin's root, "title" and
+      "share", for the handshake: they are its own site's, and lantern.links reads their addresses.
+    - `maintenance`: what the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case: see
+      lantern.server.maintenance. While it lasts, the handshake says so, the routes it closes answer 503 `maintenance`,
+      and the files begun go on for a while; every stream hears when it begins, changes and ends. A host that adds
+      routes of its own asks `check_open()` first.
+    - `queue`: the line of the application (a FileLine, SPEC.md § 25), asked before the bytes of a file are sent: who
+      waits is told its place with a 503 `queued`, and asks again at the time it is given. `turn_came()` tells a device
+      that its turn has come. LanternApp decides nothing: see lantern.server.line. It may be set while the server runs.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

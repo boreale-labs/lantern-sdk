@@ -18,18 +18,23 @@ use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
 use common::demo;
+use lantern_protocol::bytes::from_base64;
 use lantern_protocol::client::{AdminList, AdminMessagesOptions, Client, ClientOptions, Entropy};
+use lantern_protocol::digest::sha256_hex;
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::events::KNOWN_EVENTS;
 use lantern_protocol::generated::models::{
-    AdminMessageCreate, ClientApp, MessageCreate, MessageSubject, RatingCap, Save,
+    AdminMessageCreate, AdminMessageCreateImage, ClientApp, MessageAction, MessageBlock,
+    MessageCreate, MessageSubject, RatingCap, Save,
 };
+use lantern_protocol::messages::plain_rich;
 use lantern_protocol::problem::ProblemKind;
 use lantern_protocol::server::{
     ACTIVITY_LIMIT, AccountInfo, ActivityStore, Auth, Body, EventOptions, Invitation,
     MemoryAccounts, MemoryActivity, MemoryMessages, MemoryRequests, MemorySaves, MemoryTokens,
-    MessageLimits, MessageStore, Options, Request, SaveOptions, Server, StoredActivity,
-    StoredMessage, StoredRequest, Subject, Text, TokenRecord, Tokens, UploadSession,
+    MessageLimits, MessageParts, MessageStore, NoSuchImage, Options, Recipient, Request,
+    SaveOptions, Server, StoredActivity, StoredImage, StoredMessage, StoredRequest, Subject,
+    Target, TelemetryKey, Text, TokenRecord, Tokens, UploadSession,
 };
 use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
 use serde_json::{Value, json};
@@ -237,7 +242,7 @@ impl Shelf {
     }
 
     fn device_id(&self, device: &str) -> String {
-        let all = self.tokens.list();
+        let all = self.tokens.list().unwrap();
         let found = all.iter().find(|(_, r)| r.device == device);
         found.unwrap().1.id.clone()
     }
@@ -455,7 +460,7 @@ fn signing_out() {
         );
         let again = shelf.call(&shelf.lea, "DELETE", path, &Value::Null);
         assert_eq!(again.code(), "unauthorized");
-        let left = shelf.tokens.list();
+        let left = shelf.tokens.list().unwrap();
         let left: Vec<_> = left.iter().filter(|(_, r)| r.account == "lea").collect();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].1.device, "phone");
@@ -485,7 +490,12 @@ fn the_activity_of_every_device() {
         shelf.call(&shelf.lea, "POST", "/requests", &asked).status,
         201
     );
-    assert!(shelf.server.revoke_device(&shelf.device_id("phone")));
+    assert!(
+        shelf
+            .server
+            .revoke_device(&shelf.device_id("phone"))
+            .unwrap()
+    );
     assert_eq!(shelf.get(&phone, "/account").status, 401);
     let page = shelf.get(&shelf.lea, "/account/activity").json();
     assert_eq!(
@@ -836,11 +846,11 @@ fn the_event_tells_each_only_what_it_may_know() {
     let said = shelf.answer(json!({"everyone": true})).json()["id"].clone();
     assert_eq!(
         events(&shelf.noa, &since),
-        [json!({"schema": 1, "id": said, "from": "server", "unread": 1})]
+        [json!({"schema": 1, "id": said, "from": "server", "level": "info", "unread": 1})]
     );
     assert_eq!(
         events(&shelf.ada, &since),
-        [json!({"schema": 1, "id": said, "from": "server"})]
+        [json!({"schema": 1, "id": said, "from": "server", "level": "info"})]
     );
     let since = start(&shelf.lea);
     let read = json!({"schema": 1, "up_to": said});
@@ -878,6 +888,627 @@ fn a_servers_own_pages_write() {
     );
 }
 
+// What a message holds beyond its text (SPEC.md § 5.9).
+
+/// The cases `key` of the specification's vectors of messages.
+fn cases(key: &str) -> Vec<Value> {
+    let path = format!(
+        "{}/../spec/vectors/messages.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    file[key].as_array().unwrap().clone()
+}
+
+/// The bytes of an image of the vectors.
+fn picture(name: &str) -> Vec<u8> {
+    let found = cases("images").into_iter().find(|c| c["name"] == name);
+    from_base64(found.unwrap()["data"].as_str().unwrap()).unwrap()
+}
+
+/// A server that takes everything in a message.
+fn rich_shelf() -> Shelf {
+    shelf_with(|o| o.message_parts = MessageParts::default())
+}
+
+fn parts(change: impl FnOnce(&mut MessageParts)) -> MessageParts {
+    let mut parts = MessageParts::default();
+    change(&mut parts);
+    parts
+}
+
+fn yes_no() -> Value {
+    json!({"kind": "answer", "choices": [
+        {"id": "yes", "label": "It works"}, {"id": "no", "label": "Still broken"},
+    ]})
+}
+
+fn open() -> Value {
+    json!({"kind": "open_title", "platform": "switch", "title_id": GAME})
+}
+
+fn blocks() -> Value {
+    json!([
+        {"kind": "heading", "runs": [{"text": "Hello"}]},
+        {"kind": "list", "items": [
+            {"runs": [{"text": "One "}, {"text": "two", "bold": true}]}, {"runs": [{"text": "x"}]},
+        ]},
+    ])
+}
+
+const PLAIN: &str = "Hello\n\n- One two\n- x";
+
+/// Two days after [`NOW`], and the minute it is of, as the documents write them.
+const SOON: &str = "2026-12-06T16:00:00Z";
+const MINUTE: &str = "2026-12-04T16:00:00Z";
+
+impl Shelf {
+    fn put_image(&self, token: &str, sha256: &str, data: &[u8]) -> Answer {
+        let path = format!("{V1}/admin/messages/images/{sha256}");
+        let headers = [("Content-Type", "image/png")];
+        self.raw("PUT", &path, Some(token), &headers, data)
+    }
+
+    fn recipients(&self, id: &str) -> Value {
+        let path = format!("/admin/messages/{id}/recipients");
+        self.get(&self.ada, &path).json()
+    }
+}
+
+#[test]
+fn the_vectors_of_messages_on_the_servers_side() {
+    // L-5.9-34, L-5.9-36, L-5.9-45
+    let shelf = rich_shelf();
+    for case in cases("rich") {
+        let known: Option<String> =
+            serde_json::from_value::<Vec<MessageBlock>>(case["rich"].clone())
+                .ok()
+                .and_then(|rich| plain_rich(&rich));
+        let body = case["plain"].as_str().map(str::to_owned).or(known);
+        let body = body.unwrap_or_else(|| "Hello".to_owned());
+        let send =
+            |body: &str| shelf.answer(json!({"user": "lea", "body": body, "rich": case["rich"]}));
+        let answer = send(&body);
+        assert_eq!(json!(answer.status), case["status"], "{}", case["name"]);
+        if answer.status == 201 {
+            assert_eq!(answer.json()["rich"], case["rich"]);
+            assert_eq!(send(&format!("{body} ")).code(), "bad_request");
+        }
+    }
+    for case in cases("links") {
+        let link = json!([{"kind": "link", "url": case["url"]}]);
+        let answer = shelf.answer(json!({"user": "lea", "actions": link}));
+        let good = !case["host"].is_null();
+        assert_eq!(answer.status == 201, good, "{}", case["name"]);
+        if good {
+            assert_eq!(answer.json()["actions"], link);
+        }
+    }
+    for case in cases("images") {
+        let data = from_base64(case["data"].as_str().unwrap()).unwrap();
+        let kept = shelf.server.keep_message_image(&data);
+        if case["problem"].is_null() {
+            assert_eq!(json!(kept.unwrap()), case["image"]["sha256"]);
+        } else if case["problem"] == "animated" {
+            assert_eq!(kept.unwrap_err().status, 400);
+        }
+    }
+}
+
+#[test]
+fn an_image_is_whole() {
+    // L-5.9-36: read from its structure, whatever it is cut or changed
+    let shelf = rich_shelf();
+    let keep = |data: &[u8]| shelf.server.keep_message_image(data).map_err(|p| p.status);
+    let png = picture("A PNG");
+    assert!(keep(&png).is_ok());
+    for cut in 0..png.len() {
+        assert_eq!(keep(&png[..cut]), Err(400), "{cut}");
+    }
+    let mut changed = png.clone();
+    changed[60] ^= 1;
+    assert_eq!(keep(&changed), Err(400)); // its CRC
+    let frame = b"\xff\xc0\0\x0b\x08\0\x48\0\x80\x01\x01\x11\0";
+    let scan = b"\xff\xda\0\x08\x01\x01\0\0\x3f\0";
+    let jpeg = |pieces: &[&[u8]]| [b"\xff\xd8", pieces.concat().as_slice()].concat();
+    let whole = jpeg(&[b"\xff\xff\xe0\0\x04ab", frame, scan, b"pixels\xff\xd9"]);
+    assert!(keep(&whole).is_ok());
+    for cut in 0..whole.len() {
+        assert_eq!(keep(&whole[..cut]), Err(400), "{cut}");
+    }
+    assert_eq!(keep(&jpeg(&[frame, frame, scan, b"\xff\xd9"])), Err(400));
+    assert_eq!(
+        keep(&jpeg(&[b"\xff\xe0\0\0", frame, scan, b"\xff\xd9"])),
+        Err(400)
+    );
+}
+
+#[test]
+fn a_whole_message() {
+    // L-5.9-24: as announced, taken and given
+    let shelf = rich_shelf();
+    let limits = shelf.hello(&shelf.lea, "en")["limits"].clone();
+    assert_eq!(
+        limits["message_levels"],
+        json!(["quiet", "info", "important"])
+    );
+    assert_eq!(
+        limits["message_displays"],
+        json!(["list", "brief", "banner", "poster"])
+    );
+    assert_eq!(limits["message_actions"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        (&limits["message_rich"], &limits["message_image"]),
+        (&json!(32), &json!(512 << 10))
+    );
+    assert_eq!(limits["message_views"], true);
+    let data = picture("A PNG");
+    let png = sha256_hex(&data);
+    assert_eq!(shelf.put_image(&shelf.ada, &png, &data).status, 204);
+    let made = shelf.answer(json!({
+        "user": "lea", "body": PLAIN, "level": "important", "expires": SOON, "display": "poster",
+        "rich": blocks(), "image": {"sha256": png}, "actions": [open(), yes_no()],
+    }));
+    assert_eq!(made.status, 201, "{}", made.json());
+    let mine = shelf.get(&shelf.lea, "/messages").json()["items"][0].clone();
+    assert_eq!(
+        (&mine["rich"], &mine["display"], &mine["level"]),
+        (&blocks(), &json!("poster"), &json!("important"))
+    );
+    assert_eq!(
+        mine["image"],
+        json!({
+            "url": format!("{V1}/messages/images/{png}"), "sha256": png, "type": "image/png",
+            "width": 128, "height": 72, "size": data.len(),
+        })
+    );
+    let mut opened = mine["actions"][0].clone();
+    assert!(opened.as_object_mut().unwrap().remove("name").is_some());
+    assert_eq!((&opened, &mine["actions"][1]), (&open(), &yes_no()));
+    // Nothing beyond a text is an account's to write: ignored.
+    let own = shelf.write(
+        &shelf.lea,
+        json!({"level": "quiet", "display": "poster", "rich": blocks(), "actions": [open()]}),
+    );
+    assert_eq!(own.status, 201);
+    assert!(!has_any(
+        &own.json(),
+        &["level", "display", "rich", "image", "actions"]
+    ));
+}
+
+#[test]
+fn a_part_refused() {
+    // L-5.9-26, L-5.9-33, L-5.9-45, L-5.9-46, L-5.9-49: 400, and nothing is written
+    let shelf = rich_shelf();
+    let link = "https://example.org/";
+    let choice = json!({"id": "yes", "label": "It works"});
+    for bad in [
+        json!({"display": "popup"}),
+        json!({"display": ["list"]}),
+        json!({"display": "banner"}),
+        json!({"display": "poster"}),
+        json!({"level": "quiet", "display": "brief"}),
+        json!({"level": "quiet", "display": "banner", "expires": SOON}),
+        json!({"level": ["quiet"]}),
+        json!({"rich": "Hello"}),
+        json!({"rich": []}),
+        json!({"rich": [{"kind": "heading", "runs": [{"text": "Hello", "bold": 1}]}]}),
+        json!({"rich": [{"kind": "heading", "runs": [{"text": "He\tllo"}]}]}),
+        json!({"rich": [{"kind": "paragraph", "runs": [{"text": "Another"}]}]}),
+        json!({"image": {"sha256": "0".repeat(64)}}),
+        json!({"image": {"sha256": "zz"}}),
+        json!({"image": "0".repeat(64)}),
+        json!({"actions": []}),
+        json!({"actions": [open(), open(), open(), open()]}),
+        json!({"actions": [yes_no(), yes_no()]}),
+        json!({"actions": [{"kind": "run", "command": "reboot"}]}),
+        json!({"actions": [{"kind": "open_title", "platform": "switch", "title_id": "zz"}]}),
+        json!({"actions": [{"kind": "get_title", "platform": "switch", "title_id": GAME, "app_id": "zz"}]}),
+        json!({"actions": [{"kind": "open_homebrew", "platform": "switch", "homebrew": "../x"}]}),
+        json!({"actions": [{"kind": "open_screen", "screen": "store"}]}),
+        json!({"actions": [{"kind": "link", "url": link, "label": "é".repeat(41)}]}),
+        json!({"actions": [{"kind": "link", "url": link, "label": "a\nb"}]}),
+        json!({"actions": [{"kind": "answer", "choices": [choice]}]}),
+        json!({"actions": [{"kind": "answer", "choices": [choice, choice]}]}),
+        json!({"actions": [{"kind": "answer", "choices": [choice, {"id": "No", "label": "y"}]}]}),
+        json!({"targeted": true}),
+        json!({"targets": []}),
+        json!({"targeted": null}),
+    ] {
+        let mut message = bad.clone();
+        message["user"] = json!("lea");
+        assert_eq!(shelf.answer(message).code(), "bad_request", "{bad}");
+    }
+    assert_eq!(shelf.get(&shelf.lea, "/messages").json()["total"], 0);
+}
+
+#[test]
+fn a_part_turned_off() {
+    // L-5.9-24, L-5.9-25: refused, and left out of what was written before
+    let shelf = rich_shelf();
+    let data = picture("A PNG");
+    let image = shelf.server.keep_message_image(&data).unwrap();
+    let mut whole =
+        AdminMessageCreate::to("lea", "", "").with_rich(serde_json::from_value(blocks()).unwrap());
+    assert_eq!(whole.body, PLAIN);
+    whole.display = Some("brief".to_owned());
+    whole.image = Some(AdminMessageCreateImage::new(&image));
+    whole.actions = Some(vec![
+        MessageAction::answer(&[("yes", "It works"), ("no", "Still broken")]),
+        MessageAction::open_title("switch", GAME),
+    ]);
+    let asked = shelf.server.write_message(&whole, "ada").unwrap().id;
+    let mut quiet = AdminMessageCreate::to("lea", "Later", "");
+    quiet.level = Some("quiet".to_owned());
+    shelf.server.write_message(&quiet, "ada").unwrap();
+    let less = parts(|p| {
+        p.rich = 1;
+        p.actions = vec!["open_title".to_owned()];
+        p.image = 0;
+        p.displays = vec!["list".to_owned()];
+        p.views = false;
+    });
+    shelf.server.set_message_parts(less.clone()).unwrap();
+    assert_eq!(shelf.server.message_parts(), less);
+    let page = shelf.get(&shelf.lea, "/messages").json();
+    assert_eq!(page["items"][0]["level"], "quiet");
+    let old = &page["items"][1];
+    assert_eq!(old["actions"].as_array().unwrap().len(), 1);
+    assert_eq!(old["actions"][0]["kind"], "open_title");
+    assert!(!has_any(old, &["display", "rich", "image"]));
+    let yes = json!({"schema": 1, "choice": "yes"});
+    let path = format!("/messages/{asked}/answer");
+    assert_eq!(
+        shelf.call(&shelf.lea, "PUT", &path, &yes).code(),
+        "bad_request"
+    );
+    shelf
+        .server
+        .set_message_parts(MessageParts::none())
+        .unwrap();
+    let page = shelf.get(&shelf.lea, "/messages").json();
+    assert_eq!(page["items"][0]["level"], "info");
+    assert!(page["items"][1].get("actions").is_none() && page.get("unread_quiet").is_none());
+    let limits = shelf.hello(&shelf.lea, "en")["limits"].clone();
+    assert!(!has_any(
+        &limits,
+        &[
+            "message_levels",
+            "message_displays",
+            "message_actions",
+            "message_rich",
+            "message_image",
+            "message_views"
+        ]
+    ));
+    let path = format!("/messages/images/{image}");
+    assert_eq!(shelf.get(&shelf.lea, &path).status, 404);
+    assert_eq!(shelf.put_image(&shelf.ada, &image, &data).status, 404);
+    for part in [
+        json!({"level": "quiet"}),
+        json!({"display": "list"}),
+        json!({"rich": blocks()}),
+        json!({"image": {"sha256": image}}),
+        json!({"actions": [open()]}),
+    ] {
+        let mut message = part.clone();
+        message["user"] = json!("lea");
+        message["body"] = json!(PLAIN);
+        assert_eq!(shelf.answer(message).code(), "bad_request", "{part}");
+    }
+    let account = shelf.get(&shelf.lea, "/account").json();
+    assert!(account.get("views").is_none() && account["totals"].get("unread_quiet").is_none());
+    assert_eq!(
+        shelf.server.keep_message_image(&data).unwrap_err().status,
+        404
+    );
+    for bad in [
+        parts(|p| p.rich = 65),
+        parts(|p| p.image = 1),
+        parts(|p| p.displays = vec!["popup".to_owned()]),
+        parts(|p| p.actions = vec!["link".to_owned(); 2]),
+    ] {
+        assert!(shelf.server.set_message_parts(bad).is_err());
+    }
+}
+
+#[test]
+fn a_message_with_parts_sent_again() {
+    // L-5.9-9, L-5.9-10
+    let shelf = rich_shelf();
+    let client = cid();
+    let send = |more: Value| {
+        let mut message = json!({"user": "lea", "client_id": client});
+        for (key, value) in more.as_object().unwrap() {
+            message[key] = value.clone();
+        }
+        shelf.answer(message)
+    };
+    let made = send(json!({"actions": [yes_no()]})).json();
+    let mut unknown = yes_no();
+    unknown["unknown"] = json!(1);
+    let again = send(json!({"actions": [unknown]}));
+    assert_eq!((again.status, &again.json()["id"]), (200, &made["id"]));
+    assert_eq!(send(json!({"actions": [open()]})).code(), "conflict");
+    assert_eq!(send(json!({})).code(), "conflict");
+}
+
+#[test]
+fn a_quiet_message() {
+    let shelf = rich_shelf();
+    shelf.answer(json!({"user": "lea"}));
+    let since = shelf.get(&shelf.lea, "/changes").json()["since"].clone();
+    let said = shelf
+        .answer(json!({"user": "lea", "level": "quiet"}))
+        .json()["id"]
+        .clone();
+    let page = shelf.get(&shelf.lea, "/messages").json();
+    assert_eq!(
+        (&page["unread"], &page["unread_quiet"]),
+        (&json!(2), &json!(1))
+    );
+    let totals = shelf.get(&shelf.lea, "/account").json()["totals"].clone();
+    assert_eq!(
+        (&totals["unread"], &totals["unread_quiet"]),
+        (&json!(2), &json!(1))
+    );
+    let path = format!("/changes?since={}&wait=0", since.as_str().unwrap());
+    assert_eq!(
+        shelf.get(&shelf.lea, &path).json()["events"][0]["data"],
+        json!({"schema": 1, "id": said, "from": "server", "level": "quiet", "unread": 2, "unread_quiet": 1})
+    );
+}
+
+#[test]
+fn a_rating_cap_hides_the_buttons_of_a_game() {
+    // L-5.9-20: of one in the library or not alike; the text and the other buttons stay
+    let shelf = rich_shelf();
+    let mut strict = cap(3);
+    strict.unrated = Some("hide".to_owned());
+    let child = shelf.pair("lea", "child", &ALL, None, Some(strict));
+    let unknown = json!({"kind": "get_title", "platform": "switch", "title_id": UNKNOWN});
+    let screen = json!({"kind": "open_screen", "screen": "updates"});
+    shelf.answer(json!({"user": "lea", "actions": [open(), unknown, screen]}));
+    shelf.answer(json!({"user": "lea", "body": "Alone", "actions": [open()]}));
+    let page = shelf.get(&child, "/messages").json();
+    assert_eq!(page["items"][1]["actions"], json!([screen]));
+    assert!(page["items"][0].get("actions").is_none());
+    assert_eq!(page["items"][0]["body"], "Alone");
+    let page = shelf.get(&shelf.lea, "/messages").json();
+    assert_eq!(page["items"][1]["actions"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn an_image_is_for_who_sees_a_message_with_it() {
+    // L-5.9-36, L-5.9-37, L-5.9-39
+    let shelf = rich_shelf();
+    let data = picture("A PNG");
+    let png = sha256_hex(&data);
+    let path = format!("/messages/images/{png}");
+    let put = |token: &str, sha256: &str, data: &[u8]| shelf.put_image(token, sha256, data);
+    assert_eq!(put(&shelf.lea, &png, &data).code(), "forbidden");
+    assert_eq!(
+        put(&shelf.ada, &"0".repeat(64), &data).code(),
+        "bad_request"
+    );
+    assert_eq!(put(&shelf.ada, "zz", &data).status, 404);
+    for name in ["An animated PNG", "Cut short"] {
+        let bad = picture(name);
+        assert_eq!(
+            put(&shelf.ada, &sha256_hex(&bad), &bad).code(),
+            "bad_request"
+        );
+    }
+    let large = [data.clone(), vec![0; 512 << 10]].concat();
+    let refused = put(&shelf.ada, &sha256_hex(&large), &large);
+    assert_eq!(
+        (refused.status, refused.code().as_str()),
+        (413, "too_large")
+    );
+    assert_eq!(put(&shelf.ada, &png, &data).status, 204);
+    assert_eq!(shelf.get(&shelf.ada, &path).status, 200);
+    assert_eq!(shelf.get(&shelf.lea, &path).status, 404);
+    let said = shelf.answer(json!({"user": "lea", "image": {"sha256": png}}));
+    let said = said.json()["id"].as_str().unwrap().to_owned();
+    let views = json!({"schema": 1, "views": true});
+    shelf.call(&shelf.lea, "PATCH", "/account", &views);
+    let got = shelf.get(&shelf.lea, &path);
+    assert_eq!((got.status, &got.body), (200, &data));
+    assert_eq!(got.headers.get("Content-Type"), Some("image/png"));
+    assert_eq!(
+        got.headers.get("Cache-Control"),
+        Some("private, max-age=31536000, immutable")
+    );
+    let tag = [("If-None-Match", got.headers.get("ETag").unwrap())];
+    let full = format!("{V1}{path}");
+    assert_eq!(
+        shelf.raw("GET", &full, Some(&shelf.lea), &tag, b"").status,
+        304
+    );
+    let head = shelf.raw("HEAD", &full, Some(&shelf.lea), &[], b"");
+    assert_eq!(
+        head.headers.get("Content-Length"),
+        Some(data.len().to_string().as_str())
+    );
+    assert_eq!(shelf.raw("GET", &full, None, &[], b"").status, 401);
+    assert_eq!(shelf.get(&shelf.noa, &path).status, 404); // not of its view
+    let phone = shelf.pair("noa", "phone", &["library"], None, None);
+    assert_eq!(shelf.get(&phone, &path).code(), "forbidden");
+    // Reading an image is no view.
+    assert_eq!(
+        shelf.recipients(&said)["items"],
+        json!([{"user": "lea", "views": true}])
+    );
+    let gone = shelf.call(
+        &shelf.lea,
+        "DELETE",
+        &format!("/messages/{said}"),
+        &Value::Null,
+    );
+    assert_eq!(gone.status, 204);
+    assert_eq!(shelf.get(&shelf.lea, &path).status, 404);
+    assert_eq!(shelf.get(&shelf.ada, &path).status, 200);
+    shelf.call(
+        &shelf.ada,
+        "DELETE",
+        "/admin/users/lea?confirm=lea",
+        &Value::Null,
+    );
+    assert_eq!(shelf.get(&shelf.ada, &path).status, 404); // erased with its last message
+}
+
+#[test]
+fn an_answer() {
+    // L-5.9-46
+    let shelf = rich_shelf();
+    let phone = shelf.pair("lea", "phone", &ALL, None, None);
+    let said = shelf.answer(json!({"everyone": true, "actions": [yes_no()]}));
+    let said = said.json()["id"].as_str().unwrap().to_owned();
+    let plain = shelf.answer(json!({"user": "lea"})).json()["id"].clone();
+    let plain = plain.as_str().unwrap();
+    let choose = |token: &str, id: &str, choice: Value| {
+        let body = json!({"schema": 1, "choice": choice});
+        shelf.call(token, "PUT", &format!("/messages/{id}/answer"), &body)
+    };
+    shelf.clock.fetch_add(42, Ordering::SeqCst);
+    assert_eq!(choose(&shelf.lea, &said, json!("yes")).status, 204);
+    assert_eq!(choose(&phone, &said, json!("no")).status, 204);
+    for token in [&shelf.lea, &phone] {
+        let page = shelf.get(token, "/messages").json();
+        assert_eq!(page["items"][1]["actions"][0]["chosen"], "no");
+    }
+    let other = shelf.get(&shelf.noa, "/messages").json();
+    assert!(other["items"][0]["actions"][0].get("chosen").is_none());
+    for bad in [json!("maybe"), json!(3), Value::Null] {
+        assert_eq!(choose(&shelf.lea, &said, bad).code(), "bad_request");
+    }
+    let yes = || json!("yes");
+    assert_eq!(choose(&shelf.lea, plain, yes()).code(), "bad_request");
+    assert_eq!(choose(&shelf.noa, plain, yes()).code(), "not_found");
+    let listed = shelf.get(&shelf.ada, "/admin/messages").json();
+    assert!(listed["items"][1]["actions"][0].get("chosen").is_none());
+    assert_eq!(
+        shelf.recipients(&said)["items"],
+        json!([
+            {"user": "ada", "views": false},
+            {"user": "lea", "views": false, "answer": {"choice": "no", "time": MINUTE}},
+            {"user": "noa", "views": false},
+        ])
+    );
+}
+
+#[test]
+fn what_was_seen_is_for_who_agrees() {
+    // L-5.9-53, L-5.9-57 to L-5.9-59
+    let shelf = rich_shelf();
+    let id = |answer: Answer| answer.json()["id"].as_str().unwrap().to_owned();
+    let said = id(shelf.answer(json!({"everyone": true})));
+    let mine = id(shelf.write(&shelf.lea, json!({})));
+    let seen = |ids: &[&str], up_to: Option<&str>| {
+        let mut body = json!({"schema": 1, "seen": ids});
+        if let Some(up_to) = up_to {
+            body["up_to"] = json!(up_to);
+        }
+        shelf
+            .call(&shelf.lea, "POST", "/messages/read", &body)
+            .status
+    };
+    let share = |views: Value| {
+        let body = json!({"schema": 1, "views": views});
+        shelf.call(&shelf.lea, "PATCH", "/account", &body)
+    };
+    let lea = || {
+        let page = shelf.recipients(&said);
+        let items = page["items"].as_array().unwrap().clone();
+        items.into_iter().find(|r| r["user"] == "lea").unwrap()
+    };
+    assert_eq!(shelf.get(&shelf.lea, "/account").json()["views"], false);
+    assert_eq!(seen(&[&said], None), 204);
+    assert_eq!(lea(), json!({"user": "lea", "views": false}));
+    let agreed = share(json!(true));
+    assert_eq!(
+        (agreed.status, &agreed.json()["views"]),
+        (200, &json!(true))
+    );
+    assert_eq!(lea(), json!({"user": "lea", "views": true})); // nothing of before
+    shelf.clock.fetch_add(42, Ordering::SeqCst);
+    assert_eq!(seen(&[&said, &mine, "m_gone"], None), 204);
+    assert_eq!(lea()["seen"], json!(MINUTE));
+    let unread = || shelf.get(&shelf.lea, "/messages").json()["unread"].clone();
+    assert_eq!(unread(), 1); // seen is not read
+    assert_eq!((seen(&[], None), seen(&["m"; 101], None)), (400, 400));
+    assert_eq!(seen(&[&said], Some("m_gone")), 404);
+    assert_eq!(seen(&[&said], Some(&said)), 204);
+    assert_eq!(unread(), 0);
+    let nothing = json!({"schema": 1});
+    for (method, path) in [("PATCH", "/account"), ("POST", "/messages/read")] {
+        let refused = shelf.call(&shelf.lea, method, path, &nothing);
+        assert_eq!(refused.code(), "bad_request");
+    }
+    for bad in [json!("yes"), Value::Null] {
+        assert_eq!(share(bad).code(), "bad_request");
+    }
+    share(json!(false));
+    share(json!(true));
+    assert_eq!(lea(), json!({"user": "lea", "views": true}));
+    seen(&[&said], None);
+    let off = parts(|p| p.views = false);
+    shelf.server.set_message_parts(off).unwrap();
+    assert_eq!(lea(), json!({"user": "lea"}));
+    assert_eq!(share(json!(true)).code(), "forbidden");
+    assert_eq!(share(json!(false)).status, 200);
+    let all = MessageParts::default();
+    shelf.server.set_message_parts(all).unwrap();
+    assert_eq!(lea(), json!({"user": "lea", "views": false}));
+}
+
+#[test]
+fn whom_a_message_went_to() {
+    // L-5.9-59: who removed it as any other, nobody who is gone, and no message of an account
+    let shelf = rich_shelf();
+    let said = shelf.answer(json!({"everyone": true})).json()["id"].clone();
+    let said = said.as_str().unwrap();
+    let remove = |path: &str, token: &str| shelf.call(token, "DELETE", path, &Value::Null).status;
+    assert_eq!(remove(&format!("/messages/{said}"), &shelf.lea), 204);
+    assert_eq!(remove("/admin/users/noa?confirm=noa", &shelf.ada), 204);
+    let path = format!("/admin/messages/{said}/recipients");
+    let first = shelf.get(&shelf.ada, &format!("{path}?page_size=1")).json();
+    assert_eq!(
+        (strings(&first, "user"), &first["total"]),
+        (vec!["ada".to_owned()], &json!(2))
+    );
+    let next = first["next"].as_str().unwrap();
+    let rest = shelf
+        .get(&shelf.ada, &format!("{path}?cursor={next}"))
+        .json();
+    assert_eq!(strings(&rest, "user"), ["lea"]);
+    let found = shelf.server.message_recipients(said).unwrap();
+    assert_eq!(
+        found.iter().map(|r| r.user.as_str()).collect::<Vec<_>>(),
+        ["ada", "lea"]
+    );
+    let mine = shelf.write(&shelf.lea, json!({})).json()["id"].clone();
+    let own = format!("/admin/messages/{}/recipients", mine.as_str().unwrap());
+    assert_eq!(shelf.get(&shelf.ada, &own).code(), "not_found");
+    assert_eq!(shelf.get(&shelf.lea, &path).code(), "forbidden");
+}
+
+#[test]
+fn an_image_no_message_names_goes_after_a_day() {
+    // L-5.9-36
+    let shelf = rich_shelf();
+    let image = shelf.server.keep_message_image(&picture("A PNG")).unwrap();
+    let path = format!("/messages/images/{image}");
+    shelf.clock.fetch_add(DAY - 1, Ordering::SeqCst);
+    shelf.answer(json!({"user": "lea"}));
+    assert_eq!(shelf.get(&shelf.ada, &path).status, 200);
+    shelf.clock.fetch_add(2, Ordering::SeqCst);
+    let named = json!({"user": "lea", "image": {"sha256": image}});
+    assert_eq!(shelf.answer(named).code(), "bad_request");
+    assert_eq!(shelf.get(&shelf.ada, &path).status, 404);
+}
+
 // The contracts of the stores.
 
 #[test]
@@ -903,13 +1534,13 @@ fn a_device_says_its_app_and_when_it_came() {
         .unwrap();
     assert_eq!(changed.app, Some(newer)); // not named: left as it is
     shelf.tokens.used(&id, NOW).unwrap();
-    let count = shelf.tokens.list().len();
+    let count = shelf.tokens.list().unwrap().len();
     shelf.tokens.used("d_0000000000000000", NOW).unwrap(); // revoked meanwhile: nothing to say
     let none = shelf
         .tokens
         .update_device("d_0000000000000000", Some("x"), None);
     assert!(none.unwrap().is_none());
-    let all = shelf.tokens.list();
+    let all = shelf.tokens.list().unwrap();
     assert_eq!(all.len(), count);
     let found = all.iter().find(|(_, r)| r.id == id).unwrap();
     assert_eq!(found.1.last_used, Some(NOW));
@@ -1012,21 +1643,23 @@ fn a_message_store_keeps_whole_and_once(make: &dyn Fn() -> Arc<dyn MessageStore>
     full.expires = Some(NOW + DAY);
     full.author = Some("Ada".to_owned());
     full.device = Some("console".to_owned());
-    let kept = store.add(full.clone(), &[]).unwrap();
+    let kept = store.add(full.clone(), &[], None).unwrap();
     assert!(kept.seq > 0);
     full.seq = kept.seq;
     assert_eq!(kept, full);
     let mut again = full.clone();
     again.id = "m_other".to_owned();
     again.body = "else".to_owned();
-    assert_eq!(store.add(again, &[]).unwrap(), kept);
+    assert_eq!(store.add(again, &[], None).unwrap(), kept);
     let find = |sender, by| store.find(sender, by, &full.client_id).unwrap();
     assert_eq!(find("server", "ada"), Some(kept.clone()));
     assert_eq!(
         (find("account", "ada"), find("server", "lea")),
         (None, None)
     );
-    let next = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
+    let next = store
+        .add(letter(2, Some("lea"), "account"), &[], None)
+        .unwrap();
     assert!(next.seq > kept.seq);
     assert_eq!(ids(store.view("lea")), ["1", "2"]);
     assert!(ids(store.view("ada")).is_empty());
@@ -1036,8 +1669,10 @@ fn a_message_store_keeps_each_accounts_own_view(make: &dyn Fn() -> Arc<dyn Messa
     // L-5.9-14, L-5.9-15, L-5.9-17
     let store = make();
     let to = ["lea".to_owned(), "ada".to_owned()];
-    let everyone = store.add(letter(1, None, "server"), &to).unwrap();
-    let mine = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
+    let everyone = store.add(letter(1, None, "server"), &to, None).unwrap();
+    let mine = store
+        .add(letter(2, Some("lea"), "account"), &[], None)
+        .unwrap();
     assert_eq!(ids(store.view("lea")), ["1", "2"]);
     assert_eq!(ids(store.view("ada")), ["1"]);
     assert!(ids(store.view("bob")).is_empty());
@@ -1065,8 +1700,12 @@ fn a_message_store_erases_in_number_and_in_time(make: &dyn Fn() -> Arc<dyn Messa
     let store = make();
     let to = ["lea".to_owned()];
     for n in 1..5 {
-        store.add(letter(n, Some("lea"), "account"), &[]).unwrap();
-        store.add(letter(10 + n, None, "server"), &to).unwrap();
+        store
+            .add(letter(n, Some("lea"), "account"), &[], None)
+            .unwrap();
+        store
+            .add(letter(10 + n, None, "server"), &to, None)
+            .unwrap();
     }
     store.trim(Some("lea"), 2).unwrap();
     assert_eq!(ids(store.every(None)), ["11", "12", "3", "13", "4", "14"]);
@@ -1076,12 +1715,152 @@ fn a_message_store_erases_in_number_and_in_time(make: &dyn Fn() -> Arc<dyn Messa
     late.created = NOW + DAY;
     late.expires = Some(NOW + 2 * DAY);
     let client = late.client_id.clone();
-    store.add(late, &[]).unwrap();
+    store.add(late, &[], None).unwrap();
     store.purge(NOW, NOW + 2 * DAY - 1).unwrap();
     assert_eq!(ids(store.every(None)), ["5"]);
     store.purge(NOW, NOW + 2 * DAY).unwrap();
     assert!(ids(store.every(None)).is_empty());
     assert!(store.find("account", "lea", &client).unwrap().is_none());
+}
+
+fn a_message_store_keeps_what_is_beyond_a_text(make: &dyn Fn() -> Arc<dyn MessageStore>) {
+    // L-5.9-46, L-5.9-57 to L-5.9-59
+    let store = make();
+    let image = StoredImage {
+        sha256: "ab".repeat(32),
+        media_type: "image/png".to_owned(),
+        width: 128,
+        height: 72,
+        size: 3,
+    };
+    let to = ["lea".to_owned(), "noa".to_owned()];
+    let mut full = letter(1, None, "server");
+    full.display = Some("poster".to_owned());
+    full.rich = Some(vec![MessageBlock::paragraph(&[("Hé", true)])]);
+    full.actions = Some(vec![MessageAction::open_screen("updates")]);
+    full.image = Some(image.sha256.clone());
+    let refused = store.add(full.clone(), &to, None).unwrap_err();
+    assert!(refused.is::<NoSuchImage>());
+    assert!(ids(store.every(None)).is_empty());
+    store.keep_image(&image, b"png", NOW).unwrap();
+    full.seq = store.add(full.clone(), &to, None).unwrap().seq;
+    assert_eq!(store.view("lea").unwrap(), [full.clone()]);
+    let mut other = full.clone();
+    assert!(full.same_content(&other));
+    other.actions = None;
+    assert!(!full.same_content(&other));
+    assert_eq!(store.image(&image.sha256).unwrap(), Some(image.clone()));
+    let data = |sha256: &str| store.image_data(sha256).unwrap();
+    assert_eq!(
+        (data(&image.sha256), data("cd")),
+        (Some(b"png".to_vec()), None)
+    );
+
+    let mine = store
+        .add(letter(2, Some("lea"), "server"), &[], None)
+        .unwrap();
+    let choose = |choice: &str, time: i64| store.answer("lea", "1", choice, time).unwrap();
+    assert!(choose("yes", NOW));
+    assert!(!choose("yes", NOW + 60));
+    assert!(choose("no", NOW + 120));
+    assert!(!store.answer("lea", "gone", "no", NOW).unwrap());
+    let answers = store.answers("lea").unwrap();
+    assert_eq!(
+        answers.into_iter().collect::<Vec<_>>(),
+        [("1".to_owned(), "no".to_owned())]
+    );
+    assert!(store.answers("noa").unwrap().is_empty());
+
+    let seen = ["1".to_owned(), "gone".to_owned()];
+    store.saw("lea", &seen, NOW).unwrap(); // not agreed: nothing
+    assert!(!store.shares_views("lea").unwrap());
+    store.share_views("lea", true).unwrap();
+    store.share_views("lea", true).unwrap();
+    assert!(store.shares_views("lea").unwrap());
+    store.saw("lea", &seen, NOW + 60).unwrap();
+    store.saw("lea", &seen, NOW + 120).unwrap(); // the first one is kept
+    store.hide("lea", "1").unwrap();
+    store.hide("lea", "1").unwrap();
+    let recipient = |user: &str| Recipient {
+        user: user.to_owned(),
+        ..Recipient::default()
+    };
+    let lea = Recipient {
+        views: true,
+        seen: Some(NOW + 60),
+        choice: Some("no".to_owned()),
+        answered: Some(NOW + 120),
+        ..recipient("lea")
+    };
+    let whom = |id: &str| store.recipients(id).unwrap();
+    assert_eq!(whom("1"), [lea.clone(), recipient("noa")]);
+    assert!(whom("gone").is_empty());
+    let of_mine = whom(&mine.id);
+    assert_eq!(
+        (of_mine.len(), of_mine[0].seen, of_mine[0].views),
+        (1, None, true)
+    );
+    store.share_views("lea", false).unwrap();
+    store.share_views("lea", true).unwrap();
+    assert_eq!(whom("1")[0], Recipient { seen: None, ..lea });
+    store.saw("lea", &seen, NOW).unwrap();
+    store.stop_views().unwrap();
+    assert!(!store.shares_views("lea").unwrap() && whom("1")[0].seen.is_none());
+    store.share_views("lea", true).unwrap();
+    store.forget("lea").unwrap();
+    assert_eq!(whom("1"), [recipient("noa")]);
+    assert!(!store.shares_views("lea").unwrap() && store.answers("lea").unwrap().is_empty());
+
+    // An image goes with its last message; one never named, once it is old.
+    let unused = StoredImage {
+        sha256: "cd".repeat(32),
+        ..image.clone()
+    };
+    store.keep_image(&unused, b"new", NOW - 10).unwrap();
+    store.sweep_images(NOW - 10).unwrap();
+    assert!(data(&unused.sha256).is_some() && data(&image.sha256).is_some());
+    store.keep_image(&unused, b"new", NOW).unwrap();
+    store.sweep_images(NOW).unwrap();
+    assert!(data(&unused.sha256).is_some()); // it came again
+    store.sweep_images(NOW + 1).unwrap();
+    assert!(data(&unused.sha256).is_none() && data(&image.sha256).is_some());
+    store.purge(NOW, NOW).unwrap();
+    store.sweep_images(0).unwrap();
+    assert!(data(&image.sha256).is_none());
+}
+
+fn a_message_store_keeps_whom_it_was_chosen_for(make: &dyn Fn() -> Arc<dyn MessageStore>) {
+    // L-5.9-48, L-5.9-51
+    let store = make();
+    let target = |console: &str, homebrew: &str, device: &str| Target {
+        console: console.to_owned(),
+        homebrew: homebrew.to_owned(),
+        device: device.to_owned(),
+    };
+    let console = target("console-1", "org.example.shelf", "Switch");
+    let notes = target("console-1", "org.example.notes", "Switch");
+    let other = target("console-2", "org.example.shelf", "Deck");
+    let all = [console.clone(), notes.clone(), other.clone()];
+    let put = |n, user, targets| store.add(letter(n, Some(user), "server"), &[], targets);
+    put(1, "lea", Some(&all[..])).unwrap();
+    put(2, "ada", Some(&all[..1])).unwrap();
+    put(3, "lea", None).unwrap();
+    put(4, "lea", Some(&[])).unwrap(); // chosen, though it names none
+    let named = |user| {
+        let mut found: Vec<_> = store.targets(user).unwrap().into_iter().collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let is = |n: usize, targets: &[Target]| (n.to_string(), targets.to_vec());
+    assert_eq!(named(Some("lea")), [is(1, &all), is(4, &[])]);
+    let key = TelemetryKey::new("lea", &console.console, &console.homebrew);
+    store.untarget(Some(&key)).unwrap();
+    let left = [is(1, &[notes, other]), is(2, &all[..1]), is(4, &[])];
+    assert_eq!(named(None), left);
+    store.untarget(None).unwrap();
+    assert_eq!(named(None), [is(1, &[]), is(2, &[]), is(4, &[])]);
+    store.forget("ada").unwrap();
+    assert_eq!(named(None), [is(1, &[]), is(4, &[])]);
 }
 
 #[test]
@@ -1091,13 +1870,18 @@ fn the_stores_in_memory_keep_the_contracts() {
     a_message_store_keeps_whole_and_once(&make);
     a_message_store_keeps_each_accounts_own_view(&make);
     a_message_store_erases_in_number_and_in_time(&make);
+    a_message_store_keeps_what_is_beyond_a_text(&make);
+    a_message_store_keeps_whom_it_was_chosen_for(&make);
 }
 
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use std::path::{Path, PathBuf};
 
-    use lantern_protocol::server::{SqliteActivity, SqliteMessages, StoreError, StoreSchemaError};
+    use lantern_protocol::server::{
+        SqliteAccounts, SqliteActivity, SqliteEvents, SqliteJournal, SqliteMessages,
+        SqliteRequests, SqliteSync, SqliteTelemetry, StoreError, StoreSchemaError,
+    };
     use rusqlite::Connection;
 
     use super::*;
@@ -1133,10 +1917,21 @@ mod sqlite {
 
     /// Opens a store and says why it did not.
     type Open = fn(&Path) -> std::result::Result<(), StoreError>;
-    const OPEN: [(&str, Open); 2] = [
+    const OPEN: [(&str, Open); 8] = [
+        ("accounts", |path| SqliteAccounts::open(path).map(drop)),
         ("activity", |path| SqliteActivity::open(path).map(drop)),
+        ("events", |path| SqliteEvents::open(path).map(drop)),
+        ("journal", |path| SqliteJournal::open(path).map(drop)),
         ("messages", |path| SqliteMessages::open(path).map(drop)),
+        ("requests", |path| SqliteRequests::open(path).map(drop)),
+        ("sync", |path| SqliteSync::open(path).map(drop)),
+        ("telemetry", |path| SqliteTelemetry::open(path).map(drop)),
     ];
+
+    /// The schema of a file of `what`.
+    fn schema(what: &str) -> i64 {
+        if what == "accounts" { 2 } else { 1 }
+    }
 
     #[test]
     fn the_stores_in_a_file_keep_the_contracts() {
@@ -1147,6 +1942,8 @@ mod sqlite {
         a_message_store_keeps_whole_and_once(&make);
         a_message_store_keeps_each_accounts_own_view(&make);
         a_message_store_erases_in_number_and_in_time(&make);
+        a_message_store_keeps_what_is_beyond_a_text(&make);
+        a_message_store_keeps_whom_it_was_chosen_for(&make);
     }
 
     #[test]
@@ -1172,9 +1969,13 @@ mod sqlite {
         let to = ["lea".to_owned(), "lea".to_owned(), "noa".to_owned()];
         let last = {
             let store = SqliteMessages::open(&path).unwrap();
-            store.add(letter(1, None, "server"), &to).unwrap();
-            let mine = store.add(letter(2, Some("lea"), "account"), &[]).unwrap();
-            let last = store.add(letter(3, Some("lea"), "server"), &[]).unwrap();
+            store.add(letter(1, None, "server"), &to, None).unwrap();
+            let mine = store
+                .add(letter(2, Some("lea"), "account"), &[], None)
+                .unwrap();
+            let last = store
+                .add(letter(3, Some("lea"), "server"), &[], None)
+                .unwrap();
             store.mark_read("lea", mine.seq).unwrap();
             store.hide("lea", "2").unwrap();
             last
@@ -1185,7 +1986,9 @@ mod sqlite {
         assert_eq!(store.read_up_to("lea").unwrap(), last.seq - 1);
         // An order given once is never given again, even to the only message left.
         store.purge(NOW, NOW).unwrap();
-        let next = store.add(letter(4, Some("lea"), "server"), &[]).unwrap();
+        let next = store
+            .add(letter(4, Some("lea"), "server"), &[], None)
+            .unwrap();
         assert!(next.seq > last.seq);
     }
 
@@ -1201,7 +2004,10 @@ mod sqlite {
             let before = std::fs::read(&path).unwrap();
             let error = open(&path).unwrap_err();
             let error = error.downcast_ref::<StoreSchemaError>().unwrap();
-            assert_eq!((error.what, error.found, error.known), (what, 99, 1));
+            assert_eq!(
+                (error.what, error.found, error.known),
+                (what, 99, schema(what))
+            );
             assert!(error.to_string().contains("schema 99"));
             assert_eq!(std::fs::read(&path).unwrap(), before);
         }
@@ -1236,7 +2042,9 @@ mod sqlite {
         }
         let path = folder.file();
         let store = SqliteMessages::open(&path).unwrap();
-        store.add(letter(1, Some("lea"), "server"), &[]).unwrap();
+        store
+            .add(letter(1, Some("lea"), "server"), &[], None)
+            .unwrap();
         let db = Connection::open(&path).unwrap();
         db.execute("UPDATE messages SET created = 'yesterday'", [])
             .unwrap();
@@ -1272,6 +2080,44 @@ mod sqlite {
         rows.unwrap().map(|row| row.unwrap()).collect()
     }
 
+    /// A version that does not know the parts opens the file as before.
+    #[test]
+    fn a_file_of_before_gains_the_parts_and_keeps_its_schema() {
+        let folder = Folder::new();
+        let path = folder.file();
+        let added = [
+            "message_parts",
+            "message_removed",
+            "message_answers",
+            "message_seen",
+            "message_views",
+            "message_images",
+            "message_targets",
+        ];
+        SqliteMessages::open(&path)
+            .unwrap()
+            .add(letter(1, Some("lea"), "server"), &[], None)
+            .unwrap();
+        let db = Connection::open(&path).unwrap();
+        for table in added {
+            db.execute(&format!("DROP TABLE {table}"), []).unwrap();
+        }
+        for n in 2..4 {
+            let store = SqliteMessages::open(&path).unwrap();
+            let mut new = letter(n, Some("lea"), "server");
+            new.actions = Some(vec![MessageAction::open_screen("updates")]);
+            store.add(new, &[], None).unwrap();
+        }
+        let kept = SqliteMessages::open(&path).unwrap().view("lea").unwrap();
+        let actions: Vec<bool> = kept.iter().map(|m| m.actions.is_some()).collect();
+        assert_eq!(actions, [false, true, true]);
+        let number = |sql: &str| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+        assert_eq!(number("PRAGMA user_version"), 1);
+        db.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM messages")
+            .unwrap(); // as that version erases
+        assert_eq!(number("SELECT count(*) FROM message_parts"), 0);
+    }
+
     /// The files are those of the Python stores (and so of the TypeScript ones, which have the
     /// same test): the layout is read from their source.
     #[test]
@@ -1285,12 +2131,30 @@ mod sqlite {
             let source = std::fs::read_to_string(source)
                 .unwrap()
                 .replace("\r\n", "\n"); // as Git may check it out on Windows
-            assert!(source.contains("\nSCHEMA = 1\n"));
+            assert!(source.contains(&format!("\nSCHEMA = {}\n", schema(what))));
             let tables = source.split("_TABLES = \"\"\"").nth(1).unwrap();
             let theirs = Connection::open_in_memory().unwrap();
             theirs
                 .execute_batch(tables.split("\"\"\"").next().unwrap())
                 .unwrap();
+            // What came since, which a file of before gains.
+            for later in ["_ADDED = \"\"\"", "_TARGETS = \"\"\""] {
+                if let Some(added) = source.split(later).nth(1) {
+                    let added = added.split("\"\"\"").next().unwrap();
+                    theirs.execute_batch(added).unwrap();
+                } else {
+                    assert_ne!(what, "messages");
+                }
+            }
+            // The rankings', a tuple of statements, each on its line.
+            if let Some(added) = source.split("\n_RANKINGS = (\n").nth(1) {
+                for line in added.split("\n)\n").next().unwrap().lines() {
+                    let sql = line.trim().trim_end_matches(',').trim_matches('"');
+                    theirs.execute_batch(sql).unwrap();
+                }
+            } else {
+                assert_ne!(what, "telemetry");
+            }
             let ours = Connection::open(&path).unwrap();
             assert_eq!(layout(&ours), layout(&theirs));
         }
@@ -1301,7 +2165,7 @@ mod sqlite {
 #[test]
 fn stored_records_are_built_again() {
     let shelf = shelf();
-    let mut found = shelf.tokens.list();
+    let mut found = shelf.tokens.list().unwrap();
     let (hash, was) = found.pop().unwrap();
     let mut again = TokenRecord::new(
         &was.id,
@@ -1316,10 +2180,11 @@ fn stored_records_are_built_again() {
     again.invitation.clone_from(&was.invitation);
     again.app.clone_from(&was.app);
     again.last_used = was.last_used;
+    again.suspended = was.suspended;
     assert_eq!(again, was);
-    assert!(shelf.tokens.revoke(&hash));
+    assert!(shelf.tokens.revoke(&hash).unwrap());
     shelf.tokens.insert(&hash, again).unwrap();
-    assert_eq!(shelf.tokens.find(&hash), Some(was));
+    assert_eq!(shelf.tokens.find(&hash).unwrap(), Some(was));
 
     let request = StoredRequest::new("r_1", "lea", "switch", GAME, NOW);
     assert_eq!(
@@ -1449,4 +2314,62 @@ fn the_client_and_the_server_agree() {
     let gone = c.account().unwrap_err();
     assert!(matches!(gone, Error::Problem(p) if p.kind == ProblemKind::Unauthorized));
     assert_eq!(shelf.get(&shelf.lea, "/account").status, 401);
+}
+
+#[test]
+fn the_client_and_the_server_agree_on_the_parts() {
+    // L-5.9-46, L-5.9-56
+    let shelf = rich_shelf();
+    let mut c = client(&shelf, &shelf.lea);
+    let mut ada = client(&shelf, &shelf.ada);
+    let data = picture("A PNG");
+    let image = ada.keep_message_image(&data).unwrap();
+    assert_eq!(image, sha256_hex(&data));
+    let mut message = AdminMessageCreate::to_everyone("", &ada.new_client_id()).with_rich(vec![
+        MessageBlock::heading(&[("Hello", false)]),
+        MessageBlock::list(&[&[("One ", false), ("two", true)], &[("x", false)]]),
+    ]);
+    message.display = Some("banner".to_owned());
+    message.expires = Some(SOON.to_owned());
+    message.image = Some(AdminMessageCreateImage::new(&image));
+    message.actions = Some(vec![
+        MessageAction::answer(&[("yes", "It works"), ("no", "Still broken")]),
+        MessageAction::get_title("switch", GAME, None),
+        MessageAction::link("https://games.example.org/", Some("More")),
+    ]);
+    let made = ada.send_admin_message(&message).unwrap();
+    let one = AdminList {
+        page_size: Some(1),
+        ..AdminList::default()
+    };
+    let mine = c.messages(&one).unwrap().items.remove(0);
+    assert_eq!((&mine.id, mine.body.as_str()), (&made.id, PLAIN));
+    assert_eq!(mine.rich, message.rich);
+    let shown = c.message_image(mine.image.as_ref().unwrap()).unwrap();
+    assert_eq!(shown, Some(data));
+    c.answer_message(&mine.id, "yes").unwrap();
+    let actions = c.messages(&one).unwrap().items.remove(0).actions.unwrap();
+    assert_eq!(actions[0].extra["chosen"], "yes");
+    assert!(!c.say_seen(&[&mine.id]).unwrap());
+    assert_eq!(c.share_views(true).unwrap().views, Some(true));
+    assert!(c.say_seen(&[&mine.id, &mine.id]).unwrap());
+    let whom = ada.all_admin_message_recipients(&mine.id, &one).unwrap();
+    let whom: Vec<_> = whom
+        .iter()
+        .map(|r| {
+            let choice = r.answer.as_ref().map(|a| a.choice.as_str());
+            (r.user.as_str(), r.views, r.seen.is_some(), choice)
+        })
+        .collect();
+    assert_eq!(
+        whom,
+        [
+            ("ada", Some(false), false, None),
+            ("lea", Some(true), true, Some("yes")),
+            ("noa", Some(false), false, None),
+        ]
+    );
+    let page = ada.admin_message_recipients(&mine.id, &one).unwrap();
+    assert_eq!((page.total, page.items.len()), (Some(3), 1));
+    assert_eq!(c.share_views(false).unwrap().views, Some(false));
 }

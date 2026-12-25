@@ -112,6 +112,9 @@ enum class EventKind : std::uint8_t
     sync,
     shutdown,
     message,
+    maintenance,
+    pickup,
+    turn,
 };
 
 [[nodiscard]] std::optional<EventKind> event_kind(std::string_view name) noexcept;
@@ -211,19 +214,43 @@ struct SyncEvent
     }
 };
 
-// `message`: a message was written, or, without `id`, the account read or removed some elsewhere (§ 5.9). Its
-// text is never here: read the messages again (L-18.2-6).
+// `message`: a message was written, or, without `id`, the account read, removed or answered some elsewhere
+// (§ 5.9). Its text is never here: read the messages again (L-18.2-6).
 struct MessageEvent
 {
     using allocator_type = Allocator;
     String id;
     String from; // `account` or `server`
+    String level; // of one from the server, so that `quiet` rings nothing; empty: `info`
     std::optional<std::uint64_t> unread; // the account's messages not read
+    std::optional<std::uint64_t> unread_quiet; // of these, those of the level `quiet`: not for a badge
     String user; // for an admin: whose conversation it is; empty for an announcement
     explicit MessageEvent(const allocator_type& allocator = {})
         : id(allocator)
         , from(allocator)
+        , level(allocator)
         , user(allocator)
+    {
+    }
+};
+
+// `pickup`: a game was left for a console, changed state or was withdrawn (§ 23). It says nothing of what to
+// do: that console reads its open ones again (L-23.4-1).
+struct PickupEvent
+{
+    using allocator_type = Allocator;
+    String id;
+    String console; // the console it was left for: another one has nothing to do
+    String platform;
+    String title_id;
+    String state; // empty once withdrawn
+    bool deleted = false;
+    explicit PickupEvent(const allocator_type& allocator = {})
+        : id(allocator)
+        , console(allocator)
+        , platform(allocator)
+        , title_id(allocator)
+        , state(allocator)
     {
     }
 };
@@ -236,6 +263,25 @@ struct ShutdownEvent
     explicit ShutdownEvent(const allocator_type& /*allocator*/ = {}) { }
 };
 
+// `maintenance`: one began, ended, or was planned otherwise (§ 4.4, § 18.2). The client then reads the
+// handshake again by itself, at a random moment of `spread` seconds: see Client::handshake_due().
+struct MaintenanceEvent
+{
+    using allocator_type = Allocator;
+    bool active          = false;
+    std::optional<std::uint64_t> spread; // 0 to 3600; read as 60 when it is not there or not of its form
+    explicit MaintenanceEvent(const allocator_type& /*allocator*/ = {}) { }
+};
+
+// `turn`: this device's turn has come in the line for files (§ 25.2), and waits `hold` seconds for it. A
+// download that waits then asks by itself, with ClientConfig::line.
+struct TurnEvent
+{
+    using allocator_type = Allocator;
+    std::optional<std::uint64_t> hold; // 10 to 600; absent when it is not there or not of its form
+    explicit TurnEvent(const allocator_type& /*allocator*/ = {}) { }
+};
+
 // Each reads an event's document with the `schema` rule: absent for a newer
 // one (an event the client then ignores, L-18.1-5).
 [[nodiscard]] Read<LibraryEvent> read_library_event(std::string_view data, const DecodeOptions& options = {});
@@ -244,8 +290,12 @@ struct ShutdownEvent
 [[nodiscard]] Read<SaveEvent> read_save_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<SyncEvent> read_sync_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<PickupEvent> read_pickup_event(std::string_view data, const DecodeOptions& options = {});
 [[nodiscard]] Read<ShutdownEvent> read_shutdown_event(
     std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<MaintenanceEvent> read_maintenance_event(
+    std::string_view data, const DecodeOptions& options = {});
+[[nodiscard]] Read<TurnEvent> read_turn_event(std::string_view data, const DecodeOptions& options = {});
 
 class EventHandler
 {

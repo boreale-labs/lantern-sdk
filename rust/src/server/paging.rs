@@ -213,12 +213,11 @@ impl Cursors {
 }
 
 /// What an event id holds: the journal's epoch and position, and the events' epoch and the
-/// last event (a plain `changes` token holds the last two).
+/// last event together (a plain `changes` token holds the first two).
 pub(crate) struct EventToken {
     pub(crate) epoch: String,
     pub(crate) position: u64,
-    pub(crate) events: Option<String>,
-    pub(crate) last: Option<u64>,
+    pub(crate) events: Option<(String, u64)>,
 }
 
 /// The `since` tokens of the change routes (SPEC.md § 6.4, § 7.3): a position
@@ -241,11 +240,12 @@ impl Since {
 
     /// The token that is an event's id (SPEC.md § 18.1, L-18.1-1): a token of `changes` (the
     /// position of the journal of `epoch`) that also holds the epoch of the events and the
-    /// event's sequence number.
+    /// event's sequence number, written as the Python library writes it, whose files a store
+    /// reads.
     pub(crate) fn give_event(&self, epoch: &str, position: u64, events: &str, last: u64) -> String {
         self.sealer.seal(
             "s",
-            &json!({"e": epoch, "n": position, "v": events, "m": last}),
+            &json!({"e": epoch, "n": position, "v": [events, last]}),
         )
     }
 
@@ -264,8 +264,12 @@ impl Since {
                 .get("n")
                 .and_then(Value::as_u64)
                 .ok_or_else(unknown)?,
-            events: payload.get("v").and_then(Value::as_str).map(str::to_owned),
-            last: payload.get("m").and_then(Value::as_u64),
+            events: payload.get("v").and_then(Value::as_array).and_then(|pair| {
+                match pair.as_slice() {
+                    [epoch, last] => Some((epoch.as_str()?.to_owned(), last.as_u64()?)),
+                    _ => None,
+                }
+            }),
         })
     }
 
