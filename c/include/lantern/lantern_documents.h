@@ -174,6 +174,7 @@ LANTERN_API bool lantern_handshake_features_get_account(const lantern_handshake_
 LANTERN_API bool lantern_handshake_features_get_messages(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_pickups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
 LANTERN_API bool lantern_handshake_features_get_extra_at(const lantern_handshake_features* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -208,6 +209,9 @@ LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_hands
 LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_history_days(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_rankings_accounts(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_pickup_days(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_pickups_per_console(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_pickups_per_account(const lantern_handshake_limits* value, uint64_t* out);
 
 /* HandshakeAuth: Signed requests. */
 LANTERN_API bool lantern_handshake_auth_get_bearer_only(const lantern_handshake_auth* value, bool* out);
@@ -274,6 +278,8 @@ LANTERN_API const lantern_handshake_static* lantern_handshake_get_static(const l
 LANTERN_API const lantern_about* lantern_handshake_get_about(const lantern_handshake* value);
 LANTERN_API const lantern_handshake_telemetry* lantern_handshake_get_telemetry(const lantern_handshake* value);
 LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const lantern_handshake* value);
+LANTERN_API size_t lantern_handshake_get_pages_count(const lantern_handshake* value);
+LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* value, size_t index);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);

@@ -72,6 +72,14 @@ from lantern._generated.models import (
     PairingCode,
     PairingRequest,
     PairingToken,
+    Pickup,
+    PickupConsole,
+    PickupConsoles,
+    PickupConsoleUpdate,
+    PickupCreate,
+    PickupCreated,
+    Pickups,
+    PickupState,
     Problem,
     RatingCap,
     RequestCreate,
@@ -123,7 +131,9 @@ from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
 from lantern.maintenance import RETRY, RETRY_LIMIT, event_wait, family_of, may_ask, read_maintenance
 from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
+from lantern.pickups import ACCEPTS, CONSOLES_LIMIT, STATES, TITLES_LIMIT, said_ok
 from lantern.pinning import ServerRecord
+from lantern.profiles import served, title_id_ok
 from lantern.signatures import SKEW, DeviceKey
 from lantern.vocabulary import (
     BUILD_ID,
@@ -1279,6 +1289,77 @@ class ClientCore:
         if self.more_than_a_text(doc):
             self._message_parts(doc)
         return Call("POST", "/admin/messages", _model(Message), "message", body=doc.to_json(), statuses=(200, 201))
+
+    # Games left for a console (SPEC.md § 23).
+
+    def pickup_consoles(self, platform: str | None, page_size: int | None, cursor: str | None) -> Call[PickupConsoles]:
+        query = _platform(platform) + _listing(page_size, cursor)
+        return Call("GET", "/pickups/consoles", _model(PickupConsoles), "pickup consoles", query)
+
+    def pickup_accept(self, accept: str, platform: str | None) -> Call[PickupConsole]:
+        if accept not in ACCEPTS:
+            raise ValueError(f"accept is one of {', '.join(ACCEPTS)}")
+        if platform is None and self.platform is None:
+            raise ValueError("a console says what it does with a pickup for a platform (SPEC.md § 23.1)")
+        body = PickupConsoleUpdate(schema=SCHEMA, accept=accept).to_json()
+        return Call(
+            "PUT",
+            "/pickups/consoles/current",
+            _model(PickupConsole),
+            "pickup console",
+            _platform(platform),
+            body=body,
+        )
+
+    def pickups(
+        self, console: str | None, state: str | None, platform: str | None, page_size: int | None, cursor: str | None
+    ) -> Call[Pickups]:
+        if state not in (None, "open", *STATES):
+            raise ValueError(f"state is open, or one of {', '.join(STATES)}")
+        query = _platform(platform) + _listing(page_size, cursor, console=console, state=state)
+        return Call("GET", "/pickups", _model(Pickups), "pickups", query)
+
+    def pickup_leave(
+        self, platform: str, title_ids: Iterable[str], consoles: Iterable[str] | None, client_id: str
+    ) -> Call[PickupCreated]:
+        """What a server would refuse is refused before it is sent (L-23.2-1)."""
+        if isinstance(title_ids, str) or isinstance(consoles, str):
+            raise ValueError("title_ids and consoles are lists")
+        ids, to = list(title_ids), None if consoles is None else list(consoles)
+        if not is_platform(platform) or not served(platform):
+            raise ValueError(f"{platform!r} is not a platform whose games are left for a console")
+        if not 1 <= len(ids) <= TITLES_LIMIT or len(set(ids)) != len(ids):
+            raise ValueError(f"1 to {TITLES_LIMIT} title ids, each once")
+        if bad := next((t for t in ids if not title_id_ok(platform, t)), None):
+            raise ValueError(f"{bad!r} is not a title id of {platform}")
+        if to is not None and (not 1 <= len(to) <= CONSOLES_LIMIT or len(set(to)) != len(to) or not all(to)):
+            raise ValueError(f"1 to {CONSOLES_LIMIT} ids of consoles, each once, or None for all of them")
+        if not _CLIENT_ID.fullmatch(client_id):
+            raise ValueError("client_id is 16 to 64 letters, digits, '_' and '-': see new_client_id()")
+        doc = PickupCreate(
+            schema=SCHEMA,
+            client_id=client_id,
+            platform=platform,
+            title_ids=ids,
+            consoles=to,
+            all=True if to is None else None,
+        )
+        return Call("POST", "/pickups", _model(PickupCreated), "pickups", body=doc.to_json(), statuses=(200, 201))
+
+    @staticmethod
+    def _pickup_path(pickup_id: str) -> str:
+        if not pickup_id or len(pickup_id) > 512:
+            raise ValueError("an id is 1 to 512 characters")
+        return "/pickups/" + quote(pickup_id, safe="")
+
+    def pickup_state(self, pickup_id: str, state: str, reason: str | None) -> Call[Pickup]:
+        if not said_ok(state, reason):
+            raise ValueError(f"a console does not say {state!r} with the reason {reason!r} (SPEC.md § 23.3)")
+        body = PickupState(schema=SCHEMA, state=state, reason=reason).to_json()
+        return Call("PUT", self._pickup_path(pickup_id) + "/state", _model(Pickup), "pickup", body=body)
+
+    def pickup_withdraw(self, pickup_id: str) -> Call[None]:
+        return self._deletion(self._pickup_path(pickup_id), "pickup")
 
     # Administration (SPEC.md § 5.7).
 

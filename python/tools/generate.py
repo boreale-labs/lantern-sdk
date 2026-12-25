@@ -98,10 +98,12 @@ IGNORED = {
     ("Grant", "sources"),
 }
 # Fields a hand-written reader takes item by item: a grant's sources, of which those a client cannot use are left out
-# and the others kept (SPEC.md § 19.7, L-19.7-5). The other generators ignore the field when an item is wrong, until
-# their library reads sources.
+# and the others kept (SPEC.md § 19.7, L-19.7-5), and pickups, of which one that names no game is skipped (§ 23.3,
+# L-23.3-7). The other generators do as much once their library reads them.
 OWN_READERS = {
     ("Grant", "sources"): "lambda v, w: [GrantSource.from_json(x, w) for x in usable_sources(v)]",
+    ("Pickups", "items"): "lambda v, w: _m.as_list(usable_pickups(v), w, Pickup.from_json)",
+    ("PickupCreated", "items"): "lambda v, w: _m.as_list(usable_pickups(v), w, Pickup.from_json)",
 }
 # Fields of an open vocabulary, read through a property that maps what the
 # reader does not know to the value the specification says.
@@ -279,6 +281,18 @@ class Generator:
             model.fields.append(Field(key, attr, t, key in required and (name, key) not in LENIENT, nullable))
         return name
 
+    def only_narrows(self, part: dict[str, Any]) -> bool:
+        """Whether a part of an allOf is a definition that only narrows fields by others' values (`if`/`then`): it
+        has no field of its own to write."""
+        if "$ref" not in part:
+            return False
+        _, target = self.ref(part["$ref"])
+        return "properties" not in target and all("if" in p for p in target.get("allOf", [{}]))
+
+    def extends(self, node: dict[str, Any]) -> bool:
+        """Whether a document is a definition of common.json with fields of its own."""
+        return any("$ref" in p and not self.only_narrows(p) for p in node["allOf"])
+
     def run(self) -> None:
         for name in sorted(self.schemas):
             if name == "common":
@@ -287,12 +301,10 @@ class Generator:
             if "$ref" in node:
                 _, target = self.ref(node["$ref"])
                 self.documents[name] = self.model(self.ref(node["$ref"])[0], target)
-            elif "allOf" in node and (
-                set(node.get("properties", {})) <= {"schema"} or any("$ref" in p for p in node["allOf"])
-            ):
+            elif "allOf" in node and (set(node.get("properties", {})) <= {"schema"} or self.extends(node)):
                 # A document is a definition of common.json (a $ref) or an object of its own, and then the
                 # part that adds its `schema` (a part of the allOf, or beside it).
-                parts = [p for p in node["allOf"] if isinstance(p, dict)]
+                parts = [p for p in node["allOf"] if isinstance(p, dict) and not self.only_narrows(p)]
                 ref = next((p["$ref"] for p in parts if "$ref" in p), None)
                 if ref is not None:
                     where, target = self.ref(ref)
@@ -334,6 +346,7 @@ class Generator:
             "",
             "from lantern import _model as _m",
             "from lantern._base import JSONObject, JSONValue",
+            "from lantern.pickups import usable_pickups",
             "from lantern.sources import usable_sources",
             "from lantern.vocabulary import ASSETS, KINDS",
             "",

@@ -41,6 +41,7 @@ export const SCOPES = [
   "account",
   "messages",
   "app_backups",
+  "pickups",
 ] as const;
 
 /** A save's kinds (SPEC.md § 9.1). */
@@ -1452,6 +1453,7 @@ export interface Handshake {
   about?: About;
   telemetry?: HandshakeTelemetry;
   maintenance?: Maintenance;
+  pages?: string[];
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -1474,6 +1476,7 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.lenient(o, "about", where, readAbout);
   m.opt(o, "telemetry", where, readHandshakeTelemetry);
   m.lenient(o, "maintenance", where, readMaintenance);
+  m.opt(o, "pages", where, m.list(m.str));
   return o as unknown as Handshake;
 }
 
@@ -1550,6 +1553,9 @@ export interface Limits {
   telemetry_days?: number;
   telemetry_history_days?: number;
   rankings_accounts?: number;
+  pickup_days?: number;
+  pickups_per_console?: number;
+  pickups_per_account?: number;
 }
 
 export function readLimits(value: unknown, where = "Limits"): Limits {
@@ -1581,6 +1587,9 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "telemetry_days", where, m.int);
   m.opt(o, "telemetry_history_days", where, m.int);
   m.opt(o, "rankings_accounts", where, m.int);
+  m.opt(o, "pickup_days", where, m.int);
+  m.opt(o, "pickups_per_console", where, m.int);
+  m.opt(o, "pickups_per_account", where, m.int);
   return o as unknown as Limits;
 }
 
@@ -2491,6 +2500,211 @@ export function readPairingToken(value: unknown, where = "PairingToken"): Pairin
 }
 
 /**
+ * A game left for a console (SPEC.md § 23).
+ *
+ * From common.json#/$defs/pickup.
+ */
+export interface Pickup {
+  schema?: number;
+  id: string;
+  platform: string;
+  title_id: string;
+  name?: string;
+  console: string;
+  state: string;
+  reason?: string;
+  by?: string;
+  created: string;
+  updated: string;
+  expires?: string;
+}
+
+export function readPickup(value: unknown, where = "Pickup"): Pickup {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "id", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "title_id", where, m.str);
+  m.opt(o, "name", where, m.str);
+  m.req(o, "console", where, m.str);
+  m.req(o, "state", where, m.str);
+  m.opt(o, "reason", where, m.str);
+  m.opt(o, "by", where, m.str);
+  m.req(o, "created", where, m.str);
+  m.req(o, "updated", where, m.str);
+  m.opt(o, "expires", where, m.str);
+  return o as unknown as Pickup;
+}
+
+/**
+ * A console of the account that said what it does with a pickup (SPEC.md § 23.1).
+ *
+ * From common.json#/$defs/pickup_console.
+ */
+export interface PickupConsole {
+  schema?: number;
+  id: string;
+  device: string;
+  platform: string;
+  accept: string;
+  current?: boolean;
+  last_used?: string;
+}
+
+export function readPickupConsole(value: unknown, where = "PickupConsole"): PickupConsole {
+  const o = m.obj(value, where);
+  m.opt(o, "schema", where, m.int);
+  m.req(o, "id", where, m.str);
+  m.req(o, "device", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "accept", where, m.str);
+  m.opt(o, "current", where, m.bool);
+  m.opt(o, "last_used", where, m.str);
+  return o as unknown as PickupConsole;
+}
+
+/**
+ * PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).
+ *
+ * From pickup-console-update.
+ */
+export interface PickupConsoleUpdate {
+  schema: number;
+  accept: string;
+}
+
+export function readPickupConsoleUpdate(value: unknown, where = "PickupConsoleUpdate"): PickupConsoleUpdate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "accept", where, m.str);
+  return o as unknown as PickupConsoleUpdate;
+}
+
+/**
+ * GET <base>/v1/pickups/consoles (SPEC.md § 23.1).
+ *
+ * From pickup-consoles.
+ */
+export interface PickupConsoles {
+  schema: number;
+  items: PickupConsole[];
+  total?: number;
+  next: string | null;
+}
+
+export function readPickupConsoles(value: unknown, where = "PickupConsoles"): PickupConsoles {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readPickupConsole));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as PickupConsoles;
+}
+
+/**
+ * POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.
+ *
+ * From pickup-create.
+ */
+export interface PickupCreate {
+  schema: number;
+  client_id: string;
+  platform: string;
+  title_ids: string[];
+  consoles?: string[];
+  all?: boolean;
+}
+
+export function readPickupCreate(value: unknown, where = "PickupCreate"): PickupCreate {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "client_id", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "title_ids", where, m.list(m.str));
+  m.opt(o, "consoles", where, m.list(m.str));
+  m.opt(o, "all", where, m.bool);
+  return o as unknown as PickupCreate;
+}
+
+/**
+ * The answer to POST <base>/v1/pickups (SPEC.md § 23.2).
+ *
+ * From pickup-created.
+ */
+export interface PickupCreated {
+  schema: number;
+  items: Pickup[];
+  refused: PickupCreatedRefused[];
+}
+
+export function readPickupCreated(value: unknown, where = "PickupCreated"): PickupCreated {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readPickup));
+  m.req(o, "refused", where, m.list(readPickupCreatedRefused));
+  return o as unknown as PickupCreated;
+}
+
+/**
+ * PickupCreatedRefused.
+ *
+ * From pickup-created/refused[].
+ */
+export interface PickupCreatedRefused {
+  title_id: string;
+  console: string;
+  reason: string;
+}
+
+export function readPickupCreatedRefused(value: unknown, where = "PickupCreatedRefused"): PickupCreatedRefused {
+  const o = m.obj(value, where);
+  m.req(o, "title_id", where, m.str);
+  m.req(o, "console", where, m.str);
+  m.req(o, "reason", where, m.str);
+  return o as unknown as PickupCreatedRefused;
+}
+
+/**
+ * PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).
+ *
+ * From pickup-state.
+ */
+export interface PickupState {
+  schema: number;
+  state: string;
+  reason?: string;
+}
+
+export function readPickupState(value: unknown, where = "PickupState"): PickupState {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "state", where, m.str);
+  m.opt(o, "reason", where, m.str);
+  return o as unknown as PickupState;
+}
+
+/**
+ * GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).
+ *
+ * From pickups.
+ */
+export interface Pickups {
+  schema: number;
+  items: Pickup[];
+  total?: number;
+  next: string | null;
+}
+
+export function readPickups(value: unknown, where = "Pickups"): Pickups {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "items", where, m.list(readPickup));
+  m.opt(o, "total", where, m.int);
+  m.req(o, "next", where, m.nullable(m.str));
+  return o as unknown as Pickups;
+}
+
+/**
  * Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
  *
  * From problem.
@@ -2687,6 +2901,31 @@ export function readSectionsSectionsPeriod(value: unknown, where = "SectionsSect
   m.req(o, "first_week", where, m.str);
   m.req(o, "last_week", where, m.str);
   return o as unknown as SectionsSectionsPeriod;
+}
+
+/**
+ * The message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.
+ *
+ * From shared-titles.
+ */
+export interface SharedTitles {
+  schema: number;
+  lantern: string;
+  state: string;
+  platform: string;
+  title_ids: string[];
+  complete: boolean;
+}
+
+export function readSharedTitles(value: unknown, where = "SharedTitles"): SharedTitles {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "lantern", where, m.str);
+  m.req(o, "state", where, m.str);
+  m.req(o, "platform", where, m.str);
+  m.req(o, "title_ids", where, m.list(m.str));
+  m.req(o, "complete", where, m.bool);
+  return o as unknown as SharedTitles;
 }
 
 /**
@@ -3360,6 +3599,14 @@ export interface Documents {
   "pairing-code": PairingCode;
   "pairing-request": PairingRequest;
   "pairing-token": PairingToken;
+  "pickup": Pickup;
+  "pickup-console": PickupConsole;
+  "pickup-console-update": PickupConsoleUpdate;
+  "pickup-consoles": PickupConsoles;
+  "pickup-create": PickupCreate;
+  "pickup-created": PickupCreated;
+  "pickup-state": PickupState;
+  "pickups": Pickups;
   "problem": Problem;
   "request": TitleRequest;
   "request-create": RequestCreate;
@@ -3367,6 +3614,7 @@ export interface Documents {
   "save": Save;
   "saves": Saves;
   "sections": Sections;
+  "shared-titles": SharedTitles;
   "sync": Sync;
   "sync-collection": SyncCollection;
   "sync-write": SyncWrite;
@@ -3429,6 +3677,14 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "pairing-code": readPairingCode,
   "pairing-request": readPairingRequest,
   "pairing-token": readPairingToken,
+  "pickup": readPickup,
+  "pickup-console": readPickupConsole,
+  "pickup-console-update": readPickupConsoleUpdate,
+  "pickup-consoles": readPickupConsoles,
+  "pickup-create": readPickupCreate,
+  "pickup-created": readPickupCreated,
+  "pickup-state": readPickupState,
+  "pickups": readPickups,
   "problem": readProblem,
   "request": readTitleRequest,
   "request-create": readRequestCreate,
@@ -3436,6 +3692,7 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "save": readSave,
   "saves": readSaves,
   "sections": readSections,
+  "shared-titles": readSharedTitles,
   "sync": readSync,
   "sync-collection": readSyncCollection,
   "sync-write": readSyncWrite,

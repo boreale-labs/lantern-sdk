@@ -30,6 +30,7 @@ from lantern.grants import LIFETIME_LIMIT, make_grant
 from lantern.homebrew import packages_of
 from lantern.http import Headers
 from lantern.limits import WORDS
+from lantern.links import PAGES
 from lantern.missing import missing
 from lantern.profiles import served
 from lantern.server.about import ServerAbout, Text, in_language, language_of
@@ -93,6 +94,7 @@ from lantern.server.messages import MessageLimits, MessageStore, StoredMessage
 from lantern.server.pace import PaceQuery, Pacer, pace_header
 from lantern.server.paging import Cursors, Sealer, SinceTokens, SortKey, page_size
 from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page, slow_down
+from lantern.server.pickups import PickupLimits, PickupStore, StoredPickup
 from lantern.server.rankings import FEWEST_APPS, MOST_APPS, TITLES, Download, Game, Rankings
 from lantern.server.saves import (
     SaveLimits,
@@ -188,6 +190,9 @@ class AppBase:
         hsts_max_age: int = 31536000,
         deprecated: Mapping[str, Deprecated] | None = None,
         maintenance: Maintenance | None = None,
+        pickups: PickupStore | None = None,
+        pickup_limits: PickupLimits | None = None,
+        pages: Iterable[str] = (),
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
@@ -208,8 +213,12 @@ class AppBase:
             raise ValueError("grant_seed is an Ed25519 seed of 32 bytes")
         if not 1 <= grant_lifetime <= LIFETIME_LIMIT:
             raise ValueError("grant_lifetime is 1 to 900 seconds (SPEC.md § 19.3)")
-        if accounts is None and any(s is not None for s in (activity, messages, app_backups, telemetry)):
-            raise ValueError("activity, messages, app_backups and telemetry are an account's: give accounts too")
+        if accounts is None and any(s is not None for s in (activity, messages, app_backups, telemetry, pickups)):
+            raise ValueError(
+                "activity, messages, app_backups, telemetry and pickups are an account's: give accounts too"
+            )
+        if bad := sorted(set(pages) - set(PAGES)):
+            raise ValueError(f"pages are {', '.join(PAGES)}, not {bad[0]!r} (SPEC.md § 24)")
         if telemetry is None and telemetry_settings is not None:
             raise ValueError("telemetry_settings needs telemetry, a store")
         if bad := sorted(set(ranking_titles or ()) - set(RANKINGS)):
@@ -280,6 +289,10 @@ class AppBase:
         self._purged: dict[str, float] = {}
         self._file_of: dict[str, tuple[str, str | None, str | None, str | None]] = {}
         self._underway = Underway()
+        #: Games left for a console (SPEC.md § 23), and whether they are offered: its owner may turn them off (L-23-1).
+        self.pickups, self.pickup_limits, self.pickups_on = pickups, pickup_limits or PickupLimits(), True
+        self._pickups_lock = threading.RLock()
+        self.pages = tuple(p for p in PAGES if p in pages)
         self._messages_lock = threading.RLock()
         self.message_parts = message_parts or MessageParts.none()
         if messages is not None and self.telemetry is None:  # nothing is shared any more (L-5.9-51)
@@ -464,6 +477,7 @@ class AppBase:
             if request.method not in ("GET", "HEAD"):
                 raise method_not_allowed(["GET", "HEAD"])
             self._device_used(account)
+            self._sweep_pickups()  # here too: what is kept goes in time, the family off or on
             return json_response(request, self.handshake(account, request.languages))
         prefix = self.base + "/v1/"
         if not path.startswith(prefix):
@@ -693,6 +707,8 @@ class AppBase:
             return self.app_backups is not None and self.app_backups_mode != "off"
         if family == "telemetry":  # off, at 0 only once nothing is kept (L-5.10-5)
             return self.telemetry is not None and self.telemetry.offered()
+        if family == "pickups":
+            return self.pickups is not None and self.pickups_on and "library" in self.library.families
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -740,6 +756,8 @@ class AppBase:
             return
         if SCOPE_OF[family] not in account.scopes:
             raise ProblemError(403, "forbidden", f"This account lacks the scope {SCOPE_OF[family]}.")
+        if family == "pickups" and "library" not in account.scopes:  # a game to leave is one it reads (§ 23)
+            raise ProblemError(403, "forbidden", "This account lacks the scope library.")
 
     def features(self, account: Account) -> dict[str, int]:
         out = {}
@@ -837,7 +855,11 @@ class AppBase:
         if self.telemetry is not None and features["telemetry"]:
             limits.update(self.telemetry.limits())
             doc["telemetry"] = self.telemetry.announce()
+        if features["pickups"]:
+            limits.update(self.pickup_limits.document())
         doc["limits"] = limits
+        if self.pages:  # the same for every caller (L-4.2-18)
+            doc["pages"] = [*self.pages]
         return doc
 
     # What an account's devices did (SPEC.md § 5.8).
@@ -1007,8 +1029,8 @@ class AppBase:
 
     def revoke_device(self, device_id: str) -> bool:
         """Revokes a device's token, at once: its next request gets 401 and its streams end (L-5.8-6); the telemetry it
-        sent last goes with it (L-5.10-33). Notes it in its account's activity. For a server's own pages too; False
-        when there is no such device."""
+        sent last goes with it (L-5.10-33), as does what was left for it (L-23.1-6). Notes it in its account's activity.
+        For a server's own pages too; False when there is no such device."""
         assert self.accounts is not None
         device = next((d for d in self.accounts.devices() if d.id == device_id), None)
         if not self.accounts.revoke(device_id):
@@ -1017,6 +1039,7 @@ class AppBase:
             self.note_activity(device.user, device.id, device.device, "signed_out")
             if self.telemetry is not None:
                 self.telemetry.device_gone(device.user, device.id)
+            self._settle_pickups(device.user)
         if self.hub is not None:
             self.hub.wake()
         return True
@@ -1128,6 +1151,59 @@ class AppBase:
         unread = [m for m in seen if m.sender == "server" and m.seq > read]
         quiet = sum(m.level == "quiet" for m in unread) if self.message_parts.quiet else None
         return len(seen), len(unread), quiet
+
+    # Games left for a console (SPEC.md § 23), as the other families erase them.
+
+    def _pickup_store(self) -> PickupStore:
+        assert self.pickups is not None
+        return self.pickups
+
+    @staticmethod
+    def _pickup_news(p: StoredPickup, *, deleted: bool = False) -> NewEvent:
+        """The event `pickup` (L-23.3-8), for the account's devices: those of its platform when they name one."""
+        data: JSONObject = {
+            "schema": SCHEMA,
+            "id": p.id,
+            "console": p.console,
+            "platform": p.platform,
+            "title_id": p.title_id,
+        }
+        data.update({"deleted": True} if deleted else {"state": p.state})
+        return NewEvent("pickup", data, EVENT_SCOPES["pickup"], p.user, p.platform, p.title_id)
+
+    def _settle_pickups(self, user: str) -> None:
+        """What time and the devices gone change for an account: what was left for a device revoked, expired or signed
+        out is erased (L-23.1-6), an open pickup expires `days` after its last change, a final one is erased then
+        (L-23.3-5)."""
+        if self.pickups is None or self.accounts is None:
+            return
+        store, until, now = self.pickups, self._ago(self.pickup_limits.days * 86400), utc()
+        with self._pickups_lock:
+            said, kept = store.consoles(user), store.pickups(user)
+            live = {d.id for d in self.accounts.devices(user)}  # read last: a device just paired is there
+            for c in said:
+                if c.device not in live:
+                    store.drop_console(user, c.device)
+            gone = [p for p in kept if p.console not in live]
+            old = [p for p in kept if p.console in live and p.updated <= until]
+            expired = [dataclasses.replace(p, state="expired", updated=now) for p in old if p.open]
+            if erased := {p.id for p in (*gone, *old)} - {p.id for p in expired}:
+                store.remove(user, erased)
+            if expired:
+                store.update(expired)
+        news = [self._pickup_news(p, deleted=True) for p in gone] + [self._pickup_news(p) for p in expired]
+        if news:
+            self.emit_all(news)
+
+    def _sweep_pickups(self) -> None:
+        """The same for every account, once a minute at most, and what their requests were answered."""
+        if self.pickups is None or not self._due("pickups"):
+            return
+        until = self._ago(self.pickup_limits.days * 86400)
+        for user in self.pickups.users():
+            self._settle_pickups(user)
+            with self._pickups_lock:
+                self.pickups.forget_sent(user, until)
 
     # Rating caps (SPEC.md § 5.6).
 

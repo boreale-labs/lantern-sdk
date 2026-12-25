@@ -15,17 +15,18 @@ route of the protocol: pairing with a device key, requests signed by it
 from mirrors and peers, newer versions put together from older ones by
 their chunks (differential updates), sync with its user's consent, backups
 encrypted on the device, the apps' own backups, telemetry once its user
-agreed, and static libraries. The server toolkit offers every family
+agreed, games left for a console, and static libraries. The server toolkit offers every family
 of the draft: it pairs devices, checks signed requests, serves the read
 routes and sections, takes cheat sets written, keeps save backups (by
 resumable upload too, and encrypted ones as sent) and requests, answers
 invitations, rating caps and the administration API, shows each account
 its devices and what they did, carries messages between accounts and
-administrators, keeps the telemetry its users agreed to, sends events, makes grants, keeps
+administrators, keeps the telemetry its users agreed to and the games left
+for a console, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages +telemetry**, every level of the draft,
++app_backups +deltas +account +messages +telemetry +pickups**, every level of the draft,
 in the specification's conformance suite, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions are
@@ -60,6 +61,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `messages` | ✓ | ✓ |
 | `app_backups` | ✓ | ✓ |
 | `telemetry` | ✓ | ✓ |
+| `pickups` | ✓ | ✓ |
 <!-- families:end -->
 
 ## Installing
@@ -291,6 +293,39 @@ for who in client.iter_admin_message_recipients(sent.id):  # `answer`, and `seen
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.server_icon()` gives its icon's bytes once checked, or `None`: then show something of your own. It proves
 nothing of who the server is.
+
+### Games left for a console
+
+A game chosen on a phone, or on the server's page, waits there for a console of the same account (§ 23). It is no order:
+the console, and whoever holds it, has the last word. Ask for the scope `pickups` beside `library` when pairing.
+
+```python
+from lantern.client import new_client_id
+from lantern.pickups import pickup_action
+
+# On the phone. Say that a console takes the game at its next visit, and show `last_used` (L-23.2-6).
+consoles = [c for c in phone.iter_pickup_consoles() if c.accept != "none"]
+left = phone.leave_pickups("switch", ["0100ABCD00010000"], [consoles[0].id], client_id=new_client_id())
+for no in left.refused:  # `title`, `console`, `rating_cap`, `waiting` or `full`: nothing is raised for them
+    print(no.title_id, no.reason)
+
+# On the console, once its user chose, told that the server learns what becomes of each game (L-23.1-3).
+me = console.say_what_pickups_do("ask")  # where a client starts; "auto" is its user's choice alone, made there
+for p in console.iter_pickups(console="current", state="open"):  # at the start, on waking, at the event `pickup`
+    does = pickup_action(p, me.id, accept="ask", capped=capped, held=installed_title_ids)
+    if does == "ask" and screen.asks(p.name or p.title_id, by=p.by):  # what was left, and by whom
+        does = "queue"
+    if does == "queue":
+        queue.add(p.title_id)  # then as if its user had asked for it there: every setting, cap and question (L-23.4-3)
+        console.say_pickup(p.id, "queued")  # later "installed", or "failed" with a reason such as "space"
+```
+
+- `leave_pickups()` without consoles is for all of them; after a cut, send it again with the same `client_id`.
+- `pickup_action()` says `skip` for what is not this console's, or not understood, `decline` once its user takes
+  none, `installed` for a game already there. `accept` is what is kept on the console, never what a server says.
+- `say_pickup()` raises `Conflict` for a step the state does not allow, `NotFound` once the game is withdrawn
+  (`withdraw_pickup()`, from any device of the account): drop it if it had not begun.
+- Delete, move, launch or replace nothing because of one; without room, say `failed` with `space` (L-23.4-4).
 
 ### Events
 
@@ -1207,6 +1242,55 @@ app.write_message("It arrives on Friday.", user="lea", author="Ada")  # from the
 `revoke_device(device_id)` signs a device out from the server's side and notes it. Deleting an account erases its
 activity and its messages with the rest.
 
+### Games left for a console, and links from a web site
+
+```python
+from lantern.server import LanternApp, PickupLimits, SqlitePickups
+
+app = LanternApp(
+    library,
+    uid=SERVER_UID,
+    name="Living room shelf",
+    accounts=accounts,
+    pickups=SqlitePickups("pickups.sqlite3"),  # or MemoryPickups(), or a PickupStore of the server's own
+    pickup_limits=PickupLimits(days=30, per_console=50, per_account=200),
+    pages=("title",),  # the pages a web site may link to, when the server's own site has them (§ 24)
+)
+app.pickups_on = False  # its owner's switch: the family goes, what was left stays
+```
+
+- it needs the scopes `pickups` and `library`: give the first to the accounts that should have it, and a device
+  paired before asks for it by pairing again. Each account sees its own consoles and pickups alone, and no
+  administrator's route shows them;
+- the toolkit decides each game and console on its own and says why not, applies the rating caps (a hidden game is one
+  the library does not have; `auto` becomes `ask`), keeps one pickup per game and console, holds each state to its
+  steps, answers a request sent again with what it had left, and sends the event `pickup` at each change;
+- what is open expires `days` after its last change, what is over is erased then, and what was left for a device goes
+  when it is revoked or signs out;
+- the server's own pages use the same rules: `app.pickup_consoles(user)`, `app.leave_pickups(user, "switch", title_ids,
+  consoles, client_id=…)`, `app.pickups_of(user)` and `app.withdraw_pickup(user, id)`. They raise `ProblemError` as the
+  routes answer (the family off, an account frozen or without the scopes), and `ValueError` for what is of no form.
+
+`lantern.links` reads and writes the addresses of the two pages, for a server and for a site; the pages are the
+server's own, with what § 24.1 and § 24.2 ask of them:
+
+```python
+from lantern import links
+
+asked = links.read_title_link(request.query_string)  # the query as received: TitleLink(platform, title_ids)
+if asked is None:
+    abort(400)  # and repeat nothing of it (L-24.1-1)
+
+shared = links.read_share_link(request.query_string)  # ShareLink(platform, origin, state)
+if shared is not None and shared.origin in origins_the_owner_allows:  # each one checked with links.site_origin_ok()
+    message = links.shared_titles(shared, title_ids_this_person_sees)  # for postMessage(message, shared.origin)
+
+# A site: what a person typed, the address to open on a click, and what is taken of the window's message.
+server = links.server_address("shelf.example.org")  # "https://shelf.example.org", or None
+links.title_link(server, "switch", ["0100ABCD00010000"])
+links.read_shared_titles(data, origin, from_window, server=server, platform="switch", state=state)  # or None: drop it
+```
+
 ### Save backups, requests, cheat sets written, sections
 
 ```python
@@ -1549,7 +1633,7 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
-- Event streams, a maintenance, and the locks of saves and requests, live in one process:
+- Event streams, a maintenance, and the locks of saves, requests and pickups, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,
   `SqliteActivity`, `SqliteMessages`, `SqliteTelemetry`, `SqliteRequests`,
@@ -1589,7 +1673,7 @@ runs the specification's conformance suite against the demo server
 (`tests/demo.py`), through Flask and FastAPI, anonymously and with a token
 bound to its key, with a peer of the toolkit and LAN discovery: it reaches
 Lantern Core +titles +homebrew +saves +cheats +requests +admin +events
-+peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry, every level of the draft 0.11, the
++peers +sync +encrypted_saves +app_backups +deltas +account +messages +telemetry +pickups, every level of the draft 0.11, the
 origin of a page being allowed for the browser checks (`--origin`); and
 against the static library the generator writes (`--static`): Lantern
 Static. `tests/test_hostile.py` runs the client against the malicious test

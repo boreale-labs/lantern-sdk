@@ -46,6 +46,7 @@ EVENT_SCOPES = {
     "pairing": "admin",
     "sync": "sync.read",
     "message": "messages",
+    "pickup": "pickups",
 }
 
 

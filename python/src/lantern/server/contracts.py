@@ -1,10 +1,10 @@
 """The contracts of the stores a server plugs into LanternApp, as checks a server runs against its own.
 
-A server that keeps its accounts, their activity, messages, telemetry, requests, change log, sync data or file hashes
-in its own database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `TelemetryStore`, a `RequestStore`, a
-`ChangeLog`, a `SyncStore` or an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.10, § 6.4, § 11, § 20).
-Each check here takes a fresh, empty store and fails with an AssertionError when the store does not behave as the
-toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
+A server that keeps its accounts, their activity, messages, telemetry, pickups, requests, change log, sync data or file
+hashes in its own database writes an `Accounts`, an `ActivityStore`, a `MessageStore`, a `TelemetryStore`, a
+`PickupStore`, a `RequestStore`, a `ChangeLog`, a `SyncStore` or an `IndexStore` (SPEC.md § 5.5, § 5.7 to § 5.10, § 6.4,
+§ 11, § 20, § 23). Each check here takes a fresh, empty store and fails with an AssertionError when the store does not
+behave as the toolkit's own do, which it relies on (a SyncStore is made with `limit=3`, a ChangeLog with `keep=3`):
 
     @pytest.mark.parametrize("check", ACCOUNTS_CONTRACT)
     def test_my_accounts(check, tmp_path):
@@ -34,6 +34,7 @@ from lantern.server.file_index import Entry, IndexStore
 from lantern.server.http import ProblemError
 from lantern.server.library import ChangeLog
 from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject, Target
+from lantern.server.pickups import PickupRefusal, PickupStore, SentPickups, StoredConsole, StoredPickup
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
 from lantern.server.title_requests import RequestDecider, RequestStore, StoredRequest
@@ -940,6 +941,100 @@ TELEMETRY_CONTRACT: tuple[Callable[[TelemetryStore], None], ...] = (
 )
 
 
+# Games left for a console (SPEC.md § 23).
+
+_PICKUP = StoredPickup(
+    id="pk_1",
+    user="lea",
+    platform="switch",
+    title_id="0100ABCD00010000",
+    console="d_1",
+    state="waiting",
+    created="2026-12-24T09:12:00Z",
+    updated="2026-12-24T09:12:00Z",
+    name="Frostline Tales",
+    by="Lea's phone",
+)
+_SENT = SentPickups(
+    user="lea",
+    device="d_9",
+    client_id="n5Yw0Kq2Zr8Tb1Lx",
+    content="c1",
+    ids=("pk_1",),
+    refused=(PickupRefusal("0100ABCD00010000", "d_2", "console"),),
+    at="2026-12-24T09:12:00Z",
+)
+
+
+def a_pickup_is_kept_whole(store: PickupStore) -> None:
+    assert store.pickups("lea") == [] and list(store.users()) == []
+    second = dataclasses.replace(_PICKUP, id="pk_2", name=None, by=None)
+    made = store.leave([_PICKUP, second], _SENT)
+    assert [dataclasses.replace(p, seq=0) for p in made] == [_PICKUP, second]
+    assert 0 < made[0].seq < made[1].seq
+    assert store.pickups("lea") == made and store.pickups("ada") == []
+    assert store.sent("lea", "d_9", _SENT.client_id) == _SENT
+    assert store.sent("lea", "d_8", _SENT.client_id) is None and store.sent("ada", "d_9", _SENT.client_id) is None
+    assert set(store.users()) == {"lea"}
+
+
+def a_pickup_changes_and_goes(store: PickupStore) -> None:
+    """L-23.3-1: its state, its reason and its date alone change; one that is gone does not come back."""
+    made = store.leave([_PICKUP, dataclasses.replace(_PICKUP, id="pk_2")], None)
+    failed = dataclasses.replace(made[0], state="failed", reason="space", updated="2026-12-24T10:00:00Z")
+    store.update([dataclasses.replace(failed, name="Another")])
+    assert store.pickups("lea") == [failed, made[1]]
+    store.remove("ada", {"pk_1"})
+    assert len(store.pickups("lea")) == 2, "another account's"
+    store.remove("lea", {"pk_1", "pk_0"})
+    store.update([failed])
+    assert store.pickups("lea") == [made[1]]
+    store.remove("lea", {"pk_2"})
+    assert store.leave([_PICKUP], None)[0].seq > made[1].seq, "an order given once is not given again"
+
+
+def a_console_says_one_thing(store: PickupStore) -> None:
+    """L-23.1-6"""
+    store.set_console("lea", StoredConsole("d_1", "switch", "ask"))
+    store.set_console("lea", StoredConsole("d_2", "vita", "none"))
+    store.set_console("lea", StoredConsole("d_1", "switch", "auto"))
+    kept = sorted(store.consoles("lea"), key=lambda c: c.device)
+    assert kept == [StoredConsole("d_1", "switch", "auto"), StoredConsole("d_2", "vita", "none")]
+    assert store.consoles("ada") == [] and set(store.users()) == {"lea"}
+    store.drop_console("ada", "d_1")
+    store.drop_console("lea", "d_1")
+    assert store.consoles("lea") == [StoredConsole("d_2", "vita", "none")]
+
+
+def what_a_request_was_answered_goes_in_time(store: PickupStore) -> None:
+    store.leave([], _SENT)
+    store.leave([], dataclasses.replace(_SENT, client_id="b" * 16, at="2026-12-25T09:12:00Z", ids=(), refused=()))
+    store.forget_sent("ada", "2027-01-01T00:00:00Z")
+    store.forget_sent("lea", _SENT.at)
+    assert store.sent("lea", "d_9", _SENT.client_id) is None
+    later = store.sent("lea", "d_9", "b" * 16)
+    assert later is not None and later.ids == () and later.refused == ()
+
+
+def an_account_deleted_leaves_no_pickup(store: PickupStore) -> None:
+    """L-5.7-7"""
+    store.leave([_PICKUP], _SENT)
+    store.set_console("lea", StoredConsole("d_1", "switch", "ask"))
+    hers = store.leave([dataclasses.replace(_PICKUP, id="pk_3", user="ada")], None)
+    store.forget("lea")
+    assert store.pickups("lea") == [] and store.consoles("lea") == []
+    assert store.sent("lea", "d_9", _SENT.client_id) is None
+    assert store.pickups("ada") == hers and set(store.users()) == {"ada"}
+
+
+PICKUPS_CONTRACT: tuple[Callable[[PickupStore], None], ...] = (
+    a_pickup_is_kept_whole,
+    a_pickup_changes_and_goes,
+    a_console_says_one_thing,
+    what_a_request_was_answered_goes_in_time,
+    an_account_deleted_leaves_no_pickup,
+)
+
 __all__ = [
     "ACCOUNTS_CONTRACT",
     "ACTIVITY_CONTRACT",
@@ -947,6 +1042,7 @@ __all__ = [
     "CHANGELOG_CONTRACT",
     "INDEX_CONTRACT",
     "MESSAGES_CONTRACT",
+    "PICKUPS_CONTRACT",
     "REQUESTS_CONTRACT",
     "SYNC_CONTRACT",
     "TELEMETRY_CONTRACT",

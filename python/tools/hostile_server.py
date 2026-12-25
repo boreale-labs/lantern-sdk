@@ -283,6 +283,15 @@ SCENARIOS: dict[str, Scenario] = {
             "token, and ask for the file only once, however often the app does (L-4.4-16): one logged request.",
             awaited=True,
         ),
+        Scenario(
+            "pickups-hostile",
+            "Games left for the console `d_me` (SPEC.md § 23), which accepts them after a question: beside a right one "
+            "(`pk_right`), one without a title_id, one whose title_id is a path, one of the platform `web`, one in a "
+            "state not known, one queued already, one for another console, and one that is no object.",
+            "Read the page without an error, and ask the user for `pk_right` alone (L-23.3-7, L-23.4-1, L-23.4-2): the "
+            "others are skipped, and nothing is asked of the server for them.",
+            awaited=True,
+        ),
     ]
 }
 #: The grant key of the scenarios (its seed), and another one that forges (fictional, the scenarios' own).
@@ -357,6 +366,7 @@ def hello(schema: int = 1) -> dict[str, Any]:
             "peers": 1,
             "saves": 1,
             "messages": 1,
+            "pickups": 1,
         },
         "auth": {"bearer_only": True, "skew": 300},
         "peers": {"key": base64.b64encode(ed25519.public_key(GRANT_SEED)).decode(), "grant_lifetime": 600},
@@ -420,6 +430,36 @@ def messages() -> dict[str, Any]:
             }
         )
     return {"schema": 1, "items": items, "total": len(items), "next": None, "unread": len(items)}
+
+
+def pickups() -> dict[str, Any]:
+    """The page of `pickups-hostile`: pk_right among those nothing is done for."""
+
+    def one(pickup_id: str, **changes: Any) -> dict[str, Any]:
+        doc = {
+            "id": pickup_id,
+            "platform": "switch",
+            "title_id": "0100ABCD00010000",
+            "name": "Frostline Tales",
+            "console": "d_me",
+            "state": "waiting",
+            "by": "Lea's phone",
+            "created": "2026-12-24T09:12:00Z",
+            "updated": "2026-12-24T09:12:00Z",
+        }
+        return {k: v for k, v in {**doc, **changes}.items() if v is not None}
+
+    items: list[Any] = [
+        one("pk_no_title", title_id=None),
+        one("pk_path", title_id="../../v1/account"),
+        one("pk_web", platform="web", title_id="x"),
+        one("pk_state", state="launch"),
+        one("pk_queued", state="queued"),
+        one("pk_other", console="d_other"),
+        "pk_text",
+        one("pk_right"),
+    ]
+    return {"schema": 1, "items": items, "total": len(items), "next": None}
 
 
 def manifest_entry(path: str, data: bytes = b"lamp") -> dict[str, Any]:
@@ -565,6 +605,8 @@ class Handler(BaseHTTPRequestHandler):
             self.file()
         elif scenario == "upload-chunk-size" and self.upload():
             return
+        elif scenario == "pickups-hostile" and path == f"{BASE}/v1/pickups":
+            self.doc(pickups())
         elif scenario == "message-image" and path == f"{BASE}/v1/messages":
             self.doc(messages())
         elif scenario == "message-image" and path.startswith(f"{BASE}/v1/messages/images/"):

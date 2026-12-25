@@ -11,6 +11,7 @@ from typing import Any, ClassVar, TypeAlias
 
 from lantern import _model as _m
 from lantern._base import JSONObject, JSONValue
+from lantern.pickups import usable_pickups
 from lantern.sources import usable_sources
 from lantern.vocabulary import ASSETS, KINDS
 
@@ -46,6 +47,7 @@ SCOPES: tuple[str, ...] = (
     "account",
     "messages",
     "app_backups",
+    "pickups",
 )
 
 #: A save's kinds (SPEC.md § 9.1).
@@ -2508,9 +2510,10 @@ class Handshake:
     about: About | None = None
     telemetry: HandshakeTelemetry | None = None
     maintenance: Maintenance | None = None
+    pages: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Handshake") -> Handshake:
@@ -2534,6 +2537,7 @@ class Handshake:
             about=_m.opt(o, "about", where, _m.ignoring(About.from_json)),
             telemetry=_m.opt(o, "telemetry", where, HandshakeTelemetry.from_json),
             maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
+            pages=_m.opt(o, "pages", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2567,6 +2571,8 @@ class Handshake:
             out["telemetry"] = self.telemetry.to_json()
         if self.maintenance is not None:
             out["maintenance"] = self.maintenance.to_json()
+        if self.pages is not None:
+            out["pages"] = _m.json_list(self.pages)
         out.update(self.extra)
         return out
 
@@ -2679,9 +2685,12 @@ class Limits:
     telemetry_days: int | None = None
     telemetry_history_days: int | None = None
     rankings_accounts: int | None = None
+    pickup_days: int | None = None
+    pickups_per_console: int | None = None
+    pickups_per_account: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2714,6 +2723,9 @@ class Limits:
             telemetry_days=_m.opt(o, "telemetry_days", where, _m.as_int),
             telemetry_history_days=_m.opt(o, "telemetry_history_days", where, _m.as_int),
             rankings_accounts=_m.opt(o, "rankings_accounts", where, _m.as_int),
+            pickup_days=_m.opt(o, "pickup_days", where, _m.as_int),
+            pickups_per_console=_m.opt(o, "pickups_per_console", where, _m.as_int),
+            pickups_per_account=_m.opt(o, "pickups_per_account", where, _m.as_int),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2773,6 +2785,12 @@ class Limits:
             out["telemetry_history_days"] = self.telemetry_history_days
         if self.rankings_accounts is not None:
             out["rankings_accounts"] = self.rankings_accounts
+        if self.pickup_days is not None:
+            out["pickup_days"] = self.pickup_days
+        if self.pickups_per_console is not None:
+            out["pickups_per_console"] = self.pickups_per_console
+        if self.pickups_per_account is not None:
+            out["pickups_per_account"] = self.pickups_per_account
         out.update(self.extra)
         return out
 
@@ -4420,6 +4438,367 @@ class PairingToken:
 
 
 @dataclass(kw_only=True, slots=True)
+class Pickup:
+    """A game left for a console (SPEC.md § 23).
+
+    From common.json#/$defs/pickup.
+    """
+
+    schema: int | None = None
+    id: str
+    platform: str
+    title_id: str
+    name: str | None = None
+    console: str
+    state: str
+    reason: str | None = None
+    by: str | None = None
+    created: str
+    updated: str
+    expires: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "platform", "title_id", "name", "console", "state", "reason", "by", "created", "updated", "expires"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Pickup") -> Pickup:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            id=_m.req(o, "id", where, _m.as_str),
+            platform=_m.req(o, "platform", where, _m.as_str),
+            title_id=_m.req(o, "title_id", where, _m.as_str),
+            name=_m.opt(o, "name", where, _m.as_str),
+            console=_m.req(o, "console", where, _m.as_str),
+            state=_m.req(o, "state", where, _m.as_str),
+            reason=_m.opt(o, "reason", where, _m.as_str),
+            by=_m.opt(o, "by", where, _m.as_str),
+            created=_m.req(o, "created", where, _m.as_str),
+            updated=_m.req(o, "updated", where, _m.as_str),
+            expires=_m.opt(o, "expires", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["id"] = self.id
+        out["platform"] = self.platform
+        out["title_id"] = self.title_id
+        if self.name is not None:
+            out["name"] = self.name
+        out["console"] = self.console
+        out["state"] = self.state
+        if self.reason is not None:
+            out["reason"] = self.reason
+        if self.by is not None:
+            out["by"] = self.by
+        out["created"] = self.created
+        out["updated"] = self.updated
+        if self.expires is not None:
+            out["expires"] = self.expires
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupConsole:
+    """A console of the account that said what it does with a pickup (SPEC.md § 23.1).
+
+    From common.json#/$defs/pickup_console.
+    """
+
+    schema: int | None = None
+    id: str
+    device: str
+    platform: str
+    accept: str
+    current: bool | None = None
+    last_used: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "id", "device", "platform", "accept", "current", "last_used"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupConsole") -> PickupConsole:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.opt(o, "schema", where, _m.as_int),
+            id=_m.req(o, "id", where, _m.as_str),
+            device=_m.req(o, "device", where, _m.as_str),
+            platform=_m.req(o, "platform", where, _m.as_str),
+            accept=_m.req(o, "accept", where, _m.as_str),
+            current=_m.opt(o, "current", where, _m.as_bool),
+            last_used=_m.opt(o, "last_used", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.schema is not None:
+            out["schema"] = self.schema
+        out["id"] = self.id
+        out["device"] = self.device
+        out["platform"] = self.platform
+        out["accept"] = self.accept
+        if self.current is not None:
+            out["current"] = self.current
+        if self.last_used is not None:
+            out["last_used"] = self.last_used
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupConsoleUpdate:
+    """PUT <base>/v1/pickups/consoles/current (SPEC.md § 23.1).
+
+    From pickup-console-update.
+    """
+
+    schema: int
+    accept: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "accept"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupConsoleUpdate") -> PickupConsoleUpdate:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            accept=_m.req(o, "accept", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["accept"] = self.accept
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupConsoles:
+    """GET <base>/v1/pickups/consoles (SPEC.md § 23.1).
+
+    From pickup-consoles.
+    """
+
+    schema: int
+    items: list[PickupConsole]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupConsoles") -> PickupConsoles:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(v, w, PickupConsole.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupCreate:
+    """POST <base>/v1/pickups (SPEC.md § 23.2): for the consoles named, or for all of them.
+
+    From pickup-create.
+    """
+
+    schema: int
+    client_id: str
+    platform: str
+    title_ids: list[str]
+    consoles: list[str] | None = None
+    all: bool | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "client_id", "platform", "title_ids", "consoles", "all"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupCreate") -> PickupCreate:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            client_id=_m.req(o, "client_id", where, _m.as_str),
+            platform=_m.req(o, "platform", where, _m.as_str),
+            title_ids=_m.req(o, "title_ids", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            consoles=_m.opt(o, "consoles", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            all=_m.opt(o, "all", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["client_id"] = self.client_id
+        out["platform"] = self.platform
+        out["title_ids"] = _m.json_list(self.title_ids)
+        if self.consoles is not None:
+            out["consoles"] = _m.json_list(self.consoles)
+        if self.all is not None:
+            out["all"] = self.all
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupCreated:
+    """The answer to POST <base>/v1/pickups (SPEC.md § 23.2).
+
+    From pickup-created.
+    """
+
+    schema: int
+    items: list[Pickup]
+    refused: list[PickupCreatedRefused]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "refused"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupCreated") -> PickupCreated:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(usable_pickups(v), w, Pickup.from_json)),
+            refused=_m.req(o, "refused", where, lambda v, w: _m.as_list(v, w, PickupCreatedRefused.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        out["refused"] = _m.json_list(x.to_json() for x in self.refused)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupCreatedRefused:
+    """PickupCreatedRefused..
+
+    From pickup-created/refused[].
+    """
+
+    title_id: str
+    console: str
+    reason: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"title_id", "console", "reason"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupCreatedRefused") -> PickupCreatedRefused:
+        o = _m.obj(data, where)
+        return cls(
+            title_id=_m.req(o, "title_id", where, _m.as_str),
+            console=_m.req(o, "console", where, _m.as_str),
+            reason=_m.req(o, "reason", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["title_id"] = self.title_id
+        out["console"] = self.console
+        out["reason"] = self.reason
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PickupState:
+    """PUT <base>/v1/pickups/{id}/state, from that console (SPEC.md § 23.3).
+
+    From pickup-state.
+    """
+
+    schema: int
+    state: str
+    reason: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "state", "reason"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PickupState") -> PickupState:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            state=_m.req(o, "state", where, _m.as_str),
+            reason=_m.opt(o, "reason", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["state"] = self.state
+        if self.reason is not None:
+            out["reason"] = self.reason
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Pickups:
+    """GET <base>/v1/pickups: the account's, newest first (SPEC.md § 23).
+
+    From pickups.
+    """
+
+    schema: int
+    items: list[Pickup]
+    total: int | None = None
+    next: str | None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "items", "total", "next"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Pickups") -> Pickups:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            items=_m.req(o, "items", where, lambda v, w: _m.as_list(usable_pickups(v), w, Pickup.from_json)),
+            total=_m.opt(o, "total", where, _m.as_int),
+            next=_m.req(o, "next", where, _m.nullable(_m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["items"] = _m.json_list(x.to_json() for x in self.items)
+        if self.total is not None:
+            out["total"] = self.total
+        out["next"] = None if self.next is None else self.next
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class Problem:
     """Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 
@@ -4771,6 +5150,48 @@ class SectionsSectionsPeriod:
         out: JSONObject = {}
         out["first_week"] = self.first_week
         out["last_week"] = self.last_week
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class SharedTitles:
+    """The message that the page <origin>/.well-known/lantern-share sends to the window that opened it (SPEC.md § 24.2): nothing else is in it.
+
+    From shared-titles.
+    """
+
+    schema: int
+    lantern: str
+    state: str
+    platform: str
+    title_ids: list[str]
+    complete: bool
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "lantern", "state", "platform", "title_ids", "complete"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "SharedTitles") -> SharedTitles:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            lantern=_m.req(o, "lantern", where, _m.as_str),
+            state=_m.req(o, "state", where, _m.as_str),
+            platform=_m.req(o, "platform", where, _m.as_str),
+            title_ids=_m.req(o, "title_ids", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            complete=_m.req(o, "complete", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["lantern"] = self.lantern
+        out["state"] = self.state
+        out["platform"] = self.platform
+        out["title_ids"] = _m.json_list(self.title_ids)
+        out["complete"] = self.complete
         out.update(self.extra)
         return out
 
@@ -5947,6 +6368,14 @@ DOCUMENTS: dict[str, type[Any]] = {
     "pairing-code": PairingCode,
     "pairing-request": PairingRequest,
     "pairing-token": PairingToken,
+    "pickup": Pickup,
+    "pickup-console": PickupConsole,
+    "pickup-console-update": PickupConsoleUpdate,
+    "pickup-consoles": PickupConsoles,
+    "pickup-create": PickupCreate,
+    "pickup-created": PickupCreated,
+    "pickup-state": PickupState,
+    "pickups": Pickups,
     "problem": Problem,
     "request": TitleRequest,
     "request-create": RequestCreate,
@@ -5954,6 +6383,7 @@ DOCUMENTS: dict[str, type[Any]] = {
     "save": Save,
     "saves": Saves,
     "sections": Sections,
+    "shared-titles": SharedTitles,
     "sync": Sync,
     "sync-collection": SyncCollection,
     "sync-write": SyncWrite,
@@ -6058,6 +6488,15 @@ __all__ = [
     "PairingCode",
     "PairingRequest",
     "PairingToken",
+    "Pickup",
+    "PickupConsole",
+    "PickupConsoleUpdate",
+    "PickupConsoles",
+    "PickupCreate",
+    "PickupCreated",
+    "PickupCreatedRefused",
+    "PickupState",
+    "Pickups",
     "Players",
     "Port",
     "PortEngine",
@@ -6083,6 +6522,7 @@ __all__ = [
     "Sections",
     "SectionsSectionsPeriod",
     "ServerIcon",
+    "SharedTitles",
     "Signature",
     "Software",
     "Sync",
