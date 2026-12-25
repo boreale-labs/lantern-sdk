@@ -50,8 +50,8 @@ public sealed partial class LanternClient
 
         private readonly Dictionary<string, Held> _held = [];
 
-        /// <summary>Whether an error asks to come back later.</summary>
-        internal static bool Asked(Exception error) => error is ProblemException { Status: 429 } or ProblemException { Status: 503, RetryAfter: not null };
+        /// <summary>Whether an error asks to come back later. A maintenance is waited for as the application says, however long.</summary>
+        internal static bool Asked(Exception error) => error is ProblemException { Status: 429 } or ProblemException { Status: 503, RetryAfter: not null, Kind: not ProblemKind.InMaintenance };
 
         /// <summary>
         /// Leaves <paramref name="url"/> alone for the time <paramref name="error"/> asks for; <c>false</c> when it asks for

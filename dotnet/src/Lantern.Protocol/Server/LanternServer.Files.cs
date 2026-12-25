@@ -54,6 +54,15 @@ public sealed partial class LanternServer
         return start >= size ? new Unsatisfiable() : new Bytes(start, Math.Min(end, size - 1));
     }
 
+    /// <summary>What a request asks of a file: the whole of it (<see cref="Ignored"/>) without a range, or with an <c>If-Range</c> of another version.</summary>
+    private static Asked RangeOf(ServerRequest request, LibraryFile file)
+    {
+        var ifRange = (request.Headers["If-Range"] ?? string.Empty).Trim();
+        return request.Headers["Range"] is { } asked && (ifRange.Length == 0 || ifRange == file.ETag)
+            ? ParseRange(asked, file.Size)
+            : new Ignored();
+    }
+
     private static ServerReply ServeFile(ServerRequest request, LibraryFile file)
     {
         string digest;
@@ -76,25 +85,17 @@ public sealed partial class LanternServer
         var status = 200;
         long first = 0;
         var last = file.Size > 0 ? file.Size - 1 : 0;
-        var asked = request.Headers["Range"];
-        if (asked is not null)
+        switch (RangeOf(request, file))
         {
-            var ifRange = (request.Headers["If-Range"] ?? string.Empty).Trim();
-            if (ifRange.Length == 0 || ifRange == file.ETag)
-            {
-                switch (ParseRange(asked, file.Size))
-                {
-                    case Unsatisfiable:
-                        throw new ServerProblemException(416, "bad_request", Text.Format($"The file is {file.Size} bytes."))
-                            .WithHeader("Content-Range", Text.Format($"bytes */{file.Size}"));
-                    case Bytes(var a, var b):
-                        status = 206;
-                        first = a;
-                        last = b;
-                        headers.Set("Content-Range", Text.Format($"bytes {first}-{last}/{file.Size}"));
-                        break;
-                }
-            }
+            case Unsatisfiable:
+                throw new ServerProblemException(416, "bad_request", Text.Format($"The file is {file.Size} bytes."))
+                    .WithHeader("Content-Range", Text.Format($"bytes */{file.Size}"));
+            case Bytes(var a, var b):
+                status = 206;
+                first = a;
+                last = b;
+                headers.Set("Content-Range", Text.Format($"bytes {first}-{last}/{file.Size}"));
+                break;
         }
 
         var length = file.Size > 0 ? last - first + 1 : 0;

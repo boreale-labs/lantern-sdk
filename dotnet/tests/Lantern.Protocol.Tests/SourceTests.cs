@@ -211,7 +211,7 @@ public sealed class SourceTests
 
     // L-19.7-22: half the rate it had for 10 seconds; not again before a minute.
     [Fact]
-    public void ASlowSourceIsChangedOnceAMinute()
+    public async Task ASlowSourceIsChangedOnceAMinute()
     {
         static string Address(int i) => FormattableString.Invariant($"https://m{i}.example.org/f");
         var time = new Hand();
@@ -248,7 +248,7 @@ public sealed class SourceTests
         }
 
         Assert.True(Slowly());
-        route.Failed(route.Current(), new SlowSourceException());
+        await route.FailedAsync(route.Current(), new SlowSourceException(), TestContext.Current.CancellationToken);
         Assert.Equal(Address(1), route.Current().Url);
         Assert.False(Slowly(), "changed twice within a minute");
         time.Now += TimeSpan.FromMinutes(1);

@@ -77,6 +77,11 @@ public sealed partial class LanternClient
     {
         try
         {
+            if (_waiting.Holds("account") is not null)
+            {
+                await HandshakeAsync(cancellationToken).ConfigureAwait(false); // the user asks: the server is looked at again
+            }
+
             await AdminDeleteAsync("sign-out", "/account/devices/current", null, cancellationToken).ConfigureAwait(false);
             return true;
         }

@@ -15,7 +15,7 @@ public sealed partial class LanternClient
     private async Task<byte[]> ChunkIndexBytesAsync(ChunksRef chunks, CancellationToken cancellationToken)
     {
         var target = OnOriginUrl(chunks.Url, "a chunk index");
-        var reply = await SendAsync(new Call("chunk index", string.Empty) { Url = target }, cancellationToken).ConfigureAwait(false);
+        var reply = await SendAsync(new Call("chunk index", string.Empty) { Url = target, File = true }, cancellationToken).ConfigureAwait(false);
         return reply.Body.Length > Limits.MaxChunkIndex
             ? throw new DocumentException("chunk index", Text.Format($"more than {Limits.MaxChunkIndex} bytes"))
             : reply.Body;
@@ -55,7 +55,7 @@ public sealed partial class LanternClient
             catch (Exception error) when (!cancellationToken.IsCancellationRequested)
             {
                 // A source that fails is left, and the next one goes on from the last chunk checked
-                if (!route.Failed(origin, error))
+                if (!await route.FailedAsync(origin, error, cancellationToken).ConfigureAwait(false))
                 {
                     throw;
                 }
@@ -75,6 +75,11 @@ public sealed partial class LanternClient
     /// The whole file is read instead (L-22.3-4), and <c>null</c> is returned, when the client cannot use an index: the
     /// file has none, the server withdrew the family, the index is not usable, no chunk was found in the seeds, or a
     /// range or a chunk failed. Nothing of a failed attempt stays in the sink.
+    /// <para>
+    /// A maintenance of the server (SPEC.md § 4.4) is none of these: it is waited for as
+    /// <see cref="ClientOptions.OnMaintenance"/> says; without it its error is thrown, and what was put together stays in the
+    /// sink, which counts as one more seed of the next call.
+    /// </para>
     /// </remarks>
     /// <exception cref="PinMismatchException">The server's key is not the pinned one (at once).</exception>
     /// <exception cref="InsecureTransportException">Plain HTTP to an address that is not a loopback one (at once).</exception>
@@ -114,8 +119,17 @@ public sealed partial class LanternClient
         ArgumentNullException.ThrowIfNull(seeds);
         async Task<DeltaReport?> WholeAsync()
         {
-            await sink.ResetAsync(cancellationToken).ConfigureAwait(false);
-            await DownloadViaAsync(url, mirrors, chunks, expected, sink, sources, cancellationToken).ConfigureAwait(false);
+            var held = await sink.HeldSizeAsync(cancellationToken).ConfigureAwait(false) > 0;
+            try
+            {
+                await DownloadViaAsync(url, mirrors, chunks, expected, sink, sources, cancellationToken).ConfigureAwait(false);
+            }
+            catch (IntegrityException) when (held)
+            {
+                // What an earlier call left was not the file's: the sink is clean now
+                await DownloadViaAsync(url, mirrors, chunks, expected, sink, sources, cancellationToken).ConfigureAwait(false);
+            }
+
             return null;
         }
 
@@ -137,14 +151,20 @@ public sealed partial class LanternClient
         ChunkList index;
         try
         {
-            index = await IndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
+            index = await AwaitedIndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException))
+        catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException
+            or ProblemException { Kind: ProblemKind.InMaintenance }))
 #pragma warning disable CA1031 // no index a client can use: the file is read whole (L-22.3-4)
         {
             return await WholeAsync().ConfigureAwait(false);
         }
 #pragma warning restore CA1031
+
+        if (await LeftoverAsync(sink, expected.Size, cancellationToken).ConfigureAwait(false) is { } leftover)
+        {
+            seeds = [.. seeds, leftover];
+        }
 
         try
         {
@@ -159,13 +179,33 @@ public sealed partial class LanternClient
             await sink.ResetAsync(CancellationToken.None).ConfigureAwait(false);
             throw;
         }
-        catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException))
+        catch (Exception error) when (error is not (PinMismatchException or InsecureTransportException or OperationCanceledException
+            or ProblemException { Kind: ProblemKind.InMaintenance }))
 #pragma warning disable CA1031 // a source or a chunk failed: what was written is dropped, and the file is read whole (L-22.3-4)
         {
+            await sink.ResetAsync(cancellationToken).ConfigureAwait(false);
         }
 #pragma warning restore CA1031
 
         return await WholeAsync().ConfigureAwait(false);
+    }
+
+    // The most that an interrupted call left which is read again as a seed, held in memory as they are.
+    private const long LeftoverLimit = 256 << 20;
+
+    // What an interrupted call left in the sink of a file of `size` bytes: its chunks are checked as any seed's.
+    private static async Task<byte[]?> LeftoverAsync(IDownloadSink sink, long size, CancellationToken cancellationToken)
+    {
+        var held = await sink.HeldSizeAsync(cancellationToken).ConfigureAwait(false);
+        if (held == 0 || held > Math.Min(size, LeftoverLimit))
+        {
+            return null;
+        }
+
+        var bytes = new byte[held];
+        await using var from = await sink.OpenHeldAsync(cancellationToken).ConfigureAwait(false);
+        var read = await from.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+        return bytes[..read];
     }
 
     // One attempt: null when it finds nothing to reuse.

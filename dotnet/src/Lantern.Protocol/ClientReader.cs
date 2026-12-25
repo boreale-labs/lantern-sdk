@@ -218,6 +218,7 @@ public sealed partial class LanternClient
         private Sha256 _hash = new();
         private int _next;
         private RangeReader? _range;
+        private bool _resumed; // what is held was taken unchecked, without an index
 
         internal FileReader(Route route, ChunkList? index)
         {
@@ -234,11 +235,26 @@ public sealed partial class LanternClient
         /// <summary>The bytes read and checked so far, those of <see cref="ResumeAsync"/> included.</summary>
         internal long Size => _hash.Size;
 
-        /// <summary>Takes the chunks an interrupted call left, each checked again: they end at <see cref="Size"/>.</summary>
+        /// <summary>
+        /// Takes the chunks an interrupted call left, each checked again: they end at <see cref="Size"/>. Without an index they
+        /// are all taken, worth nothing until the end, which starts again when they were not the file's.
+        /// </summary>
         internal async Task ResumeAsync(Stream held, CancellationToken cancellationToken)
         {
             byte[] bytes = [];
-            while (_index is not null && _next < _index.Chunks.Count)
+            if (_index is null)
+            {
+                bytes = new byte[81920];
+                while (await held.ReadAsync(bytes, cancellationToken).ConfigureAwait(false) is > 0 and var read)
+                {
+                    _hash.Write(bytes.AsSpan(0, read));
+                    _resumed = true;
+                }
+
+                return;
+            }
+
+            while (_next < _index.Chunks.Count)
             {
                 var chunk = _index.Chunks[_next];
                 if (bytes.Length < chunk.Size)
@@ -258,11 +274,14 @@ public sealed partial class LanternClient
             }
         }
 
+        /// <summary>The most an interrupted call left that is worth reading.</summary>
+        internal long Limit => _index is null ? _route.Expected.Size : long.MaxValue;
+
         /// <summary>Starts again from the first byte.</summary>
         internal void Restart()
         {
             _hash.Dispose();
-            (_hash, _next) = (new Sha256(), 0);
+            (_hash, _next, _resumed) = (new Sha256(), 0, false);
             _from.Clear();
         }
 
@@ -313,7 +332,8 @@ public sealed partial class LanternClient
                             return null;
                         }
 
-                        if (_index is not null || !Blame())
+                        // What was resumed tells nothing: no telling whether it was what an earlier call left, or a source now
+                        if (_index is not null || !(_resumed || await BlameAsync(cancellationToken).ConfigureAwait(false)))
                         {
                             throw new IntegrityException(Text.Format($"SHA-256 {_hash.Hex()}, the document says {_route.Expected.Sha256}"));
                         }
@@ -346,7 +366,7 @@ public sealed partial class LanternClient
                 catch (Exception error) when (!cancellationToken.IsCancellationRequested)
                 {
                     // A source that fails is left, and the next one goes on from the last chunk checked
-                    if (!_route.Failed(_range.Origin, error))
+                    if (!await _route.FailedAsync(_range.Origin, error, cancellationToken).ConfigureAwait(false))
                     {
                         throw;
                     }
@@ -359,14 +379,14 @@ public sealed partial class LanternClient
 
         // Leaves the mirrors that gave a file which is not its document's; false when there is none. Of several, no telling
         // which one lied: none serves this file again, and none is said to have lied.
-        private bool Blame()
+        private async Task<bool> BlameAsync(CancellationToken cancellationToken)
         {
             LanternException error = _from.Count > 1 ? new UnexpectedResponseException("one of them gave other bytes") : new IntegrityException("other bytes");
             var some = false;
             foreach (var origin in _from.Values.Where(o => !o.IsServer))
             {
                 some = true;
-                _route.Failed(origin, error);
+                await _route.FailedAsync(origin, error, cancellationToken).ConfigureAwait(false);
             }
 
             return some;
@@ -390,6 +410,22 @@ public sealed partial class LanternClient
 
         var raw = await ChunkIndexBytesAsync(chunks, cancellationToken).ConfigureAwait(false);
         return ChunkRules.ReadChunkIndex(raw, chunks, expected.Sha256, expected.Size);
+    }
+
+    // As IndexAsync, a maintenance waited for as ClientOptions.OnMaintenance says.
+    private async Task<ChunkList> AwaitedIndexAsync(ChunksRef? chunks, Expected expected, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            try
+            {
+                return await IndexAsync(chunks, expected, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ProblemException said) when (said.Kind == ProblemKind.InMaintenance)
+            {
+                await WaitOverAsync(expected.Sha256, Join(chunks!.Url, "a chunk index"), said, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     // Reads the file by the route and saves it: what was checked chunk by chunk stays in the sink for the next call when the
@@ -421,7 +457,7 @@ public sealed partial class LanternClient
                 await sink.AppendAsync(part.Bytes, cancellationToken).ConfigureAwait(false);
             }
         }
-        catch (Exception error) when (index is null || error is IntegrityException)
+        catch (Exception error) when (error is IntegrityException || (index is null && error is not ProblemException { Kind: ProblemKind.InMaintenance }))
         {
             await sink.ResetAsync(CancellationToken.None).ConfigureAwait(false);
             throw;
@@ -431,7 +467,7 @@ public sealed partial class LanternClient
         return reader.Last;
     }
 
-    // Keeps of what the sink holds the chunks that are right.
+    // Keeps of what the sink holds the chunks that are right, or all of it without an index.
     private static async Task ResumeAsync(FileReader reader, IDownloadSink sink, CancellationToken cancellationToken)
     {
         var size = await sink.HeldSizeAsync(cancellationToken).ConfigureAwait(false);
@@ -440,8 +476,9 @@ public sealed partial class LanternClient
             return;
         }
 
-        await using (var held = await sink.OpenHeldAsync(cancellationToken).ConfigureAwait(false))
+        if (size <= reader.Limit)
         {
+            await using var held = await sink.OpenHeldAsync(cancellationToken).ConfigureAwait(false);
             await reader.ResumeAsync(held, cancellationToken).ConfigureAwait(false);
         }
 

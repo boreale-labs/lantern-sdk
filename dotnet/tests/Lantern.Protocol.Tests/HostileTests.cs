@@ -404,6 +404,31 @@ public sealed class HostileTests : IDisposable
         Assert.Single(seen, r => r.Path.Contains("/files/", StringComparison.Ordinal));
     }
 
+    // A maintenance that is wrong everywhere is one, and nothing is forgotten. L-4.4-14, L-4.4-15
+    [Fact]
+    public async Task AMaintenanceThatIsWrongEverywhereIsOne()
+    {
+        var h = await Scenario("maintenance-hostile");
+        var client = ClientOf(h);
+        var app = (await client.AppsPageAsync()).Items[0];
+        for (var i = 0; i < 3; i++)
+        {
+            var error = await Assert.ThrowsAsync<ProblemException>(() => client.DownloadAppAsync(app, new MemorySink()));
+            Assert.Equal(ProblemKind.InMaintenance, error.Kind);
+            Assert.InRange(error.RetryAfter!.Value, 598, 600);
+            var said = error.Maintenance!;
+            Assert.Equal((true, null, null), (said.Active, said.End, said.Text));
+            Assert.Empty(said.Open!);
+        }
+
+        await client.HandshakeAsync(); // the user asks: it says nothing of a maintenance, so that calls go on
+        Assert.Equal(app.Id, (await client.AppsPageAsync()).Items[0].Id);
+        var seen = await h.WaitForAsync(5);
+        Assert.Single(seen, r => r.Path.Contains("/files/", StringComparison.Ordinal));
+        Assert.Equal(2, seen.Count(r => r.Path.EndsWith("/apps", StringComparison.Ordinal)));
+        Assert.All(seen, r => Assert.NotNull(r.Authorization));
+    }
+
     [Fact]
     public async Task AFilePathWithAControlCharacterIsRefusedAndSmugglesNoHeader()
     {
@@ -469,7 +494,7 @@ public sealed class HostileTests : IDisposable
         Assert.NotEmpty(listed);
 
         // Those that some languages do not have yet, and that have their test here, are listed with --all
-        string[] awaited = ["later-for-ever", "message-image", "sources-hostile"];
+        string[] awaited = ["later-for-ever", "maintenance-hostile", "message-image", "sources-hostile"];
         var all = await ListedAsync("--all");
         Assert.All(awaited, n => Assert.Contains(n, all));
 
