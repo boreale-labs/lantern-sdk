@@ -197,7 +197,8 @@ void note_reading(const ServerState& state, String&& key, std::uint64_t length)
     if (runtime.readings.size() > readings_limit)
     {
         const auto oldest = runtime.turns.begin();
-        runtime.readings.erase(runtime.readings.find(*oldest->second));
+        if (const auto over = runtime.readings.find(*oldest->second); over != runtime.readings.end())
+            runtime.readings.erase(over);
         runtime.turns.erase(oldest);
     }
 }
