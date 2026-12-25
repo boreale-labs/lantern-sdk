@@ -331,7 +331,12 @@ void Client::ask_grant(FileSources& file)
     std::int64_t expires = 0;
     if (handshake_ && offers(Family::peers) != 0)
     {
-        auto got                    = grant(file.target_.sha256);
+        auto got = grant(file.target_.sha256);
+        if (!got && got.error().code() == Code::maintenance)
+        {
+            file.withheld(now); // asked for again once it is over (§ 4.4)
+            return;
+        }
         std::optional<Grant> answer = got ? std::move(*got) : std::nullopt;
         if (!answer || !handshake_) // asked again meanwhile, it may be gone
         {
@@ -358,7 +363,7 @@ void Client::find_sources(FileSources& file, const AppChunks* chunks)
 {
     if (chunks != nullptr && !file.index_)
     {
-        if (auto index = chunk_index(*chunks, file.target()))
+        if (auto index = index_of(*chunks, file.target()))
             file.index_ = std::move(*index);
     }
     ask_grant(file);
@@ -437,7 +442,7 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
 
         std::optional<Error> error = handler.error();
         if (!error && handler.status() != 0 && !handler.success())
-            error = problem(handler.status(), handler.error_body(), handler.retry_after());
+            error = problem(handler.status(), handler.error_body(), handler.retry_after(), !ask.server);
         if (!error && !sent)
             error = sent.error();
         if (!error && !handler.checked() && !handler.check_headers())
@@ -447,6 +452,16 @@ Result<void> Client::read_sources(FileSources& file, SourceFeed& feed, bool serv
         if (!error)
         {
             file.served(ask, handler.got(), handler.waited(), range.last + 1 == file.target_.size);
+            continue;
+        }
+        if (ask.server && error->code() == Code::maintenance)
+        {
+            // A source that is passed by may come back before the server
+            const auto until = ask.meanwhile ? std::optional(ask.passed) : std::nullopt;
+            if (auto over
+                = wait_over(*error, family_at(url, true), file.target_.sha256, feed.stop_flag(), until);
+                !over)
+                return over;
             continue;
         }
         if (ask.server)

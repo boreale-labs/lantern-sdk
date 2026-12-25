@@ -275,6 +275,11 @@ bool PaceWatch::pause(std::chrono::milliseconds time)
     return true;
 }
 
+bool PaceWatch::maintenance(const Maintenance& /*said*/)
+{
+    return false;
+}
+
 // The waits.
 
 bool Client::wait_for(PaceHeard said, const std::atomic<bool>* stop)
@@ -409,6 +414,8 @@ namespace detail
 bool Later::asked(
     const Error& error, const std::optional<Pace>& said, Time now, std::chrono::seconds at_most) noexcept
 {
+    if (error.code() == Code::maintenance)
+        return false; // neither the time it takes nor its end is a wait's (§ 4.4)
     const std::chrono::seconds told(error.retry_after());
     if (error.status() != 429 && (error.status() != 503 || told.count() == 0))
         return false;

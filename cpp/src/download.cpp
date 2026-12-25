@@ -212,6 +212,12 @@ Result<void> Client::transfer(
     {
         const std::uint64_t before = state.received;
         auto done                  = transfer_once(base, target, state, sink);
+        if (!done && !base.untrusted && done.error().code() == Code::maintenance)
+        {
+            if (auto over = wait_over(done.error(), family_at(base.url, true), target.sha256); !over)
+                return over;
+            continue;
+        }
         if (done || base.untrusted || watch_ == nullptr)
             return done;
         if (state.received != before)
@@ -286,7 +292,8 @@ Result<void> Client::transfer_once(
     {
         if (handler.status() == 416)
             state.reset();
-        return std::unexpected(problem(handler.status(), handler.error_body(), handler.retry_after()));
+        return std::unexpected(
+            problem(handler.status(), handler.error_body(), handler.retry_after(), base.untrusted));
     }
     if (!sent)
         return std::unexpected(sent.error());

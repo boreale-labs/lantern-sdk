@@ -89,6 +89,7 @@ add_library(lantern
     src/icon.cpp
     src/http_signature.cpp
     src/json.cpp
+    src/maintenance.cpp
     src/memory.cpp
     src/messages.cpp
     src/rich_messages.cpp
