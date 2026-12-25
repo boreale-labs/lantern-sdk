@@ -119,6 +119,7 @@ from lantern.server.title_requests import (
     RequestStore,
     StoredRequest,
 )
+from lantern.server.views import View, Viewer
 
 __all__ = [
     "DELTAS_MAX",
@@ -224,6 +225,8 @@ __all__ = [
     "TelemetryStore",
     "UploadSession",
     "User",
+    "View",
+    "Viewer",
     "advertise_dnssd",
     "approval_page",
     "check_content_digest",

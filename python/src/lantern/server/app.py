@@ -164,6 +164,9 @@ class LanternApp(
       whatever took it away. `offline_away` gives the SHA-256 of the files that are away for a moment, on a disk that
       was unplugged, which are not withdrawn, or None while the library is not whole, as during a scan: the family
       then answers 503, rather than withdraw what is only not found yet.
+    - `view`: what each caller sees of the library beyond its rating cap (a Viewer, lantern.server.views): a part of it
+      for one account, all of it for another. What it hides does not exist for that caller. `view_changed()` says that
+      it is not the same any more. It needs `events`.
     - `pages`: the pages a web site may link to (SPEC.md § 24) that this server has at its origin's root, "title" and
       "share", for the handshake: they are its own site's, and lantern.links reads their addresses.
     - `maintenance`: what the server's owner plans, starts and ends (SPEC.md § 4.4), `app.maintenance` in any case: see

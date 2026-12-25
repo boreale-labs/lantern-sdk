@@ -39,16 +39,16 @@ class _Rights:
         self._app, self._user, self.away = app, user, away
         self._devices = {d.id: d for d in devices}
         library = app.library
-        self._apps = [(a.platform, a.title_id, a.sha256) for a in library.apps()]
+        self._apps = list(library.apps())
         self._homebrew = [
-            (e.platform, e.ratings, [p.sha256 for p in packages_of(e)])
+            (e, [p.sha256 for p in packages_of(e)])
             for e in (library.homebrew(()) if "homebrew" in library.families else ())
         ]
         self._found: dict[object, Readable] = {}
 
     @cached_property
     def held(self) -> frozenset[str]:
-        return frozenset([sha for _, _, sha in self._apps] + [sha for _, _, files in self._homebrew for sha in files])
+        return frozenset([a.sha256 for a in self._apps] + [sha for _, files in self._homebrew for sha in files])
 
     def of(self, device: str, key: str, platform: str | None) -> Readable | None:
         found = self._devices.get(device)
@@ -58,12 +58,13 @@ class _Rights:
         if found.suspended or user.state == "frozen" or "library" not in found.scopes or "library" not in user.scopes:
             return None
         cap = ratings.stricter(found.rating_cap, user.rating_cap)
-        name = (platform, repr(cap))
+        caller = Account(name=user.name, device=device, rating_cap=cap)
+        name = (platform, repr(cap), self._app.view_of(caller))
         if name not in self._found:
-            hide = self._app.hides(Account(rating_cap=cap))
-            every = [s for p, title, s in self._apps if platform in (None, p) and not hide(p, title)]
-            for p, rated, files in self._homebrew:
-                if platform in (None, p) and not ratings.hidden(rated, cap):
+            hide, hide_homebrew = self._app.hides_app(caller), self._app.hides_homebrew(caller)
+            every = [a.sha256 for a in self._apps if platform in (None, a.platform) and not hide(a)]
+            for entry, files in self._homebrew:
+                if platform in (None, entry.platform) and not hide_homebrew(entry):
                     every += files
             self._found[name] = Readable.of(every)
         return self._found[name]

@@ -377,10 +377,14 @@ class MessageRoutes(AppBase):
         (L-5.9-12); None when a rating cap would hide it, or would if the library had it (L-5.9-20)."""
         if subject.kind == "title":
             name = self.title_name(subject.platform, subject.ident)
-            hidden = self.hides(account)(subject.platform, subject.ident)
+            hidden, view = self.caps(account)(subject.platform, subject.ident), self.view_of(account)
+            if view is not None and not view.title(subject.platform, subject.ident):
+                name = None  # as of a game the library does not have
             doc: JSONObject = {"kind": "title", "platform": subject.platform, "title_id": subject.ident}
         else:
-            entry = self.homebrew_named(subject.platform, subject.ident)
+            entry, view = self.homebrew_named(subject.platform, subject.ident), self.view_of(account)
+            if entry is not None and view is not None and not view.homebrew(entry):
+                entry = None
             name = entry.name if entry is not None else None
             hidden = ratings.hidden(entry.ratings if entry is not None else None, account.rating_cap)
             doc = {"kind": "homebrew", "platform": subject.platform, "homebrew": subject.ident}

@@ -1200,6 +1200,32 @@ Draft 0.5's families, each an option of `LanternApp`:
   of `installed` only (`d_` and 16 hex digits, the ids MemoryAccounts
   gives).
 
+### What each caller sees
+
+A rating cap hides games by their age. For any other reason to show a part of
+the library to one account and all of it to another, give `view`: a function
+that says what a caller sees, or `None` for all there is.
+
+```python
+from lantern.server import Account, LanternApp, View
+
+
+def view(account: Account) -> View | None:
+    return Lent(frozenset(lent[account.name])) if account.name in lent else None
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Fleet shelf", accounts=accounts, view=view)
+app.view_changed(["lou"])  # Lou sees more, or less, from now on
+```
+
+A `View` answers for an app, a title and a homebrew, and for those that left
+(`lantern.server.views` has a whole one). What it hides is, for its caller, a
+game the server does not have: in no list, shelf, change, event or permit, and
+`404` for its sheet, its images, its files, their grants and their chunk
+indexes. The rating cap still holds. After `view_changed()`, the tokens those
+accounts hold of `/v1/changes` are too old (`410`): their clients read the
+library again.
+
 ### Mirrors that ask for a grant
 
 ```python
