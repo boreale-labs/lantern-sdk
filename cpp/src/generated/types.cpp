@@ -5324,6 +5324,282 @@ bool bind(BindContext& c, TelemetryEntries& out)
     return true;
 }
 
+bool bind(BindContext& c, Pickup& out)
+{
+    if (!c.begin_object("Pickup"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "id")
+        {
+            if (!c.once(seen, 0, "Pickup.id") || !c.string(out.id, 512, "Pickup.id"))
+                return false;
+        }
+        else if (key == "platform")
+        {
+            if (!c.once(seen, 1, "Pickup.platform") || !c.string(out.platform, 4096, "Pickup.platform"))
+                return false;
+        }
+        else if (key == "title_id")
+        {
+            if (!c.once(seen, 2, "Pickup.title_id") || !c.string(out.title_id, 4096, "Pickup.title_id"))
+                return false;
+        }
+        else if (key == "name")
+        {
+            if (!c.once(seen, 3, "Pickup.name") || !c.string(out.name, 512, "Pickup.name"))
+                return false;
+        }
+        else if (key == "console")
+        {
+            if (!c.once(seen, 4, "Pickup.console") || !c.string(out.console, 512, "Pickup.console"))
+                return false;
+        }
+        else if (key == "state")
+        {
+            if (!c.once(seen, 5, "Pickup.state") || !c.string(out.state, 4096, "Pickup.state"))
+                return false;
+        }
+        else if (key == "reason")
+        {
+            if (!c.once(seen, 6, "Pickup.reason") || !c.string(out.reason, 4096, "Pickup.reason"))
+                return false;
+        }
+        else if (key == "by")
+        {
+            if (!c.once(seen, 7, "Pickup.by") || !c.string(out.by, 512, "Pickup.by"))
+                return false;
+        }
+        else if (key == "created")
+        {
+            if (!c.once(seen, 8, "Pickup.created") || !c.string(out.created, 4096, "Pickup.created"))
+                return false;
+        }
+        else if (key == "updated")
+        {
+            if (!c.once(seen, 9, "Pickup.updated") || !c.string(out.updated, 4096, "Pickup.updated"))
+                return false;
+        }
+        else if (key == "expires")
+        {
+            if (!c.once(seen, 10, "Pickup.expires") || !c.string(out.expires, 4096, "Pickup.expires"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.id", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.platform", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.title_id", "missing");
+    if ((seen & (std::uint64_t{1} << 4U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.console", "missing");
+    if ((seen & (std::uint64_t{1} << 5U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.state", "missing");
+    if ((seen & (std::uint64_t{1} << 8U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.created", "missing");
+    if ((seen & (std::uint64_t{1} << 9U)) == 0)
+        return c.fail(Category::invalid_response, "Pickup.updated", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, Pickups& out)
+{
+    if (!c.begin_object("Pickups"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "items")
+        {
+            if (!c.once(seen, 0, "Pickups.items") || !bind_lenient(c, out.items))
+                return false;
+        }
+        else if (key == "total")
+        {
+            if (!c.once(seen, 1, "Pickups.total") || !c.u64(out.total, 0U, 9007199254740991U, "Pickups.total"))
+                return false;
+        }
+        else if (key == "next")
+        {
+            if (!c.once(seen, 2, "Pickups.next") || !c.nullable_string(out.next, 512, "Pickups.next"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "Pickups.items", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "Pickups.next", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, PickupRefusal& out)
+{
+    if (!c.begin_object("PickupRefusal"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "title_id")
+        {
+            if (!c.once(seen, 0, "PickupRefusal.title_id") || !c.string(out.title_id, 4096, "PickupRefusal.title_id"))
+                return false;
+        }
+        else if (key == "console")
+        {
+            if (!c.once(seen, 1, "PickupRefusal.console") || !c.string(out.console, 512, "PickupRefusal.console"))
+                return false;
+        }
+        else if (key == "reason")
+        {
+            if (!c.once(seen, 2, "PickupRefusal.reason") || !c.string(out.reason, 4096, "PickupRefusal.reason"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupRefusal.title_id", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "PickupRefusal.console", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "PickupRefusal.reason", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, PickupCreated& out)
+{
+    if (!c.begin_object("PickupCreated"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "items")
+        {
+            if (!c.once(seen, 0, "PickupCreated.items") || !bind_lenient(c, out.items))
+                return false;
+        }
+        else if (key == "refused")
+        {
+            if (!c.once(seen, 1, "PickupCreated.refused") || !c.array(out.refused, 1000, "PickupCreated.refused", [&](PickupRefusal& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupCreated.items", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "PickupCreated.refused", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, PickupConsole& out)
+{
+    if (!c.begin_object("PickupConsole"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "id")
+        {
+            if (!c.once(seen, 0, "PickupConsole.id") || !c.string(out.id, 512, "PickupConsole.id"))
+                return false;
+        }
+        else if (key == "device")
+        {
+            if (!c.once(seen, 1, "PickupConsole.device") || !c.string(out.device, 512, "PickupConsole.device"))
+                return false;
+        }
+        else if (key == "platform")
+        {
+            if (!c.once(seen, 2, "PickupConsole.platform") || !c.string(out.platform, 4096, "PickupConsole.platform"))
+                return false;
+        }
+        else if (key == "accept")
+        {
+            if (!c.once(seen, 3, "PickupConsole.accept") || !c.string(out.accept, 4096, "PickupConsole.accept"))
+                return false;
+        }
+        else if (key == "current")
+        {
+            if (!c.once(seen, 4, "PickupConsole.current") || !c.boolean(out.current, "PickupConsole.current"))
+                return false;
+        }
+        else if (key == "last_used")
+        {
+            if (!c.once(seen, 5, "PickupConsole.last_used") || !c.string(out.last_used, 4096, "PickupConsole.last_used"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsole.id", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsole.device", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsole.platform", "missing");
+    if ((seen & (std::uint64_t{1} << 3U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsole.accept", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, PickupConsoles& out)
+{
+    if (!c.begin_object("PickupConsoles"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "items")
+        {
+            if (!c.once(seen, 0, "PickupConsoles.items") || !c.array(out.items, 1000, "PickupConsoles.items", [&](PickupConsole& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (key == "total")
+        {
+            if (!c.once(seen, 1, "PickupConsoles.total") || !c.u64(out.total, 0U, 9007199254740991U, "PickupConsoles.total"))
+                return false;
+        }
+        else if (key == "next")
+        {
+            if (!c.once(seen, 2, "PickupConsoles.next") || !c.nullable_string(out.next, 512, "PickupConsoles.next"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsoles.items", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsoles.next", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, InstalledApp& out)
 {
     if (!c.begin_object("InstalledApp"))
@@ -6127,6 +6403,104 @@ bool bind(BindContext& c, AdminMessageCreate& out)
     return true;
 }
 
+bool bind(BindContext& c, PickupCreate& out)
+{
+    if (!c.begin_object("PickupCreate"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "client_id")
+        {
+            if (!c.once(seen, 0, "PickupCreate.client_id") || !c.string(out.client_id, 4096, "PickupCreate.client_id"))
+                return false;
+        }
+        else if (key == "platform")
+        {
+            if (!c.once(seen, 1, "PickupCreate.platform") || !c.string(out.platform, 4096, "PickupCreate.platform"))
+                return false;
+        }
+        else if (key == "title_ids")
+        {
+            if (!c.once(seen, 2, "PickupCreate.title_ids") || !c.strings(out.title_ids, 8, 4096, "PickupCreate.title_ids"))
+                return false;
+        }
+        else if (key == "consoles")
+        {
+            if (!c.once(seen, 3, "PickupCreate.consoles") || !c.strings(out.consoles, 32, 512, "PickupCreate.consoles"))
+                return false;
+        }
+        else if (key == "all")
+        {
+            if (!c.once(seen, 4, "PickupCreate.all") || !c.boolean(out.all, "PickupCreate.all"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupCreate.client_id", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "PickupCreate.platform", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "PickupCreate.title_ids", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, PickupState& out)
+{
+    if (!c.begin_object("PickupState"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "state")
+        {
+            if (!c.once(seen, 0, "PickupState.state") || !c.string(out.state, 4096, "PickupState.state"))
+                return false;
+        }
+        else if (key == "reason")
+        {
+            if (!c.once(seen, 1, "PickupState.reason") || !c.string(out.reason, 4096, "PickupState.reason"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupState.state", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, PickupConsoleUpdate& out)
+{
+    if (!c.begin_object("PickupConsoleUpdate"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "accept")
+        {
+            if (!c.once(seen, 0, "PickupConsoleUpdate.accept") || !c.string(out.accept, 4096, "PickupConsoleUpdate.accept"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "PickupConsoleUpdate.accept", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, PeerReply& out)
 {
     if (!c.begin_object("PeerReply"))
@@ -6784,6 +7158,36 @@ Read<TelemetryEntries> read_telemetry_entries(std::string_view text, const Decod
 {
     return read_document<TelemetryEntries>(text, known_schema, options,
                                  [](BindContext& c, TelemetryEntries& value) { return bind(c, value); });
+}
+
+Read<Pickups> read_pickups(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<Pickups>(text, known_schema, options,
+                                 [](BindContext& c, Pickups& value) { return bind(c, value); });
+}
+
+Read<Pickup> read_pickup(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<Pickup>(text, known_schema, options,
+                                 [](BindContext& c, Pickup& value) { return bind(c, value); });
+}
+
+Read<PickupCreated> read_pickup_created(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<PickupCreated>(text, known_schema, options,
+                                 [](BindContext& c, PickupCreated& value) { return bind(c, value); });
+}
+
+Read<PickupConsoles> read_pickup_consoles(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<PickupConsoles>(text, known_schema, options,
+                                 [](BindContext& c, PickupConsoles& value) { return bind(c, value); });
+}
+
+Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<PickupConsole>(text, known_schema, options,
+                                 [](BindContext& c, PickupConsole& value) { return bind(c, value); });
 }
 
 Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options)
@@ -7848,6 +8252,65 @@ void write(json::Writer& w, const Telemetry& value)
     w.end_object();
 }
 
+void write(json::Writer& w, const PickupCreate& value)
+{
+    w.begin_object();
+    w.key("schema");
+    w.number(std::uint64_t{1});
+    w.key("client_id");
+    w.string(value.client_id);
+    w.key("platform");
+    w.string(value.platform);
+    w.key("title_ids");
+    w.begin_array();
+    for (const auto& item : value.title_ids)
+    {
+        w.string(item);
+    }
+    w.end_array();
+    if (!value.consoles.empty())
+    {
+        w.key("consoles");
+        w.begin_array();
+        for (const auto& item : value.consoles)
+        {
+            w.string(item);
+        }
+        w.end_array();
+    }
+    if (value.all)
+    {
+        w.key("all");
+        w.boolean(*value.all);
+    }
+    w.end_object();
+}
+
+void write(json::Writer& w, const PickupState& value)
+{
+    w.begin_object();
+    w.key("schema");
+    w.number(std::uint64_t{1});
+    w.key("state");
+    w.string(value.state);
+    if (!value.reason.empty())
+    {
+        w.key("reason");
+        w.string(value.reason);
+    }
+    w.end_object();
+}
+
+void write(json::Writer& w, const PickupConsoleUpdate& value)
+{
+    w.begin_object();
+    w.key("schema");
+    w.number(std::uint64_t{1});
+    w.key("accept");
+    w.string(value.accept);
+    w.end_object();
+}
+
 void write(json::Writer& w, const SyncItem& value)
 {
     w.begin_object();
@@ -8059,6 +8522,24 @@ void write_admin_message_create(const AdminMessageCreate& value, String& out)
 }
 
 void write_telemetry(const Telemetry& value, String& out)
+{
+    json::Writer w(out);
+    write(w, value);
+}
+
+void write_pickup_create(const PickupCreate& value, String& out)
+{
+    json::Writer w(out);
+    write(w, value);
+}
+
+void write_pickup_state(const PickupState& value, String& out)
+{
+    json::Writer w(out);
+    write(w, value);
+}
+
+void write_pickup_console_update(const PickupConsoleUpdate& value, String& out)
 {
     json::Writer w(out);
     write(w, value);

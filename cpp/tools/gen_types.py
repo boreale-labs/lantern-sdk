@@ -92,6 +92,11 @@ DOCUMENTS = [
     ("telemetry.json", "read_telemetry", None, "read"),
     ("telemetry-entry.json", "read_telemetry_entry", None, "read"),
     ("telemetry-entries.json", "read_telemetry_entries", "TelemetryEntries", "read"),
+    ("pickups.json", "read_pickups", "Pickups", "read"),
+    ("pickup.json", "read_pickup", None, "read"),
+    ("pickup-created.json", "read_pickup_created", "PickupCreated", "read"),
+    ("pickup-consoles.json", "read_pickup_consoles", "PickupConsoles", "read"),
+    ("pickup-console.json", "read_pickup_console", None, "read"),
     ("missing-request.json", "write_missing_request", "MissingRequest", "write"),
     ("homebrew-updates-request.json", "write_homebrew_updates_request", "HomebrewUpdatesRequest", "write"),
     ("discovery-request.json", "write_discovery_request", "DiscoveryRequest", "write"),
@@ -111,6 +116,9 @@ DOCUMENTS = [
     ("account-update.json", "write_account_update", "AccountUpdate", "write"),
     ("admin-message-create.json", "write_admin_message_create", "AdminMessageCreate", "write"),
     ("telemetry.json", "write_telemetry", None, "write"),
+    ("pickup-create.json", "write_pickup_create", "PickupCreate", "write"),
+    ("pickup-state.json", "write_pickup_state", "PickupState", "write"),
+    ("pickup-console-update.json", "write_pickup_console_update", "PickupConsoleUpdate", "write"),
     ("discovery-peer.json", "read_peer_reply", "PeerReply", "read"),
     ("grant.json", "read_grant", "Grant", "read"),
     ("sync.json", "read_sync_state", "SyncState", "read"),
@@ -162,6 +170,8 @@ NAMED = {
     "message_action": "MessageAction",
     "message_choice": "MessageChoice",
     "app_backup": "AppBackup",
+    "pickup": "Pickup",
+    "pickup_console": "PickupConsole",
     "telemetry": "Telemetry",
     "telemetry_entry": "TelemetryEntry",
     "telemetry_system": "TelemetrySystem",
@@ -188,6 +198,7 @@ RENAME = {
     "AccountActivityItem": "ActivityItem",
     "AdminMessageRecipientsItem": "MessageRecipient",
     "AdminMessageRecipientsItemAnswer": "MessageRecipientAnswer",
+    "PickupCreatedRefused": "PickupRefusal",
     "TelemetryTransferGroupSlowedBy": "TelemetrySlowedBy",
 }
 
@@ -547,6 +558,9 @@ def bind_strict(field, target, where, depth=0):
         if where == "Grant.sources":
             # SPEC.md § 19.7, L-19.7-5: a source that is not of its form is skipped, the others and the grant kept
             return f"bind_lenient(c, {target})"
+        if where in ("Pickups.items", "PickupCreated.items"):
+            # SPEC.md § 23.3, L-23.3-7: a pickup without a title_id this library can read is skipped
+            return f"bind_lenient(c, {target})"
         if field.present and depth == 0 and target.startswith("out."):
             plain = Field(field.json_name, "array", True, element=field.info["element"], max=field.info["max"])
             return f"({target}.emplace(c.allocator()), {bind_call(plain, '*' + target, where, depth)})"
@@ -805,6 +819,8 @@ def generate():
     header.append("[[nodiscard]] bool bind_lenient(BindContext& c, std::optional<AppMinSystem>& out);")
     header.append("// A grant's `sources` (§ 19.7): those a client cannot use are left out (src/lenient.cpp).")
     header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);")
+    header.append("// A list of pickups (§ 23.3): those that name no game this library can read are left out (src/lenient.cpp).")
+    header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Pickup>& out);")
     header.append("")
     header.append("// The documents, read with the `schema` rule: an empty optional for a newer schema.")
     writes = []

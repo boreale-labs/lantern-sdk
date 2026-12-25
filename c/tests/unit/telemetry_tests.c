@@ -645,6 +645,7 @@ static void sent_read_and_stopped(void)
     OPEN(s, 1, OFFER_30);
     CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_TELEMETRY) == 1);
     CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_TELEMETRY + 1) == 0);
+    CHECK(lantern_client_offers(s.client, LANTERN_FAMILY_QUEUE + 1) == 0);
     fake_add(&s.server, "PUT", ONE, 200, ENTRY);
     fake_add(&s.server, "GET", ONE, 200, ENTRY);
     fake_add(&s.server, "GET", TELEMETRY "?*", 200,

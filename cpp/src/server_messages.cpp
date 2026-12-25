@@ -62,8 +62,6 @@ bool is_word(std::string_view text) noexcept
             text, [](char c) { return (c >= 'a' && c <= 'z') || is_digit(c) || c == '_'; });
 }
 
-using detail::is_title_of;
-
 // The time of an answer or of a view: to the minute.
 constexpr std::int64_t minute_of(std::int64_t now) noexcept
 {
@@ -132,7 +130,7 @@ Problem read_subject(const ServerState& state, const json::Value& root, std::opt
     {
         const std::string_view title_id = text("title_id");
         const std::string_view homebrew = text("homebrew");
-        const bool title                = kind == title_kind && is_title_of(platform, title_id);
+        const bool title                = kind == title_kind && is_title_id(platform, title_id);
         if (title || (kind == homebrew_kind && is_homebrew_id(homebrew)))
         {
             StoredSubject& subject = out.emplace(state.allocator);
@@ -471,7 +469,7 @@ Result<Written> written_of(const ServerState& state, const ServerMessage& messag
     if (const auto& subject = message.subject; subject
         && (!is_platform_name(subject->platform)
             || !(subject->kind == title_kind
-                    ? is_title_of(subject->platform, subject->ident)
+                    ? is_title_id(subject->platform, subject->ident)
                     : subject->kind == homebrew_kind && is_homebrew_id(subject->ident))))
         return fail(Category::usage, "a subject is a title's or a homebrew's id on a platform");
     Written written;

@@ -979,7 +979,11 @@ enum
     /* Since API 30 */
     LANTERN_FAMILY_APP_BACKUPS = 18,
     /* Since API 34 */
-    LANTERN_FAMILY_TELEMETRY = 19
+    LANTERN_FAMILY_TELEMETRY = 19,
+    /* Since API 44 */
+    LANTERN_FAMILY_PICKUPS = 20,
+    /* Since API 45 */
+    LANTERN_FAMILY_QUEUE = 21
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -1896,7 +1900,8 @@ enum
     LANTERN_EVENT_SHUTDOWN    = 6,
     LANTERN_EVENT_MESSAGE     = 7, /* since API 27 */
     LANTERN_EVENT_MAINTENANCE = 8, /* since API 43 */
-    LANTERN_EVENT_TURN        = 9 /* since API 45 */
+    LANTERN_EVENT_PICKUP      = 9, /* since API 44: read the games left for this console again (§ 23) */
+    LANTERN_EVENT_TURN        = 10 /* since API 45 */
 };
 /* "ready", "library"…; "" for another value. */
 LANTERN_API const char* lantern_event_kind_name(lantern_event_kind kind);

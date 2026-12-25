@@ -177,7 +177,7 @@ Refusal check_action(MessageAction& action, const Allocator& allocator)
     kept.kind = action.kind;
     if (action.kind == "open_title" || action.kind == "get_title")
     {
-        if (!is_platform_name(action.platform) || !is_title_of(action.platform, action.title_id))
+        if (!is_platform_name(action.platform) || !is_title_id(action.platform, action.title_id))
             return String("open_title and get_title need a platform and a title_id.", allocator);
         if (action.kind == "get_title" && !action.app_id.empty())
         {
@@ -500,13 +500,6 @@ std::optional<Digest> digest_of(std::string_view hex) noexcept
     if (std::ranges::any_of(hex, [](char c) { return c >= 'A' && c <= 'F'; }) || !hex_decode(hex, out))
         return std::nullopt;
     return out;
-}
-
-bool is_title_of(std::string_view platform, std::string_view title_id)
-{
-    const Profile* profile = find_profile(platform);
-    return is_core_id(title_id)
-        && (profile == nullptr || profile->title_id == nullptr || profile->title_id(title_id));
 }
 
 } // namespace lantern::detail

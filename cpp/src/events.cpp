@@ -14,8 +14,8 @@ namespace lantern
 namespace
 {
 
-constexpr std::array<std::string_view, 10> kind_names { "ready", "library", "request", "pairing", "save",
-    "sync", "shutdown", "message", "maintenance", "turn" };
+constexpr std::array<std::string_view, 11> kind_names { "ready", "library", "request", "pairing", "save",
+    "sync", "shutdown", "message", "maintenance", "pickup", "turn" };
 constexpr std::array<std::uint8_t, 3> bom { 0xEFU, 0xBBU, 0xBFU };
 constexpr std::uint32_t max_retry_ms = 24U * 3600U * 1000U;
 
@@ -382,6 +382,26 @@ Read<MessageEvent> read_message_event(std::string_view data, const DecodeOptions
         || (unread != nullptr && !out.unread) || (out.id.empty() && !out.unread))
         return std::unexpected(bad_event("a message event without its id nor its count (SPEC.md 18.2)"));
     return std::optional<MessageEvent>(std::move(out));
+}
+
+Read<PickupEvent> read_pickup_event(std::string_view data, const DecodeOptions& options)
+{
+    auto parsed = parse_event(data, options);
+    if (!parsed)
+        return std::unexpected(parsed.error());
+    if (!*parsed)
+        return std::optional<PickupEvent> {};
+    const json::Value& root = (*parsed)->root();
+    PickupEvent out(Allocator(options.memory));
+    const json::Value* deleted = root.find("deleted");
+    out.deleted = deleted != nullptr && deleted->kind() == json::Kind::boolean && deleted->boolean();
+    if (!take_string(root, "id", out.id, true) || !take_string(root, "console", out.console, true)
+        || !take_string(root, "platform", out.platform, true)
+        || !take_string(root, "title_id", out.title_id, true) || !take_string(root, "state", out.state, false)
+        || out.deleted != out.state.empty())
+        return std::unexpected(
+            bad_event("a pickup event without its id, its console, its game or its state (SPEC.md 18.2)"));
+    return std::optional<PickupEvent>(std::move(out));
 }
 
 Read<MaintenanceEvent> read_maintenance_event(std::string_view data, const DecodeOptions& options)
