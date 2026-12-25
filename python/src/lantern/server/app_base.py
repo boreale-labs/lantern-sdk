@@ -79,6 +79,7 @@ from lantern.server.http import (
     ServerResponse,
     WaitingResponse,
     bad_request,
+    gone,
     html_response,
     json_bytes_response,
     json_response,
@@ -114,6 +115,7 @@ from lantern.server.telemetry import (
     TelemetryStore,
 )
 from lantern.server.title_requests import RequestAnswers, RequestDecider, RequestStore, StoredRequest
+from lantern.server.views import View, Viewer
 from lantern.spki import short as spki_short
 from lantern.telemetry import RANKINGS
 from lantern.text import caseless
@@ -202,6 +204,7 @@ class AppBase:
         offline_settings: OfflineSettings | None = None,
         offline_mirrors: MirrorNamer | None = None,
         offline_away: Callable[[], Collection[str] | None] | None = None,
+        view: Viewer | None = None,
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
@@ -267,6 +270,10 @@ class AppBase:
         if sources is not None and grant_seed is None:
             raise ValueError("sources are named in a grant's answer: give grant_seed too (SPEC.md § 19.7)")
         self.grant_seed, self.grant_lifetime, self.sources = grant_seed, grant_lifetime, sources
+        if view is not None and self.hub is None:
+            raise ValueError("view needs events: they are how a caller learns that what it sees changed")
+        self.view = view
+        self._view_floors: dict[str | None, int] = {}  # whose view changed -> the first event since (None: everyone's)
         self.pace = pace
         self.grant_public = ed25519.public_key(grant_seed) if grant_seed is not None else None
         self.sync = sync
@@ -956,6 +963,8 @@ class AppBase:
 
     def _note(self, account: Account, kind: str, platform: str, *, title_id: str) -> None:
         if self.activity is not None and account.device is not None:
+            view = self.view_of(account)
+            named = view is None or view.title(platform, title_id)
             self.note_activity(
                 self.owner(account),
                 account.device,
@@ -963,7 +972,7 @@ class AppBase:
                 kind,
                 platform=platform,
                 title_id=title_id,
-                name=self.title_name(platform, title_id),
+                name=self.title_name(platform, title_id) if named else None,
             )
 
     def activity_of(self, user: str) -> Sequence[StoredActivity]:
@@ -1032,9 +1041,10 @@ class AppBase:
         if account.state == "anonymous":
             return []
         found, bases = self._ranked()
-        hide, out = self.hides(account), []
+        hide, unseen, out = self.hides(account), self.hides_app(account), []
         for kind, games in found.kinds.items() if found is not None else ():
-            seen = [g for g in games if g in bases and platform in (None, g[0]) and not hide(*g)][:MOST_APPS]
+            there = [g for g in games if g in bases and platform in (None, g[0])]
+            seen = [g for g in there if not hide(*g) and not unseen(bases[g])][:MOST_APPS]
             if found is None or len(seen) < FEWEST_APPS:
                 continue
             title = self.ranking_titles[kind]
@@ -1234,10 +1244,55 @@ class AppBase:
             with self._pickups_lock:
                 self.pickups.forget_sent(user, until)
 
-    # Rating caps (SPEC.md § 5.6).
+    # What a caller sees: its rating cap (SPEC.md § 5.6), and its view (lantern.server.views).
+
+    def view_of(self, account: Account) -> View | None:
+        """What this caller sees of the library; None: all there is, within its rating cap."""
+        return self.view(account) if self.view is not None else None
 
     def hides(self, account: Account) -> Callable[[str, str], bool]:
-        """Whether the caller's rating cap hides the title (platform, title_id), its apps and cheat sets."""
+        """Whether the title (platform, title_id), its sheet and its cheat sets are hidden from the caller."""
+        capped, view = self.caps(account), self.view_of(account)
+        if view is None:
+            return capped
+        return lambda platform, title_id: not view.title(platform, title_id) or capped(platform, title_id)
+
+    def hides_app(self, account: Account) -> Callable[[App], bool]:
+        """Whether an app is hidden from the caller."""
+        capped, view = self.caps(account), self.view_of(account)
+        return lambda a: (view is not None and not view.app(a)) or capped(a.platform, a.title_id)
+
+    def hides_homebrew(self, account: Account) -> Callable[[Homebrew], bool]:
+        """Whether a homebrew is hidden from the caller."""
+        cap, view = account.rating_cap, self.view_of(account)
+        return lambda e: (view is not None and not view.homebrew(e)) or ratings.hidden(e.ratings, cap)
+
+    def view_changed(self, users: Iterable[str] | None = None) -> None:
+        """What these accounts see is not what it was (None: every account's): their clients read the library again.
+        Call it once `view` answers as it does from now on, in each process of the server."""
+        if self.hub is None:
+            return
+        whose: list[str | None] = [None] if users is None else [*dict.fromkeys(users)]
+        if not whose:
+            return
+        first = self.hub.seq + 1  # before the event: a client that it wakes finds its token too old
+        for user in whose:
+            self._view_floors[user] = first
+        changes = [LibraryChange("apps", p) for p in self.platforms()]
+        news = [NewEvent("library", {"schema": SCHEMA}, "library", user, changes=changes) for user in whose]
+        self.hub.emit_all(news, self._token_at)
+
+    def _check_view(self, account: Account, kind: str, since: str) -> None:
+        """410 for a token given before what its caller sees changed."""
+        if not self._view_floors or self.hub is None:
+            return
+        floor = max(self._view_floors.get(None, 0), self._view_floors.get(self.owner(account), 0))
+        seen = self.since.events(kind, since)
+        if floor and (seen is None or seen[0] != self.hub.epoch or seen[1] < floor):
+            raise gone("What this caller sees changed: read them all again.")
+
+    def caps(self, account: Account) -> Callable[[str, str], bool]:
+        """Whether the caller's rating cap hides the title (platform, title_id), whatever its view."""
         cap = account.rating_cap
         if cap is None:
             return lambda platform, title_id: False
@@ -1248,17 +1303,17 @@ class AppBase:
 
     def file_hidden(self, account: Account, file_id: str) -> bool:
         """Whether the file is a hidden app's or a hidden homebrew's (SPEC.md § 5.6)."""
-        if account.rating_cap is None:
+        if account.rating_cap is None and self.view_of(account) is None:
             return False
-        hide = self.hides(account)
+        hide, hide_homebrew = self.hides_app(account), self.hides_homebrew(account)
         tail = "/files/" + file_id
         for a in self.library.apps():
-            if a.file.endswith(tail) and hide(a.platform, a.title_id):
+            if a.file.endswith(tail) and hide(a):
                 return True
         if "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
                 files = [p.file for p in packages_of(e)]
-                if any(f.endswith(tail) for f in files) and ratings.hidden(e.ratings, account.rating_cap):
+                if any(f.endswith(tail) for f in files) and hide_homebrew(e):
                     return True
         return False
 
@@ -1313,11 +1368,11 @@ class AppBase:
             raise bad_request("title_id is 1 to 128 letters, digits, '.', '_' and '-'.")
         fmt = q.get("format")  # a format no app has gives an empty list, never an error (L-6.2-7)
         sort = self._sort(request)
-        hide = self.hides(account)
+        hide = self.hides_app(account)
         apps = [
             a
             for a in self.library.apps()
-            if not hide(a.platform, a.title_id)
+            if not hide(a)
             and (platform is None or a.platform == platform)
             and (kind is None or a.type == kind)
             and (fmt is None or a.format == fmt)
@@ -1357,9 +1412,9 @@ class AppBase:
         if not doc.want or any(w not in ("base", "update", "dlc") for w in doc.want):
             raise bad_request("want lists base, update or dlc.")
         sort = self._sort(request)
-        hide = self.hides(account)
+        hide = self.hides_app(account)
         found = missing(
-            [a for a in self.library.apps() if a.platform == platform and not hide(a.platform, a.title_id)],
+            [a for a in self.library.apps() if a.platform == platform and not hide(a)],
             platform,
             [(i.app_id, i.version_code) for i in doc.installed],
             set(doc.want),
@@ -1445,10 +1500,12 @@ class AppBase:
         journal = self.library.journal()
         if journal is None or not self._may(account, "changes"):
             return [], []
+        self._check_view(account, "s", since)
         after = self.since.position("s", since, journal.epoch, journal.oldest(), journal.position())
         added, removed = journal.app_changes(after, platform)
-        hide = self.hides(account)
-        return [a.to_json() for a in added if not hide(a.platform, a.title_id)], list(removed)
+        hide, view = self.hides_app(account), self.view_of(account)
+        left: list[JSONValue] = [i for i in removed if view is None or view.app_gone(i)]
+        return [a.to_json() for a in added if not hide(a)], left
 
     def h_changes(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         if "wait" in request.query:
@@ -1535,7 +1592,9 @@ class AppBase:
         if rec.scope is None or (rec.scope not in account.scopes and not admin_sees):
             return None
         if rec.event == "library":
-            hide = self.hides(account) if account.rating_cap is not None else None
+            if rec.user is not None and rec.user != self.owner(account):
+                return None  # another's view changed
+            hide, view = self.caps(account) if account.rating_cap is not None else None, self.view_of(account)
             families, platforms = set(), set()
             for c in rec.changes:
                 if platform is not None and c.platform != platform:
@@ -1544,6 +1603,8 @@ class AppBase:
                     hidden = ratings.hidden(list(c.ratings), account.rating_cap)
                 else:
                     hidden = hide is not None and c.title_id is not None and hide(c.platform, c.title_id)
+                if view is not None and c.title_id is not None and not hidden:  # it may have left with this change
+                    hidden = not (view.title(c.platform, c.title_id) or view.title_gone(c.platform, c.title_id))
                 if not hidden:
                     families.add(c.family)
                     platforms.add(c.platform)
@@ -1557,7 +1618,7 @@ class AppBase:
         if platform is not None and rec.platform not in (None, platform):
             return None
         capped = rec.title_id is not None and rec.platform is not None and account.rating_cap is not None
-        if capped and self.hides(account)(str(rec.platform), str(rec.title_id)):
+        if capped and self.caps(account)(str(rec.platform), str(rec.title_id)):
             return None
         return {**rec.data, "user": rec.user} if admin_sees and rec.user is not None else rec.data
 
@@ -1728,18 +1789,18 @@ class AppBase:
         if not SHA256.match(sha):
             raise not_found("A file is named by its SHA-256, lower-case hex.")
         platform = platform_of(request)
-        hide = self.hides(account)
+        hide, hide_homebrew = self.hides_app(account), self.hides_homebrew(account)
         size = next(
             (
                 a.size
                 for a in self.library.apps()
-                if a.sha256 == sha and (platform is None or a.platform == platform) and not hide(a.platform, a.title_id)
+                if a.sha256 == sha and (platform is None or a.platform == platform) and not hide(a)
             ),
             None,
         )
         if size is None and "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
-                if (platform is None or e.platform == platform) and not ratings.hidden(e.ratings, account.rating_cap):
+                if (platform is None or e.platform == platform) and not hide_homebrew(e):
                     size = next((p.size for p in packages_of(e) if p.sha256 == sha), size)
         if size is None:
             raise not_found("No such file for this caller.")
@@ -1768,17 +1829,14 @@ class AppBase:
         if not SHA256.match(sha):
             raise not_found("A file is named by its SHA-256, lower-case hex.")
         platform = platform_of(request)
-        hide = self.hides(account)
+        hide, hide_homebrew = self.hides_app(account), self.hides_homebrew(account)
         found = any(
-            a.sha256 == sha
-            and a.chunks is not None
-            and (platform is None or a.platform == platform)
-            and not hide(a.platform, a.title_id)
+            a.sha256 == sha and a.chunks is not None and (platform is None or a.platform == platform) and not hide(a)
             for a in self.library.apps()
         )
         if not found and "homebrew" in self.library.families:
             for e in self.library.homebrew(()):
-                if (platform is None or e.platform == platform) and not ratings.hidden(e.ratings, account.rating_cap):
+                if (platform is None or e.platform == platform) and not hide_homebrew(e):
                     found = found or any(p.sha256 == sha and p.chunks is not None for p in packages_of(e))
         raw = self.library.chunk_index(sha) if found and isinstance(self.library, ChunkSource) else None
         if raw is None:
@@ -1823,8 +1881,14 @@ class AppBase:
                 for r in self.requests.requests()
                 if r.status == "open" and (r.platform, r.title_id) == (change.platform, change.title_id)
             ]
-        if waiting and any((a.platform, a.title_id) == (change.platform, change.title_id) for a in self.library.apps()):
-            self.answer_requests([r.id for r in waiting], "done")  # one decided meanwhile stays so (L-11-3)
+        came = [a for a in self.library.apps() if (a.platform, a.title_id) == (change.platform, change.title_id)]
+        if not waiting or not came:
+            return
+        views = {user: self.view_of(Account(name=user)) for user in {r.user for r in waiting}}
+        seen = {user for user, view in views.items() if view is None or any(view.app(a) for a in came)}
+        done = [r.id for r in waiting if r.user in seen]  # for the others, it is not there
+        if done:
+            self.answer_requests(done, "done")  # one decided meanwhile stays so (L-11-3)
 
     def _admin_page(
         self, request: ServerRequest, docs: list[JSONObject], scope: str, key: Callable[[JSONObject], SortKey]

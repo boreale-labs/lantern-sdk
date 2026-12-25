@@ -78,7 +78,7 @@ class CheatRoutes(AppBase):
     def h_sections(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         platform = platform_of(request)
         source = cast("SectionSource", self.library).sections(request.languages) if self.curates() else ()
-        hide = self.hides(account)
+        hide = self.hides_app(account)
         apps = {a.id: a for a in self.library.apps()}
         shelves: list[JSONValue] = []
         for section in source:
@@ -87,9 +87,7 @@ class CheatRoutes(AppBase):
             ids = [
                 i
                 for i in dict.fromkeys(section.apps)
-                if i in apps
-                and (platform is None or apps[i].platform == platform)
-                and not hide(apps[i].platform, apps[i].title_id)
+                if i in apps and (platform is None or apps[i].platform == platform) and not hide(apps[i])
             ]
             if ids:  # a shelf of nothing this caller sees is left out
                 shelves.append(replace(section, apps=ids, extra={}).to_json())

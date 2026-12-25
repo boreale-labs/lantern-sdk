@@ -104,8 +104,8 @@ class PickupRoutes(AppBase):
     # What both do.
 
     def _pickup_shown(self, account: Account) -> Callable[[StoredPickup], bool]:
-        """Whether the caller may see a pickup: with a rating cap, only one of a game it gets (L-23.3-6)."""
-        if account.rating_cap is None:
+        """Whether the caller may see a pickup: with a rating cap or a view, only one of a game it gets (L-23.3-6)."""
+        if account.rating_cap is None and self.view_of(account) is None:
             return lambda p: True
         hide, there = self.hides(account), self._games()
         return lambda p: (p.platform, p.title_id) in there and not hide(p.platform, p.title_id)
@@ -187,7 +187,7 @@ class PickupRoutes(AppBase):
                 return LeftPickups([p for p in kept if p.id in before.ids], list(before.refused), new=False)
             targets = chosen if chosen is not None else [c for c, accept in accepts.items() if accept != "none"]
             hides = {
-                c: self.hides(Account(rating_cap=ratings.stricter(caps[c], user.rating_cap if user else None)))
+                c: self.caps(Account(rating_cap=ratings.stricter(caps[c], user.rating_cap if user else None)))
                 for c in targets
                 if c in accepts
             }

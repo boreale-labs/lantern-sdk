@@ -156,7 +156,7 @@ class AccountRoutes(AppBase):
             if self.activity is not None:
                 self.activity.forget(user)
             return _no_content(request)
-        hide, cap = self.hides(account), account.rating_cap
+        hide, cap = self.caps(account), account.rating_cap
         rated = {}
         if cap is not None and "homebrew" in self.library.families:
             rated = {(e.platform, e.id): e.ratings for e in self.library.homebrew(())}
