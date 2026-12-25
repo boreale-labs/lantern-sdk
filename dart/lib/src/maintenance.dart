@@ -57,6 +57,7 @@ const Map<String, String> _families = <String, String>{
   'messages': 'messages',
   'pickups': 'pickups',
   'queue': 'queue',
+  'offline': 'offline',
   'pairing': 'pairing',
   'admin': 'admin',
 };

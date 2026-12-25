@@ -29,6 +29,9 @@ public sealed record Caller(CallerState State, IReadOnlyList<string> Scopes)
     /// <summary>Whether the token is bound to a device key.</summary>
     public bool Bound { get; init; }
 
+    /// <summary>The 32 bytes of the key the token is bound to, when it is.</summary>
+    internal byte[]? Key { get; init; }
+
     /// <summary>The cap on what is rated.</summary>
     public RatingCap? RatingCap { get; init; }
 
@@ -88,6 +91,7 @@ public sealed partial class LanternServer
     private readonly int _hstsAge;
     private readonly ErrorHook? _onError;
     private readonly SourceNamer? _sources;
+    private readonly Permits? _permits;
     private readonly Pacer? _pace;
     private readonly Func<long> _clock;
     private readonly Sealer _forms;
@@ -166,6 +170,15 @@ public sealed partial class LanternServer
             if (peers.Seed is { Length: not 32 })
             {
                 throw new DocumentException("peers.seed", "a 32-byte seed");
+            }
+        }
+
+        if (options.Offline is { } signed)
+        {
+            signed.Settings.Check();
+            if (options.Auth is null || options.Peers is null)
+            {
+                throw new DocumentException("offline", "permits are for paired devices, and signed by the grant key: give auth and peers");
             }
         }
 
@@ -343,6 +356,7 @@ public sealed partial class LanternServer
             _grantKey = SigningKey.FromSeed(seed);
             _grantLifetime = grants.Lifetime;
             _sources = grants.Sources;
+            _permits = options.Offline is { } offline ? new Permits(offline, _grantKey) : null;
         }
 
         if (options.Events is { } events)
@@ -757,6 +771,9 @@ public sealed partial class LanternServer
             Telemetry = telemetry is null ? null : new HandshakeTelemetry { Sections = telemetry.Sections, Uses = telemetry.Uses },
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
+                : null,
+            Offline = features["offline"] == Documents.Schema && OfflineSettings is var permits
+                ? new HandshakeOffline { Lifetime = permits.Lifetime, Peers = permits.Peers }
                 : null,
             Language = spoken ?? motdLanguage,
             Maintenance = maintenance,

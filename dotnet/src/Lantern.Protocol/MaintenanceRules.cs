@@ -59,6 +59,7 @@ public static partial class MaintenanceRules
         ["messages"] = "messages",
         ["pickups"] = "pickups",
         ["queue"] = "queue",
+        ["offline"] = "offline",
         ["pairing"] = "pairing",
         ["admin"] = "admin",
     };

@@ -456,7 +456,8 @@ mixin _AuthPart on _Core {
         await gate.auth.tokens.update(hash, lastUsed: minute); // L-5.8-4
       }
     }
-    return Caller(
+    return Caller._ofToken(
+      key: key,
       state: account.frozen || record.suspended
           ? CallerState.frozen
           : CallerState.active,
@@ -465,7 +466,6 @@ mixin _AuthPart on _Core {
         for (final s in record.scopes)
           if (account.scopes.contains(s)) s,
       ],
-      bound: key != null,
       ratingCap: stricterCap(record.ratingCap, account.ratingCap),
       deviceId: record.id,
       device: record.device,

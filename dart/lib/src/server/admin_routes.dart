@@ -723,6 +723,7 @@ extension AccountAdministration on LanternServer {
     await _forgetAppBackups(name);
     await _forgetRequests(name);
     await _forgetSync(name);
+    await _forgetOffline(name);
     await _activity?.forget(name);
     final messages = _messages;
     if (messages != null) {

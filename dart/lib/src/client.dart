@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'bytes.dart' show toHex;
 import 'chunks.dart';
 import 'digest.dart';
 import 'documents.dart';
@@ -28,6 +29,8 @@ import 'later.dart';
 import 'limits.dart';
 import 'maintenance.dart';
 import 'messages.dart';
+import 'nearby.dart';
+import 'offline.dart';
 import 'pairing.dart';
 import 'peers.dart';
 import 'problem.dart';
@@ -41,6 +44,7 @@ import 'system.dart';
 import 'telemetry.dart';
 import 'transfers.dart';
 import 'transport.dart';
+import 'uid.dart' show isUuid;
 import 'vocabulary.dart' show coreId, families, isHomebrewId;
 
 part 'client_account.dart';
@@ -50,6 +54,7 @@ part 'client_delta.dart';
 part 'client_encrypted.dart';
 part 'client_events.dart';
 part 'client_maintenance.dart';
+part 'client_offline.dart';
 part 'client_pace.dart';
 part 'client_pairing.dart';
 part 'client_queue.dart';
@@ -399,6 +404,15 @@ final class Client {
   /// offset to the server's `Date`.
   double get now => _options.clock() + _clockOffset;
 
+  /// The wait for an answer of the server: shorter for what runs where others may
+  /// stand in for it (L-27.6-1).
+  Duration get _requestTimeout {
+    final most = Zone.current[_hurry];
+    return most is Duration && most < _options.timeout
+        ? most
+        : _options.timeout;
+  }
+
   int get _skew => _hello?.auth?.skew ?? defaultSkew;
 
   String _v1(String path) {
@@ -607,9 +621,13 @@ final class Client {
       final request = await _prepare(call, url, anonymous: call.anonymous);
       final response = await transport.send(
         request,
-        timeout: call.timeout ?? _options.timeout,
+        timeout: call.timeout ?? _requestTimeout,
       );
       _lastSpki = response.spki;
+      final date = response.headers['Date'];
+      if (Zone.current[_dated] case final _Date noted when date != null) {
+        noted.seconds = parseHttpDate(date) ?? noted.seconds;
+      }
       final signed = request.headers.contains('Signature');
       try {
         return await _finish(call, response);

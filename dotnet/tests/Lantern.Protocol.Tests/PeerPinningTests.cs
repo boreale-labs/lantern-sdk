@@ -307,6 +307,34 @@ public sealed class PeerPinningTests
         Assert.Equal(PeerState.Known, again.Decisions.Single().State);
     }
 
+    // L-27.5-7, L-27.6-8: while the server is away, its card decides, and not what is pinned nor the user
+    [Fact]
+    public async Task AConsoleIsReachedByTheCertificateItsServerVouchesFor()
+    {
+        using var certificate = SelfSigned();
+        var fingerprint = Spki.Sha256(certificate.RawData);
+        var seen = new Seen();
+        var (app, url) = await Serve(certificate, seen.Handle);
+        await using var _ = app;
+        var peer = Secure(url, null);
+        var store = new MemoryPeerPinStore();
+        var timeout = TimeSpan.FromSeconds(10);
+        using var transport = new PinningPeerTransport([peer], store, Never);
+        Assert.Equal(fingerprint, await transport.KeyAsync(peer, timeout));
+        Assert.Equal(0, seen.Requests);
+        await Assert.ThrowsAsync<PinMismatchException>(() => transport.SendAsync(Get(peer), new string('0', 64), timeout));
+        Assert.Equal(0, seen.Requests);
+        using var answer = await transport.SendAsync(Get(peer), fingerprint, timeout);
+        Assert.Equal((200, fingerprint, 1), (answer.Status, answer.Spki, seen.Requests));
+        Assert.Empty(transport.Decisions);
+        Assert.Null(await store.GetAsync(Uid));
+
+        var elsewhere = peer with { Port = peer.Port == 1 ? 2 : 1, Url = "https://127.0.0.1:1/lantern" };
+        await Assert.ThrowsAsync<TransportException>(() => transport.KeyAsync(elsewhere, timeout));
+        await Assert.ThrowsAsync<TransportException>(() => transport.SendAsync(Get(elsewhere), fingerprint, timeout));
+        await Assert.ThrowsAsync<TransportException>(() => transport.KeyAsync(peer with { Url = url.Replace("https", "http", StringComparison.Ordinal) }, timeout));
+    }
+
     // L-19.6-1
     [Fact]
     public async Task NothingGoesToAPeerThatIsRefusedAndTheGrantNeverLeaves()

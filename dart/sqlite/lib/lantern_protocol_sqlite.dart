@@ -6,7 +6,8 @@
 /// [SqliteRequests] the `RequestStore`, [SqliteSync] the `SyncStore`,
 /// [SqliteActivity] the `ActivityStore`, [SqliteMessages] the `MessageStore` and
 /// [SqliteTelemetry] the `TelemetryStore`, [SqliteEvents] the `EventStore`,
-/// [SqliteJournal] the `ChangeLog` of a library.
+/// [SqliteJournal] the `ChangeLog` of a library, [SqliteOffline] the
+/// `OfflineStore`.
 /// [FileSaves], the `SaveStore`, and [FileAppBackups], the `AppBackupStore`, are
 /// folders. They are those of the Python library, and of
 /// the others that have them: a server may be written again in another language
@@ -28,6 +29,7 @@ export 'src/events.dart';
 export 'src/file.dart' show StoreSchemaException;
 export 'src/journal.dart';
 export 'src/messages.dart';
+export 'src/offline.dart';
 export 'src/requests.dart';
 export 'src/saves.dart';
 export 'src/sync.dart';

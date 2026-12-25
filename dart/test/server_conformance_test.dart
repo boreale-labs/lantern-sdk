@@ -21,12 +21,13 @@ import 'package:test/test.dart';
 
 import '../example/_demo_library.dart';
 import '../example/_demo_line.dart';
+import 'support/console_peer.dart';
 import 'support/served.dart';
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller
 /// with a token: tools/site_data.py reads them from here for the site.
 const String levels =
-    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas';
+    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline';
 
 /// The levels reached without a token.
 const String anonymousLevels =
@@ -157,6 +158,21 @@ const List<String> requiredWithWrite = [
   'telemetry.history',
   'telemetry.transfers',
   'telemetry.end',
+];
+
+/// The checks of the permits, and of a console that gives on them.
+const List<String> offline = [
+  'offline.handshake',
+  'offline.permit',
+  'offline.files',
+  'offline.withdrawn',
+  'offline.card',
+  'offline.holder',
+  'features.offline',
+  'peer.refused',
+  'peer.serves',
+  'peer.rate',
+  'peer.discovery',
 ];
 
 /// The checks of LAN discovery, when the suite is given the responders.
@@ -319,6 +335,7 @@ void main() {
         peers: await _mirrored(library),
         pace: _limited,
         queue: DemoLine(1000),
+        offline: OfflineOptions(store: MemoryOffline()),
       );
       addTearDown(running.stop);
       final key = await SigningKey.fromSeed(
@@ -343,6 +360,29 @@ void main() {
       );
       await Future<void>.delayed(const Duration(milliseconds: 1100));
       final token = (await console.pollPairing(pairing))!;
+      // A console that shares the same files, and asks what was withdrawn
+      final grants = await SigningKey.fromSeed(grantSeed);
+      final peer = await ConsolePeer.of(library, grants);
+      peer.holder = await Holder.open(
+        HolderOptions(
+          uid: demoUid,
+          key: grants.publicKey,
+          ask: console.askWithdrawn,
+        ),
+      );
+      final shared = await peer.listen();
+      addTearDown(() => shared.close(force: true));
+      final announced = await ConsolePeer.announce(shared.port);
+      addTearDown(announced.close);
+      final responder = await DiscoveryResponder.start(
+        uid: running.server.uid,
+        name: running.server.name,
+        base: running.server.base,
+        httpsPort: running.http.port,
+        port: 0,
+        host: InternetAddress.loopbackIPv4,
+      );
+      addTearDown(responder.stop);
       final folder = await Directory.systemTemp.createTemp('lantern-key');
       addTearDown(() => folder.delete(recursive: true));
       final keyFile = File('${folder.path}/device.key')
@@ -357,8 +397,24 @@ void main() {
         token.token,
         '--key',
         keyFile.path,
+        '--peer',
+        'http://127.0.0.1:${shared.port}$demoBase',
+        '--peer-offline',
+        '--discover',
+        '127.0.0.1',
+        '--discover-port',
+        '${responder.port}',
+        '--peer-discover-port',
+        '${announced.port}',
       ]);
       _check(out, reached: levels, extra: requiredWithWrite);
+      for (final id in offline) {
+        expect(
+          out,
+          matches(RegExp('PASS\\s+§ \\S+\\s+${RegExp.escape(id)}\\s')),
+          reason: id,
+        );
+      }
       expect(utf8.decode(utf8.encode(out)), isNot(contains('FAIL')));
     },
     skip: _python == null ? 'LANTERN_PYTHON is not set' : null,

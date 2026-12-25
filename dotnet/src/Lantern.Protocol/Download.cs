@@ -291,7 +291,7 @@ public sealed partial class LanternClient
             async (offset, token) =>
             {
                 await EnterAsync(FileFamily(target), token).ConfigureAwait(false);
-                await WaitTurnAsync(who, expected.Sha256, target, token).ConfigureAwait(false);
+                await WaitTurnAsync(who, expected.Sha256, target, false, token).ConfigureAwait(false);
                 var call = new Call("download", string.Empty) { Url = target };
                 call.Headers.Add(("Accept", "*/*"));
                 if (offset > 0)

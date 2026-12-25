@@ -121,6 +121,10 @@ Future<ServerReply> _jsonReply(
 }
 
 /// An answer with an error: the document, never a 2xx, no body for a HEAD.
+/// The answer of a [problem], for the other files of the toolkit.
+ServerReply problemReply(ServerRequest request, ServerProblem problem) =>
+    _problemReply(request, problem);
+
 ServerReply _problemReply(ServerRequest request, ServerProblem problem) {
   final body = Uint8List.fromList(
     utf8.encode(jsonEncode(problem.document.toJson())),

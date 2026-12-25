@@ -162,8 +162,14 @@ extension ClientQueue on Client {
   /// Before the bytes of the file at [target] are asked of the server: waits
   /// until this device may ask (L-25.5-2), however long, the app told of each
   /// place it is given. One download asks for all (L-25.5-3): [who], until the
-  /// answer came or [_Line.release].
-  Future<void> _waitTurn(_Taker who, String sha256, String target) async {
+  /// answer came or [_Line.release]. [others] may give the file too: a server
+  /// that is away is then not waited for.
+  Future<void> _waitTurn(
+    _Taker who,
+    String sha256,
+    String target, {
+    bool others = false,
+  }) async {
     if (!_queues(target)) {
       return;
     }
@@ -188,7 +194,7 @@ extension ClientQueue on Client {
           final left = Duration(microseconds: (now.left * 1e6).ceil());
           _hear(Heard(sha256, Source.server, null, left));
           await sleep(left < _lineLook ? left : _lineLook);
-        } else if (now.told || !await _askAgain()) {
+        } else if (now.told || !await _askAgain(others)) {
           return;
         }
       }
@@ -207,13 +213,13 @@ extension ClientQueue on Client {
 
   /// Asks where this device stands, for all that wait; `false` when the file's
   /// own answer will say.
-  Future<bool> _askAgain() async {
+  Future<bool> _askAgain(bool others) async {
     var after = queueRetry;
     try {
       await queuePlace();
       return true;
     } on ProblemException catch (error) {
-      if (_inMaintenance(error)) {
+      if (_inMaintenance(error) || (others && error.status >= 500)) {
         rethrow;
       }
       if (error.status != 429 && error.status < 500) {
@@ -221,6 +227,9 @@ extension ClientQueue on Client {
       }
       after = (error.retryAfter ?? 0).clamp(after, maintenanceRetryLimit);
     } on TransportException {
+      if (others) {
+        rethrow;
+      }
       // It did not answer
     } on PinMismatchException {
       rethrow;

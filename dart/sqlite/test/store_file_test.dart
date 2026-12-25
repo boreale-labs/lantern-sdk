@@ -478,6 +478,60 @@ void _checkRequests(String path) {
   store.close();
 }
 
+final List<StoredPermit> _signed = [
+  StoredPermit(
+    id: 1,
+    device: 't1',
+    platform: 'switch',
+    key: 'aa' * 32,
+    iat: 100,
+    exp: 200,
+    root: 'bb' * 32,
+  ),
+  StoredPermit(
+    id: 2,
+    device: 't2',
+    key: 'cc' * 32,
+    iat: 110,
+    exp: 210,
+    root: 'dd' * 32,
+  ),
+];
+const String _vouched = '0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23';
+
+void _fillOffline(String path) {
+  SqliteOffline.open(path)
+    ..change(
+      (state) => state
+        ..add(_signed[0], ['11' * 32, '22' * 32])
+        ..add(_signed[1], const [])
+        ..withdraw(
+          Withdrawn(iat: 150, keys: {'ee' * 32: 200}, files: {'11' * 32: 210}),
+        )
+        ..keepCard(const StoredCard(peer: _vouched, device: 't1', exp: 300)),
+    )
+    ..close();
+}
+
+void _checkOffline(String path) {
+  SqliteOffline.open(path)
+    ..change((state) {
+      List<Object?> permit(StoredPermit p) => [
+        p.id, p.device, p.platform, p.key, p.iat, p.exp, p.root, //
+      ];
+      expect(state.permits().map(permit), _signed.map(permit));
+      expect(state.files('bb' * 32), ['11' * 32, '22' * 32]);
+      expect(state.files('dd' * 32), isEmpty);
+      final gone = state.withdrawn();
+      expect(gone.iat, 150);
+      expect(gone.keys, {'ee' * 32: 200});
+      expect(gone.files, {'11' * 32: 210});
+      final card = state.cards().single;
+      expect((card.peer, card.device, card.exp), (_vouched, 't1', 300));
+    })
+    ..close();
+}
+
 const String _wished = '2026-11-07T11:00:00.000Z';
 
 void _fillSync(String path) {
@@ -741,6 +795,7 @@ final Map<String, void Function(String)> _stores = {
   'events': (path) => SqliteEvents.open(path).close(),
   'journal': (path) => SqliteJournal.open(path).close(),
   'messages': (path) => SqliteMessages.open(path).close(),
+  'offline': (path) => SqliteOffline.open(path).close(),
   'requests': (path) => SqliteRequests.open(path).close(),
   'sync': (path) => SqliteSync.open(path).close(),
   'telemetry': (path) => SqliteTelemetry.open(path).close(),
@@ -784,6 +839,7 @@ void main() {
       ('requests', _fillRequests, _checkRequests),
       ('sync', _fillSync, _checkSync),
       ('events', _fillEvents, _checkEvents),
+      ('offline', _fillOffline, _checkOffline),
       ('journal', _fillJournal, _checkJournal),
     ]) {
       final path = '${folder.path}/$kind $name';
@@ -841,6 +897,7 @@ void main() {
         ('events', _fillEvents, _checkEvents, 's_second'),
         ('journal', _fillJournal, _checkJournal, 'switch/0100'),
         ('saves', _fillSaves, _checkSaves, 'u_2'),
+        ('offline', _fillOffline, _checkOffline, _vouched),
         ('requests', _fillRequests, _checkRequests, 'not this year'),
         ('sync', _fillSync, _checkSync, '2026-11-07'),
         ('activity', _fillActivity, _checkActivity, '_2'),
@@ -870,7 +927,10 @@ void main() {
         expect(done.exitCode, 0, reason: '${done.stderr}');
         // What each side draws for itself
         return '${done.stdout}'.replaceAll(
-          RegExp(r'"(token_hash|generation|epoch)": "[^"]*"|"id": "d_[^"]*"'),
+          RegExp(
+            r'"(token_hash|generation|epoch)": "[^"]*"|"id": "d_[^"]*"'
+            r'|"account": "a_[^"]*"',
+          ),
           '"drawn"',
         );
       }
@@ -902,7 +962,8 @@ void main() {
 
     for (final MapEntry(key: what, value: open) in _stores.entries) {
       final source = File(
-        '../../python/src/lantern/server/sqlite_$what.py',
+        '../../python/src/lantern/server/'
+        '${what == 'offline' ? '' : 'sqlite_'}$what.py',
       ).readAsStringSync().replaceAll('\r\n', '\n');
       expect(source, contains('\nSCHEMA = ${_schemas[what] ?? 1}\n'));
       final tables = [

@@ -162,6 +162,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "messages": ["messages", "sendMessage", "markMessagesRead", "removeMessage", "adminMessages", "sendAdminMessage"],
         "telemetry": ["planTelemetry", "sendTelemetry", "telemetry", "telemetryEntry", "stopTelemetry", "stopAllTelemetry"],
         "queue": ["queuePlace", "useQueuePass", "leaveQueue"],
+        "offline": ["permit", "askWithdrawn", "shareCard", "dropCard", "downloadWithoutServer", "readWithoutServer"],
     },
     # The C# client grows by slice (plans/lantern/sdk-dotnet.md of the workbench): a family appears with its calls.
     "C#": {
@@ -200,6 +201,8 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "sync": ["Syncer", "PullAsync", "PushAsync"],
         "deltas": ["DownloadWithSeedsAsync"],
         "queue": ["QueuePlaceAsync", "UseQueuePassAsync", "LeaveQueueAsync"],
+        "offline": ["PermitAsync", "AskWithdrawnAsync", "ShareCardAsync", "DropCardAsync", "DownloadWithoutServerAsync",
+                    "ReadWithoutServerAsync"],
     },
 }
 #: Where each client's calls are defined, how a definition reads, and where its tests are.

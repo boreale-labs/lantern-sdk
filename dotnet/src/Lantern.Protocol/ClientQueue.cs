@@ -190,7 +190,7 @@ public sealed partial class LanternClient
     /// (L-25.5-2), however long, <see cref="ClientOptions.OnQueue"/> told of each place it is given. One download asks for all
     /// (L-25.5-3): <paramref name="who"/>, until the answer came or <see cref="Line.Release"/>.
     /// </summary>
-    private async Task WaitTurnAsync(Taker who, string sha256, string target, CancellationToken cancellationToken)
+    private async Task WaitTurnAsync(Taker who, string sha256, string target, bool others, CancellationToken cancellationToken)
     {
         if (!Queues(target))
         {
@@ -217,7 +217,7 @@ public sealed partial class LanternClient
                     _options.OnPace?.Report(new PaceHeard(sha256, Source.Server, null, now.Left));
                     await Sleep(now.Left < LineLook ? now.Left : LineLook, cancellationToken).ConfigureAwait(false);
                 }
-                else if (now.Told || !await AskAgainAsync(cancellationToken).ConfigureAwait(false))
+                else if (now.Told || !await AskAgainAsync(others, cancellationToken).ConfigureAwait(false))
                 {
                     return;
                 }
@@ -230,7 +230,7 @@ public sealed partial class LanternClient
     }
 
     /// <summary>Asks where this device stands, for all that wait; <c>false</c> when the file's own answer will say.</summary>
-    private async Task<bool> AskAgainAsync(CancellationToken cancellationToken)
+    private async Task<bool> AskAgainAsync(bool others, CancellationToken cancellationToken)
     {
         long after = QueueRules.DefaultRetry;
         try
@@ -238,15 +238,15 @@ public sealed partial class LanternClient
             await QueuePlaceAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
-        catch (ProblemException error) when (error.Kind is ProblemKind.ServerError or ProblemKind.Unavailable or ProblemKind.SlowDown)
+        catch (ProblemException error) when (error.Kind is ProblemKind.ServerError or ProblemKind.Unavailable or ProblemKind.SlowDown && !(others && error.Status >= 500))
         {
             after = Math.Clamp(error.RetryAfter ?? 0, after, MaintenanceRules.RetryLimit);
         }
-        catch (TransportException)
+        catch (TransportException) when (!others)
         {
             // it did not answer
         }
-        catch (LanternException error) when (error is not (PinMismatchException or ProblemException { Kind: ProblemKind.InMaintenance }))
+        catch (LanternException error) when (error is not (PinMismatchException or ProblemException { Kind: ProblemKind.InMaintenance }) && !(others && error is TransportException or ProblemException { Status: >= 500 }))
         {
             return false;
         }

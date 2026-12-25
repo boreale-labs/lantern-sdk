@@ -55,10 +55,10 @@ public sealed partial class LanternClient
 
         /// <summary>
         /// Leaves <paramref name="url"/> alone for the time <paramref name="error"/> asks for; <c>false</c> when it asks for
-        /// none. Nor for the server's own once more than the client's patience was asked for without a byte: when to come back
+        /// none. Nor for the server's own, or any when <paramref name="patient"/>, once more than the client's patience was asked for without a byte: when to come back
         /// is then the caller's to say.
         /// </summary>
-        internal bool Holds(string url, Exception error, bool server)
+        internal bool Holds(string url, Exception error, bool server, bool patient = false)
         {
             if (!Asked(error) || error is not ProblemException problem)
             {
@@ -71,7 +71,7 @@ public sealed partial class LanternClient
             }
 
             var wait = TimeSpan.FromSeconds(Math.Max(held.Backoff.Next(FirstMs, jitter()), problem.RetryAfter ?? 0));
-            if (server && held.Waited + wait > patience)
+            if ((server || patient) && held.Waited + wait > patience)
             {
                 return false;
             }

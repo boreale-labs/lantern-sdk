@@ -23,7 +23,7 @@ namespace Lantern.Tests;
 public sealed partial class ServerConformanceTests
 {
     /// <summary>The conformance levels the demo server reaches (SPEC.md § 17): tools/site_data.py reads them from here for the site.</summary>
-    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas";
+    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
 
     /// <summary>The levels reached without a token.</summary>
     public const string AnonymousLevels = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -52,6 +52,8 @@ public sealed partial class ServerConformanceTests
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
         "messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views",
         "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.erase",
+        "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder", "features.offline",
+        "peer.refused", "peer.serves", "peer.rate", "peer.discovery",
     ];
 
     /// <summary>The checks of the telemetry of a server that makes every use of it.</summary>
@@ -144,6 +146,41 @@ public sealed partial class ServerConformanceTests
         return app;
     }
 
+    /// <summary>A console that shares the library's files over plain HTTP on loopback, and asks as <paramref name="asker"/> what was withdrawn.</summary>
+    private static async Task<WebApplication> ConsoleAsync(LanternLibrary library, SigningKey grants, LanternClient asker)
+    {
+        var peer = await ConsolePeer.OfAsync(library, grants);
+        peer.Holder = new Holder(new HolderOptions { Uid = DemoLibrary.Uid, Key = grants.PublicKey, Ask = asker.AskWithdrawnAsync });
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
+        var app = builder.Build();
+        app.Run(async http =>
+        {
+            var headers = new Headers();
+            foreach (var (name, value) in http.Request.Headers)
+            {
+                headers.Set(name, value.ToString());
+            }
+
+            var reply = await peer.HandleAsync(new ServerRequest(http.Request.Method, http.Request.Path.Value!)
+            {
+                Query = http.Request.QueryString.Value!.TrimStart('?'),
+                Headers = headers,
+                Remote = http.Connection.RemoteIpAddress!.ToString(),
+            });
+            http.Response.StatusCode = reply.Status;
+            foreach (var (name, value) in reply.Headers.Entries)
+            {
+                http.Response.Headers[name] = value;
+            }
+
+            await http.Response.Body.WriteAsync(await reply.BytesAsync());
+        });
+        await app.StartAsync();
+        return app;
+    }
+
     private static PeersOptions Naming(WebApplication blobs, byte[] seed) => new()
     {
         Seed = seed,
@@ -222,6 +259,7 @@ public sealed partial class ServerConformanceTests
         }
 
         using var stores = new Stores(inFile);
+        var seed = SHA256.HashData("a grant key of the tests"u8);
         await stores.Admin.CreateUserAsync(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"]));
         await using var served = await Served.StartAsync(Served.Options() with
         {
@@ -238,7 +276,8 @@ public sealed partial class ServerConformanceTests
             Sync = stores.Sync,
             About = DemoAbout.About,
             Events = new EventOptions { Store = stores.Events },
-            Peers = new PeersOptions(),
+            Peers = new PeersOptions { Seed = seed },
+            Offline = new OfflineOptions { Store = stores.Offline },
             Pace = Limited,
         }, DemoLibrary.Create(journal: stores.Journal));
         var key = SigningKey.FromSeed([.. Enumerable.Range(0, 32).Select(i => (byte)(7 * i + 1))]);
@@ -248,12 +287,25 @@ public sealed partial class ServerConformanceTests
         await served.Server.ApprovePairingAsync(served.Server.PendingPairings().Single().Id, "mila");
         await Task.Delay(1100);
         var token = (await device.PollPairingAsync(pairing))!;
+        await using var console = await ConsoleAsync(served.Library, SigningKey.FromSeed(seed), device);
+        var consoles = new Uri(console.Urls.First());
+        using var socket = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await using var responder = DiscoveryResponder.Start(
+            served.Server.Uid, served.Server.Name, served.Server.Base, served.Port, port: 0, host: IPAddress.Loopback);
+        using var stop = new CancellationTokenSource();
+        var announcing = ConsolePeer.AnnounceAsync(socket, consoles.Port, stop.Token);
         var folder = Directory.CreateTempSubdirectory("lantern-key");
         try
         {
             var keyFile = Path.Combine(folder.FullName, "device.key");
             await File.WriteAllTextAsync(keyFile, key.SeedBase64);
-            var output = await RunAsync([served.Url, "--origin", DemoLibrary.Origin, "--admin-writes", "--token", token.Token, "--key", keyFile]);
+            var output = await RunAsync(
+            [
+                served.Url, "--origin", DemoLibrary.Origin, "--admin-writes", "--token", token.Token, "--key", keyFile,
+                "--peer", consoles.GetLeftPart(UriPartial.Authority) + DemoLibrary.Base, "--peer-offline",
+                "--discover", "127.0.0.1", "--discover-port", responder.Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                "--peer-discover-port", ((IPEndPoint)socket.Client.LocalEndPoint!).Port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ]);
             Assert.Matches(Passed(), output);
             Assert.DoesNotContain("FAIL", output, StringComparison.Ordinal);
             Assert.Contains("Levels reached (SPEC.md § 17, draft 0.11): " + Levels + "\n", output, StringComparison.Ordinal);
@@ -266,6 +318,8 @@ public sealed partial class ServerConformanceTests
         }
         finally
         {
+            await stop.CancelAsync();
+            await announcing;
             folder.Delete(recursive: true);
         }
     }

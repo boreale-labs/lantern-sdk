@@ -21,11 +21,12 @@ import 'download.dart';
 import 'error.dart';
 import 'generated/models.dart' show Grant, GrantSource;
 import 'later.dart';
+import 'nearby.dart';
 import 'peers.dart' show Peer, grantContents;
 import 'sources.dart';
 
 /// A source slower than this, in bytes per second, is left.
-const int _slowest = 32 * 1024;
+const int slowestSource = 32 * 1024;
 
 /// A grant is asked for again this many seconds before it expires.
 const double _renew = 60;
@@ -110,6 +111,10 @@ final class Route {
   /// The file on its server.
   final Place server;
 
+  /// Who else gives the file, for one that is read while its server may be away
+  /// (SPEC.md § 27.6); `null` for any other.
+  final Nearby? nearby;
+
   /// The peers and the public mirrors, tried after the grant's sources.
   final List<Place> _others;
 
@@ -135,6 +140,7 @@ final class Route {
     this._others,
     this.memory, {
     Duration patience = Duration.zero,
+    this.nearby,
   }) : server = Place(server, Via.server),
        later = Later(patience, () => memory.now);
 
@@ -185,10 +191,24 @@ final class Route {
       if (!_left.contains(p.url) && (_grant != null || !p.takesGrant)) p,
   ];
 
+  /// Whether the file is not read from [url] any more.
+  bool left(String url) => _left.contains(url) || memory.banned(url);
+
   /// The place to ask: the same while it serves, else the next one, and the
   /// server when none is left. One that asked to come back later is passed by
   /// until then; when all did, the first that may be asked again.
   Place current() {
+    if (nearby case final nearby?) {
+      final holder = nearby.current(left, later.left);
+      return holder == null
+          ? server
+          : Place(
+              holder.url,
+              holder.peer == null ? Via.named : Via.peer,
+              spki: holder.spki,
+              peer: holder.peer,
+            );
+    }
     final places = _places();
     final free = [
       for (final p in places)
@@ -217,7 +237,10 @@ final class Route {
       return null;
     }
     final place = current();
-    final left = later.left(place.url);
+    var left = later.left(place.url);
+    if (nearby != null && place.via != Via.server) {
+      left = min(left, nearby!.serverIn); // never past the server's next try
+    }
     return left > 0 ? (place, left) : null;
   }
 
@@ -297,32 +320,54 @@ final class Route {
   /// another grant, once.
   ///
   /// Throws [error] again when the server was the place: nothing comes after
-  /// it.
-  void failed(Place place, Exception error, {bool slow = false}) {
+  /// it. While it may be away, [nearby] does, and its error is thrown once
+  /// nobody is left. [slow] is the rate at which a place was left for its
+  /// slowness, in bytes per second.
+  void failed(Place place, Exception error, {double? slow}) {
     final last = place.via == Via.server;
-    if (later.holds(place.url, error, server: last) != null) {
+    final others = nearby;
+    if (last && others != null && Nearby.takesOver(error)) {
+      if (others.serverFailed(error, left)) {
+        return;
+      }
+      throw error;
+    }
+    final wait = later.holds(
+      place.url,
+      error,
+      server: last,
+      patient: others != null,
+    );
+    if (wait != null) {
       return;
     }
     if (last) {
       throw error;
     }
+    if (slow != null &&
+        others != null &&
+        others.slowed(place.url, slow, left)) {
+      return;
+    }
     if (error is IntegrityException) {
-      if (place.via == Via.named) {
+      if (place.via == Via.named || others != null) {
         memory.lied(place.url);
       }
     } else {
       final status = error is UnexpectedResponseException ? error.status : null;
-      if (place.takesGrant &&
+      if (others == null &&
+          place.takesGrant &&
           afterSource(status, intact: false) == AfterSource.grant &&
           _refused.add(place.url)) {
         _due = true;
         return;
       }
-      if (slow) {
+      if (slow != null) {
         _changed = memory.now;
       }
     }
     _left.add(place.url);
+    others?.checkSomebody(left);
   }
 }
 
@@ -366,7 +411,7 @@ final class FileReader {
   int _windowBytes = 0;
   double _windowSeconds = 0;
   double _best = 0;
-  bool _slow = false;
+  double? _slow;
 
   FileReader._(this._expected, this._again, this._end, this.route, this._tuning)
     : _chunks = _again?.call();
@@ -416,6 +461,10 @@ final class FileReader {
 
   /// Whether nothing is left to ask.
   bool get finished => offset == _end;
+
+  /// The rate at which the source of the range asked is to be left, in bytes per
+  /// second; `null` while it serves well enough.
+  double? get slowRate => _slow;
 
   /// The clock its waits are counted with.
   double get now => route.memory.now;
@@ -470,7 +519,13 @@ final class FileReader {
         ? _tuning.measure
         : place.via == Via.server && !route._waiting
         ? _end
-        : _tuning.range;
+        : route.nearby == null
+        ? _tuning.range
+        : Nearby.longest(
+            route.memory.rate(place.url),
+            least: _tuning.measure,
+            most: _tuning.range,
+          );
     final start = offset;
     final chunks = _chunks;
     final int end;
@@ -485,7 +540,7 @@ final class FileReader {
     _waited = 0;
     _windowBytes = 0;
     _windowSeconds = 0;
-    _slow = false;
+    _slow = null;
     _best = route.memory.rate(place.url) ?? 0;
     return (place: place, start: start, end: end - 1);
   }
@@ -496,7 +551,7 @@ final class FileReader {
   ///
   /// Throws an [IntegrityException] for more bytes than asked (L-19.1-3).
   bool came(Ask ask, int length, double waited) {
-    if (_slow) {
+    if (_slow != null) {
       return true;
     }
     _got += length;
@@ -514,8 +569,10 @@ final class FileReader {
     final rate = _rateOf(_windowBytes, _windowSeconds);
     _windowBytes = 0;
     _windowSeconds = 0;
-    if (ask.place.via != Via.server) {
-      _slow = rate < _slowest || (rate < _best / 2 && route.mayChange);
+    if (ask.place.via != Via.server &&
+        (rate < slowestSource || (rate < _best / 2 && route.mayChange)) &&
+        (route.nearby?.leaves(rate, route.left) ?? true)) {
+      _slow = rate;
     }
     _best = max(_best, rate);
     return false;
