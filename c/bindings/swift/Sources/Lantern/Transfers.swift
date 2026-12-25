@@ -104,6 +104,87 @@ extension Client {
     }
 }
 
+/// Where this device stands in the line for a server's files (SPEC.md 25).
+public struct QueuePlace: Equatable {
+    /// "free", "full" (a file asked now would wait), "waiting" or "turn".
+    public let state: String
+    /// Hints, which may grow; nil when the server does not say.
+    public let position: UInt64?
+    public let wait: TimeInterval?
+    /// A pass was used.
+    public let priority: Bool
+    /// How many the account has left.
+    public let passes: UInt64?
+
+    init(_ place: OpaquePointer?) {
+        func number(_ read: (OpaquePointer?, UnsafeMutablePointer<UInt64>?) -> Bool) -> UInt64? {
+            var value: UInt64 = 0
+            return read(place, &value) ? value : nil
+        }
+        var priority = false
+        _ = lantern_queue_place_get_priority(place, &priority)
+        self.priority = priority
+        state = string(lantern_queue_place_get_state(place))
+        position = number(lantern_queue_place_get_position)
+        wait = number(lantern_queue_place_get_wait).map { TimeInterval($0) }
+        passes = number(lantern_queue_place_get_passes)
+    }
+}
+
+/// The line for the files of a server that sends as many as it can. Given to a client with a `PaceWatch`, it has a
+/// file wait for its turn and then begin by itself; without it, the server's files come slowly. One for all the
+/// clients of a server and a token, on any thread: one of them asks for the others.
+public final class ServerLine: @unchecked Sendable {
+    let line: OpaquePointer
+
+    public init() throws {
+        var error = newError()
+        var made: OpaquePointer?
+        try check(lantern_server_line_create(nil, &made, &error), error)
+        line = made!
+    }
+
+    deinit {
+        lantern_server_line_free(line)
+    }
+}
+
+extension Client {
+    private func place(_ status: lantern_status, _ place: OpaquePointer?, _ error: lantern_error) throws -> QueuePlace? {
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_queue_place_free(place) }
+        return QueuePlace(place)
+    }
+
+    /// Where this device stands in the line for the server's files, before a download or during one; it takes no
+    /// place. Nil for a state this library does not know.
+    public func queuePlace() throws -> QueuePlace? {
+        var error = newError()
+        var said: OpaquePointer?
+        let status = lantern_client_queue_place(client, &said, &error)
+        return try place(status, said, error)
+    }
+
+    /// Has it go before the others, for one of the account's passes: only when its user just asked for it, for this
+    /// wait. Throws (`code` is "conflict") without a place, or without a pass left.
+    @discardableResult
+    public func useQueuePass() throws -> QueuePlace? {
+        var error = newError()
+        var said: OpaquePointer?
+        let status = lantern_client_use_queue_pass(client, &said, &error)
+        return try place(status, said, error)
+    }
+
+    /// Gives its place, or its turn, back: its downloads were cancelled, or came from elsewhere.
+    public func leaveQueue() throws {
+        var error = newError()
+        try check(lantern_client_leave_queue(client, &error), error)
+    }
+}
+
 /// Hears what slows the files that a client reads, on the thread that reads them. It is a hint for people: show it
 /// only once the app saw for itself that it waits for the network. Do not call the client from here.
 public protocol PaceWatch: AnyObject {
@@ -116,6 +197,10 @@ public protocol PaceWatch: AnyObject {
     /// however long, and goes on from where the file stopped; false, the default, throws the error (`code` is
     /// "maintenance").
     func maintenance(_ said: Maintenance) -> Bool
+    /// A file waits for its turn, with a `ServerLine`: asked each time the server says where this device stands. True,
+    /// the default, waits, however long; false gives the place back and throws the error (`code` is "queued"): what
+    /// came is kept.
+    func queued(_ place: QueuePlace) -> Bool
 }
 
 extension PaceWatch {
@@ -126,6 +211,10 @@ extension PaceWatch {
 
     public func maintenance(_ said: Maintenance) -> Bool {
         false
+    }
+
+    public func queued(_ place: QueuePlace) -> Bool {
+        true
     }
 }
 
@@ -154,6 +243,9 @@ final class PaceBox {
         }
         callbacks.maintenance = { user, said in
             Unmanaged<PaceBox>.fromOpaque(user!).takeUnretainedValue().watch.maintenance(Maintenance(said))
+        }
+        callbacks.queued = { user, place in
+            Unmanaged<PaceBox>.fromOpaque(user!).takeUnretainedValue().watch.queued(QueuePlace(place))
         }
         var error = newError()
         var made: OpaquePointer?

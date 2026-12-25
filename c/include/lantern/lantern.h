@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 48
+#define LANTERN_C_API_VERSION 49
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -905,6 +905,14 @@ typedef struct lantern_pace_callbacks
      * goes on from it. The waits are heard and paused as the others. `said`
      * lives until it returns. */
     bool (*maintenance)(void* user, const lantern_maintenance* said);
+    /* Since API 49. A file waits for its turn (§ 25), with a
+     * lantern_client_config.line: asked each time the server says where this
+     * device stands. True, or NULL, waits, however long (`longest_wait_s` does
+     * not count), and the file then begins, or goes on from where it stopped,
+     * by itself; false gives the place back and the error,
+     * LANTERN_CODE_QUEUED: what came is kept. The waits are heard and paused as
+     * the others. `place` lives until it returns. */
+    bool (*queued)(void* user, const lantern_queue_place* place);
 } lantern_pace_callbacks;
 /* One may serve several clients when its callbacks may be called from their
  * threads. */
@@ -922,6 +930,16 @@ typedef struct lantern_server_maintenance lantern_server_maintenance;
 LANTERN_API lantern_status lantern_server_maintenance_create(
     const lantern_allocator* allocator, lantern_server_maintenance** out, lantern_error* error);
 LANTERN_API void lantern_server_maintenance_free(lantern_server_maintenance* maintenance);
+
+/* Since API 49. Where this device stands in the line of one server for its
+ * files (§ 25). Give one to all the clients of a server and of a token
+ * (lantern_client_config.line), and they wait together: one asks for the
+ * others. It may be used from several threads, and so must the allocator be; it
+ * must outlive its clients. */
+typedef struct lantern_server_line lantern_server_line;
+LANTERN_API lantern_status lantern_server_line_create(
+    const lantern_allocator* allocator, lantern_server_line** out, lantern_error* error);
+LANTERN_API void lantern_server_line_free(lantern_server_line* line);
 
 /* -------------------------------------------------------------- The client */
 
@@ -981,6 +999,11 @@ typedef struct lantern_client_config
      * of its maintenance; NULL: the client has its own. Borrowed, and must
      * outlive the client. */
     lantern_server_maintenance* maintenance;
+    /* Since API 49. The line for the server's files, with a `pace`: the server
+     * may then have a file wait for its turn. NULL, or without a `pace`: it is
+     * not told that this client can wait, and the files of a server that sends
+     * as many as it can come slowly. Borrowed, and must outlive the client. */
+    lantern_server_line* line;
 } lantern_client_config;
 
 LANTERN_API lantern_status lantern_client_create(
@@ -1006,6 +1029,22 @@ LANTERN_API lantern_status lantern_client_maintenance(
  * A call does it by itself; an app that only shows the maintenance calls
  * lantern_client_handshake() then. */
 LANTERN_API bool lantern_client_handshake_due(const lantern_client* client, uint64_t* milliseconds);
+
+/* Since API 49. Where this device stands in the line for the server's files
+ * (§ 25.2, LANTERN_FAMILY_QUEUE), before a download or during one: its state is
+ * "free", "full" (a file asked now would wait, about `wait` seconds), "waiting"
+ * or "turn". It takes no place. LANTERN_ABSENT for a state this library does
+ * not know. Freed with lantern_queue_place_free(). */
+LANTERN_API lantern_status lantern_client_queue_place(
+    lantern_client* client, lantern_queue_place** out, lantern_error* error);
+/* Has it go before the others, for one of the account's passes
+ * (the `passes` of its place): only when its user just asked for it, for
+ * this wait. LANTERN_CODE_CONFLICT without a place, or without a pass left. */
+LANTERN_API lantern_status lantern_client_use_queue_pass(
+    lantern_client* client, lantern_queue_place** out, lantern_error* error);
+/* Gives its place, or its turn, back: its downloads were cancelled, or came
+ * from elsewhere. */
+LANTERN_API lantern_status lantern_client_leave_queue(lantern_client* client, lantern_error* error);
 
 typedef int32_t lantern_family;
 enum

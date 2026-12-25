@@ -52,6 +52,32 @@ internal fun Fields.maintenance() =
     Maintenance(flag(), text(), text(), text(), retrySeconds = longOrNull(), open = rest { text() })
 
 /**
+ * Where this device stands in the line for a server's files (SPEC.md 25). `state`:
+ * "free", "full" (a file asked now would wait), "waiting" or "turn". `position` and
+ * `waitSeconds` are hints, which may grow, and null when the server does not say;
+ * `priority` when a pass was used, `passes` how many the account has left.
+ */
+data class QueuePlace(
+    val state: String,
+    val position: Long? = null,
+    val waitSeconds: Long? = null,
+    val priority: Boolean = false,
+    val passes: Long? = null,
+)
+
+internal fun Fields.queuePlace() = QueuePlace(text(), longOrNull(), longOrNull(), flag(), longOrNull())
+
+/**
+ * The line for the files of a server that sends as many as it can. Given to a client
+ * with a PaceWatch, it has a file wait for its turn and then begin by itself; without
+ * it, the server's files come slowly. One for all the clients of a server and a token:
+ * one of them asks for the others, on any thread.
+ */
+class ServerLine : Shared(Native.serverLineCreate()) {
+    override fun free(handle: Long) = Native.serverLineFree(handle)
+}
+
+/**
  * Hears what slows the files that a client reads, on the thread that reads them. It
  * is a hint for people: show it only once the app saw for itself that it waits for
  * the network. What a function throws ends the download, and comes out of the call
@@ -76,6 +102,13 @@ fun interface PaceWatch {
      * stopped; false throws the error (its code is "maintenance").
      */
     fun maintenance(said: Maintenance): Boolean = false
+
+    /**
+     * A file waits for its turn, with a ServerLine: asked each time the server says
+     * where this device stands. True waits, however long; false gives the place back
+     * and throws the error (its code is "queued"): what came is kept.
+     */
+    fun queued(place: QueuePlace): Boolean = true
 }
 
 /** What the JNI side calls. */
@@ -93,6 +126,9 @@ internal class PaceBox(private val watch: PaceWatch) {
 
     @JvmName("maintenance")
     internal fun maintenance(said: ArrayList<ByteArray>): Boolean = watch.maintenance(Fields(said).maintenance())
+
+    @JvmName("queued")
+    internal fun queued(place: ArrayList<ByteArray>): Boolean = watch.queued(Fields(place).queuePlace())
 }
 
 /** What slowed a download. */

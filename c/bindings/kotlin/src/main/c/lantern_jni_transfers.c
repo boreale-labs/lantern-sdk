@@ -1,6 +1,7 @@
 /*
  * The JNI side of Transfers.kt: the app's PaceWatch, called back on the thread
- * that downloads, a server's maintenance, and what the library says of a measured download.
+ * that downloads, a server's maintenance, the line for its files, and what the
+ * library says of a measured download.
  */
 #include "lantern_jni.h"
 
@@ -12,6 +13,13 @@ JNIEXPORT jint JNICALL Java_dev_boreale_lantern_Native_slowCauseOf(JNIEnv* env, 
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientMaintenance(
     JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientHandshakeDue(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_serverLineCreate(JNIEnv* env, jobject self);
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_serverLineFree(
+    JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientQueuePlace(
+    JNIEnv* env, jobject self, jlong handle, jboolean pass);
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientLeaveQueue(
     JNIEnv* env, jobject self, jlong handle);
 
 /* NULL once the app's watch threw, or on a thread that the JVM does not know */
@@ -102,6 +110,51 @@ static bool pace_maintenance(void* user, const lantern_maintenance* said)
     return went_well && waits == JNI_TRUE;
 }
 
+static void add_optional(const field_list* out, bool said, uint64_t value)
+{
+    if (said)
+        add_count(out, value);
+    else
+        add_chars(out, "");
+}
+
+/* As Fields.queuePlace() reads it */
+static jobject place_fields(JNIEnv* env, const lantern_queue_place* place)
+{
+    const field_list out = new_fields(env);
+    if (out.list == NULL)
+        return NULL;
+    bool priority  = false;
+    uint64_t value = 0;
+    bool said      = false;
+    add_text(&out, lantern_queue_place_get_state(place));
+    said = lantern_queue_place_get_position(place, &value);
+    add_optional(&out, said, value);
+    said = lantern_queue_place_get_wait(place, &value);
+    add_optional(&out, said, value);
+    (void)lantern_queue_place_get_priority(place, &priority);
+    add_flag(&out, priority);
+    said = lantern_queue_place_get_passes(place, &value);
+    add_optional(&out, said, value);
+    return out.list;
+}
+
+static bool pace_queued(void* user, const lantern_queue_place* place)
+{
+    native_client* native = user;
+    JNIEnv* env           = env_of(native);
+    if (env == NULL)
+        return false;
+    jobject fields = place_fields(env, place);
+    jboolean waits = JNI_FALSE;
+    if (!(*env)->ExceptionCheck(env))
+        waits = (*env)->CallBooleanMethod(env, native->pace, native->pace_queued, fields);
+    const bool went_well = pace_said(env, native);
+    if (fields != NULL)
+        (*env)->DeleteLocalRef(env, fields);
+    return went_well && waits == JNI_TRUE;
+}
+
 lantern_status make_pace_watch(JNIEnv* env, native_client* native, jobject pace, lantern_error* error)
 {
     jclass type              = (*env)->GetObjectClass(env, pace);
@@ -109,12 +162,14 @@ lantern_status make_pace_watch(JNIEnv* env, native_client* native, jobject pace,
     native->pace_heard       = (*env)->GetMethodID(env, type, "heard", "(Ljava/lang/String;IIIJJ)V");
     native->pace_pause       = (*env)->GetMethodID(env, type, "pause", "(J)Z");
     native->pace_maintenance = (*env)->GetMethodID(env, type, "maintenance", "(Ljava/util/ArrayList;)Z");
+    native->pace_queued      = (*env)->GetMethodID(env, type, "queued", "(Ljava/util/ArrayList;)Z");
 
     lantern_pace_callbacks callbacks = LANTERN_INIT(lantern_pace_callbacks);
     callbacks.user                   = native;
     callbacks.heard                  = pace_heard;
     callbacks.pause                  = pace_pause;
     callbacks.maintenance            = pace_maintenance;
+    callbacks.queued                 = pace_queued;
     return lantern_pace_watch_create(&callbacks, NULL, &native->lantern_pace, error);
 }
 
@@ -147,6 +202,56 @@ JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_clientHandshakeDue(
     const native_client* native = (const native_client*)(intptr_t)handle;
     uint64_t due                = 0;
     return lantern_client_handshake_due(native->client, &due) ? (jlong)due : -1;
+}
+
+JNIEXPORT jlong JNICALL Java_dev_boreale_lantern_Native_serverLineCreate(JNIEnv* env, jobject self)
+{
+    (void)self;
+    lantern_error error       = LANTERN_INIT(lantern_error);
+    lantern_server_line* line = NULL;
+    if (lantern_server_line_create(NULL, &line, &error) != LANTERN_OK)
+        throw_error(env, &error);
+    return (jlong)(intptr_t)line;
+}
+
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_serverLineFree(JNIEnv* env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    lantern_server_line_free((lantern_server_line*)(intptr_t)handle);
+}
+
+/* Where the device stands, once it used a pass when `pass` says so */
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientQueuePlace(
+    JNIEnv* env, jobject self, jlong handle, jboolean pass)
+{
+    (void)self;
+    const native_client* native = (const native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    lantern_queue_place* place  = NULL;
+    const lantern_status status = pass == JNI_TRUE
+        ? lantern_client_use_queue_pass(native->client, &place, &error)
+        : lantern_client_queue_place(native->client, &place, &error);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    jobject out = place_fields(env, place);
+    lantern_queue_place_free(place);
+    return out;
+}
+
+JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientLeaveQueue(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)self;
+    const native_client* native = (const native_client*)(intptr_t)handle;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    if (lantern_client_leave_queue(native->client, &error) != LANTERN_OK)
+        throw_error(env, &error);
 }
 
 JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_downloadCounts(

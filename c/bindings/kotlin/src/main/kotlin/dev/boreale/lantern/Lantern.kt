@@ -93,7 +93,8 @@ data class Account(val name: String, val state: String, val device: String, val 
  * mirrors that a grant names (SPEC.md 19.7); without it every file comes from the
  * server. `pace` hears what slows a file (Transfers.kt), and lets a download wait
  * for a server that asks to come back later, `longestWaitSeconds` in all without a
- * byte; without it such an answer is thrown at once.
+ * byte; without it such an answer is thrown at once. With a `line` as well, a
+ * file may wait for its turn (ServerLine).
  */
 class Client(
     origin: String,
@@ -103,13 +104,23 @@ class Client(
     mirrors: MirrorTransport? = null,
     pace: PaceWatch? = null,
     longestWaitSeconds: Int = 600,
+    private val line: ServerLine? = null,
 ) : AutoCloseable {
     init {
         require(longestWaitSeconds > 0) { "a wait lasts a second at least" }
     }
 
-    private var handle: Long =
-        Native.clientCreate(origin, userAgent, platform, transport, mirrors, pace?.let(::PaceBox), longestWaitSeconds)
+    private var handle: Long = run {
+        val held = line?.hold() ?: 0L
+        try {
+            Native.clientCreate(
+                origin, userAgent, platform, transport, mirrors, pace?.let(::PaceBox), longestWaitSeconds, held,
+            )
+        } catch (e: Throwable) {
+            line?.release()
+            throw e
+        }
+    }
 
     /** The native client, for the functions of the other files. */
     internal fun open(): Long {
@@ -141,6 +152,31 @@ class Client(
     fun handshakeDueMillis(): Long? {
         check(handle != 0L) { "closed" }
         return Native.clientHandshakeDue(handle).takeIf { it >= 0 }
+    }
+
+    /**
+     * Where this device stands in the line for the server's files (SPEC.md 25), before
+     * a download or during one; it takes no place. Null for a state this library does
+     * not know.
+     */
+    fun queuePlace(): QueuePlace? {
+        check(handle != 0L) { "closed" }
+        return Native.clientQueuePlace(handle, false)?.let { Fields(it).queuePlace() }
+    }
+
+    /**
+     * Has it go before the others, for one of the account's passes: only when its user
+     * just asked for it, for this wait. Throws "conflict" without a place, or a pass left.
+     */
+    fun useQueuePass(): QueuePlace? {
+        check(handle != 0L) { "closed" }
+        return Native.clientQueuePlace(handle, true)?.let { Fields(it).queuePlace() }
+    }
+
+    /** Gives its place, or its turn, back: its downloads were cancelled, or came from elsewhere. */
+    fun leaveQueue() {
+        check(handle != 0L) { "closed" }
+        Native.clientLeaveQueue(handle)
     }
 
     /** GET /apps (SPEC.md 6.2): one page, after handshake(); null for a document of a newer schema. */
@@ -231,6 +267,7 @@ class Client(
         if (handle != 0L) {
             Native.clientFree(handle)
             handle = 0L
+            line?.release()
         }
     }
 }
@@ -261,11 +298,15 @@ internal object Native {
     external fun shortForm(sha256: ByteArray): String
     external fun clientCreate(
         origin: String, userAgent: String, platform: String?, transport: Transport, mirrors: MirrorTransport?,
-        pace: PaceBox?, longestWaitSeconds: Int,
+        pace: PaceBox?, longestWaitSeconds: Int, line: Long,
     ): Long
     external fun clientHandshake(handle: Long): Array<String>?
     external fun clientMaintenance(handle: Long): ArrayList<ByteArray>?
     external fun clientHandshakeDue(handle: Long): Long
+    external fun serverLineCreate(): Long
+    external fun serverLineFree(handle: Long)
+    external fun clientQueuePlace(handle: Long, pass: Boolean): ArrayList<ByteArray>?
+    external fun clientLeaveQueue(handle: Long)
     external fun clientApps(
         handle: Long, platform: String?, type: String?, titleId: String?, q: String?, sort: String?,
         pageSize: Int, cursor: String?, console: String?,
