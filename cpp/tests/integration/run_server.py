@@ -143,7 +143,8 @@ def hostile_runs(script, command, env, tls, tmp):
 
     # Those every library tests, and those only some do yet that hostile_tests.cpp answers
     asked = {scenario["name"] for scenario in names()} | {
-        "message-image", "sources-hostile", "later-for-ever", "maintenance-hostile", "pickups-hostile", "queue-hostile"}
+        "message-image", "sources-hostile", "later-for-ever", "maintenance-hostile", "pickups-hostile", "queue-hostile",
+        "companions-hostile"}
     worst = 0
     for scenario in names("--all"):
         if scenario["name"] not in asked:

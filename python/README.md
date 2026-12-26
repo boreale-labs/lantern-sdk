@@ -28,7 +28,7 @@ sync, chunk indexes for differential updates, permits for when it is away, and t
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
 +app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of
-the specification's conformance suite, whose checks of the line for files (§ 25) it passes too, its peer passes the suite's
+the specification's conformance suite, whose checks of the line for files (§ 25) and of companions (§ 26) it passes too, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions are
 on [the releases page](https://github.com/boreale-labs/lantern-sdk/releases), and not on PyPI yet.
@@ -64,7 +64,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `telemetry` | ✓ | ✓ |
 | `pickups` | ✓ | ✓ |
 | `queue` | ✓ | ✓ |
-| `companions` | – | – |
+| `companions` | ✓ | ✓ |
 | `offline` | ✓ | ✓ |
 <!-- families:end -->
 
@@ -420,6 +420,33 @@ client.download_app(app, "game.nsp")  # waits however long: `patience` does not 
 `full` (a file asked now would wait, about `wait` seconds), `waiting` or `turn`; it takes no place.
 `client.use_queue_pass()` has it go before the others for one of the account's `place.passes`: only when the user
 presses the button, for this wait. `Conflict` says that there is no place, or no pass left.
+
+### The server's companions
+
+A person who runs several servers may have one name the others to its devices (§ 26), each with an invitation: the user
+says yes once, types nothing, and the console goes on from one when the other is down.
+
+```python
+from lantern.companions import may_redeem, to_offer
+
+if client.hello.features["companions"]:  # a token bound to a device key, and a companion where this account has a place
+    for there in to_offer(client.companions(), known=my_uids, refused=said_no_to):  # once a day at most, and kept
+        if not screen.ask(there.name, there.urls[0], named_by=client.hello.name):  # before anything is asked
+            said_no_to.add(there.uid)  # not asked again by itself
+            continue
+        invitation = client.companion_invitation(there.uid)  # for this device, an hour at most: use it at once
+        # connect to one of there.urls, pinned to there.spki when it has one, and read its handshake
+        if may_redeem(there, its_hello.uid, its_key, vouched=a_ca_does):
+            pair(there, invitation.code)  # as with any invitation, with a new key
+```
+
+- Where `may_redeem()` says no, stop there and say so: there is no way to go on anyway (L-26.3-6).
+- `by_companion=True` when the server that names them is itself known only as a companion: none is offered.
+- What was agreed to on one server (telemetry, sync, the games it accepts) is not on the other, and a companion that
+  leaves the list stays on the device.
+- A server that no longer answers may be in a companion's list at another address: `at_new_address()` says whether to
+  `use` it, to `ask` first (no key was pinned), or to `stop`. Send it nothing of that server's before.
+- `companion_invitation()` raises `Unavailable`, with `retry_after`, when the companion is away.
 
 ### Mirrors and peers
 
@@ -1100,6 +1127,38 @@ app.turn_came(caller_key, hold=60)  # a turn has come: its device hears the even
 - What is refused anyway takes no place, a maintenance included; its time does not count in `keep`:
   `app.maintenance.active` says when there is one.
 - A line that fails is logged, and the file is sent. `app.queue` may be set, or removed, while the server runs.
+
+### The other servers of the same owner
+
+`companions` names them to the paired devices of the accounts that have a place there (§ 26). Which ones, and how one
+of them makes an invitation, are your application's:
+
+```python
+from lantern.models import Companion
+from lantern.server import CompanionAsk, CompanionAway, CompanionCode
+
+
+class Mine:
+    def companions(self, user: str, device: str) -> list[Companion]:  # from memory: it is asked at each handshake
+        return [Companion(uid=c.uid, name=c.name, urls=c.urls, spki=c.spki) for c in linked if c.has(user)]
+
+    def invite(self, ask: CompanionAsk) -> CompanionCode:  # made over there: ask.scopes, ask.rating_cap, one device
+        made = links[ask.companion.uid].invite(ask.user, ask.scopes, ask.rating_cap)
+        if made is None:
+            raise CompanionAway("no answer", retry_after=300)  # 503 for the device
+        return CompanionCode(made.code, made.expires)  # an hour at most
+
+
+app = LanternApp(library, uid=SERVER_UID, name="Living room shelf", accounts=accounts, companions=Mine())
+```
+
+- Only a server that your owner added is named, with the agreement of the other's; `uid` and `spki` are what it showed
+  itself over a connection that was checked (L-26-1, L-26-2, L-26.1-3).
+- The toolkit names them to tokens bound to a device key alone, never this server itself, and an address of a private
+  network only to a caller on one; it takes `admin` out of the scopes, gives a device ten invitations an hour, and
+  refuses one that lives longer than an hour.
+- A token of one opens nothing on the other: when you revoke a device or freeze an account, do it there too, or tell
+  whoever does it (L-26.2-9).
 
 ### Tokens issued by the toolkit
 
@@ -1822,7 +1881,6 @@ that a harness checks what its client sent. The TLS scenarios need the
 
 ## What is not there yet
 
-- A family of the draft: companion apps (`companions`, § 26).
 - Event streams, a maintenance, and the locks of saves, requests and pickups, live in one process:
   a server of several processes gives them one `SqliteEventHub` as `events`
   (and the same `secret`), next to the stores on disk, `SqliteAccounts`,

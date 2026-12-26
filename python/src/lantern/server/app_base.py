@@ -20,6 +20,7 @@ from lantern import signatures as sig
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
 from lantern._generated.models import (
     App,
+    Companion,
     Homebrew,
     MissingRequest,
     Rating,
@@ -69,6 +70,7 @@ from lantern.server.app_common import (
     _ordinal,
     check_content_digest,
 )
+from lantern.server.companions import PER_HOUR, CompanionBook, named
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
 from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, NewEvent, Recorded, once
 from lantern.server.files import FileRef, file_response
@@ -200,6 +202,7 @@ class AppBase:
         pickup_limits: PickupLimits | None = None,
         pages: Iterable[str] = (),
         queue: FileLine | None = None,
+        companions: CompanionBook | None = None,
         offline: OfflineStore | None = None,
         offline_settings: OfflineSettings | None = None,
         offline_mirrors: MirrorNamer | None = None,
@@ -311,6 +314,9 @@ class AppBase:
         self.pages = tuple(p for p in PAGES if p in pages)
         #: Who waits for the bytes of a file (SPEC.md § 25): None, nobody does. It may be set while the server runs.
         self.queue = queue
+        #: The other servers of its owner (SPEC.md § 26): None, it names none. It may be set while the server runs.
+        self.companions = companions
+        self.companion_limiter = Limiter(PER_HOUR, 3600.0)
         if offline is not None and (accounts is None or grant_seed is None):
             raise ValueError("a permit is a device's, signed by the grant key: give accounts and grant_seed (§ 27)")
         #: Permits, for when the server is away (SPEC.md § 27): what its owner chose, which may change while it runs.
@@ -506,7 +512,7 @@ class AppBase:
                 raise method_not_allowed(["GET", "HEAD"])
             self._device_used(account)
             self._sweep_pickups()  # here too: what is kept goes in time, the family off or on
-            return json_response(request, self.handshake(account, request.languages))
+            return json_response(request, self.handshake(account, request.languages, request.remote))
         prefix = self.base + "/v1/"
         if not path.startswith(prefix):
             raise not_found("No such route on this server.")
@@ -552,7 +558,7 @@ class AppBase:
             raise method_not_allowed(list(dict.fromkeys(m for r, _ in offered for m in r.methods)))
         route, args = chosen
         family = self._family(route, request)
-        self.allow(account, family)
+        self.allow(account, family, request.remote)
         if route.handler != "file":  # a file begun before the maintenance goes on: h_file() looks
             self.check_open(request, account, family)
         handler: Handler = getattr(self, "h_" + route.handler)
@@ -739,6 +745,8 @@ class AppBase:
             return self.pickups is not None and self.pickups_on and "library" in self.library.families
         if family == "queue":
             return self.queue is not None and "library" in self.library.families
+        if family == "companions":
+            return self.companions is not None
         if family == "offline":
             return self.permits is not None and self.offline_settings.on and self.offered("peers")
         if family == "icon":
@@ -763,7 +771,16 @@ class AppBase:
             return "cheats" in self.library.families and self.cheat_writes and isinstance(self.library, CheatWriter)
         return family in self.library.families
 
-    def allow(self, account: Account, family: str) -> None:
+    def companions_of(self, account: Account, address: str | None = None) -> list[Companion]:
+        """The companions told to this caller at `address` (SPEC.md § 26.1): to a token bound to a key, of an active
+        account that reads the library, and to nobody else (L-26-3)."""
+        if self.companions is None or account.device is None or not account.bound or account.state != "active":
+            return []
+        if "library" not in account.scopes:
+            return []
+        return named(self.companions, self.uid, self.owner(account), account.device, address)
+
+    def allow(self, account: Account, family: str, address: str | None = None) -> None:
         if not self.offered(family):
             raise not_found("This server does not offer it.")
         if family == "pairing":  # whoever reaches the server may ask to pair (SPEC.md § 4.2, § 5.2)
@@ -792,14 +809,16 @@ class AppBase:
             raise ProblemError(403, "forbidden", "This account lacks the scope library.")
         if family == "offline" and (not account.bound or account.device is None):  # L-27-1, L-27.1-2
             raise ProblemError(403, "forbidden", "A permit is for a device whose token is bound to its key.")
+        if family == "companions" and not self.companions_of(account, address):  # no list, rather than an empty one
+            raise not_found("This server does not offer it.")
 
-    def features(self, account: Account) -> dict[str, int]:
+    def features(self, account: Account, address: str | None = None) -> dict[str, int]:
         out = {}
         for family in FAMILIES:
             try:
                 if family not in SCOPE_OF and family not in ("events", "account"):
                     raise not_found()
-                self.allow(account, family)
+                self.allow(account, family, address)
                 out[family] = SCHEMA
             except ProblemError:
                 out[family] = 0
@@ -823,8 +842,9 @@ class AppBase:
             found |= {c.platform for c in lib.cheats()}
         return sorted(p for p in found if served(p))
 
-    def handshake(self, account: Account, languages: Sequence[str] = ()) -> JSONObject:
-        """The handshake document (SPEC.md § 4.2) for `account`, its texts in the best of `languages` they have."""
+    def handshake(self, account: Account, languages: Sequence[str] = (), address: str | None = None) -> JSONObject:
+        """The handshake document (SPEC.md § 4.2) for `account`, its texts in the best of `languages` they have.
+        `address`, the caller's: a companion of a private network is named only there (L-26.1-5)."""
         scopes: list[JSONValue] = [*sorted(account.scopes)]
         acc: JSONObject = {"state": account.state, "scopes": scopes}
         if account.name:
@@ -853,7 +873,7 @@ class AppBase:
             doc["maintenance"] = maintenance
             if spoken is not None:
                 doc["language"] = spoken
-        features: JSONObject = dict(self.features(account))
+        features: JSONObject = dict(self.features(account, address))
         doc.update({"account": acc, "features": features})
         if features["signatures"]:
             doc["auth"] = {"bearer_only": not self.bound_only, "skew": self.skew}

@@ -39,6 +39,7 @@ import zipfile
 import zlib
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ from lantern import homebrew as hb
 from lantern.chunks import ALG
 from lantern.models import (
     AcceptedVersion,
+    Companion,
     Homebrew,
     Players,
     Port,
@@ -67,6 +69,8 @@ from lantern.server import (
     DELTAS_MAX,
     DELTAS_MIN,
     Account,
+    CompanionAsk,
+    CompanionCode,
     LanternApp,
     LineCaller,
     LineFile,
@@ -571,6 +575,35 @@ class DemoLine:
         return self.look(caller) if self.line.use_pass(caller.key, caller.user) else None
 
 
+#: The demo's companion (SPEC.md § 26), the vectors' own: nothing answers there.
+COMPANION = Companion(
+    uid="0b8e4c12-7a3d-4f65-9e21-5c7d8a9b0e3f",
+    name="Holiday house",
+    urls=["https://holidays.example.org", "https://192.168.8.20:8443"],
+    spki="4a5fd3e0c1b28796a5f4e3d2c1b0a9f8e7d6c5b4a39281706f5e4d3c2b1a0918",
+)
+
+
+class DemoCompanions:
+    """What an application writes behind LanternApp's `companions`: here the accounts of `there` have a place, and an
+    invitation is a code that opens nothing."""
+
+    def __init__(self, there: tuple[str, ...] = ("mira",), *, lifetime: float = 1800) -> None:
+        self.there, self.lifetime, self.listed = there, lifetime, [COMPANION]
+        self.asked: list[CompanionAsk] = []
+        self.away: Exception | None = None
+
+    def companions(self, user: str, device: str) -> list[Companion]:
+        return list(self.listed) if user in self.there else []
+
+    def invite(self, ask: CompanionAsk) -> CompanionCode:
+        self.asked.append(ask)
+        if self.away is not None:
+            raise self.away
+        until = datetime.now(UTC) + timedelta(seconds=self.lifetime)
+        return CompanionCode("R7WK-3NXD-V9QH-5TMB", until.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
 def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> LanternApp:
     """The demo: its library, events (a heartbeat of 5 s, the shortest, for quick runs), grants with
     GRANT_SEED, and save backups, requests and sync held in memory."""
@@ -584,6 +617,7 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
     options.setdefault("about", demo_about())
     options.setdefault("queue", DemoLine())
     if options.get("accounts") is not None:
+        options.setdefault("companions", DemoCompanions())
         options.setdefault("activity", MemoryActivity())
         options.setdefault("messages", MemoryMessages())
         options.setdefault("message_parts", MessageParts())

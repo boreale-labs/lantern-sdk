@@ -97,6 +97,8 @@ DOCUMENTS = [
     ("pickup-created.json", "read_pickup_created", "PickupCreated", "read"),
     ("pickup-consoles.json", "read_pickup_consoles", "PickupConsoles", "read"),
     ("pickup-console.json", "read_pickup_console", None, "read"),
+    ("companions.json", "read_companions", "Companions", "read"),
+    ("companion-invitation.json", "read_companion_invitation", "CompanionInvitation", "read"),
     ("missing-request.json", "write_missing_request", "MissingRequest", "write"),
     ("homebrew-updates-request.json", "write_homebrew_updates_request", "HomebrewUpdatesRequest", "write"),
     ("discovery-request.json", "write_discovery_request", "DiscoveryRequest", "write"),
@@ -171,6 +173,7 @@ NAMED = {
     "message_choice": "MessageChoice",
     "app_backup": "AppBackup",
     "pickup": "Pickup",
+    "companion": "Companion",
     "pickup_console": "PickupConsole",
     "telemetry": "Telemetry",
     "telemetry_entry": "TelemetryEntry",
@@ -558,6 +561,9 @@ def bind_strict(field, target, where, depth=0):
         if where == "Grant.sources":
             # SPEC.md § 19.7, L-19.7-5: a source that is not of its form is skipped, the others and the grant kept
             return f"bind_lenient(c, {target})"
+        if where == "Companions.items":
+            # SPEC.md § 26.3, L-26.3-1: a companion a client cannot use is skipped, and an address alone
+            return f"bind_lenient(c, {target})"
         if where in ("Pickups.items", "PickupCreated.items"):
             # SPEC.md § 23.3, L-23.3-7: a pickup without a title_id this library can read is skipped
             return f"bind_lenient(c, {target})"
@@ -674,7 +680,7 @@ def emit_bind(t):
     lines.append("    if (c.failed())")
     lines.append("        return false;")
     for bit, f in enumerate(t.fields):
-        if f.required:
+        if f.required and f"{t.name}.{f.json_name}" != "Companions.items":  # vectors: a document without it lists none
             lines.append(f"    if ((seen & (std::uint64_t{{1}} << {bit}U)) == 0)")
             lines.append(f'        return c.fail(Category::invalid_response, "{t.name}.{f.json_name}", "missing");')
     lines.append("    return true;")
@@ -821,6 +827,8 @@ def generate():
     header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);")
     header.append("// A list of pickups (§ 23.3): those that name no game this library can read are left out (src/lenient.cpp).")
     header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Pickup>& out);")
+    header.append("// A server's companions (§ 26.3): those a client cannot use are left out (src/lenient.cpp).")
+    header.append("[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Companion>& out);")
     header.append("")
     header.append("// The documents, read with the `schema` rule: an empty optional for a newer schema.")
     writes = []

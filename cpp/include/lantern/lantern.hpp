@@ -9,6 +9,7 @@
 #include <lantern/caseless.hpp>
 #include <lantern/chunks.hpp>
 #include <lantern/client.hpp>
+#include <lantern/companions.hpp>
 #include <lantern/consoles.hpp>
 #include <lantern/credentials.hpp>
 #include <lantern/deflate.hpp>

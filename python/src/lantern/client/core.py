@@ -50,6 +50,8 @@ from lantern._generated.models import (
     CheatSets,
     CheatWrite,
     ClientApp,
+    Companion,
+    CompanionInvitation,
     Grant,
     Handshake,
     HandshakeOffline,
@@ -115,6 +117,7 @@ from lantern.client.auth import Pairing
 from lantern.client.coding import accepted
 from lantern.client.line import Line
 from lantern.client.transport import Credentials, Pipeline, Request, RequestSigner
+from lantern.companions import read_companions
 from lantern.digest import format_digest, sha256_hex
 from lantern.documents import schema_of
 from lantern.errors import (
@@ -150,6 +153,7 @@ from lantern.vocabulary import (
     FAMILIES,
     FORMAT_WORD,
     HOMEBREW_ID,
+    INVITATION_CODE,
     REQUIRES_TOKEN,
     SHA256,
     decimal_text,
@@ -549,6 +553,20 @@ class ClientCore:
         if status in call.empty_statuses and call.empty is not None:
             return call.empty(status, headers)
         raise self.refusal(call.what, status, headers, body)
+
+    # The server's companions (SPEC.md § 26).
+
+    def companions(self) -> Call[list[Companion]]:
+        return Call("GET", "/companions", read_companions, "companions")
+
+    def companion_invitation(self, uid: str) -> Call[CompanionInvitation]:
+        def read(data: JSONValue) -> CompanionInvitation:
+            made = CompanionInvitation.from_json(data)
+            if made.uid != uid or not INVITATION_CODE.match(made.code):
+                raise UnexpectedResponse("an invitation of another server, or whose code is not of § 5.5")
+            return made
+
+        return Call("POST", f"/companions/{check_uid(uid)}/invitation", read, "companion invitation", statuses=(201,))
 
     # The line for files (SPEC.md § 25).
 

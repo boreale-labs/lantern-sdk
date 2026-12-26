@@ -336,6 +336,24 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         CHECK(server_log().size() == 2);
         token_only_here(s);
     }
+    else if (s.name == "companions-hostile")
+    {
+        // L-26.3-1: the one that is a companion, at its good address; and an invitation of another is refused
+        Device device(s, false);
+        device.shake_with_token(s);
+        const auto list = device->companions();
+        REQUIRE(list);
+        REQUIRE(*list);
+        REQUIRE((*list)->items.size() == 1);
+        const Companion& there = (*list)->items.front();
+        CHECK(there.name == "Holiday house");
+        REQUIRE(there.urls.size() == 1);
+        CHECK(there.urls.front() == "https://holidays.example.org");
+        const auto made = device->companion_invitation(there.uid);
+        REQUIRE_FALSE(made);
+        CHECK(made.error().category() == Category::invalid_response);
+        token_only_here(s);
+    }
     else if (s.name == "oversized-document" || s.name == "deep-document" || s.name == "long-string"
         || s.name == "page-too-long")
     {

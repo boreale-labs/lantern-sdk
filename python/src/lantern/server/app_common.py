@@ -55,6 +55,7 @@ SCOPE_OF = {
     "telemetry": "account",
     "pickups": "pickups",
     "queue": "library",
+    "companions": "library",
     "offline": "library",
 }
 
@@ -193,6 +194,8 @@ ROUTES = (
     Route(("events",), ("GET",), "events", "events"),
     Route(("queue",), ("GET", "HEAD", "DELETE"), "queue", "queue"),
     Route(("queue", "pass"), ("PUT",), "queue", "queue_pass"),
+    Route(("companions",), ("GET", "HEAD"), "companions", "companions"),
+    Route(("companions", "{}", "invitation"), ("POST",), "companions", "companion_invitation"),
     Route(("grants", "sha256", "{}"), ("GET", "HEAD"), "peers", "grant"),
     Route(("chunks", "sha256", "{}"), ("GET", "HEAD"), "deltas", "chunk_index"),
     Route(("sync",), ("GET", "HEAD"), "sync", "sync_overview"),

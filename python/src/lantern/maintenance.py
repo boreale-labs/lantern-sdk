@@ -52,6 +52,7 @@ _OWN = frozenset(
         "messages",
         "pickups",
         "queue",
+        "companions",
         "offline",
         "pairing",
         "admin",

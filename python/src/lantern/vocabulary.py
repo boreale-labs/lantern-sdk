@@ -58,6 +58,8 @@ REQUIRES_TOKEN = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
 BUILD_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}\Z")
 #: A SHA-256, lower-case hex.
 SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
+#: An invitation's code as it travels (SPEC.md § 5.5): 16 to 32 symbols of the pairing alphabet, in groups of 4.
+INVITATION_CODE = re.compile(r"^[2-9A-HJ-NP-Z]{4}(?:-[2-9A-HJ-NP-Z]{4}){3,7}\Z")
 
 
 def decimal_text(text: str, digits: int = 18) -> bool:

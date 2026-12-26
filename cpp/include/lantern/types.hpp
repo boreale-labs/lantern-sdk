@@ -4976,6 +4976,113 @@ struct PickupConsoles
     ~PickupConsoles()                          = default;
 };
 
+// Another server that a server names to its devices.
+struct Companion
+{
+    using allocator_type = Allocator;
+
+    String uid;
+    String name;
+    Vector<String> urls;
+    std::optional<Digest> spki;
+
+    Companion() : Companion(allocator_type{}) {}
+    explicit Companion(const allocator_type& allocator)
+        : uid(allocator),
+          name(allocator),
+          urls(allocator)
+    {
+    }
+    Companion(const Companion& other, const allocator_type& allocator)
+        : uid(other.uid, allocator),
+          name(other.name, allocator),
+          urls(other.urls, allocator),
+          spki(other.spki)
+    {
+    }
+    Companion(Companion&& other, const allocator_type& allocator)
+        : uid(std::move(other.uid), allocator),
+          name(std::move(other.name), allocator),
+          urls(std::move(other.urls), allocator),
+          spki(other.spki)
+    {
+    }
+    Companion(const Companion&)            = default;
+    Companion(Companion&&) noexcept        = default;
+    Companion& operator=(const Companion&) = default;
+    Companion& operator=(Companion&&)      = default;
+    ~Companion()                          = default;
+};
+
+// GET <base>/v1/companions.
+struct Companions
+{
+    using allocator_type = Allocator;
+
+    Vector<Companion> items;
+
+    Companions() : Companions(allocator_type{}) {}
+    explicit Companions(const allocator_type& allocator)
+        : items(allocator)
+    {
+    }
+    Companions(const Companions& other, const allocator_type& allocator)
+        : items(other.items, allocator)
+    {
+    }
+    Companions(Companions&& other, const allocator_type& allocator)
+        : items(std::move(other.items), allocator)
+    {
+    }
+    Companions(const Companions&)            = default;
+    Companions(Companions&&) noexcept        = default;
+    Companions& operator=(const Companions&) = default;
+    Companions& operator=(Companions&&)      = default;
+    ~Companions()                          = default;
+};
+
+// POST <base>/v1/companions/{uid}/invitation → 201.
+struct CompanionInvitation
+{
+    using allocator_type = Allocator;
+
+    String uid;
+    String code;
+    Vector<String> scopes;
+    std::optional<RatingCap> rating_cap;
+    String expires;
+
+    CompanionInvitation() : CompanionInvitation(allocator_type{}) {}
+    explicit CompanionInvitation(const allocator_type& allocator)
+        : uid(allocator),
+          code(allocator),
+          scopes(allocator),
+          expires(allocator)
+    {
+    }
+    CompanionInvitation(const CompanionInvitation& other, const allocator_type& allocator)
+        : uid(other.uid, allocator),
+          code(other.code, allocator),
+          scopes(other.scopes, allocator),
+          rating_cap(with_allocator(other.rating_cap, allocator)),
+          expires(other.expires, allocator)
+    {
+    }
+    CompanionInvitation(CompanionInvitation&& other, const allocator_type& allocator)
+        : uid(std::move(other.uid), allocator),
+          code(std::move(other.code), allocator),
+          scopes(std::move(other.scopes), allocator),
+          rating_cap(with_allocator(std::move(other.rating_cap), allocator)),
+          expires(std::move(other.expires), allocator)
+    {
+    }
+    CompanionInvitation(const CompanionInvitation&)            = default;
+    CompanionInvitation(CompanionInvitation&&) noexcept        = default;
+    CompanionInvitation& operator=(const CompanionInvitation&) = default;
+    CompanionInvitation& operator=(CompanionInvitation&&)      = default;
+    ~CompanionInvitation()                          = default;
+};
+
 struct InstalledApp
 {
     using allocator_type = Allocator;
@@ -6353,6 +6460,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, PickupCreated& out);
 [[nodiscard]] bool bind(BindContext& c, PickupConsole& out);
 [[nodiscard]] bool bind(BindContext& c, PickupConsoles& out);
+[[nodiscard]] bool bind(BindContext& c, Companion& out);
+[[nodiscard]] bool bind(BindContext& c, Companions& out);
+[[nodiscard]] bool bind(BindContext& c, CompanionInvitation& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledApp& out);
 [[nodiscard]] bool bind(BindContext& c, MissingRequest& out);
 [[nodiscard]] bool bind(BindContext& c, InstalledHomebrew& out);
@@ -6394,6 +6504,8 @@ struct Installed
 [[nodiscard]] bool bind_lenient(BindContext& c, Vector<GrantSource>& out);
 // A list of pickups (§ 23.3): those that name no game this library can read are left out (src/lenient.cpp).
 [[nodiscard]] bool bind_lenient(BindContext& c, Vector<Pickup>& out);
+// A server's companions (§ 26.3): those a client cannot use are left out (src/lenient.cpp).
+[[nodiscard]] bool bind_lenient(BindContext& c, Vector<Companion>& out);
 
 // The documents, read with the `schema` rule: an empty optional for a newer schema.
 // handshake.json
@@ -6488,6 +6600,10 @@ struct Installed
 [[nodiscard]] Read<PickupConsoles> read_pickup_consoles(std::string_view text, const DecodeOptions& options = {});
 // pickup-console.json
 [[nodiscard]] Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptions& options = {});
+// companions.json
+[[nodiscard]] Read<Companions> read_companions(std::string_view text, const DecodeOptions& options = {});
+// companion-invitation.json
+[[nodiscard]] Read<CompanionInvitation> read_companion_invitation(std::string_view text, const DecodeOptions& options = {});
 // discovery-peer.json
 [[nodiscard]] Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options = {});
 // grant.json

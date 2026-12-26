@@ -74,6 +74,7 @@ COVERED = {
     "maintenance-hostile",
     "queue-hostile",
     "pickups-hostile",
+    "companions-hostile",
     "forged-grant",
     "expired-grant",
     "oversized-event",
@@ -416,6 +417,16 @@ def test_games_left_that_are_not_for_this_console(hostile: HostileServer) -> Non
         does = {p.id: pickup_action(p, "d_me", "ask") for p in found}
     assert does.pop("pk_right") == "ask" and set(does.values()) == {"skip"}
     assert sum("/pickups" in r["path"] for r in hostile.requests) == 1
+
+
+@pytest.mark.parametrize("hostile", ["companions-hostile"], indirect=True)
+def test_companions_that_are_not_ones(hostile: HostileServer) -> None:
+    """L-26.3-1, and an invitation of another server than the one asked for."""
+    with client(hostile) as c:
+        found = c.companions()
+        assert [(there.name, there.urls) for there in found] == [("Holiday house", ["https://holidays.example.org"])]
+        with pytest.raises(lantern.UnexpectedResponse):
+            c.companion_invitation(found[0].uid)
 
 
 @pytest.mark.parametrize("hostile", ["message-image"], indirect=True)

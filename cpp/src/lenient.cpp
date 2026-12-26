@@ -1,4 +1,8 @@
 // Fields a client reads without letting a malformed one refuse the document.
+#include <algorithm>
+
+#include <lantern/client.hpp>
+#include <lantern/companions.hpp>
 #include <lantern/json.hpp>
 #include <lantern/pickups.hpp>
 #include <lantern/profiles.hpp>
@@ -107,6 +111,59 @@ bool bind_lenient(BindContext& c, Vector<Pickup>& out)
             return c.fail(one.error().category(), where, "a pickup that is not of its form");
     }
     return !c.failed();
+}
+
+// SPEC.md § 26.3, L-26.3-1, vectors/companions.json: of a server's companions, those a client can use, in
+// their order. One without a uid, a name or an address is left out, and one whose `spki` is wrong, never read
+// as if there were none; an address of another form is left out alone. A uid given twice counts once, the
+// first time.
+bool bind_lenient(BindContext& c, Vector<Companion>& out)
+{
+    String text(c.allocator());
+    if (!c.raw(text, "Companions.items"))
+        return false;
+    out.clear();
+    const auto parsed = json::parse(text, {}, c.allocator().resource());
+    if (!parsed || !parsed->root().is_array())
+        return true;
+    std::size_t seen = 0;
+    for (const json::Value& item : parsed->root().items())
+    {
+        if (++seen > companions_limit)
+            break;
+        if (!item.is_object())
+            continue;
+        const json::Value* uid  = item.find("uid");
+        const json::Value* name = item.find("name");
+        const json::Value* urls = item.find("urls");
+        if (uid == nullptr || !uid->is_string() || !is_valid_server_uid(uid->text()) || name == nullptr
+            || !name->is_string() || name->text().find_first_not_of(" \t\r\n") == std::string_view::npos
+            || urls == nullptr || !urls->is_array()
+            || std::ranges::contains(
+                out, uid->text(), [](const Companion& one) { return std::string_view(one.uid); }))
+            continue;
+        Companion companion(c.allocator());
+        std::size_t given = 0;
+        for (const json::Value& url : urls->items())
+        {
+            if (++given > companion_urls_limit)
+                break;
+            if (url.is_string() && is_companion_url(url.text()))
+                companion.urls.emplace_back(url.text());
+        }
+        if (companion.urls.empty())
+            continue;
+        if (const json::Value* spki = item.find("spki"); spki != nullptr)
+        {
+            companion.spki = spki->is_string() ? digest_from_hex(spki->text()) : std::nullopt;
+            if (!companion.spki)
+                continue;
+        }
+        companion.uid.assign(uid->text());
+        companion.name.assign(name->text());
+        out.push_back(std::move(companion));
+    }
+    return true;
 }
 
 } // namespace lantern

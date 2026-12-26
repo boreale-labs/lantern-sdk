@@ -258,6 +258,11 @@ WITH_TOKEN = [
     "pickups.none",
     "pickups.event",
     "pickups.cleanup",
+    # The other servers of its owner.
+    "companions.list",
+    "companions.closed",
+    "companions.unknown",
+    "companions.invitation",
     # Permits, for when the server is away.
     "offline.handshake",
     "offline.permit",

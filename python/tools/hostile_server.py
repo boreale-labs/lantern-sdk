@@ -290,6 +290,16 @@ SCENARIOS: dict[str, Scenario] = {
             "only after these 60 seconds, however often the app does (L-25.5-2), until its user gives up.",
         ),
         Scenario(
+            "companions-hostile",
+            "A list of the server's companions (SPEC.md § 26.1): beside a right one (`Holiday house`), one without a "
+            "uid, one without a name, one at plain http, one whose address has a path, one whose `spki` is not one, "
+            "the right one's uid again under another name, and one that is no object. The invitation asked for the "
+            "right one is for another uid.",
+            "Read the list without an error, and offer `Holiday house` alone, at its one good address (L-26.3-1). "
+            "Refuse the invitation: its code goes nowhere (L-26.3-5).",
+            awaited=True,
+        ),
+        Scenario(
             "pickups-hostile",
             "Games left for the console `d_me` (SPEC.md § 23), which accepts them after a question: beside a right one "
             "(`pk_right`), one without a title_id, one whose title_id is a path, one of the platform `web`, one in a "
@@ -373,6 +383,7 @@ def hello(schema: int = 1) -> dict[str, Any]:
             "saves": 1,
             "messages": 1,
             "pickups": 1,
+            "companions": 1,
         },
         "auth": {"bearer_only": True, "skew": 300},
         "peers": {"key": base64.b64encode(ed25519.public_key(GRANT_SEED)).decode(), "grant_lifetime": 600},
@@ -436,6 +447,32 @@ def messages() -> dict[str, Any]:
             }
         )
     return {"schema": 1, "items": items, "total": len(items), "next": None, "unread": len(items)}
+
+
+COMPANION_UID = "0b8e4c12-7a3d-4f65-9e21-5c7d8a9b0e3f"
+
+
+def companions() -> dict[str, Any]:
+    """The list of `companions-hostile`: one to offer among those that are not read."""
+
+    def one(number: int, **fields: Any) -> dict[str, Any]:
+        uid = f"0b8e4c12-7a3d-4f65-9e21-{number:012x}"
+        return {"uid": uid, "name": f"Shelf {number}", "urls": [f"https://shelf{number}.example.org"], **fields}
+
+    nameless = one(2)
+    del nameless["name"]
+    good = ["https://holidays.example.org/lantern", "https://holidays.example.org", "https://mira@holidays.example.org"]
+    items = [
+        one(1, uid="holiday-house"),
+        nameless,
+        one(3, urls=["http://shelf3.example.org"]),
+        one(4, urls=["https://shelf4.example.org/api"]),
+        one(5, spki="4A" * 32),
+        one(6, uid=COMPANION_UID, name="Holiday house", urls=good),
+        one(7, uid=COMPANION_UID, name="Another house"),
+        "https://shelf8.example.org",
+    ]
+    return {"schema": 1, "items": items}
 
 
 def pickups() -> dict[str, Any]:
@@ -613,6 +650,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         elif scenario == "pickups-hostile" and path == f"{BASE}/v1/pickups":
             self.doc(pickups())
+        elif scenario == "companions-hostile" and path == f"{BASE}/v1/companions":
+            self.doc(companions())
+        elif scenario == "companions-hostile" and path == f"{BASE}/v1/companions/{COMPANION_UID}/invitation":
+            made = {"schema": 1, "uid": UID, "code": "R7WK-3NXD-V9QH-5TMB", "scopes": ["library"]}
+            self.doc({**made, "expires": "2030-01-01T00:00:00Z"}, 201)
         elif scenario == "message-image" and path == f"{BASE}/v1/messages":
             self.doc(messages())
         elif scenario == "message-image" and path.startswith(f"{BASE}/v1/messages/images/"):

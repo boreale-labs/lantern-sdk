@@ -338,6 +338,7 @@ enum class Family : std::uint8_t
     pickups,
     queue,
     offline,
+    companions, // after offline: the C API has these numbers
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -611,6 +612,17 @@ class Client
         std::string_view id, std::string_view state, std::string_view reason = {});
     // Withdraws a game left for a console, whatever its state, from any device of the account.
     [[nodiscard]] Result<void> withdraw_pickup(std::string_view id);
+
+    // § 26: the server's companions (scope library, a token bound to a key; companions.hpp says what to offer
+    // of them, and to whom an invitation's code may go).
+    //
+    // The other servers of the same owner where this account has a place, in the order advised: those a
+    // client can use (L-26.3-1). Read it while all goes well, once a day at most, and keep it.
+    [[nodiscard]] Read<Companions> companions();
+    // An invitation to the companion `uid`, for this device alone and an hour at most. Ask its user first
+    // (L-26.3-3), and use it at once. 503 unavailable, with Error::retry_after(), when the companion is away;
+    // 404 not_found once it is no longer named; 429 slow_down after ten in an hour.
+    [[nodiscard]] Read<CompanionInvitation> companion_invitation(std::string_view uid);
 
     // § 5.10: what this console tells the server of itself, once its user agreed (telemetry.hpp says what to
     // ask them and prepares the document). Scope account.

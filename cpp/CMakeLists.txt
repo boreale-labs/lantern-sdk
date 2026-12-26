@@ -90,6 +90,7 @@ add_library(lantern
     src/http_signature.cpp
     src/json.cpp
     src/line.cpp
+    src/companions.cpp
     src/maintenance.cpp
     src/memory.cpp
     src/messages.cpp

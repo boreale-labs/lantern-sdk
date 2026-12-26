@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 53).
+specification's **draft 0.11** (C API version 54).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -767,6 +767,10 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 54 of the API only added to version 53, to read a server's companions (§ 26) from the JSON an app fetched itself:
+`lantern_read_companions()`, `lantern_read_companion_invitation()`, their getters and their `_free()`. No call of
+`lantern_client` asks for them yet.
 
 Version 53 of the API only added to version 52, for a phone that gives its files ([below](#a-phone-that-gives-its-files)):
 `lantern_peer_announcement`, `lantern_peer_txt()`, `lantern_peer_responder_create()`, `_reply()` and `_free()`,
