@@ -76,10 +76,15 @@ def test_the_vectors_name_every_kind() -> None:
 def test_l_19_8_3_no_client_asks_a_link_s_peer_by_itself() -> None:
     """[L-19.8-3] The range is closed by default: an HTTPS peer of a link is not asked, nor connected to."""
     assert LanternClient("https://shelf.example.org/", user_agent="Links/1.0").peer_links is False
-    assert AsyncLanternClient("https://shelf.example.org/", user_agent="Links/1.0").peer_links is False
     found = [_peer(LINK), _peer(HOME, uid="p2")]
     assert [p.address for p in peers_to_ask(None, found)] == [HOME]
     assert [p.address for p in peers_to_ask(None, found, link=True)] == [LINK, HOME]
+
+
+def test_l_19_8_3_no_async_client_asks_a_link_s_peer_by_itself() -> None:
+    """[L-19.8-3] The same default on the async client (the `httpx` extra)."""
+    pytest.importorskip("httpx")
+    assert AsyncLanternClient("https://shelf.example.org/", user_agent="Links/1.0").peer_links is False
 
 
 def test_l_19_8_2_a_plain_peer_of_a_link_is_never_asked_even_once_open() -> None:
