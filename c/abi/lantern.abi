@@ -241,7 +241,7 @@ define LANTERN_SLOW_CAUSES: 6
 define LANTERN_SPEC_DRAFT: "0.11"
 define LANTERN_TELEMETRY_WEEKS: 12
 define LANTERN_TRANSFER_WEEKS: 4
-define LANTERN_VERSION_STRING: "0.5.0"
+define LANTERN_VERSION_STRING: "0.6.0"
 define LANTERN_WEEK_SIZE: 9
 function lantern_about_get_account_url: lantern_str lantern_about_get_account_url(const lantern_about*value)
 function lantern_about_get_icon: const lantern_server_icon*lantern_about_get_icon(const lantern_about*value)
