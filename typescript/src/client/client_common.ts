@@ -88,6 +88,12 @@ export interface ClientOptions {
    */
   askPeer?: PeerAsker;
   /**
+   * Whether this device's user opened or joined a link between two devices (SPEC.md § 19.8): its peers, at
+   * 169.254.0.0/16, are then asked too, over HTTPS alone. Off unless the app says so, for the time of the transfer
+   * its user chose (L-19.8-3); a peer that answers plain HTTP there is refused either way (L-19.8-2).
+   */
+  peerLinks?: boolean;
+  /**
    * What this client learns of the mirrors its server names (SPEC.md § 19.7): which lied, and how fast each was. Its
    * own by default; clients of one server may share one.
    */

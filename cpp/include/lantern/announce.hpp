@@ -70,10 +70,18 @@ class DiscoveryResponder
     // for an announcement of another form.
     [[nodiscard]] static Result<DiscoveryResponder> for_peer(
         const PeerAnnouncement& peer, const Allocator& allocator = {});
+    // A console's, while its user opened or joined a link between two devices
+    // (§ 19.8): a datagram from the link (169.254.0.0/16) is then answered
+    // too, by a peer that speaks HTTPS alone (L-19.8-1). Off, as when made
+    // (L-19.8-3): a peer's stays silent to such an address, and one that
+    // speaks plain HTTP does either way. A server's is not concerned (L-4.1-2).
+    void set_links(bool links) noexcept { links_ = links; }
+    [[nodiscard]] bool links() const noexcept { return links_; }
 
     // The reply to one datagram from `from`, or nothing to stay silent: the
     // datagram is too long, not a request of schema 1, from a global address, or
-    // the address has had its five answers of the last second.
+    // the address has had its five answers of the last second; for a peer's,
+    // from a link between two devices that its user did not open (§ 19.8).
     [[nodiscard]] std::optional<String> reply(std::span<const std::byte> datagram, std::string_view from,
         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now());
 
@@ -88,13 +96,15 @@ class DiscoveryResponder
         std::size_t count = 0;
     };
 
-    DiscoveryResponder(String&& reply, const Allocator& allocator);
+    DiscoveryResponder(String&& reply, bool tls, const Allocator& allocator);
 
     [[nodiscard]] bool allowed(std::string_view from, std::chrono::steady_clock::time_point now);
 
     Allocator allocator_;
     String reply_;
-    bool peer_ = false;
+    bool peer_  = false;
+    bool tls_   = false; // a peer's: whether it speaks HTTPS
+    bool links_ = false;
     Vector<Source> sources_;
 };
 

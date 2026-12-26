@@ -234,6 +234,7 @@ class AsyncLanternClient:
         peer_transport: AsyncTransport | None = None,
         peer_pins: PeerPins | None = None,
         peer_chooser: PeerChooser | Callable[[PeerQuestion], Awaitable[PeerChoice]] | None = None,
+        peer_links: bool = False,
         verify: bool = True,
         pin: str | None = None,
         accept_language: str | None = None,
@@ -277,6 +278,10 @@ class AsyncLanternClient:
         #: connection cannot be trusted (an async or a sync callable; none: refuse, L-19.6-5).
         self.peer_pins: PeerPins = peer_pins if peer_pins is not None else MemoryPeerPins()
         self.peer_chooser = peer_chooser
+        #: Whether this device's user opened or joined a link between two devices (SPEC.md § 19.8): its peers,
+        #: at 169.254.0.0/16, are then asked too, over HTTPS alone. Off unless the app says so, for the time of
+        #: the transfer its user chose (L-19.8-3); a peer that answers plain HTTP there is refused either way.
+        self.peer_links = peer_links
         #: What was learnt of the mirrors its grants name (SPEC.md § 19.7): who lied, how fast each is.
         self.mirror_memory = mirror_memory or MirrorMemory()
         #: Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), and each second of a wait it asked
@@ -1466,6 +1471,7 @@ class AsyncLanternClient:
             now=self.core.now,
             peers=peers,
             patience=self.patience,
+            link=self.peer_links,
         )
 
     async def download_without_server(
@@ -1860,7 +1866,7 @@ class AsyncLanternClient:
         self, file: App | Package, *, sources: bool, mirrors: bool, peers: Sequence[FoundPeer], platform: str | None
     ) -> Route:
         """LanternClient._route(), awaited: the grant's sources, the mirrors, the peers, the server last."""
-        vetted = await self.vet_peers(peers_to_ask(self.core.hello, peers))
+        vetted = await self.vet_peers(peers_to_ask(self.core.hello, peers, link=self.peer_links))
         if vetted and self.core.hello is None:
             await self.handshake()
         hello = self.core.hello

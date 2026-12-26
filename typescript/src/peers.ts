@@ -127,9 +127,83 @@ export function isPrivateAddress(host: string): boolean {
   return (word & 0xfe00) === 0xfc00 || (word & 0xffc0) === 0xfe80;
 }
 
-/** Whether plain HTTP may go to `host`: a private network's (§ 19.2), or loopback (§ 2, for testing). */
+/**
+ * Whether plain HTTP may go to `host`: a private network's (§ 19.2), or loopback (§ 2, for testing); never an
+ * address of a link between two devices (§ 19.8), where plain HTTP is not spoken.
+ */
 export function plainHttpToPeer(host: string): boolean {
   return isPrivateAddress(host) || isLoopback(host);
+}
+
+/** Where a peer's address stands (`peerAddress()`). */
+export type PeerAddress = "loopback" | "private" | "link" | "elsewhere";
+
+/** Whether `h` (lower case, no bracket, no zone) reads as an IPv6 address. */
+function ipv6(h: string): boolean {
+  const halves = h.split("::");
+  if (halves.length > 2) return false;
+  const words = halves.flatMap((half) => (half === "" ? [] : half.split(":")));
+  const last = words.at(-1) ?? "";
+  const dotted = last.includes(".");
+  if (dotted && ipv4(last) === undefined) return false;
+  const hex = dotted ? words.slice(0, -1) : words;
+  if (!hex.every((w) => /^[0-9a-f]{1,4}$/.test(w))) return false;
+  const count = hex.length + (dotted ? 2 : 0);
+  return halves.length === 2 ? count <= 7 : count === 8;
+}
+
+/**
+ * Where a peer's address stands (SPEC.md § 19.2, § 19.8): "loopback", "private" (a private network of § 19.2),
+ * "link" (a link between two devices, 169.254.0.0/16) or "elsewhere"; undefined for what is no address: a name,
+ * which a resolver could point anywhere. Test vectors: `vectors/peer-links.json`.
+ */
+export function peerAddress(host: string): PeerAddress | undefined {
+  const h = (host.replace(/^\[|\]$/g, "").split("%")[0] ?? "").toLowerCase();
+  // A socket bound to "::" shows an IPv4 client as ::ffff:a.b.c.d.
+  const v4 = ipv4(h) ?? ipv4(/^::ffff:(.*)$/.exec(h)?.[1] ?? "");
+  if (v4 === undefined && !ipv6(h)) return undefined;
+  if (isLoopback(h)) return "loopback";
+  if (isPrivateAddress(h)) return "private";
+  return v4 !== undefined && v4[0] === 169 && v4[1] === 254 ? "link" : "elsewhere";
+}
+
+/** An address of a link between two devices (SPEC.md § 19.8, 169.254.0.0/16): HTTPS alone. */
+export function isLinkAddress(host: string): boolean {
+  return peerAddress(host) === "link";
+}
+
+/**
+ * What a client does of a peer at `address` before § 19.6's states (SPEC.md § 19.8): "refuse", with no question to
+ * its user and no pin used or kept, one that answers plain HTTP on a link between two devices (L-19.8-2); "states"
+ * otherwise, § 19.6 and § 27.5 as they are.
+ */
+export function peerOverLink(address: string, tls: boolean): "refuse" | "states" {
+  return isLinkAddress(address) && !tls ? "refuse" : "states";
+}
+
+/**
+ * Whether a peer at `address` is one of this device's networks to a client: a private network, or, when its user
+ * opened or joined a link between two devices (`link`, off unless the app says so: L-19.8-3), an address of that
+ * link over HTTPS (L-19.8-1, L-19.8-2).
+ */
+export function nearPeer(address: string, tls: boolean, link = false): boolean {
+  return plainHttpToPeer(address) || (link && tls && isLinkAddress(address));
+}
+
+/**
+ * The peers a client asks for a file of the server `uid` (every server's when it is undefined), at most 2
+ * (L-19.5-2). A peer is on the LAN (§ 19.5): one at a public address an advertisement names is not asked, nor even
+ * connected to. `link`: the user opened or joined a link between two devices (§ 19.8), whose peers are then asked
+ * too, over HTTPS alone (L-19.8-2).
+ */
+export function peersToAsk<P extends Pick<Peer, "address" | "tls" | "servers">>(
+  uid: string | undefined,
+  peers: readonly P[],
+  link = false,
+): P[] {
+  return peers
+    .filter((p) => (uid === undefined || p.servers.includes(uid)) && nearPeer(p.address, p.tls, link))
+    .slice(0, 2);
 }
 
 /**
@@ -295,7 +369,8 @@ export function peerWarning(
 
 /**
  * Whether a grant may go to `peer`: a peer is on the LAN (SPEC.md § 19.5), so not at a name or a public
- * address an advertisement names, `tls=1` or not.
+ * address an advertisement names, `tls=1` or not; nor on a link between two devices (§ 19.8), which `nearPeer()`
+ * lets in once its user opened one.
  */
 export function peerOnLan(peer: { address: string }): boolean {
   return plainHttpToPeer(peer.address);

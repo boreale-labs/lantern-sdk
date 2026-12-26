@@ -438,10 +438,11 @@ DiscoveryResponder::DiscoveryResponder(const Announced& announced, const Allocat
         reply_ = std::move(json);
 }
 
-DiscoveryResponder::DiscoveryResponder(String&& reply, const Allocator& allocator)
+DiscoveryResponder::DiscoveryResponder(String&& reply, bool tls, const Allocator& allocator)
     : allocator_(allocator)
     , reply_(std::move(reply))
     , peer_(true)
+    , tls_(tls)
     , sources_(allocator)
 {
 }
@@ -452,7 +453,7 @@ Result<DiscoveryResponder> DiscoveryResponder::for_peer(
     auto reply = peer_reply_text(peer, allocator);
     if (!reply)
         return std::unexpected(reply.error());
-    return DiscoveryResponder(std::move(*reply), allocator);
+    return DiscoveryResponder(std::move(*reply), peer.tls, allocator);
 }
 
 bool DiscoveryResponder::allowed(std::string_view from, Steady::time_point now)
@@ -497,6 +498,10 @@ std::optional<String> DiscoveryResponder::reply(
     std::span<const std::byte> datagram, std::string_view from, Steady::time_point now)
 {
     if (reply_.empty() || datagram.size() > max_discovery_datagram || !is_local_address(from))
+        return std::nullopt;
+    // A peer answers a link between two devices over HTTPS alone, once its user opened one (L-19.8-1,
+    // L-19.8-3)
+    if (peer_ && is_link_host(from) && !(links_ && tls_))
         return std::nullopt;
     if (!is_request(as_text(datagram), peer_) || !allowed(from, now))
         return std::nullopt;

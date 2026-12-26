@@ -13,7 +13,7 @@ import 'dart:math';
 import 'error.dart';
 import 'http.dart' show isLoopback;
 import 'offline.dart';
-import 'peers.dart' show Peer, plainHttpToPeer;
+import 'peers.dart' show Peer, nearPeer;
 import 'problem.dart';
 
 /// The consoles nearby that are asked for their card, of which [_consoles] at
@@ -86,8 +86,16 @@ final class Nearby {
   /// Whom the permit may go to, in order: its mirrors, then [consoles] of the
   /// network, over HTTPS alone (L-27.5-7), when the server lets consoles give;
   /// plain HTTP to a mirror on loopback, for tests. [kept] is `null` when no
-  /// permit is good for the file: the server alone is then asked.
-  Nearby(this.kept, List<Peer> consoles, String sha256, this._clock) {
+  /// permit is good for the file: the server alone is then asked. [link]: the
+  /// user opened or joined a link between two devices (§ 19.8), whose consoles
+  /// are then asked too (L-19.8-3).
+  Nearby(
+    this.kept,
+    List<Peer> consoles,
+    String sha256,
+    this._clock, {
+    bool link = false,
+  }) {
     final permit = kept;
     if (permit == null) {
       return;
@@ -113,7 +121,7 @@ final class Nearby {
             p.uid != null &&
             p.servers.contains(permit.says.uid) &&
             p.url.startsWith('https://') &&
-            plainHttpToPeer(p.address),
+            nearPeer(p.address, tls: true, link: link),
       );
       for (final peer in able.take(_candidates)) {
         add(peer.url, peer: peer);

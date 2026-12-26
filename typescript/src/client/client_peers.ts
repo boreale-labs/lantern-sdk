@@ -6,10 +6,11 @@ import {
   GRANT_HEADER,
   type GrantPayload,
   grantKey,
+  nearPeer,
   type Peer,
   type PeerChoice,
   type PeerPin,
-  peerOnLan,
+  peerOverLink,
   peerState,
   peerWarning,
   verifyGrant,
@@ -56,7 +57,8 @@ export abstract class ClientPeers extends ClientEvents {
    * as any answer of a peer. No credential of the server goes to it (L-19.1-2).
    */
   async peerHolds(peer: Peer, sha256: string, grant: string): Promise<boolean> {
-    if (!peerOnLan(peer)) return false; // the grant goes to no public address
+    // The grant goes to no public address, nor to a link that its user did not open, nor in the clear over one.
+    if (!nearPeer(peer.address, peer.tls, this.peerLinks)) return false;
     const transport = await this.openPeer(peer); // PeerRefused when its connection is not trusted: no grant went to it
     const request = this.elsewhereRequest("HEAD", blobUrl(peer.url, sha256), { [GRANT_HEADER]: grant });
     try {
@@ -75,7 +77,9 @@ export abstract class ClientPeers extends ClientEvents {
    * A transport to `peer` whose connection is judged before a grant or anything but the TLS handshake goes over
    * it (SPEC.md § 19.6, L-19.6-1): the peer is put in its state (`peerState()`), and a state that asks goes to
    * `askPeer`, which says trust once, pin or refuse. A client with no one to ask refuses (L-19.6-5). PeerRefused
-   * when the connection is not trusted; nothing was sent to the peer then.
+   * when the connection is not trusted; nothing was sent to the peer then. A peer that answers plain HTTP on a link
+   * between two devices is refused before all this: nobody is asked, and a `plain` pin is neither used nor kept for
+   * it (L-19.8-2).
    */
   protected async openPeer(peer: Peer): Promise<Transport> {
     if (!peer.tls) {
@@ -102,6 +106,12 @@ export abstract class ClientPeers extends ClientEvents {
 
   /** Puts the peer in its state and settles it: what is kept, what is asked, PeerRefused when it is not trusted. */
   protected async settlePeer(peer: Peer, presented: string | undefined): Promise<PeerChoice | "go-on"> {
+    if (peerOverLink(peer.address, peer.tls) === "refuse") {
+      throw new PeerRefused(
+        "unprotected",
+        `${peer.name}: it answers plain HTTP on a link between two devices, refused (SPEC.md § 19.8)`,
+      );
+    }
     // A peer with no uid has no pin to read or keep (L-19.5-6): nothing to serialize, and nothing is kept.
     const uid = peer.uid;
     if (uid === undefined) return this.#settle(peer, presented);

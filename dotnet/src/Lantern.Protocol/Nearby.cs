@@ -51,9 +51,10 @@ internal sealed class Nearby
     /// <summary>
     /// Whom the permit may go to, in order: its mirrors, then <paramref name="consoles"/> of the network, over HTTPS alone
     /// (L-27.5-7), when the server lets consoles give; plain HTTP to a mirror on loopback, for tests. <paramref name="kept"/> is
-    /// <c>null</c> when no permit is good for the file: the server alone is then asked.
+    /// <c>null</c> when no permit is good for the file: the server alone is then asked. <paramref name="link"/>: the user opened
+    /// or joined a link between two devices (§ 19.8), whose consoles are then asked too (L-19.8-3).
     /// </summary>
-    internal Nearby(KeptPermit? kept, IReadOnlyList<Peer> consoles, string sha256, TimeProvider time)
+    internal Nearby(KeptPermit? kept, IReadOnlyList<Peer> consoles, string sha256, TimeProvider time, bool link = false)
     {
         (Kept, Time) = (kept, time);
         if (kept is null)
@@ -73,7 +74,7 @@ internal sealed class Nearby
         if (kept.Peers)
         {
             foreach (var peer in consoles
-                .Where(p => p.Tls && p.Identified && p.Servers.Contains(kept.Says.Uid) && p.Url.StartsWith("https://", StringComparison.Ordinal) && PeerRules.PlainHttpToPeer(p.Address))
+                .Where(p => p.Tls && p.Identified && p.Servers.Contains(kept.Says.Uid) && p.Url.StartsWith("https://", StringComparison.Ordinal) && PeerRules.NearPeer(p.Address, true, link))
                 .Take(Candidates))
             {
                 Add(peer.Url, null, peer, sha256);

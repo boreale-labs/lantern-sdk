@@ -399,12 +399,18 @@ extension ClientRoutes on Client {
     final others = <Place>[];
     if (sources.peerTransport != null) {
       for (final peer in sources.peers) {
-        // A peer is on the LAN (§ 19.5): the grant goes to no public address
-        if (!plainHttpToPeer(peer.address)) {
+        // A peer is on the LAN (§ 19.5): the grant goes to no public address,
+        // and to a link between two devices only once its user opened one,
+        // over HTTPS (L-19.8-2, L-19.8-3)
+        if (!nearPeer(peer.address, tls: peer.tls, link: sources.peerLinks)) {
           continue;
         }
         try {
-          final target = blobUrl(peer.url, expected.sha256);
+          final target = blobUrl(
+            peer.url,
+            expected.sha256,
+            link: sources.peerLinks,
+          );
           others.add(Place(target, Via.peer, peer: peer));
         } on LanternException {
           continue;

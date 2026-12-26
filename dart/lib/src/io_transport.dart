@@ -14,7 +14,7 @@ import 'download.dart';
 import 'error.dart';
 import 'http.dart' show isLoopback;
 import 'limits.dart' show clip;
-import 'peers.dart' show PeerTransport, isPrivateAddress;
+import 'peers.dart' show PeerTransport, isLinkAddress, isPrivateAddress;
 import 'safe_files.dart';
 import 'spki.dart';
 import 'transport.dart';
@@ -304,9 +304,10 @@ final class IoSourceTransport implements SourceTransport {
   }) : _timeout = timeout,
        _vouched = IoTransport._made(true, null, ca, timeout, _direct);
 
-  // No proxy reaches a private network, and it would read the grant.
+  // No proxy reaches a private network or a link between two devices
+  // (§ 19.8), and it would read the grant.
   static bool _direct(String host) =>
-      isLoopback(host) || isPrivateAddress(host);
+      isLoopback(host) || isPrivateAddress(host) || isLinkAddress(host);
 
   @override
   Future<Response> send(

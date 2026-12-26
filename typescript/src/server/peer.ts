@@ -13,6 +13,8 @@
  *   names another file, or expired: 403 (L-19.4-1);
  * - a file it does not hold whole, checked: 404 (L-19.4-2);
  * - an address outside its own networks: 403 (L-19.4-3);
+ * - an address of a link between two devices (169.254.0.0/16, § 19.8): 403 unless its user opened one (`links`),
+ *   and over plain HTTP always (L-19.8-1, L-19.8-3);
  * - beyond `slots` downloads at once, or a few requests a second per
  *   address: 429 with Retry-After (L-19.4-4);
  * - errors as problem+json, never WWW-Authenticate: a peer takes no token (L-19.4-5).
@@ -47,7 +49,7 @@ import { packagesOf } from "../homebrew.ts";
 import { isLoopback } from "../http.ts";
 import { DATAGRAM, NAME, printable } from "../limits.ts";
 import { type Asked, awakeAndAsleep, type Holder, PERMIT_HEADER } from "../offline.ts";
-import { GRANT_HEADER, grantKey, plainHttpToPeer, verifyGrant } from "../peers.ts";
+import { GRANT_HEADER, grantKey, isLinkAddress, plainHttpToPeer, verifyGrant } from "../peers.ts";
 import { NonceCacheFull } from "../signatures.ts";
 import { short, spkiSha256 } from "../spki.ts";
 import { trimTrailingSlashes } from "../text.ts";
@@ -69,6 +71,12 @@ export interface PeerOptions {
    * from the Internet, it speaks HTTPS: listen() keeps plain HTTP to a private network.
    */
   mirror?: boolean;
+  /**
+   * Its user opened or joined a link between two devices (SPEC.md § 19.8), whose addresses (169.254.0.0/16) are
+   * then among its networks, over HTTPS alone (L-19.8-1). Off unless the app says so (L-19.8-3): a peer answers no
+   * such address by itself, and never one over plain HTTP; listen() then needs `tls`.
+   */
+  links?: boolean;
   /** Downloads at once, 1 to 8 (2). */
   slots?: number;
   /** Its base path (`/lantern`). */
@@ -117,6 +125,8 @@ export class PeerServer {
   readonly slots: number;
   /** Whether it is a mirror its server names, not a peer of the LAN. */
   readonly mirror: boolean;
+  /** Whether its user opened or joined a link between two devices, which it then answers over HTTPS (SPEC.md § 19.8). */
+  readonly links: boolean;
   readonly base: string;
   readonly name: string;
   readonly uid: string;
@@ -132,6 +142,7 @@ export class PeerServer {
 
   constructor(options: PeerOptions) {
     this.mirror = options.mirror ?? false;
+    this.links = options.links ?? false;
     const slots = options.slots ?? (this.mirror ? 8 : 2);
     if (!Number.isInteger(slots) || slots < 1 || slots > (this.mirror ? MIRROR_SLOTS : 8))
       throw new RangeError(`slots is 1 to 8 (SPEC.md § 19.4), to ${MIRROR_SLOTS} for a mirror`);
@@ -214,13 +225,24 @@ export class PeerServer {
     return this.#problem(request, 403, "forbidden", detail);
   }
 
+  /**
+   * An address of this device's networks; one of a link between two devices only when its user opened one (`links`),
+   * and over HTTPS alone (SPEC.md § 19.4, L-19.8-1, L-19.8-3).
+   */
+  #near(address: string, tls: boolean): boolean {
+    return isLocalAddress(address) && (!isLinkAddress(address) || (this.links && tls));
+  }
+
   async #answer(request: ServerRequest): Promise<{ response: ServerResponse; release: () => void }> {
     const none = (): void => undefined;
-    if (!this.mirror && !isLocalAddress(request.remote))
-      return {
-        response: this.#problem(request, 403, "forbidden", "A peer answers its own networks only."),
-        release: none,
-      };
+    const tls = request.scheme === "https";
+    if (!this.mirror && !this.#near(request.remote, tls)) {
+      const detail =
+        isLinkAddress(request.remote) && !tls // L-19.8-1
+          ? "A peer speaks HTTPS on a link between two devices."
+          : "A peer answers its own networks only.";
+      return { response: this.#problem(request, 403, "forbidden", detail), release: none };
+    }
     const wait = this.#limiter.hit(request.remote);
     if (wait > 0) {
       const slow = slowDown(wait, "Too many requests from this address.");
@@ -339,11 +361,15 @@ export class PeerServer {
    * With `tls` (a key and a certificate), it speaks HTTPS instead, on any
    * address of the device, never below TLS 1.2 (L-2-10), and its discovery
    * reply says `tls: true` and gives the `spki` of its certificate (§ 19.5, L-19.5-3).
+   * A peer whose user opened a link between two devices (`links`), or one at
+   * such a link's address, speaks HTTPS alone: RangeError without `tls` (L-19.8-1).
    */
   async listen(
     options: { host?: string; port?: number; tls?: https.ServerOptions } = {},
   ): Promise<{ url: string; port: number; close(): Promise<void> }> {
     const host = options.host ?? "127.0.0.1";
+    if (options.tls === undefined && (this.links || isLinkAddress(host)))
+      throw new RangeError(`${host}: HTTPS only on a link between two devices (169.254.0.0/16): give tls`);
     // Every address of the device ("0.0.0.0", "::") is allowed: a request from outside its networks is refused (403).
     if (options.tls === undefined && !plainHttpToPeer(host) && host !== "0.0.0.0" && host !== "::")
       throw new RangeError(`${host}: a peer speaks plain HTTP on a private network only`);
@@ -405,7 +431,7 @@ export class PeerServer {
 
   /** Its reply to a discovery datagram (§ 19.5): only to one that asks for peers, from its own networks. */
   reply(data: Uint8Array, address: string): Uint8Array | undefined {
-    if (this.mirror || data.length > DATAGRAM || !isLocalAddress(address)) return undefined; // a mirror is named, not found
+    if (this.mirror || data.length > DATAGRAM || !this.#near(address, this.#tls)) return undefined; // a mirror is named, not found
     let doc: unknown;
     try {
       doc = JSON.parse(fromUtf8(data));

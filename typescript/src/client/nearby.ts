@@ -18,7 +18,7 @@ import {
 import type { ChunksRef } from "../generated/models.ts";
 import { isLoopback } from "../http.ts";
 import { afterHolder, type KeptPermit, withoutServer } from "../offline.ts";
-import { type Peer, peerOnLan } from "../peers.ts";
+import { nearPeer, type Peer } from "../peers.ts";
 import { type Origin, patient, Route, type RouteHost, TooSlow } from "./route.ts";
 import type { Transport, TransportResponse } from "./transport.ts";
 
@@ -49,11 +49,14 @@ export interface Met {
 
 /**
  * Whom a permit may go to, in order (§ 27.6): its mirrors, then consoles of the network, over HTTPS alone (L-27.5-7),
- * when the server lets consoles give; plain HTTP to a mirror on loopback, for tests.
+ * when the server lets consoles give; plain HTTP to a mirror on loopback, for tests. `link`: the user opened or joined
+ * a link between two devices (§ 19.8), whose consoles are then asked too.
  */
-export function holdersOf(kept: KeptPermit, peers: readonly Peer[]): NearHolder[] {
+export function holdersOf(kept: KeptPermit, peers: readonly Peer[], link = false): NearHolder[] {
   const mirrors = kept.mirrors.filter((m) => m.url.startsWith("https://") || isLoopback(new URL(m.url).hostname));
-  const near = peers.filter((p) => p.tls && p.uid !== undefined && p.servers.includes(kept.uid) && peerOnLan(p));
+  const near = peers.filter(
+    (p) => p.tls && p.uid !== undefined && p.servers.includes(kept.uid) && nearPeer(p.address, true, link),
+  );
   return [
     ...mirrors.map(({ url, spki }) => ({ base: url, spki })),
     ...(kept.peers ? near.slice(0, CANDIDATES).map((peer) => ({ base: peer.url, peer })) : []),

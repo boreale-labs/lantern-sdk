@@ -40,6 +40,8 @@ A permit never goes over plain HTTP: give --tls-cert and --tls-key (loopback apa
 server each minute what was withdrawn, and serves nobody on a permit once that server refuses it. --state keeps
 what it learnt, so that it starts, and serves, while its server is away.
 
+With --links it answers a link between two devices too (169.254.0.0/16,
+§ 19.8), over HTTPS alone; without it, never.
 Plain HTTP only on a loopback or private address (§ 19.4); give
 --tls-cert and --tls-key elsewhere. It is off unless its user turns it on:
 an app starts a Peer when its user asks (Annex B.11), and stops it.
@@ -72,7 +74,7 @@ from lantern.digest import sha256_file, sha256_hex
 from lantern.discovery import PEER_SERVICE, PORT, IPVersion, dnssd_addresses, open_zeroconf
 from lantern.errors import PinMismatch, TransportError
 from lantern.errors import ProblemError as ServerProblem
-from lantern.grants import grant_key, is_private, read_grant
+from lantern.grants import grant_key, is_link, is_private, read_grant
 from lantern.homebrew import packages_of
 from lantern.http import JSON, Headers
 from lantern.limits import DATAGRAM, NAME, clip
@@ -188,6 +190,7 @@ class Peer(ThreadingHTTPServer):
         quiet: bool = True,
         rate: tuple[int, float] = RATE,
         mirror: bool = False,
+        links: bool = False,
         holder: Holder | None = None,
         card: Callable[[], str | None] | None = None,
         indexes: Mapping[str, bytes] | None = None,
@@ -198,7 +201,11 @@ class Peer(ThreadingHTTPServer):
 
         `mirror`: serve as a mirror its server names in its grants (SPEC.md § 19.7) instead of a peer of the LAN:
         whoever holds a grant is answered, on any network, and `slots` may be up to MIRROR_SLOTS. Behind a reverse
-        proxy every request comes from one address: raise `rate` with it."""
+        proxy every request comes from one address: raise `rate` with it.
+
+        `links`: its user opened or joined a link between two devices (SPEC.md § 19.8), whose addresses
+        (169.254.0.0/16) are then among its networks, over HTTPS alone (L-19.8-1). Off unless the app says so
+        (L-19.8-3): a peer answers no such address by itself, and never one over plain HTTP."""
         if tls is not None and (spki is None or not SHA256_HEX.match(spki)):
             raise ValueError(
                 "a peer that speaks HTTPS gives `spki`, the SHA-256 of its certificate's key (SPEC.md § 19.5)"
@@ -206,11 +213,13 @@ class Peer(ThreadingHTTPServer):
         if tls is None and spki is not None:
             raise ValueError("a peer that speaks plain HTTP gives no `spki`")
         host = address[0]
+        if tls is None and (links or is_link(host)):
+            raise ValueError("HTTPS only on a link between two devices (169.254.0.0/16): give a TLS context")
         if tls is None and host not in ("0.0.0.0", "::") and not is_private(host):  # noqa: S104 - its networks
             raise ValueError("plain HTTP only on a loopback or private address: give a TLS context")
         if not 1 <= slots <= (MIRROR_SLOTS if mirror else 8):
             raise ValueError(f"slots is 1 to 8 (SPEC.md § 19.5), to {MIRROR_SLOTS} for a mirror")
-        self.mirror = mirror
+        self.mirror, self.links = mirror, links
         if ":" in host:
             self.address_family = socket.AF_INET6
         super().__init__(address, _Handler)
@@ -239,9 +248,16 @@ class Peer(ThreadingHTTPServer):
     def port(self) -> int:
         return int(self.server_address[1])
 
+    def _near(self, address: str) -> bool:
+        """An address of this device's networks: a private one, or one of a link between two devices that its
+        user opened (`links`), which a peer answers over HTTPS alone (SPEC.md § 19.4, L-19.8-1)."""
+        return is_private(address) or (self.links and self.tls and is_link(address))
+
     def answer(self, request: ServerRequest) -> ServerResponse:
         """The answer to a request; ProblemError for a refusal."""
-        if not self.mirror and not is_private(request.remote):
+        if not self.mirror and not self._near(request.remote):
+            if is_link(request.remote) and not self.tls:  # L-19.8-1
+                raise ProblemError(403, "forbidden", "A peer speaks HTTPS on a link between two devices.")
             raise ProblemError(403, "forbidden", "A peer answers its own networks only.")
         wait = self.limiter.hit(request.remote)
         if wait:
@@ -351,7 +367,7 @@ class Peer(ThreadingHTTPServer):
         device's networks; None otherwise, and from a mirror, which its server names."""
         if self.mirror:
             return None
-        if len(data) > DATAGRAM or not is_private(address):
+        if len(data) > DATAGRAM or not self._near(address):
             return None
         try:
             doc: JSONValue = json.loads(data.decode("utf-8"))
@@ -624,6 +640,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="serve any network, as a mirror the server names in its grants (SPEC.md § 19.7)",
     )
+    p.add_argument(
+        "--links",
+        action="store_true",
+        help="answer a link between two devices too (169.254.0.0/16, SPEC.md § 19.8): with --tls-cert and --tls-key",
+    )
     p.add_argument("--discovery", action="store_true", help="answer discovery datagrams that ask for peers")
     p.add_argument("--discovery-port", type=int, default=PORT)
     p.add_argument(
@@ -651,6 +672,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error(f"--slots is 1 to 8, to {MIRROR_SLOTS} with --mirror")
     if args.mirror and (args.discovery or args.dns_sd):
         p.error("a mirror is named by its server, not found on the network: no --discovery nor --dns-sd")
+    if args.links and not args.tls_cert:
+        p.error("--links needs --tls-cert and --tls-key: a peer speaks HTTPS on a link between two devices")
     if args.offline and not (args.tls_cert or is_loopback(args.host)):
         p.error("--offline needs --tls-cert and --tls-key: a permit never goes over plain HTTP (SPEC.md § 27.4)")
     if (args.offline == "mirror") != args.mirror and args.offline:
@@ -737,6 +760,7 @@ def main(argv: list[str] | None = None) -> int:
             spki=spki,
             quiet=args.quiet,
             mirror=args.mirror,
+            links=args.links,
             uid=own_uid,
             holder=holder,
             card=link.card if link is not None else None,

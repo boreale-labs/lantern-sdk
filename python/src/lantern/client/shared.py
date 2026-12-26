@@ -23,7 +23,7 @@ from lantern.errors import (
     TransportError,
     UnexpectedResponse,
 )
-from lantern.grants import is_private, plain_http_to
+from lantern.grants import near_peer, plain_http_to
 from lantern.http import Headers
 from lantern.limits import UPLOAD_CHUNK
 from lantern.spki import CertificateError, spki_sha256
@@ -60,10 +60,12 @@ def mirror_sources(file: App | Package, mirrors: bool) -> list[Source]:
     return [Source(m.url, False, {}) for m in (file.mirrors or [])[:MAX_MIRRORS] if plain_http_to(m.url)]
 
 
-def peers_to_ask(hello: Handshake | None, peers: Sequence[FoundPeer]) -> list[FoundPeer]:
+def peers_to_ask(hello: Handshake | None, peers: Sequence[FoundPeer], *, link: bool = False) -> list[FoundPeer]:
     """The peers that serve this server's library, at most 2 (L-19.5-2). A peer is on the LAN (§ 19.5): one at
-    a public address an advertisement names is not asked, nor even connected to."""
-    return [p for p in peers if (hello is None or hello.uid in p.servers) and is_private(p.address)][:MAX_PEERS]
+    a public address an advertisement names is not asked, nor even connected to. `link`: the user opened or
+    joined a link between two devices (§ 19.8), whose peers are then asked too, over HTTPS alone (L-19.8-2)."""
+    near = [p for p in peers if (hello is None or hello.uid in p.servers) and near_peer(p.address, p.tls, link)]
+    return near[:MAX_PEERS]
 
 
 def peer_sources(
@@ -77,8 +79,13 @@ def peer_sources(
     vet_peers() decided, § 19.6)."""
     if grant is None:
         return []
-    # A peer is on the LAN (§ 19.5): the grant is not sent to a public address an advertisement names.
-    picked = [peer for peer in chosen if is_private(peer.address) and plain_http_to(peer.blob_url(file.sha256))]
+    # A peer is on the LAN (§ 19.5): the grant is not sent to a public address an advertisement names, nor in
+    # the clear over a link between two devices (L-19.8-2); `chosen` are those peers_to_ask() let through.
+    picked = [
+        peer
+        for peer in chosen
+        if near_peer(peer.address, peer.tls, link=True) and plain_http_to(peer.blob_url(file.sha256))
+    ]
     return [
         Source(peer.blob_url(file.sha256), True, {"Lantern-Grant": grant.grant}, (pins or {}).get(peer.url))
         for peer in picked

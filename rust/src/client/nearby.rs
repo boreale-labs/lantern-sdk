@@ -21,7 +21,7 @@ use crate::limits::CHUNK_INDEX;
 use crate::offline::{
     HolderStep, KeptPermit, ServerStep, after_holder, vouched_for, without_server,
 };
-use crate::peers::{Peer, plain_http_to_peer};
+use crate::peers::{Peer, near_peer};
 use crate::problem::ProblemKind;
 use crate::sources::MirrorMemory;
 use crate::transport::{Headers, Request, Response, Transport};
@@ -96,8 +96,10 @@ impl<'a> Near<'a> {
     /// `kept` is `None` when no permit is good for the file. Whom it may go to,
     /// in order: its mirrors, then `consoles` of the network, over HTTPS alone
     /// (L-27.5-7), when the server lets consoles give; plain HTTP to a mirror
-    /// on loopback, for tests.
-    pub fn new(kept: Option<&'a KeptPermit>, consoles: &[Peer], sha256: &str) -> Self {
+    /// on loopback, for tests. `link`: the user opened or joined a link between
+    /// two devices (SPEC.md § 19.8), whose consoles are then asked too
+    /// (L-19.8-3).
+    pub fn new(kept: Option<&'a KeptPermit>, consoles: &[Peer], sha256: &str, link: bool) -> Self {
         let mut near = Self {
             kept,
             holders: Vec::new(),
@@ -125,7 +127,7 @@ impl<'a> Near<'a> {
                     && p.uid.is_some()
                     && p.servers.contains(uid)
                     && p.url.starts_with("https://")
-                    && plain_http_to_peer(&p.address.to_string())
+                    && near_peer(&p.address.to_string(), true, link)
             };
             let some = consoles.iter().enumerate().filter(|(_, p)| may(p));
             for (rank, peer) in some.take(NEAR_CANDIDATES) {
@@ -685,7 +687,7 @@ mod tests {
             Vec::new(),
             &memory,
         );
-        route.near = Some(Near::new(Some(&kept), &[], &sha256));
+        route.near = Some(Near::new(Some(&kept), &[], &sha256, false));
         let mut cuts = Vec::new();
         while cuts.len() < 4 {
             let place = route.current();
@@ -703,5 +705,71 @@ mod tests {
             route.failed(&place, slow, Some(20_000.0)).unwrap();
         }
         assert_eq!(cuts, [60, 180, 420, 900]);
+    }
+
+    /// L-19.8-3 L-27.5-7: without its server too, a permit goes to a console
+    /// of a link between two devices only once its user opened one, and over
+    /// HTTPS alone.
+    #[test]
+    fn l_19_8_3_a_permit_goes_to_a_link_s_console_only_once_open() {
+        let key = DeviceKey::from_seed([7; 32]);
+        let sha256 = "ab".repeat(32);
+        let files = vec![sha256.clone()];
+        let says = PermitPayload {
+            account: "a_0123456789".to_owned(),
+            count: 1,
+            exp: 2000,
+            iat: 1000,
+            key: *key.public_key(),
+            root: files_root(&files),
+            uid: "0d9b7c52-3e18-4f6a-8b21-5c7d9e0f1a23".to_owned(),
+        };
+        let text = sign_permit(&key, &says).unwrap();
+        let mut kept = KeptPermit::new(&text, &says.uid, *key.public_key(), files).unwrap();
+        kept.peers = true;
+        let console = |address: &str, tls: bool, uid: &str| {
+            let scheme = if tls { "https" } else { "http" };
+            Peer {
+                address: address.parse().unwrap(),
+                port: 47116,
+                base: "/l".to_owned(),
+                tls,
+                uid: Some(uid.to_owned()),
+                name: "Noor's console".to_owned(),
+                slots: 1,
+                servers: vec![says.uid.clone()],
+                spki: tls.then(|| "ab".repeat(32)),
+                url: format!("{scheme}://{address}:47116/l"),
+            }
+        };
+        let found = [
+            console(
+                "169.254.12.34",
+                true,
+                "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b1",
+            ),
+            console(
+                "169.254.12.34",
+                false,
+                "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b2",
+            ),
+            console("192.168.1.20", true, "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b3"),
+            console("192.0.2.10", true, "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b4"),
+        ];
+        let asked = |kept: &KeptPermit, link: bool| -> Vec<String> {
+            let near = Near::new(Some(kept), &found, &sha256, link);
+            near.holders.iter().map(|h| h.base.clone()).collect()
+        };
+        assert_eq!(asked(&kept, false), ["https://192.168.1.20:47116/l"]);
+        assert_eq!(
+            asked(&kept, true),
+            [
+                "https://169.254.12.34:47116/l",
+                "https://192.168.1.20:47116/l"
+            ]
+        );
+        // A server that does not let consoles give: none, open or not.
+        kept.peers = false;
+        assert!(asked(&kept, true).is_empty());
     }
 }

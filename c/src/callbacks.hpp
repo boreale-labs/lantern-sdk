@@ -420,8 +420,8 @@ struct lantern_nearby_file
 
     lantern_nearby_file(lantern::SourceMemory& memory, lantern::DownloadTarget target,
         const lantern::KeptPermit* kept, std::span<const lantern::PeerEndpoint> peers, std::int64_t now,
-        lantern::Allocator allocator)
-        : file(memory, keep(target, allocator), kept, peers, now, allocator)
+        lantern::Allocator allocator, bool links)
+        : file(memory, keep(target, allocator), kept, peers, now, allocator, links)
     {
     }
 

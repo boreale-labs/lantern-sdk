@@ -548,6 +548,17 @@ from lantern.peer_trust import FilePeerPins
 client = LanternClient(url, peer_pins=FilePeerPins("peers.json"), peer_chooser=ask_the_user)
 ```
 
+Two consoles can join each other by a radio link of their own, with no router (§ 19.8). Its addresses
+(`169.254.0.0/16`) are among a device's networks over HTTPS alone, and only while the app says that its user
+opened or joined one: `LanternClient(…, peer_links=True)` (or `client.peer_links = True` for the time of the
+transfer) lets the client ask the link's peers, and `Peer(…, links=True)` (`--links`) lets a peer answer them;
+both are off by default (L-19.8-3). A peer that answers plain HTTP there is refused without a question, whatever
+`peer_links` says, and a `plain` pin is neither used nor kept for it (L-19.8-2); a `Peer` without a certificate
+neither starts on such an address nor answers one (L-19.8-1). `lantern.grants.peer_address()` says where an
+address stands (`"loopback"`, `"private"`, `"link"`, `"elsewhere"`), `peer_over_link()` what a client does of a
+peer there (test vectors: `vectors/peer-links.json`). Opening the link itself, on its user's request, is the
+app's.
+
 A peer's `uid` is the one it says itself: its reply's, or the `uid=` of its DNS-SD record
 (`Peer.advertise_dnssd()` gives it), never the instance name, `name` or the address (§ 19.5, L-19.5-4 to 6).
 A record whose `uid` is not a lower-case UUID, or that a reply from the same address contradicts, leaves

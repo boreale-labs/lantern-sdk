@@ -548,6 +548,24 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   alone and carries a request only over the key allowed. A peer's side:
   `peerReply` and `peerTxt` announce `spki` (required over HTTPS), and
   `peerTxt` its own `uid`.
+- **A link between two devices** (SPEC.md § 19.8): two consoles can join each
+  other by a radio link of their own, with no router. Its addresses
+  (`169.254.0.0/16`) are among a device's networks over HTTPS alone, and only
+  while the app says that its user opened or joined one:
+  `Sources(…, peerLinks: true)`, for the time of the transfer, lets the client
+  ask the link's peers (`downloadVia`, and `downloadWithoutServer` on a
+  permit), and `peerReply(…, links: true)` lets a peer answer their datagrams;
+  both are off by default (L-19.8-3). A peer that answers plain HTTP there is
+  refused without a question, whatever `peerLinks` says, and a `plain` pin is
+  neither used nor kept for it (L-19.8-2); `peerReply` throws for `links`
+  without `tls`, and a peer without a certificate stays silent to a link's
+  devices (L-19.8-1). `peerAddress` says where an address stands
+  (`PeerAddress`: loopback, private, link, elsewhere), `peerOverLink` what a
+  client does of a peer there, `nearPeer` whether it is one of the device's
+  networks, and `blobUrl(…, link: true)` gives a grant's address on a link
+  (test vectors: `vectors/peer-links.json`). `isPrivateAddress` is what it
+  was: never true on a link. Opening the link itself, on its user's request,
+  is the app's.
 - **Who a peer is** (SPEC.md § 19.5, L-19.5-4 to 6): a peer's `uid` is the one
   it says itself, the `uid=` of its DNS-SD record or its reply's, never the
   instance name, `name` or the address. `peerFromTxt(…, replyUid)` reads it

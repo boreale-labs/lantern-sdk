@@ -242,3 +242,24 @@ func TestPeerAnnouncesItsUIDAndOnlyAUUID(t *testing.T) {
 		}
 	}
 }
+
+// L-19.8-2: a reply that says plain HTTP from an address of a link between two devices (SPEC.md
+// § 19.8) is not read: plain HTTP is never spoken there. One that says HTTPS is a hint as any other;
+// the client asks it only once its user opened the link (client.Options.PeerLinks, L-19.8-3).
+func TestL19_8_2APlainReplyFromALinkIsNotRead(t *testing.T) {
+	for _, address := range []string{"169.254.12.34", "169.254.0.1", "169.254.255.254"} {
+		if discovery.ReadPeerReply([]byte(peerReply), address) != nil {
+			t.Errorf("a plain peer at %s was read", address)
+		}
+		if discovery.PeerFromTXT(address, 47116, map[string]string{"servers": "s1", "path": "/lantern", "v": "1", "tls": "0"}, "Lea's Switch") != nil {
+			t.Errorf("a plain advertisement at %s was read", address)
+		}
+	}
+	if discovery.ReadPeerReply([]byte(peerReply), "192.168.1.20") == nil {
+		t.Error("a plain peer of a home's network was not read")
+	}
+	secure := strings.Replace(peerReply, `"tls":false`, `"tls":true,"spki":"`+strings.Repeat("ab", 32)+`"`, 1)
+	if p := discovery.ReadPeerReply([]byte(secure), "169.254.12.34"); p == nil || p.URL != "https://169.254.12.34:47116/lantern" || !p.TLS {
+		t.Errorf("an HTTPS peer of a link: %+v", p)
+	}
+}

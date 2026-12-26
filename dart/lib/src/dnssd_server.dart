@@ -118,14 +118,17 @@ Uint8List? discoveryReply({
 /// The reply of a peer to one datagram [data] from [address] (SPEC.md § 19.5),
 /// or `null` to stay silent: only a datagram that asks for peers
 /// (`"peers":true`), from a local address, a few times a second at most, and
-/// only from a peer that is on [on] (L-19.5-1).
+/// only from a peer that is on [on] (L-19.5-1). A device of a link between
+/// two devices (SPEC.md § 19.8, `169.254.0.0/16`) is answered only by a peer
+/// whose user opened or joined one ([links], off unless the app says so:
+/// L-19.8-3), and that speaks HTTPS (L-19.8-1).
 ///
 /// A peer that speaks HTTPS ([tls]) gives [spki], the SHA-256 of the DER
 /// `SubjectPublicKeyInfo` of the certificate it serves, 64 lower-case hex
 /// digits (L-19.5-3); one that speaks plain HTTP gives none.
 ///
-/// Throws an [ArgumentError] for a peer with [tls] and no valid [spki], or
-/// with [spki] and no [tls].
+/// Throws an [ArgumentError] for a peer with [tls] and no valid [spki], with
+/// [spki] and no [tls], or with [links] and no [tls].
 Uint8List? peerReply({
   required String uid,
   required String name,
@@ -140,9 +143,22 @@ Uint8List? peerReply({
   required int now,
   String? spki,
   bool on = true,
+  bool links = false,
 }) {
   _checkPeerKey(tls, spki);
+  if (links && !tls) {
+    throw ArgumentError.value(
+      links,
+      'links',
+      'HTTPS only on a link between two devices (169.254.0.0/16, L-19.8-1)',
+    );
+  }
   if (!on || data.length > datagram || !isLocalAddress(address)) {
+    return null;
+  }
+  // Closed unless its user opened a link, and never over plain HTTP
+  // (L-19.8-1, L-19.8-3)
+  if (isLinkAddress(address) && !(links && tls)) {
     return null;
   }
   Object? doc;

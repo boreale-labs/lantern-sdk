@@ -53,9 +53,12 @@ class NearbyFile
     // server alone. `peers` are the consoles found on the network
     // (peer_serves() says which take this server's grants): those that speak
     // HTTPS and say their uid may be asked, when the server lets consoles give.
-    // `now` is the server's time (Client::server_time()).
+    // `now` is the server's time (Client::server_time()). `link`: the user
+    // opened or joined a link between two devices (§ 19.8), whose consoles
+    // (169.254.0.0/16) may then be asked too; off unless the app says so
+    // (L-19.8-3).
     NearbyFile(SourceMemory& memory, const DownloadTarget& target, const KeptPermit* kept,
-        std::span<const PeerEndpoint> peers, std::int64_t now, Allocator allocator = {});
+        std::span<const PeerEndpoint> peers, std::int64_t now, Allocator allocator = {}, bool link = false);
     NearbyFile(const NearbyFile&)            = delete;
     NearbyFile& operator=(const NearbyFile&) = delete;
     NearbyFile(NearbyFile&&)                 = delete;

@@ -235,6 +235,7 @@ class LanternClient:
         peer_transport: Transport | None = None,
         peer_pins: PeerPins | None = None,
         peer_chooser: PeerChooser | None = None,
+        peer_links: bool = False,
         mirror_memory: MirrorMemory | None = None,
         on_pace: OnPace | None = None,
         patience: float = PATIENCE,
@@ -280,6 +281,10 @@ class LanternClient:
         #: connection cannot be trusted: without a chooser, such a peer is refused (L-19.6-5).
         self.peer_pins: PeerPins = peer_pins if peer_pins is not None else MemoryPeerPins()
         self.peer_chooser = peer_chooser
+        #: Whether this device's user opened or joined a link between two devices (SPEC.md § 19.8): its peers,
+        #: at 169.254.0.0/16, are then asked too, over HTTPS alone. Off unless the app says so, for the time of
+        #: the transfer its user chose (L-19.8-3); a peer that answers plain HTTP there is refused either way.
+        self.peer_links = peer_links
         #: What was learnt of the mirrors its grants name (SPEC.md § 19.7): who lied, how fast each is.
         self.mirror_memory = mirror_memory or MirrorMemory()
         #: Hears what a server or a mirror says that slows a file (SPEC.md § 6.7), and each second of a wait it asked
@@ -703,7 +708,7 @@ class LanternClient:
         """Where the exact bytes of `file` are read (SPEC.md § 19): the sources its grant names (§ 19.7), its
         mirrors, 8 at most, 2 peers at most, plain HTTP only to a private network (L-19.2-1, L-19.4-6,
         L-19.5-2), and the server last. The grant is asked for once, for a server whose handshake offers them."""
-        vetted = self.vet_peers(peers_to_ask(self.core.hello, peers))
+        vetted = self.vet_peers(peers_to_ask(self.core.hello, peers, link=self.peer_links))
         if vetted and self.core.hello is None:
             self.handshake()
         hello = self.core.hello
@@ -2100,6 +2105,7 @@ class LanternClient:
             now=self.core.now,
             peers=peers,
             patience=self.patience,
+            link=self.peer_links,
         )
 
     def download_without_server(

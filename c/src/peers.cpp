@@ -447,6 +447,53 @@ LANTERN_API bool lantern_is_private_host(const char* host)
     return lantern::is_private_host(text(host));
 }
 
+LANTERN_API lantern_peer_address lantern_peer_address_of(const char* host)
+{
+    const auto stands = lantern::peer_address(text(host));
+    if (!stands)
+        return LANTERN_PEER_ADDRESS_NONE;
+    switch (*stands)
+    {
+        case lantern::PeerAddress::loopback:
+            return LANTERN_PEER_ADDRESS_LOOPBACK;
+        case lantern::PeerAddress::private_network:
+            return LANTERN_PEER_ADDRESS_PRIVATE;
+        case lantern::PeerAddress::link:
+            return LANTERN_PEER_ADDRESS_LINK;
+        case lantern::PeerAddress::elsewhere:
+            break;
+    }
+    return LANTERN_PEER_ADDRESS_ELSEWHERE;
+}
+
+LANTERN_API bool lantern_is_link_host(const char* host)
+{
+    return lantern::is_link_host(text(host));
+}
+
+LANTERN_API lantern_peer_over_link lantern_peer_over_link_of(const char* address, bool tls)
+{
+    return lantern::peer_over_link(text(address), tls) == lantern::PeerOverLink::refuse
+        ? LANTERN_PEER_OVER_LINK_REFUSE
+        : LANTERN_PEER_OVER_LINK_STATES;
+}
+
+LANTERN_API bool lantern_near_peer(const char* address, bool tls, bool link)
+{
+    return lantern::near_peer(text(address), tls, link);
+}
+
+LANTERN_API void lantern_client_set_peer_links(lantern_client* client, bool links)
+{
+    if (client != nullptr)
+        client->client.set_peer_links(links);
+}
+
+LANTERN_API bool lantern_client_peer_links(const lantern_client* client)
+{
+    return client != nullptr && client->client.peer_links();
+}
+
 LANTERN_API lantern_str lantern_discovery_request_peers(void)
 {
     const std::string_view request = lantern::discovery_request(true);
@@ -555,6 +602,12 @@ LANTERN_API bool lantern_peer_responder_reply(
     return true;
 }
 
+LANTERN_API void lantern_peer_responder_set_links(lantern_peer_responder* responder, bool links)
+{
+    if (responder != nullptr)
+        responder->responder.set_links(links);
+}
+
 LANTERN_API lantern_status lantern_peer_gate_create(const lantern_grant_key* servers, size_t server_count,
     const lantern_held_files_callbacks* files, lantern_clock* clock, const lantern_peer_limits* limits,
     const lantern_allocator* allocator, lantern_peer_gate** out, lantern_error* error)
@@ -584,6 +637,12 @@ LANTERN_API void lantern_peer_gate_set_enabled(lantern_peer_gate* gate, bool ena
 {
     if (gate != nullptr)
         gate->gate.set_enabled(enabled);
+}
+
+LANTERN_API void lantern_peer_gate_set_links(lantern_peer_gate* gate, bool links)
+{
+    if (gate != nullptr)
+        gate->gate.set_links(links);
 }
 
 LANTERN_API void lantern_peer_gate_set_offline(lantern_peer_gate* gate, lantern_offline_holder* holder)

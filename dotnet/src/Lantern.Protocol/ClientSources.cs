@@ -34,6 +34,13 @@ public sealed record Sources
     public ITransport? PeerTransport { get; init; }
 
     /// <summary>
+    /// Whether this device's user opened or joined a link between two devices (SPEC.md § 19.8): the link's peers
+    /// (<c>169.254.0.0/16</c>) are then asked too, over HTTPS alone (L-19.8-2). Off unless the app says so, for the transfer
+    /// its user chose (L-19.8-3).
+    /// </summary>
+    public bool PeerLinks { get; init; }
+
+    /// <summary>
     /// The transport that reaches the mirrors; it must check certificates as a browser does. The file's own mirrors
     /// (§ 19.2) are tried after the peers.
     /// </summary>
@@ -66,8 +73,9 @@ public sealed partial class LanternClient
     private const int MaxPeers = 2;
 
     // The peers that take this server's grants and are on the LAN (§ 19.5): the grant goes to no public address an
-    // advertisement names. At most MaxPeers, in order.
-    private static List<Peer> PeersToAsk(string? uid, IReadOnlyList<Peer> peers)
+    // advertisement names. At most MaxPeers, in order. `link`: the user opened or joined a link between two devices
+    // (§ 19.8), whose peers are then asked too, over HTTPS alone (L-19.8-2, L-19.8-3).
+    internal static List<Peer> PeersToAsk(string? uid, IReadOnlyList<Peer> peers, bool link = false)
     {
         var chosen = new List<Peer>();
         foreach (var peer in peers)
@@ -77,7 +85,7 @@ public sealed partial class LanternClient
                 break;
             }
 
-            if (uid is not null && peer.Servers.Contains(uid) && PeerRules.PlainHttpToPeer(peer.Address))
+            if (uid is not null && peer.Servers.Contains(uid) && PeerRules.NearPeer(peer.Address, peer.Tls, link))
             {
                 chosen.Add(peer);
             }

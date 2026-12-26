@@ -28,7 +28,7 @@ use crate::generated::models::{App, ChunksRef, Grant, Mirror};
 use crate::peer_trust::{PeerAsker, PeerDecision, PeerPins, decide_peer};
 use crate::peers::{
     GRANT_HEADER, GRANT_LIFETIME_LIMIT, GRANT_LIMIT, Peer, blob_url, grant_key, lower_hex,
-    plain_http_to_peer, usable_mirrors, verify_grant,
+    near_peer, usable_mirrors, verify_grant,
 };
 use crate::problem::problem_error;
 use crate::sources::MirrorMemory;
@@ -116,6 +116,7 @@ pub struct Sources<'a> {
     pub(super) named: Option<(&'a dyn SourceTransport, &'a MirrorMemory)>,
     pub(super) chunks: Option<&'a ChunksRef>,
     pub(super) reading: Reading,
+    pub(super) peer_links: bool,
 }
 
 impl std::fmt::Debug for Sources<'_> {
@@ -151,6 +152,17 @@ impl<'a> Sources<'a> {
         self.peers = peers;
         self.peer_transport = Some(transport);
         self.peer_pins = Some(pins);
+        self
+    }
+
+    /// Whether this device's user opened or joined a link between two devices
+    /// (SPEC.md § 19.8): its peers, at `169.254.0.0/16`, are then asked too,
+    /// over HTTPS alone (L-19.8-2). Off by default, and nothing turns it on
+    /// but the application, for the time of the transfer its user chose
+    /// (L-19.8-3).
+    #[must_use]
+    pub fn with_peer_links(mut self, links: bool) -> Self {
+        self.peer_links = links;
         self
     }
 
@@ -501,11 +513,12 @@ impl<T: Transport> Client<T> {
         if let (Some(transport), Some(pins), Some(grant)) =
             (sources.peer_transport, sources.peer_pins, granted.grant)
         {
-            // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
+            // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not,
+            // and to a link between two devices only once its user opened one, over HTTPS (§ 19.8).
             for peer in sources
                 .peers
                 .iter()
-                .filter(|p| plain_http_to_peer(&p.address.to_string()))
+                .filter(|p| near_peer(&p.address.to_string(), p.tls, sources.peer_links))
             {
                 let Ok(target) = blob_url(&peer.url, expected.sha256) else {
                     continue;
@@ -610,9 +623,10 @@ impl<T: Transport> Client<T> {
     ) -> Result<Route<'a>> {
         let mut others = Vec::new();
         if sources.peer_transport.is_some() && sources.peer_pins.is_some() {
-            // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not.
+            // A peer is on the LAN (§ 19.5): the grant goes to no public address, `tls=1` or not,
+            // and to a link between two devices only once its user opened one, over HTTPS (§ 19.8).
             for (rank, peer) in sources.peers.iter().enumerate() {
-                if plain_http_to_peer(&peer.address.to_string())
+                if near_peer(&peer.address.to_string(), peer.tls, sources.peer_links)
                     && let Ok(url) = blob_url(&peer.url, expected.sha256)
                 {
                     others.push(Place {

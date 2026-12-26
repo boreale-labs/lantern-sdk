@@ -200,12 +200,13 @@ func (c *Client) OpenMirror(ctx context.Context, address string, size int64, sha
 }
 
 // OpenPeer opens a file on a peer (SPEC.md § 19.4) with the grant the server gave for it (Grant),
-// from byte offset like OpenFile. Only the grant goes to the peer.
+// from byte offset like OpenFile. Only the grant goes to the peer. A peer of a link between two
+// devices (§ 19.8) is opened over HTTPS alone, and only with Options.PeerLinks (L-19.8-2, L-19.8-3).
 func (c *Client) OpenPeer(ctx context.Context, peer *lantern.Peer, grant string, size int64, sha string, offset int64, prefix *lantern.Sha256) (*File, error) {
 	if peer == nil || peer.URL == "" {
 		return nil, errors.New("lantern: no peer")
 	}
-	if err := checkPeerURL(peer.URL); err != nil {
+	if err := checkPeerURL(peer.URL, c.PeerLinks()); err != nil {
 		return nil, err
 	}
 	target, err := lantern.BlobURL(peer.URL, sha)
@@ -227,16 +228,20 @@ func (c *Client) OpenPeer(ctx context.Context, peer *lantern.Peer, grant string,
 // checkPeerURL refuses a peer address that is not an http or https URL with a host and no
 // credentials in it: a peer's address comes from the network, and only the grant goes to it.
 // A peer is on the LAN (SPEC.md § 19.5): the grant is not sent to a name or to a public address,
-// `tls=1` or not.
-func checkPeerURL(raw string) error {
+// `tls=1` or not. link is whether the user opened or joined a link between two devices (§ 19.8):
+// its addresses are then let through too, over HTTPS alone (L-19.8-2, L-19.8-3).
+func checkPeerURL(raw string, link bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
 		return fmt.Errorf("lantern: peer address %q is not an http(s) URL with a host and no credentials", lantern.Clip(raw, 80))
 	}
-	if !lantern.PlainHTTPToPeer(u.Hostname()) {
-		return fmt.Errorf("lantern: peer address %q is not an address of a private network (SPEC.md § 19.5)", lantern.Clip(raw, 80))
+	if lantern.NearPeer(u.Hostname(), u.Scheme == "https", link) {
+		return nil
 	}
-	return nil
+	if lantern.IsLinkAddress(u.Hostname()) {
+		return fmt.Errorf("lantern: peer address %q is of a link between two devices: HTTPS alone, and only once its user opened one (SPEC.md § 19.8)", lantern.Clip(raw, 80))
+	}
+	return fmt.Errorf("lantern: peer address %q is not an address of a private network (SPEC.md § 19.5)", lantern.Clip(raw, 80))
 }
 
 // Sources are where DownloadVia looks for a file before it asks the server. The mirrors that the

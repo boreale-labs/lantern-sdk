@@ -179,10 +179,112 @@ fn private_v6(address: Ipv6Addr) -> bool {
 }
 
 /// Whether plain HTTP may go to `host`: a private network's (SPEC.md § 19.2),
-/// or loopback (§ 2, for testing).
+/// or loopback (§ 2, for testing); never an address of a link between two
+/// devices (§ 19.8), where plain HTTP is not spoken.
 #[must_use]
 pub fn plain_http_to_peer(host: &str) -> bool {
     is_private_address(host) || is_loopback(host)
+}
+
+/// Where a peer's address stands (SPEC.md § 19.2, § 19.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PeerAddress {
+    /// Loopback, which § 2 opens to plain HTTP for testing.
+    Loopback,
+    /// A private network of § 19.2.
+    Private,
+    /// A link between two devices, `169.254.0.0/16` (§ 19.8): HTTPS alone.
+    Link,
+    /// Any other address.
+    Elsewhere,
+}
+
+impl PeerAddress {
+    /// Its name in the test vectors: `loopback`, `private`, `link` or
+    /// `elsewhere`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Loopback => "loopback",
+            Self::Private => "private",
+            Self::Link => "link",
+            Self::Elsewhere => "elsewhere",
+        }
+    }
+}
+
+/// Where `host` (an address, IPv6 in brackets or not) stands (SPEC.md § 19.2,
+/// § 19.8); `None` for what is no address: a name, which a resolver could
+/// point anywhere. Test vectors: `vectors/peer-links.json`.
+#[must_use]
+pub fn peer_address(host: &str) -> Option<PeerAddress> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let bare = bare.split('%').next().unwrap_or(bare);
+    // A socket bound to `::` shows an IPv4 client as `::ffff:a.b.c.d`.
+    let address = match bare.parse::<IpAddr>().ok()? {
+        IpAddr::V6(a) => a.to_ipv4_mapped().map_or(IpAddr::V6(a), IpAddr::V4),
+        v4 @ IpAddr::V4(_) => v4,
+    };
+    Some(if address.is_loopback() {
+        PeerAddress::Loopback
+    } else if is_private_address(bare) {
+        PeerAddress::Private
+    } else if matches!(address, IpAddr::V4(a) if a.is_link_local()) {
+        PeerAddress::Link
+    } else {
+        PeerAddress::Elsewhere
+    })
+}
+
+/// Whether `host` is an address of a link between two devices (SPEC.md
+/// § 19.8, `169.254.0.0/16`): HTTPS alone.
+#[must_use]
+pub fn is_link_address(host: &str) -> bool {
+    peer_address(host) == Some(PeerAddress::Link)
+}
+
+/// What a client does of a peer before § 19.6's states (SPEC.md § 19.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OverLink {
+    /// Refused, with no question to its user and no pin used or kept
+    /// (L-19.8-2).
+    Refuse,
+    /// § 19.6 and § 27.5 as they are.
+    States,
+}
+
+impl OverLink {
+    /// Its name in the test vectors: `refuse` or `states`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refuse => "refuse",
+            Self::States => "states",
+        }
+    }
+}
+
+/// What a client does of a peer at `address` before § 19.6's states (SPEC.md
+/// § 19.8): [`OverLink::Refuse`] for one that answers plain HTTP on a link
+/// between two devices (L-19.8-2), [`OverLink::States`] otherwise.
+#[must_use]
+pub fn peer_over_link(address: &str, tls: bool) -> OverLink {
+    if is_link_address(address) && !tls {
+        OverLink::Refuse
+    } else {
+        OverLink::States
+    }
+}
+
+/// Whether a peer at `address` is one of this device's networks to a client:
+/// a private network (or loopback), or, when its user opened or joined a link
+/// between two devices (`link`, off unless the application says so:
+/// L-19.8-3), an address of that link over HTTPS (L-19.8-1, L-19.8-2).
+#[must_use]
+pub fn near_peer(address: &str, tls: bool, link: bool) -> bool {
+    plain_http_to_peer(address) || (link && tls && is_link_address(address))
 }
 
 /// Whether a client may read a mirror at `address` (SPEC.md § 19.2,

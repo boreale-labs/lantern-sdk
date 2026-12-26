@@ -25,7 +25,7 @@ from lantern.client.tls import fetch_certificate, verified_context
 from lantern.client.transport import Request
 from lantern.discovery import FoundPeer
 from lantern.errors import IntegrityError, PinMismatch, ProblemError, TransportError, UnexpectedResponse
-from lantern.grants import is_private
+from lantern.grants import near_peer
 from lantern.offline import KeptPermit, after_holder, is_loopback, vouched_for, without_server
 from lantern.signatures import DeviceKey
 from lantern.spki import CertificateError, spki_sha256
@@ -61,15 +61,18 @@ class NearHolder:
         return self.base.startswith("https://")
 
 
-def holders_of(kept: KeptPermit, peers: Sequence[FoundPeer]) -> list[NearHolder]:
+def holders_of(kept: KeptPermit, peers: Sequence[FoundPeer], *, link: bool = False) -> list[NearHolder]:
     """Whom a permit may go to, in order (§ 27.6): its mirrors, then consoles of the network, over HTTPS alone
-    (L-27.5-7), when the server lets consoles give; plain HTTP to a mirror on loopback, for tests."""
+    (L-27.5-7), when the server lets consoles give; plain HTTP to a mirror on loopback, for tests. `link`: the
+    user opened or joined a link between two devices (§ 19.8), whose consoles are then asked too."""
     found = [
         NearHolder(m.url, m.spki)
         for m in kept.mirrors
         if m.url.startswith("https://") or is_loopback(urlsplit(m.url).hostname)
     ]
-    near = [p for p in peers if p.tls and p.uid is not None and kept.uid in p.servers and is_private(p.address)]
+    near = [
+        p for p in peers if p.tls and p.uid is not None and kept.uid in p.servers and near_peer(p.address, True, link)
+    ]
     return found + ([NearHolder(p.url, None, p) for p in near[:CANDIDATES]] if kept.peers else [])
 
 
@@ -87,11 +90,14 @@ class Nearby(Route):
         now: object,
         peers: Sequence[FoundPeer] = (),
         patience: float = PATIENCE,
+        link: bool = False,
     ) -> None:
         super().__init__(file, memory=memory, now=now, patience=patience)  # type: ignore[arg-type]
         self.kept, self.device, self.patience = kept, device, patience
         usable = kept is not None and kept.good(self.now()) and kept.lists(file.sha256)
-        self._near = {self._url(h): h for h in (holders_of(kept, peers) if kept is not None and usable else [])}
+        self._near = {
+            self._url(h): h for h in (holders_of(kept, peers, link=link) if kept is not None and usable else [])
+        }
         self._last: list[str] = []  # those that are slow, after the others
         self._cuts = 0  # how often the only one left was cut to try the server
         self._server_at = self._asked = float("-inf")

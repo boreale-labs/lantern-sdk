@@ -268,7 +268,7 @@ public sealed partial class LanternClient
         var expected = new Expected(app.Sha256, app.Size);
         return new Route(this, OnOriginUrl(app.File, "a file"), expected, sources, [])
         {
-            Nearby = new Nearby(good, sources.Peers, app.Sha256, sources.Memory?.Time ?? TimeProvider.System),
+            Nearby = new Nearby(good, sources.Peers, app.Sha256, sources.Memory?.Time ?? TimeProvider.System, sources.PeerLinks),
         };
     }
 

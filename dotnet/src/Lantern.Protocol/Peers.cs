@@ -36,6 +36,32 @@ public sealed record Peer(string Address, int Port, string Base, bool Tls, strin
     public bool Identified => !string.IsNullOrEmpty(Uid);
 }
 
+/// <summary>Where a peer's address stands (SPEC.md § 19.2, § 19.8). Test vectors: <c>vectors/peer-links.json</c>.</summary>
+public enum PeerAddressKind
+{
+    /// <summary>Loopback, which § 2 opens to plain HTTP for testing.</summary>
+    Loopback,
+
+    /// <summary>A private network of § 19.2.</summary>
+    Private,
+
+    /// <summary>A link between two devices, <c>169.254.0.0/16</c> (§ 19.8): one of a device's networks, over HTTPS alone.</summary>
+    Link,
+
+    /// <summary>Any other address.</summary>
+    Elsewhere,
+}
+
+/// <summary>What a client does of a peer before § 19.6's states (SPEC.md § 19.8).</summary>
+public enum PeerOverLink
+{
+    /// <summary>§ 19.6 and § 27.5 apply as they are.</summary>
+    States = 0,
+
+    /// <summary>The peer is refused, with no question to the user and no pin used or kept (L-19.8-2).</summary>
+    Refuse,
+}
+
 /// <summary>
 /// Mirrors, grants and peers (SPEC.md § 19): what a client checks of a mirror's address, what a grant says and whether
 /// it verifies, and the addresses a peer is reached at.
@@ -328,8 +354,55 @@ public static class PeerRules
             : (bytes[0] & 0xfe) == 0xfc || (bytes[0] == 0xfe && (bytes[1] & 0xc0) == 0x80);
     }
 
-    /// <summary>Whether plain HTTP may go to <paramref name="host"/>: a private network's (SPEC.md § 19.2), or loopback (§ 2, for testing).</summary>
+    /// <summary>
+    /// Whether plain HTTP may go to <paramref name="host"/>: a private network's (SPEC.md § 19.2), or loopback (§ 2, for testing).
+    /// Never an address of a link between two devices (§ 19.8), where plain HTTP is never spoken (L-19.8-2).
+    /// </summary>
     public static bool PlainHttpToPeer(string host) => IsPrivateAddress(host) || Origins.IsLoopback(host);
+
+    /// <summary>
+    /// Where a peer's address stands (SPEC.md § 19.2, § 19.8); <c>null</c> for what is no address: a name, which a resolver
+    /// could point anywhere. Test vectors: <c>vectors/peer-links.json</c>.
+    /// </summary>
+    public static PeerAddressKind? AddressKind(string host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        if (IpBytes(host) is not { } bytes)
+        {
+            return null;
+        }
+
+        if (Origins.IsLoopback(host) || (bytes.Length == 16 && MappedV4(bytes) && bytes[12] == 127))
+        {
+            return PeerAddressKind.Loopback;
+        }
+
+        if (IsPrivateAddress(host))
+        {
+            return PeerAddressKind.Private;
+        }
+
+        // A socket bound to "::" shows an IPv4 client as ::ffff:a.b.c.d.
+        var v4 = bytes.Length == 4 ? bytes.AsSpan() : MappedV4(bytes) ? bytes.AsSpan(12) : default;
+        return v4.Length == 4 && v4[0] == 169 && v4[1] == 254 ? PeerAddressKind.Link : PeerAddressKind.Elsewhere;
+    }
+
+    /// <summary>Whether <paramref name="host"/> is an address of a link between two devices (SPEC.md § 19.8, <c>169.254.0.0/16</c>): HTTPS alone.</summary>
+    public static bool IsLinkAddress(string host) => AddressKind(host) == PeerAddressKind.Link;
+
+    /// <summary>
+    /// What a client does of a peer at <paramref name="address"/> before § 19.6's states (SPEC.md § 19.8):
+    /// <see cref="PeerOverLink.Refuse"/> one that answers plain HTTP on a link between two devices (L-19.8-2),
+    /// <see cref="PeerOverLink.States"/> otherwise.
+    /// </summary>
+    public static PeerOverLink OverLink(string address, bool tls) => !tls && IsLinkAddress(address) ? PeerOverLink.Refuse : PeerOverLink.States;
+
+    /// <summary>
+    /// Whether a peer at <paramref name="address"/> is of one of this device's networks to a client: a private network, or, when
+    /// its user opened or joined a link between two devices (<paramref name="link"/>, off unless the app says so: L-19.8-3), an
+    /// address of that link over HTTPS (L-19.8-1, L-19.8-2).
+    /// </summary>
+    public static bool NearPeer(string address, bool tls, bool link = false) => PlainHttpToPeer(address) || (link && tls && IsLinkAddress(address));
 
     /// <summary>
     /// Whether a client may read a mirror at <paramref name="address"/> (SPEC.md § 19.2, L-19.2-1): absolute,
@@ -435,10 +508,11 @@ public static class PeerRules
 
     /// <summary>
     /// The address of a file on a peer: <c>&lt;peer base&gt;/v1/blobs/sha256/&lt;hex&gt;</c>. The peer's own address is
-    /// checked again: a grant never goes to an address outside a private network, <c>https</c> or not (L-19.4-6, § 19.5).
+    /// checked again: a grant never goes to an address outside a private network, <c>https</c> or not (L-19.4-6, § 19.5),
+    /// but to one of a link between two devices over <c>https</c>, never in the clear (§ 19.8, L-19.8-2).
     /// </summary>
     /// <exception cref="DocumentException">A <paramref name="sha256"/> that is not 64 lower-case hex digits or an address that is not a peer's.</exception>
-    /// <exception cref="InsecureTransportException">An address that is not of a private network.</exception>
+    /// <exception cref="InsecureTransportException">An address that is not of a private network, or plain HTTP on a link between two devices.</exception>
     public static string BlobUrl(string peer, string sha256)
     {
         ArgumentNullException.ThrowIfNull(peer);
@@ -461,7 +535,12 @@ public static class PeerRules
         }
 
         // A peer is on the LAN (SPEC.md § 19.5): the grant goes to no name and no public address, `tls=1` or not.
-        if (!PlainHttpToPeer(parsed.Host))
+        if (OverLink(parsed.Host, parsed.Scheme == "https") == PeerOverLink.Refuse)
+        {
+            throw new InsecureTransportException(parsed.Host + ": a grant never goes over plain HTTP on a link between two devices (SPEC.md § 19.8)");
+        }
+
+        if (!NearPeer(parsed.Host, parsed.Scheme == "https", link: true))
         {
             throw new InsecureTransportException(parsed.Host + ": a grant goes only to an address of a private network (SPEC.md § 19.5)");
         }

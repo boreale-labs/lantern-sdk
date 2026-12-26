@@ -31,7 +31,7 @@ bool safe_mirror(std::string_view url) noexcept
 } // namespace
 
 NearbyFile::NearbyFile(SourceMemory& memory, const DownloadTarget& target, const KeptPermit* kept,
-    std::span<const PeerEndpoint> peers, std::int64_t now, Allocator allocator)
+    std::span<const PeerEndpoint> peers, std::int64_t now, Allocator allocator, bool link)
     : allocator_(allocator)
     , memory_(&memory)
     , url_(target.url, allocator)
@@ -61,15 +61,17 @@ NearbyFile::NearbyFile(SourceMemory& memory, const DownloadTarget& target, const
     }
     if (!kept->peers)
         return;
-    // Over HTTPS alone (L-27.5-7), and those that say who they are
+    // Over HTTPS alone (L-27.5-7), and those that say who they are; those of a link between two devices
+    // only once its user opened one (L-19.8-3)
     std::size_t near = 0;
     for (const PeerEndpoint& peer : peers)
     {
         if (near == nearby_candidates)
             break;
-        if (!peer.tls || !is_peer_uid(peer.uid) || !is_private_host(peer.host))
+        if (!peer.tls || !is_peer_uid(peer.uid)
+            || !(is_private_host(peer.host) || (link && is_link_host(peer.host))))
             continue;
-        const auto url = peer_blob_url(peer, target.sha256, allocator_);
+        const auto url = peer_blob_url(peer, target.sha256, allocator_, link);
         if (!url || find(*url) != nullptr)
             continue;
         ++near;

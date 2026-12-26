@@ -168,7 +168,10 @@ class PeerTrust
     // The decision for a connection to `peer`: `presented` is the SHA-256 of
     // the SPKI of the certificate it shows (nothing for plain HTTP). Pins on
     // First sight, asks in the states that ask. Category::refused when the
-    // user refused (or nobody could be asked), Category::usage for a peer
+    // user refused (or nobody could be asked), and before any of it for a peer
+    // that answers plain HTTP on a link between two devices (§ 19.8): no
+    // question, and a `plain` pin neither used nor kept (L-19.8-2), which
+    // leaves last_state() empty. Category::usage for a peer
     // with no uid of its own (§ 19.5's reply gives one; a DNS-SD record does
     // not), Category::storage when the pin could not be kept.
     [[nodiscard]] Result<void> admit(const PeerEndpoint& peer, const std::optional<Digest>& presented);

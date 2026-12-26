@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
-use crate::peers::Peer;
+use crate::peers::{OverLink, Peer, peer_over_link};
 use crate::spki::short;
 
 /// What a client keeps of a peer its user let it use (SPEC.md § 19.6).
@@ -243,13 +243,19 @@ pub(crate) enum PeerDecision {
 /// Decides, and keeps a pin when the rules say so (first sight, or the user's
 /// choice to pin). A peer with no `uid` has no pin to look up or keep
 /// (L-19.5-6): it is Unpinnable or Unprotected, and the user is offered "trust
-/// once" and "refuse" only (L-19.6-10); a "pin" answer is a refusal.
+/// once" and "refuse" only (L-19.6-10); a "pin" answer is a refusal. A peer
+/// that answers plain HTTP on a link between two devices is refused before all
+/// this: nobody is asked, and a `plain` pin is neither used nor kept for it
+/// (SPEC.md § 19.8, L-19.8-2).
 pub(crate) fn decide_peer(
     peer: &Peer,
     presented: Option<&str>,
     pins: &dyn PeerPins,
     asker: Option<&dyn PeerAsker>,
 ) -> PeerDecision {
+    if peer_over_link(&peer.address.to_string(), peer.tls) == OverLink::Refuse {
+        return PeerDecision::Skip;
+    }
     let presented = presented.map(str::to_ascii_lowercase);
     let state = match &peer.uid {
         None => peer_state_unidentified(peer.tls),
@@ -301,5 +307,111 @@ pub(crate) fn decide_peer(
                 _ => PeerDecision::Skip,
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    const A: &str = "abababababababababababababababababababababababababababababababab";
+    const UID: &str = "0b6f1d4e-52a7-4c1b-9e30-7d2c8a41f6b1";
+
+    fn peer(address: &str, tls: bool) -> Peer {
+        let scheme = if tls { "https" } else { "http" };
+        Peer {
+            address: address.parse().unwrap(),
+            port: 47116,
+            base: "/l".to_owned(),
+            tls,
+            uid: Some(UID.to_owned()),
+            name: "Noor's console".to_owned(),
+            slots: 1,
+            servers: vec!["s1".to_owned()],
+            spki: tls.then(|| A.to_owned()),
+            url: format!("{scheme}://{address}:47116/l"),
+        }
+    }
+
+    /// A user who must not be asked.
+    struct Never;
+    impl PeerAsker for Never {
+        fn ask(&self, question: &PeerQuestion) -> PeerChoice {
+            panic!("nobody is asked about {}", question.name);
+        }
+    }
+
+    /// A user who would pin whatever they are shown.
+    struct Pinning;
+    impl PeerAsker for Pinning {
+        fn ask(&self, _: &PeerQuestion) -> PeerChoice {
+            PeerChoice::Pin
+        }
+    }
+
+    /// L-19.8-2: plain HTTP on a link between two devices is refused whatever
+    /// its user would answer, and nothing is kept.
+    #[test]
+    fn l_19_8_2_plain_http_on_a_link_is_refused_without_a_question() {
+        let pins = MemoryPeerPins::new();
+        let plain = peer("169.254.12.34", false);
+        assert_eq!(
+            decide_peer(&plain, None, &pins, Some(&Never)),
+            PeerDecision::Skip
+        );
+        assert_eq!(decide_peer(&plain, None, &pins, None), PeerDecision::Skip);
+        assert!(pins.list().is_empty());
+        // The same peer on a home's network still asks, as § 19.6 says.
+        let at_home = peer("192.168.1.20", false);
+        assert_eq!(
+            decide_peer(&at_home, None, &pins, Some(&Pinning)),
+            PeerDecision::Use(None)
+        );
+        assert_eq!(pins.list(), [(UID.to_owned(), PeerPin::Plain)]);
+    }
+
+    /// L-19.8-2: a `plain` pin made on a home's network lets nothing through
+    /// on a link, and stays what it was.
+    #[test]
+    fn l_19_8_2_a_plain_pin_is_not_used_on_a_link() {
+        let pins = MemoryPeerPins::new();
+        pins.set(UID, PeerPin::Plain);
+        let at_home = peer("192.168.1.20", false);
+        assert_eq!(
+            decide_peer(&at_home, None, &pins, Some(&Never)),
+            PeerDecision::Use(None)
+        );
+        for address in ["169.254.12.34", "169.254.0.1", "169.254.255.254"] {
+            let on_a_link = peer(address, false);
+            assert_eq!(
+                decide_peer(&on_a_link, None, &pins, Some(&Never)),
+                PeerDecision::Skip
+            );
+            assert_eq!(
+                decide_peer(&on_a_link, None, &pins, Some(&Pinning)),
+                PeerDecision::Skip
+            );
+        }
+        assert_eq!(pins.list(), [(UID.to_owned(), PeerPin::Plain)]);
+    }
+
+    /// L-19.8-2: over HTTPS § 19.6's states apply as they are: first sight
+    /// pins, a known peer goes on.
+    #[test]
+    fn l_19_8_2_over_https_the_states_of_19_6_apply_as_they_are() {
+        let pins = MemoryPeerPins::new();
+        let on_a_link = peer("169.254.12.34", true);
+        let used = PeerDecision::Use(Some(A.to_owned()));
+        assert_eq!(decide_peer(&on_a_link, Some(A), &pins, Some(&Never)), used);
+        assert_eq!(pins.list(), [(UID.to_owned(), PeerPin::Tls(A.to_owned()))]);
+        assert_eq!(decide_peer(&on_a_link, Some(A), &pins, Some(&Never)), used);
+        // Another certificate: changed, and refused with nobody to ask.
+        let other = "cd".repeat(32);
+        assert_eq!(
+            decide_peer(&on_a_link, Some(&other), &pins, None),
+            PeerDecision::Skip
+        );
+        assert_eq!(pins.list(), [(UID.to_owned(), PeerPin::Tls(A.to_owned()))]);
     }
 }

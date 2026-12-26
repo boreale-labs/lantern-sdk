@@ -363,7 +363,12 @@ impl<T: Transport> Client<T> {
         let fresh = MirrorMemory::new();
         let memory = sources.named.map_or(&fresh, |(_, memory)| memory);
         let mut route = Route::new(url, Vec::new(), memory);
-        route.near = Some(Near::new(kept, sources.peers, &app.sha256));
+        route.near = Some(Near::new(
+            kept,
+            sources.peers,
+            &app.sha256,
+            sources.peer_links,
+        ));
         let silence = sources.reading.silence;
         self.hurried(silence, |client| read(client, route, expected))
     }

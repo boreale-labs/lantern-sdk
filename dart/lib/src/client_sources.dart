@@ -56,6 +56,11 @@ final class Sources {
   /// (L-19.6-5), and none is remembered.
   final PeerTrust trust;
 
+  /// Whether this device's user opened or joined a link between two devices
+  /// (SPEC.md § 19.8): its peers, at `169.254.0.0/16`, are then asked too,
+  /// over HTTPS alone (L-19.8-2). Off unless the app says so (L-19.8-3).
+  final bool peerLinks;
+
   /// The transport that reaches the mirrors the server names in the file's
   /// grant (SPEC.md § 19.7), which are then tried before any other, in the
   /// server's order. `null`: they are not used.
@@ -72,6 +77,7 @@ final class Sources {
     this.peerTransport,
     this.mirrorTransport,
     this.trust = const PeerTrust(),
+    this.peerLinks = false,
     this.sourceTransport,
     this.memory,
   });
@@ -247,9 +253,19 @@ extension ClientSources on Client {
     if (peerTransport != null) {
       if (grant != null) {
         for (final peer in sources.peers) {
+          // A link's peer is asked only once its user opened one, and no
+          // grant goes there in the clear (L-19.8-2, L-19.8-3)
+          if (isLinkAddress(peer.address) &&
+              !nearPeer(peer.address, tls: peer.tls, link: sources.peerLinks)) {
+            continue;
+          }
           final String target;
           try {
-            target = blobUrl(peer.url, expected.sha256);
+            target = blobUrl(
+              peer.url,
+              expected.sha256,
+              link: sources.peerLinks,
+            );
           } on LanternException {
             continue;
           }
@@ -309,6 +325,11 @@ extension ClientSources on Client {
     Transport transport,
     PeerTrust trust,
   ) async {
+    // Plain HTTP on a link between two devices: refused with no question, and
+    // no pin is used or kept (L-19.8-2)
+    if (peerOverLink(peer.address, tls: peer.tls) == PeerOverLink.refuse) {
+      return false;
+    }
     // A peer with no uid has no pin looked up or kept (L-19.5-6)
     final uid = peer.uid;
     final pins = uid == null ? null : trust.pins;

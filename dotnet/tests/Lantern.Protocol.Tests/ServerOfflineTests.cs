@@ -763,7 +763,7 @@ public sealed class ServerOfflineTests
         Assert.Null(Start().Card);
     }
 
-    // L-27.4-3, L-27.4-8, L-27.4-9
+    // L-27.4-3, L-27.4-8, L-27.4-9; L-19.8-1: plain HTTP from a link between two devices gets the same 403.
     [Fact]
     public async Task EveryRefusalIsTheSame()
     {
@@ -774,6 +774,7 @@ public sealed class ServerOfflineTests
         foreach (var (from, headers, want) in new[]
         {
             ("192.0.2.7", served.GetProperty("headers"), HolderRefusal.Plain),
+            ("169.254.12.34", served.GetProperty("headers"), HolderRefusal.Plain),
             ("127.0.0.1", Json("{}"), HolderRefusal.Permit),
             ("127.0.0.1", served.GetProperty("headers"), HolderRefusal.Signature), // signed long ago, by the server's time
         })

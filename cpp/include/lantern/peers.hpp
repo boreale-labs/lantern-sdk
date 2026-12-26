@@ -18,6 +18,11 @@
 //   networking of its own (the app's HTTP server asks it, then streams the
 //   file it names): grant checked, files held whole only, its own networks
 //   only, slots and a rate per address (L-19.4-1 to L-19.4-5).
+// - A link between two devices (§ 19.8): its addresses, 169.254.0.0/16, are
+//   among a device's networks over HTTPS alone (L-19.8-1, L-19.8-2), and only
+//   while the app says that its user opened or joined one (L-19.8-3):
+//   ClientConfig::peer_links, PeerGate::set_links(), both off by default.
+//   peer_address() and peer_over_link() are what vectors/peer-links.json test.
 #pragma once
 
 #include <array>
@@ -40,8 +45,41 @@ namespace lantern
 {
 
 // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 or fe80::/10,
-// written as an address (§ 19.2).
+// written as an address (§ 19.2); never an address of a link between two
+// devices (§ 19.8), where plain HTTP is never spoken.
 [[nodiscard]] bool is_private_host(std::string_view host) noexcept;
+
+// Where a peer's address stands (§ 19.2, § 19.8).
+enum class PeerAddress : std::uint8_t
+{
+    loopback, // 127.0.0.0/8 or ::1, which § 2 opens to plain HTTP for testing
+    private_network, // a private network of § 19.2 (is_private_host)
+    link, // a link between two devices, 169.254.0.0/16: HTTPS alone
+    elsewhere, // any other address
+};
+// Nothing for what is no address: a name, which a resolver could point
+// anywhere. Test vectors: vectors/peer-links.json.
+[[nodiscard]] std::optional<PeerAddress> peer_address(std::string_view host) noexcept;
+// "loopback", "private", "link", "elsewhere", as the vectors write them.
+[[nodiscard]] std::string_view peer_address_name(PeerAddress address) noexcept;
+// An address of a link between two devices (§ 19.8, 169.254.0.0/16), also as
+// a socket bound to "::" shows it (::ffff:169.254.a.b).
+[[nodiscard]] bool is_link_host(std::string_view host) noexcept;
+
+// What a client does of a peer before § 19.6's states (§ 19.8).
+enum class PeerOverLink : std::uint8_t
+{
+    states, // § 19.6 and § 27.5 as they are
+    refuse, // no question to its user, and no pin used or kept
+};
+// `refuse` for a peer that answers plain HTTP on a link between two devices
+// (L-19.8-2), `states` otherwise.
+[[nodiscard]] PeerOverLink peer_over_link(std::string_view address, bool tls) noexcept;
+// Whether a peer at `address` is one of this device's networks to a client: a
+// private network or loopback, or, when its user opened or joined a link
+// between two devices (`link`, off unless the app says so: L-19.8-3), an
+// address of that link over HTTPS (L-19.8-1, L-19.8-2).
+[[nodiscard]] bool near_peer(std::string_view address, bool tls, bool link = false) noexcept;
 // § 19.2 and § 2: HTTPS, or plain HTTP to a private or loopback address.
 [[nodiscard]] Result<void> check_untrusted_scheme(const UrlParts& url) noexcept;
 
@@ -144,9 +182,11 @@ struct PeerAnnouncement
 // Whether a peer takes the grants of the server of `uid`.
 [[nodiscard]] bool peer_serves(const PeerReply& reply, std::string_view uid) noexcept;
 // <scheme>://<host>:<port><base>/v1/blobs/sha256/<hex>; plain HTTP only to
-// a private or loopback address (L-19.4-6).
+// a private or loopback address (L-19.4-6). `link`: the user opened or joined
+// a link between two devices (§ 19.8), whose peers have a URL too, over HTTPS
+// alone (L-19.8-2); without it, Category::refused for such an address.
 [[nodiscard]] Result<String> peer_blob_url(
-    const PeerEndpoint& peer, const Digest& sha256, Allocator allocator = {});
+    const PeerEndpoint& peer, const Digest& sha256, Allocator allocator = {}, bool link = false);
 
 // The peer's side.
 
@@ -197,7 +237,9 @@ struct PeerRequest
     std::string_view signature_input {}; // NOLINT(readability-redundant-member-init)
     // Signature
     std::string_view signature {}; // NOLINT(readability-redundant-member-init)
-    bool tls = false; // whether it came over HTTPS
+    // Whether it came over HTTPS: for a permit, and for a caller on a link
+    // between two devices (§ 19.8), which is answered over HTTPS alone.
+    bool tls = false;
 };
 
 // What to answer: the status, then a problem document (`body`), a card
@@ -251,6 +293,13 @@ class PeerGate
     // While its user allows sharing: off, every request is 403 (L-19.4-3).
     void set_enabled(bool enabled) noexcept { enabled_ = enabled; }
     [[nodiscard]] bool enabled() const noexcept { return enabled_; }
+    // While its user opened or joined a link between two devices (§ 19.8): its
+    // addresses (169.254.0.0/16) are then among this console's networks, for
+    // the requests that came over HTTPS (PeerRequest::tls) alone (L-19.8-1).
+    // Off, as when made (L-19.8-3): every request from one is 403, and one
+    // over plain HTTP is 403 either way.
+    void set_links(bool links) noexcept { links_ = links; }
+    [[nodiscard]] bool links() const noexcept { return links_; }
     // Takes permits too, which `holder` checks (§ 27.4), and gives its card to
     // whoever connects (§ 27.5); null, as when made: grants alone. It must
     // outlive this gate. Ask the user before (L-27.5-5), and call its follow()
@@ -284,6 +333,7 @@ class PeerGate
     PeerLimits limits_;
     OfflineHolder* offline_ = nullptr;
     bool enabled_           = true;
+    bool links_             = false;
     std::uint32_t active_   = 0;
     std::array<Visitor, 32> visitors_ {};
 };

@@ -273,7 +273,8 @@ bool _mappedV4(List<int> a) {
 /// Whether [host] (an address, IPv6 in brackets or not) is of a private
 /// network: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or
 /// `fe80::/10` (SPEC.md § 19.2). A name is not: what it resolves to is not
-/// known here.
+/// known here. Nor is an address of a link between two devices (§ 19.8,
+/// [isLinkAddress]), where plain HTTP is never spoken.
 bool isPrivateAddress(String host) {
   final bytes = ipBytes(host);
   if (bytes == null) {
@@ -292,6 +293,74 @@ bool isPrivateAddress(String host) {
 /// Whether plain HTTP may go to [host]: a private network's (SPEC.md § 19.2),
 /// or loopback (§ 2, for testing).
 bool plainHttpToPeer(String host) => isPrivateAddress(host) || isLoopback(host);
+
+/// Where a peer's address stands ([peerAddress]).
+enum PeerAddress {
+  /// Loopback, which § 2 opens to plain HTTP for testing.
+  loopback,
+
+  /// A private network of SPEC.md § 19.2.
+  private,
+
+  /// A link between two devices (SPEC.md § 19.8, `169.254.0.0/16`): one of a
+  /// device's networks, where a peer speaks HTTPS alone.
+  link,
+
+  /// Any other address.
+  elsewhere,
+}
+
+/// Where a peer's address stands (SPEC.md § 19.2, § 19.8); `null` for what is
+/// no address: a name, which a resolver could point anywhere. Test vectors:
+/// `vectors/peer-links.json`.
+PeerAddress? peerAddress(String host) {
+  var bytes = ipBytes(host);
+  if (bytes == null) {
+    return null;
+  }
+  // A socket bound to `::` shows an IPv4 client as `::ffff:a.b.c.d`
+  if (bytes.length == 16 && _mappedV4(bytes)) {
+    bytes = bytes.sublist(12);
+  }
+  final loopback = bytes.length == 4
+      ? bytes[0] == 127
+      : bytes[15] == 1 && bytes.take(15).every((b) => b == 0);
+  if (loopback) {
+    return PeerAddress.loopback;
+  }
+  if (isPrivateAddress(host)) {
+    return PeerAddress.private;
+  }
+  return bytes.length == 4 && bytes[0] == 169 && bytes[1] == 254
+      ? PeerAddress.link
+      : PeerAddress.elsewhere;
+}
+
+/// Whether [host] is an address of a link between two devices (SPEC.md
+/// § 19.8, `169.254.0.0/16`): HTTPS alone.
+bool isLinkAddress(String host) => peerAddress(host) == PeerAddress.link;
+
+/// What a client does of a peer before § 19.6's states ([peerOverLink]).
+enum PeerOverLink {
+  /// Refused, with no question to the user and no pin used or kept.
+  refuse,
+
+  /// § 19.6 and § 27.5 as they are.
+  states,
+}
+
+/// What a client does of a peer at [address] before § 19.6's states (SPEC.md
+/// § 19.8): [PeerOverLink.refuse] one that answers plain HTTP on a link
+/// between two devices (L-19.8-2), [PeerOverLink.states] otherwise.
+PeerOverLink peerOverLink(String address, {required bool tls}) =>
+    isLinkAddress(address) && !tls ? PeerOverLink.refuse : PeerOverLink.states;
+
+/// Whether a peer at [address] is one of this device's networks to a client:
+/// a private network (or loopback), or, when its user opened or joined a link
+/// between two devices ([link], off unless the app says so: L-19.8-3), an
+/// address of that link over HTTPS (L-19.8-1, L-19.8-2).
+bool nearPeer(String address, {required bool tls, bool link = false}) =>
+    plainHttpToPeer(address) || (link && tls && isLinkAddress(address));
 
 /// Whether a client may read a mirror at [address] (SPEC.md § 19.2,
 /// L-19.2-1): absolute, `https`, or `http` at an address of a private network
@@ -462,13 +531,15 @@ String peerUrlZone(
 
 /// The address of a file on a peer: `<peer base>/v1/blobs/sha256/<hex>`. The
 /// peer's own address is checked again: a grant never goes to an address
-/// outside a private network, `https` or not (L-19.4-6, § 19.5).
+/// outside a private network, `https` or not (L-19.4-6, § 19.5). [link]: the
+/// user opened or joined a link between two devices (§ 19.8), whose addresses
+/// are then a peer's too, over HTTPS alone (L-19.8-2, L-19.8-3).
 ///
 /// Throws a [DocumentException] for a [sha256] that is not 64 lower-case hex
 /// digits or an address that is not a peer's; an
 /// [InsecureTransportException] for an address that is not of a private
-/// network.
-String blobUrl(String peer, String sha256) {
+/// network, nor of a link that was opened.
+String blobUrl(String peer, String sha256, {bool link = false}) {
   if (!lowerHex(sha256)) {
     throw const DocumentException('64 lower-case hex digits', 'sha256');
   }
@@ -489,8 +560,9 @@ String blobUrl(String peer, String sha256) {
     throw const DocumentException("not a peer's address", 'peer');
   }
   // A peer is on the LAN (SPEC.md § 19.5): the grant goes to no name and no
-  // public address, `tls=1` or not.
-  if (!plainHttpToPeer(parsed.host)) {
+  // public address, `tls=1` or not; to a link between two devices only once
+  // its user opened one, and never in the clear (L-19.8-2, L-19.8-3).
+  if (!nearPeer(parsed.host, tls: parsed.scheme == 'https', link: link)) {
     throw InsecureTransportException(
       '${parsed.host}: a grant goes only to an address of a private network '
       '(SPEC.md § 19.5)',

@@ -3,7 +3,7 @@ import * as chunks from "../chunks.ts";
 import { InMaintenance, IntegrityError, NewerSchema, ProblemError, Queued, TransportError } from "../errors.ts";
 import type { App, ChunksRef, GrantSource, MinSystem, Package } from "../generated/models.ts";
 import { JSON_TYPE } from "../http.ts";
-import { blobUrl, GRANT_HEADER, peerOnLan, usableMirrors } from "../peers.ts";
+import { blobUrl, GRANT_HEADER, peersToAsk, usableMirrors } from "../peers.ts";
 import { sourceTrusted } from "../sources.ts";
 import {
   type DeltaFileArg,
@@ -121,7 +121,7 @@ export abstract class ClientSources extends ClientPeers {
     let peers = options.peers ?? [];
     if (peers.length > 0) {
       const { uid } = this.hello ?? (await this.handshake());
-      peers = peers.filter((p) => p.servers.includes(uid) && peerOnLan(p)).slice(0, 2);
+      peers = peersToAsk(uid, peers, this.peerLinks);
     }
     const route: Route = new Route({
       file,

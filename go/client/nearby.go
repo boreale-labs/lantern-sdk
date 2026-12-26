@@ -72,7 +72,8 @@ type nearby struct {
 
 // newNearby has r read its file on a permit; kept is nil when none is good for it. Whom it may go to, in order: its
 // mirrors, then consoles of the network, over HTTPS alone (L-27.5-7), when the server lets consoles give; plain HTTP to a
-// mirror on loopback, for tests.
+// mirror on loopback, for tests. The consoles of a link between two devices (§ 19.8) are asked too once the client's user
+// opened or joined one (Options.PeerLinks, L-19.8-3).
 func newNearby(r *route, kept *lantern.KeptPermit, device *lantern.SigningKey, peers []lantern.Peer) *nearby {
 	n := &nearby{r: r, kept: kept, device: device}
 	if kept == nil {
@@ -102,7 +103,7 @@ func newNearby(r *route, kept *lantern.KeptPermit, device *lantern.SigningKey, p
 		if !kept.Peers || left == 0 {
 			break
 		}
-		if p.TLS && p.UID != "" && slices.Contains(p.Servers, kept.UID) && strings.HasPrefix(p.URL, "https://") && checkPeerURL(p.URL) == nil {
+		if p.TLS && p.UID != "" && slices.Contains(p.Servers, kept.UID) && strings.HasPrefix(p.URL, "https://") && checkPeerURL(p.URL, r.c.PeerLinks()) == nil {
 			add(fromPeer, p.URL, "", p)
 			left--
 		}
