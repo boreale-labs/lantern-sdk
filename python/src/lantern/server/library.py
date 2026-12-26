@@ -486,10 +486,12 @@ class MemoryLibrary:
             if app is not None and self._journal is not None:
                 self._journal.record("removed", app_id, app.platform)
             if app is not None:
-                live = {a.sha256 for a in self._apps.values()} | {
-                    p.sha256 for e in self._homebrew.values() for p in hb.packages_of(e)
-                }
-                self._indexes = {k: v for k, v in self._indexes.items() if k in live}
+                if app.sha256 in self._indexes:  # looked at then alone: a library that empties has thousands to remove
+                    live = {a.sha256 for a in self._apps.values()} | {
+                        p.sha256 for e in self._homebrew.values() for p in hb.packages_of(e)
+                    }
+                    if app.sha256 not in live:
+                        del self._indexes[app.sha256]
                 self._changed(LibraryChange("apps", app.platform, app.title_id))
 
     def add_title(self, title: Title) -> Title:
