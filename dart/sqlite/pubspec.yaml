@@ -3,7 +3,7 @@ description: >-
   What a Lantern server keeps across a restart, in SQLite files and folders:
   accounts, requests, sync, events, activity, messages, telemetry and backups,
   for package:lantern_protocol.
-version: 0.5.0 # x-release-please-version
+version: 0.6.0 # x-release-please-version
 repository: https://github.com/boreale-labs/lantern-sdk
 homepage: https://lantern.boreale.dev/
 issue_tracker: https://github.com/boreale-labs/lantern-sdk/issues

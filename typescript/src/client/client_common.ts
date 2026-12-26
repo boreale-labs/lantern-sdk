@@ -17,7 +17,7 @@ import type { DeltaReport } from "./delta.ts";
 import type { MirrorMemory, OriginKind, SourceFailure } from "./route.ts";
 import type { Credentials, RequestSigner, Transport } from "./transport.ts";
 
-export const VERSION = "0.5.0"; // x-release-please-version (the SDK's one version: RELEASING.md)
+export const VERSION = "0.6.0"; // x-release-please-version (the SDK's one version: RELEASING.md)
 export const USER_AGENT = `LanternTypeScript/${VERSION}`;
 export const ERROR_BODY = 1 << 16;
 export const MISSING_WANTS = ["base", "update", "dlc"] as const;

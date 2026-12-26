@@ -131,7 +131,7 @@ run-clang-tidy -config-file .clang-tidy -p build/dev 'c/src/[^g].*\.cpp$'   # cl
 <!-- x-release-please-start-version -->
 
 ```cmake
-add_subdirectory(library/lantern-sdk/c)            # or find_package(LanternC 0.5.0)
+add_subdirectory(library/lantern-sdk/c)            # or find_package(LanternC 0.6.0)
 target_link_libraries(my_app PRIVATE Lantern::c)   # or Lantern::c_static
 ```
 
