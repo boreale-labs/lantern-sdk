@@ -1901,8 +1901,10 @@ class AppBase:
                 for r in self.requests.requests()
                 if r.status == "open" and (r.platform, r.title_id) == (change.platform, change.title_id)
             ]
+        if not waiting:  # before looking at the library: filled with thousands of apps, it would be read as many times
+            return
         came = [a for a in self.library.apps() if (a.platform, a.title_id) == (change.platform, change.title_id)]
-        if not waiting or not came:
+        if not came:
             return
         views = {user: self.view_of(Account(name=user)) for user in {r.user for r in waiting}}
         seen = {user for user, view in views.items() if view is None or any(view.app(a) for a in came)}

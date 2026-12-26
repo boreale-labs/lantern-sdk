@@ -13,6 +13,7 @@ import pytest
 
 from demo import blob, build_library, make_lantern
 from lantern import offline
+from lantern.chunks import FIXED
 from lantern.models import App, Homebrew, Image, RatingCap, Title
 from lantern.server import (
     Account,
@@ -268,3 +269,40 @@ def test_nothing_changes_without_one() -> None:
     since = read(call(app, "GET", f"{BASE}/changes"))["since"]
     app.view_changed()
     assert code(call(app, "GET", f"{BASE}/changes?since={since}")) == "gone"
+
+
+def test_an_app_nobody_asked_for_costs_no_look_at_the_others(shelf: Shelf, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A library filled with thousands of apps would be read as many times."""
+    looked: list[int] = []
+    usual = shelf.library.apps
+
+    def counted() -> list[App]:
+        looked.append(1)
+        return usual()
+
+    monkeypatch.setattr(shelf.library, "apps", counted)
+    add(shelf, NEW)
+    assert looked == []
+    shelf("mila", f"{BASE}/requests", "POST", {"schema": 1, "platform": "switch", "title_id": NEW[:-5] + "20000"})
+    looked.clear()
+    add(shelf, NEW)
+    assert looked == []
+
+
+def fresh(library: MemoryLibrary, data: bytes) -> App:
+    return library.add_app_file(
+        data=data, platform="switch", title_id=NEW, app_id=NEW, type="base", name="Paper Comet", version_code=0,
+        format="nsp",
+    )  # fmt: skip
+
+
+def test_the_chunks_of_an_app_leave_with_the_last_that_has_them() -> None:
+    library = MemoryLibrary(deltas=(1, 1 << 20), chunker=FIXED)
+    one = fresh(library, blob("one", 5000))
+    same = fresh(library, blob("one", 5000))
+    other = fresh(library, blob("other", 5000))
+    library.remove_app(one.id)
+    assert one.sha256 is not None and library.chunk_index(one.sha256) is not None  # `same` has it still
+    library.remove_app(same.id)
+    assert library.chunk_index(one.sha256) is None
+    assert other.sha256 is not None and library.chunk_index(other.sha256) is not None
