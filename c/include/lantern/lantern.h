@@ -47,7 +47,7 @@
  * shared library's SONAME version, stays the same. */
 #define LANTERN_C_API_VERSION 54
 #define LANTERN_C_ABI_VERSION 1
-#define LANTERN_VERSION_STRING "0.5.0"
+#define LANTERN_VERSION_STRING "0.6.0"
 #define LANTERN_SPEC_DRAFT "0.11"
 
 /* x-release-please-end */

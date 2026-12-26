@@ -1087,7 +1087,7 @@ cmake --build build && cmake --install build --prefix /opt/lantern
 <!-- x-release-please-start-version -->
 
 ```cmake
-find_package(Lantern 0.5.0 REQUIRED)
+find_package(Lantern 0.6.0 REQUIRED)
 target_link_libraries(my_app PRIVATE Lantern::lantern Lantern::curl)   # the adapters installed with it
 ```
 
