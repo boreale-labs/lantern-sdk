@@ -19,9 +19,9 @@ constexpr std::string_view scheme = "https://";
 
 bool is_port(std::string_view text) noexcept
 {
-    std::uint32_t port = 0;
-    const auto end     = text.data() + text.size();
-    const auto read    = std::from_chars(text.data(), end, port);
+    std::uint32_t port    = 0;
+    const char* const end = text.data() + text.size();
+    const auto read       = std::from_chars(text.data(), end, port);
     return !text.empty() && text.front() != '0' && read.ec == std::errc {} && read.ptr == end
         && port <= 65535;
 }
