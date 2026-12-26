@@ -23,6 +23,7 @@ from typing import Literal, Protocol
 from lantern._base import SCHEMA, JSONObject
 from lantern.discovery import FoundPeer
 from lantern.errors import LanternError, TransportError
+from lantern.grants import peer_over_link
 from lantern.spki import SHA256_HEX, short
 from lantern.store import read_strict, save_document
 
@@ -243,7 +244,10 @@ def _question(peer: FoundPeer, state: PeerState, presented: str | None, pin: Pee
 
 
 def question_for(peer: FoundPeer, presented: str | None, pins: PeerPins) -> PeerQuestion | None:
-    """What the user is asked about `peer`, None in a state that does not ask (known, first sight)."""
+    """What the user is asked about `peer`, None in a state that does not ask (known, first sight), and of a
+    peer that answers plain HTTP on a link between two devices, refused without a question (L-19.8-2)."""
+    if peer_over_link(peer.address, peer.tls) == "refuse":
+        return None
     pin = _pin_of(peer, pins)
     state = peer_state(pin, tls=peer.tls, announced=peer.spki, presented=presented, identified=peer.uid is not None)
     return _question(peer, state, presented, pin) if state in ASKING else None
@@ -258,7 +262,10 @@ def vet_peer(
     """Decides one peer before anything but the TLS handshake is sent to it (L-19.6-1): None when it is
     refused. `known` and `first sight` go on (the latter pins what it shows); the others ask `chooser`, and
     no chooser is a refusal (L-19.6-5). "trust once" keeps nothing; "pin" keeps what the peer shows now, in
-    place of any former pin."""
+    place of any former pin. A peer that answers plain HTTP on a link between two devices is refused before
+    all this: nobody is asked, and a `plain` pin is neither used nor kept for it (L-19.8-2)."""
+    if peer_over_link(peer.address, peer.tls) == "refuse":
+        return None
     pin = _pin_of(peer, pins)
     state = peer_state(pin, tls=peer.tls, announced=peer.spki, presented=presented, identified=peer.uid is not None)
     if state == "known":

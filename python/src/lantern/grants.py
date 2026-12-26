@@ -26,6 +26,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlsplit
 
 from lantern import ed25519
@@ -39,8 +40,12 @@ LIFETIME_LIMIT = 900
 PRIVATE_NETWORKS = tuple(
     ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10")
 )
+#: A link between two devices (SPEC.md § 19.8): one of a device's networks, where a peer speaks HTTPS alone.
+LINK_NETWORKS = (ipaddress.ip_network("169.254.0.0/16"),)
 #: The mirrors an app or a package names at most (SPEC.md § 13).
 MIRRORS_LIMIT = 8
+#: Where a peer's address stands (`peer_address()`).
+PeerAddress = Literal["loopback", "private", "link", "elsewhere"]
 _GRANT = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$")
 
 
@@ -128,16 +133,47 @@ def grant_key(value: str | None) -> bytes | None:
     return raw if len(raw) == 32 else None
 
 
-def is_private(host: str) -> bool:
-    """An address of a private network of SPEC.md § 19.2 (or loopback, which § 2 opens to plain HTTP for
-    testing); never a name, which a resolver could point anywhere."""
+def peer_address(host: str) -> PeerAddress | None:
+    """Where a peer's address stands (SPEC.md § 19.2, § 19.8): "loopback", "private" (a private network of
+    § 19.2), "link" (a link between two devices, 169.254.0.0/16) or "elsewhere"; None for what is no address:
+    a name, which a resolver could point anywhere. Test vectors: `vectors/peer-links.json`."""
     try:
         ip = ipaddress.ip_address(host.strip("[]").split("%")[0])
     except ValueError:
-        return False
+        return None
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped  # a socket bound to "::" shows an IPv4 client as ::ffff:a.b.c.d
-    return ip.is_loopback or any(ip in net for net in PRIVATE_NETWORKS)
+    if ip.is_loopback:
+        return "loopback"
+    if any(ip in net for net in PRIVATE_NETWORKS):
+        return "private"
+    return "link" if any(ip in net for net in LINK_NETWORKS) else "elsewhere"
+
+
+def is_private(host: str) -> bool:
+    """An address of a private network of SPEC.md § 19.2 (or loopback, which § 2 opens to plain HTTP for
+    testing); never a name, which a resolver could point anywhere, nor an address of a link between two
+    devices (§ 19.8), where plain HTTP is never spoken."""
+    return peer_address(host) in ("loopback", "private")
+
+
+def is_link(host: str) -> bool:
+    """An address of a link between two devices (SPEC.md § 19.8, 169.254.0.0/16): HTTPS alone."""
+    return peer_address(host) == "link"
+
+
+def peer_over_link(address: str, tls: bool) -> Literal["refuse", "states"]:
+    """What a client does of a peer at `address` before § 19.6's states (SPEC.md § 19.8): "refuse", with no
+    question to its user and no pin used or kept, one that answers plain HTTP on a link between two devices
+    (L-19.8-2); "states" otherwise, § 19.6 and § 27.5 as they are."""
+    return "refuse" if is_link(address) and not tls else "states"
+
+
+def near_peer(address: str, tls: bool, link: bool = False) -> bool:
+    """Whether a peer at `address` is one of this device's networks to a client: a private network, or, when
+    its user opened or joined a link between two devices (`link`, off unless the app says so: L-19.8-3), an
+    address of that link over HTTPS (L-19.8-1, L-19.8-2)."""
+    return is_private(address) or (link and tls and is_link(address))
 
 
 def plain_http_to(url: str) -> bool:
@@ -169,16 +205,22 @@ def mirror_ok(url: object) -> bool:
 __all__ = [
     "GRANT_LIMIT",
     "LIFETIME_LIMIT",
+    "LINK_NETWORKS",
     "MIRRORS_LIMIT",
     "PRIVATE_NETWORKS",
     "PURPOSE",
     "GrantPayload",
+    "PeerAddress",
     "grant_key",
     "grant_payload",
+    "is_link",
     "is_private",
     "make_grant",
     "mirror_ok",
+    "near_peer",
     "parse_grant",
+    "peer_address",
+    "peer_over_link",
     "plain_http_to",
     "read_grant",
 ]
