@@ -569,6 +569,24 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   (`peer_state_unidentified`), and the user is offered `PEER_CHOICES_UNIDENTIFIED`
   (trust once, refuse); a `Pin` answer is a refusal (L-19.6-10).
 
+- **A link between two devices** (SPEC.md § 19.8): two consoles can join each
+  other by a radio link of their own, with no router. Its addresses
+  (`169.254.0.0/16`) are among a device's networks over HTTPS alone, and only
+  while the application says that its user opened or joined one:
+  `Sources::with_peer_links(true)`, for the time of the transfer, lets the
+  client ask the link's peers, with a grant (`download_via`) or on a permit
+  (`download_without_server`, `read_without_server`); it is off by default (L-19.8-3). A peer that
+  answers plain HTTP there is refused without a question, whatever
+  `with_peer_links` says, and a `Plain` pin is neither used nor kept for it
+  (L-19.8-2): its reply is not read (`read_peer_reply`), no key is read and no
+  grant leaves. `peers::peer_address` says where an address stands
+  (`PeerAddress`: loopback, private, link, elsewhere), `peer_over_link` what a
+  client does of a peer there (`OverLink`), `near_peer` whether it is one of
+  the device's networks, and `is_private_address` stays false for a link's
+  address (test vectors: `vectors/peer-links.json`). The crate has no peer
+  server: answering a link over HTTPS alone (L-19.8-1), and opening the link
+  itself on its user's request, are the application's.
+
 - **System version** (SPEC.md § 6.1, L-6.1-8, L-6.1-9): an app may say the
   oldest system it asks of the device, `min_system` (`{ version, exact }`), a
   warning that comes before the download and never a `requires` token.

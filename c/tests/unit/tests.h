@@ -26,6 +26,8 @@ extern const test_case v09_tests[];
 extern const size_t v09_test_count;
 extern const test_case peer_trust_tests[];
 extern const size_t peer_trust_test_count;
+extern const test_case peer_links_tests[];
+extern const size_t peer_links_test_count;
 extern const test_case system_tests[];
 extern const size_t system_test_count;
 extern const test_case server_tests[];

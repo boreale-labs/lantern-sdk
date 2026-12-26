@@ -30,6 +30,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -71,6 +72,10 @@ type Options struct {
 	// PeerDecide asks the user what to do with a peer in a state that asks (§ 19.6). Without it,
 	// the client refuses the peer: it never chooses for its user (L-19.6-5).
 	PeerDecide PeerDecider
+	// PeerLinks says that this device's user opened or joined a link between two devices (SPEC.md § 19.8): its peers,
+	// at 169.254.0.0/16, are then asked too, over HTTPS alone (L-19.8-2). Off unless the app says so (L-19.8-3): see
+	// Client.SetPeerLinks for the time of a transfer.
+	PeerLinks bool
 	// MirrorMemory is what is learnt of the mirrors the server names (SPEC.md § 19.7): who lied, how
 	// fast each is. Clients of one server may share one; the client has its own when nil.
 	MirrorMemory *MirrorMemory
@@ -122,6 +127,7 @@ type Client struct {
 	peerPins lantern.PeerPinStore
 	// peerDecide asks the user; nil means refuse.
 	peerDecide   PeerDecider
+	peerLinks    atomic.Bool // whether its user opened or joined a link between two devices (§ 19.8)
 	memory       *MirrorMemory
 	pace         pace
 	system       string
@@ -213,6 +219,7 @@ func New(rawURL string, opts Options) (*Client, error) {
 	}
 	c.mirror, c.peer = newSourceClients()
 	c.peerPins, c.peerDecide = opts.PeerPins, opts.PeerDecide
+	c.peerLinks.Store(opts.PeerLinks)
 	c.system, c.systemDecide = opts.System, opts.SystemDecide
 	c.memory, c.pace = opts.MirrorMemory, usualPace
 	c.onPace, c.longestWait, c.sleep = opts.OnPace, opts.LongestWait, sleep

@@ -95,6 +95,11 @@ export abstract class ClientBase {
   /** The peers the user let this client use (SPEC.md § 19.6) and who asks the user about one that needs it. */
   readonly peerPins: PeerPins;
   protected readonly askPeer: PeerAsker | undefined;
+  /**
+   * Whether this device's user opened or joined a link between two devices (SPEC.md § 19.8): its peers are then
+   * asked too, over HTTPS alone. Off unless the app says so, which sets it for the time of the transfer (L-19.8-3).
+   */
+  peerLinks: boolean;
   /** What was learnt of the mirrors the server names (SPEC.md § 19.7). */
   readonly mirrorMemory: MirrorMemory;
   protected readonly onSourceFailure: (failure: SourceFailure) => void;
@@ -164,6 +169,7 @@ export abstract class ClientBase {
     this.elsewhere = options.elsewhere ?? (() => new FetchTransport());
     this.peerPins = options.peerPins ?? new MemoryPeerPins();
     this.askPeer = options.askPeer;
+    this.peerLinks = options.peerLinks ?? false;
     this.mirrorMemory = options.mirrorMemory ?? new MirrorMemory();
     this.onSourceFailure = options.onSourceFailure ?? logSourceFailure;
     this.onPace = options.onPace;

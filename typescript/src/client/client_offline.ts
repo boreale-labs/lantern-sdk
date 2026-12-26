@@ -275,7 +275,7 @@ export abstract class ClientOffline extends ClientSources {
         },
         adjustClock: (headers) => this.adjustClock(headers),
       },
-      usable === undefined ? [] : holdersOf(usable, peers),
+      usable === undefined ? [] : holdersOf(usable, peers, this.peerLinks),
     );
     return route;
   }

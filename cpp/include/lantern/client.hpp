@@ -129,6 +129,11 @@ struct ClientConfig
     // (`longest_wait` does not count). It must outlive them. Null: the server sends the bytes, slowly while
     // others wait.
     ServerLine* line = nullptr;
+    // Whether this device's user opened or joined a link between two devices (SPEC.md § 19.8): its peers, at
+    // 169.254.0.0/16, are then asked too, over HTTPS alone. Off unless the app says so, for the time of the
+    // transfer its user chose (L-19.8-3; Client::set_peer_links()); a peer that answers plain HTTP there is
+    // refused either way, without a question (L-19.8-2).
+    bool peer_links = false;
 };
 
 // § 5.2: how a device asks to pair.
@@ -744,6 +749,15 @@ class Client
     [[nodiscard]] Result<bool> peer_holds(const PeerEndpoint& peer, const Grant& grant, PeerTrust& trust);
     [[nodiscard]] Result<void> download_from_peer(const PeerEndpoint& peer, const Grant& grant,
         const DownloadTarget& target, DownloadState& state, DownloadSink& sink, PeerTrust& trust);
+    // § 19.8: while this device's user opened or joined a link between two
+    // devices, its peers (169.254.0.0/16) are asked too, by the calls above
+    // and as DeltaOptions::peers, over HTTPS alone. Off unless the app says so
+    // (ClientConfig::peer_links, L-19.8-3): such a peer is then refused
+    // (Category::refused) and nothing is sent to it; one that answers plain
+    // HTTP there is refused either way (L-19.8-2). A NearbyFile is told the
+    // same when it is made.
+    void set_peer_links(bool links) noexcept { peer_links_ = links; }
+    [[nodiscard]] bool peer_links() const noexcept { return peer_links_; }
 
     // § 27: permits, for when the server is away (offline.hpp, nearby.hpp).
     //
@@ -1005,6 +1019,7 @@ class Client
     std::shared_ptr<ServerMaintenance> own_maintenance_; // what copies of this client share too
     ServerMaintenance* maintenance_ = nullptr;
     ServerLine* line_               = nullptr;
+    bool peer_links_                = false; // § 19.8, L-19.8-3
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

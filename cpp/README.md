@@ -1728,6 +1728,24 @@ handshake and before anything else is sent, ignoring the certificate's dates,
 names and chain; both adapters do. `assess_peer` is the table of § 19.6 on its
 own, tested with `vectors/peer-pinning.json`.
 
+Two consoles can join each other by a radio link of their own, with no router
+(§ 19.8). Its addresses (`169.254.0.0/16`) are among a device's networks over
+HTTPS alone, and only while the app says that its user opened or joined one:
+`ClientConfig::peer_links` (or `client.set_peer_links(true)` for the time of
+the transfer) lets `peer_holds`, `download_from_peer` and `DeltaOptions::peers`
+ask the link's peers, the last argument of `NearbyFile` those a permit goes to,
+and `PeerGate::set_links(true)` with `DiscoveryResponder::set_links(true)` lets
+a peer answer them; all are off by default (L-19.8-3). A peer that answers
+plain HTTP there is refused without a question, whatever `peer_links` says,
+and a `plain` pin is neither used nor kept for it (L-19.8-2); a `PeerGate`
+answers `403` to a request that came from such an address without
+`PeerRequest::tls`, and a peer without a certificate stays silent to its
+datagrams (L-19.8-1). `peer_address()` says where an address stands
+(`loopback`, `private_network`, `link`, `elsewhere`), `peer_over_link()` what
+a client does of a peer there (test vectors: `vectors/peer-links.json`), and
+`is_private_host()` is never true for the link. Opening the link itself, on
+its user's request, is the app's.
+
 A peer announces itself with `DiscoveryResponder::for_peer` (the datagram,
 `peer_reply_text`, answering a discovery request that asks for peers) and
 `DnssdResponder::for_peer`; an app that announces with the system's own service

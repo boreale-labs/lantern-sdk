@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 54
+#define LANTERN_C_API_VERSION 55
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -2487,8 +2487,54 @@ LANTERN_API lantern_status lantern_client_download_with_sources(lantern_client* 
 LANTERN_API lantern_status lantern_client_read_chunks(lantern_client* client, lantern_file_sources* file,
     size_t first, size_t count, lantern_download_sink* sink, const lantern_stop* stop, lantern_error* error);
 
-/* 10/8, 172.16/12, 192.168/16, fc00::/7 or fe80::/10, written as an address. */
+/* 10/8, 172.16/12, 192.168/16, fc00::/7 or fe80::/10, written as an address;
+ * never an address of a link between two devices (§ 19.8). */
 LANTERN_API bool lantern_is_private_host(const char* host);
+
+/* A link between two devices (§ 19.8), since API 55. Two consoles can join by
+ * a radio link of their own, with no router: its addresses, 169.254.0.0/16,
+ * are among a device's networks over HTTPS alone (L-19.8-1, L-19.8-2), and
+ * only while the app says that its user opened or joined one (L-19.8-3):
+ * lantern_client_set_peer_links(), lantern_nearby_file_create_with_links(),
+ * lantern_peer_gate_set_links(), lantern_peer_responder_set_links(), all off
+ * until then. Opening the link itself, on its user's request, is the app's. */
+
+/* Where a peer's address stands (§ 19.2, § 19.8; vectors/peer-links.json). */
+typedef int32_t lantern_peer_address;
+enum
+{
+    LANTERN_PEER_ADDRESS_NONE      = 0, /* no address: a name, which a resolver could point anywhere */
+    LANTERN_PEER_ADDRESS_LOOPBACK  = 1,
+    LANTERN_PEER_ADDRESS_PRIVATE   = 2, /* a private network of § 19.2 */
+    LANTERN_PEER_ADDRESS_LINK      = 3, /* a link between two devices, 169.254.0.0/16: HTTPS alone */
+    LANTERN_PEER_ADDRESS_ELSEWHERE = 4
+};
+LANTERN_API lantern_peer_address lantern_peer_address_of(const char* host);
+/* An address of a link between two devices (169.254.0.0/16). */
+LANTERN_API bool lantern_is_link_host(const char* host);
+/* What a client does of a peer at `address` before § 19.6's states. */
+typedef int32_t lantern_peer_over_link;
+enum
+{
+    LANTERN_PEER_OVER_LINK_STATES = 0, /* § 19.6 and § 27.5 as they are */
+    /* A peer that answers plain HTTP on a link: refused with no question to
+     * its user, and no pin used or kept (L-19.8-2). */
+    LANTERN_PEER_OVER_LINK_REFUSE = 1
+};
+LANTERN_API lantern_peer_over_link lantern_peer_over_link_of(const char* address, bool tls);
+/* Whether a peer at `address` is one of this device's networks to a client: a
+ * private network or loopback, or, with `link` (its user opened or joined a
+ * link between two devices), an address of that link over HTTPS. */
+LANTERN_API bool lantern_near_peer(const char* address, bool tls, bool link);
+/* While this device's user opened or joined a link between two devices: its
+ * peers are then asked too, over HTTPS alone, by the client's calls for a peer
+ * and as lantern_delta_options' peers. Off when the client is made, and until
+ * the app says so, for the time of the transfer its user chose (L-19.8-3):
+ * such a peer is refused (LANTERN_ERROR_REFUSED) and nothing is sent to it.
+ * One that answers plain HTTP there is refused either way, with no question,
+ * and a `plain` pin is neither used nor kept for it (L-19.8-2). */
+LANTERN_API void lantern_client_set_peer_links(lantern_client* client, bool links);
+LANTERN_API bool lantern_client_peer_links(const lantern_client* client);
 /* The discovery datagram asking for the peers too. */
 LANTERN_API lantern_str lantern_discovery_request_peers(void);
 LANTERN_API lantern_status lantern_read_peer_datagram(const uint8_t* bytes, size_t size,
@@ -2532,6 +2578,12 @@ LANTERN_API void lantern_peer_responder_free(lantern_peer_responder* responder);
  * of the second. *out is borrowed until the next call. */
 LANTERN_API bool lantern_peer_responder_reply(
     lantern_peer_responder* responder, const uint8_t* bytes, size_t size, const char* from, lantern_str* out);
+/* Since API 55. While its user opened or joined a link between two devices
+ * (§ 19.8): a datagram from the link (169.254.0.0/16) is then answered too,
+ * by a device that speaks HTTPS alone (L-19.8-1). Off when it is made
+ * (L-19.8-3): it stays silent to such an address, and one that speaks plain
+ * HTTP does either way. */
+LANTERN_API void lantern_peer_responder_set_links(lantern_peer_responder* responder, bool links);
 
 /* The peer's side: what a console that shares its files answers, without
  * networking of its own. The app's HTTP server asks the gate, then streams
@@ -2573,6 +2625,7 @@ typedef struct lantern_peer_request
     const char* holder; /* Lantern-Holder */
     const char* signature_input; /* Signature-Input */
     const char* signature; /* Signature */
+    /* Also what lantern_peer_gate_set_links() goes by (§ 19.8). */
     bool tls;
 } lantern_peer_request;
 typedef struct lantern_peer_gate lantern_peer_gate;
@@ -2585,6 +2638,12 @@ LANTERN_API lantern_status lantern_peer_gate_create(const lantern_grant_key* ser
 LANTERN_API void lantern_peer_gate_free(lantern_peer_gate* gate);
 /* While the user allows sharing: off, every request is 403. */
 LANTERN_API void lantern_peer_gate_set_enabled(lantern_peer_gate* gate, bool enabled);
+/* Since API 55. While its user opened or joined a link between two devices
+ * (§ 19.8): its addresses (169.254.0.0/16) are then among this console's
+ * networks, for the requests that came over HTTPS (lantern_peer_request's
+ * `tls`) alone (L-19.8-1). Off when the gate is made (L-19.8-3): every request
+ * from one is 403, and one over plain HTTP is 403 either way. */
+LANTERN_API void lantern_peer_gate_set_links(lantern_peer_gate* gate, bool links);
 LANTERN_API uint32_t lantern_peer_gate_active(const lantern_peer_gate* gate);
 LANTERN_API lantern_status lantern_peer_gate_handle(lantern_peer_gate* gate,
     const lantern_peer_request* request, lantern_peer_answer** out, lantern_error* error);
@@ -2680,6 +2739,15 @@ LANTERN_API lantern_status lantern_nearby_file_create(lantern_source_memory* mem
     const lantern_download_target* target, const lantern_kept_permit* kept,
     const lantern_peer_endpoint* const* peers, const lantern_peer_identity* const* identities,
     size_t peer_count, int64_t now, const lantern_allocator* allocator, lantern_nearby_file** out,
+    lantern_error* error);
+/* Since API 55. The same, with `links`: this device's user opened or joined a
+ * link between two devices (§ 19.8), whose consoles (169.254.0.0/16) may then
+ * be asked too, over HTTPS as the others; false is the function above
+ * (L-19.8-3). */
+LANTERN_API lantern_status lantern_nearby_file_create_with_links(lantern_source_memory* memory,
+    const lantern_download_target* target, const lantern_kept_permit* kept,
+    const lantern_peer_endpoint* const* peers, const lantern_peer_identity* const* identities,
+    size_t peer_count, int64_t now, bool links, const lantern_allocator* allocator, lantern_nearby_file** out,
     lantern_error* error);
 LANTERN_API void lantern_nearby_file_free(lantern_nearby_file* file);
 /* As those of a lantern_file_sources. */

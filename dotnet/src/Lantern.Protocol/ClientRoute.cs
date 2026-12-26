@@ -80,7 +80,7 @@ public sealed partial class LanternClient
 #pragma warning restore CA1031
 
         // For the peers, a grant is asked only when one takes this server's (§ 19.5): none goes to the others.
-        route.Peers = sources.PeerTransport is null ? [] : PeersToAsk(Hello?.Uid, sources.Peers);
+        route.Peers = sources.PeerTransport is null ? [] : PeersToAsk(Hello?.Uid, sources.Peers, sources.PeerLinks);
         if (route.Peers.Count > 0 || (sources.SourceTransport is not null && Hello?.Peers is not null))
         {
             await route.RenewAsync(cancellationToken).ConfigureAwait(false);

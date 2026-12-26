@@ -793,6 +793,27 @@ def main():
         lines.append(f"    {{ {c_string(case['name'])}, {txt}, {reply}, {c_string(case['uid'] or '')} }},")
     lines.append("};")
     lines.append("")
+    # § 19.8: where a peer's address stands, and what a client does of a peer there (peer-links.json)
+    links = json.loads((vectors / "peer-links.json").read_text(encoding="utf-8"))
+    kinds = {None: "NONE", "loopback": "LOOPBACK", "private": "PRIVATE", "link": "LINK", "elsewhere": "ELSEWHERE"}
+    over = {"states": "STATES", "refuse": "REFUSE"}
+    lines.append("typedef struct peer_link_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* address;")
+    lines.append("    lantern_peer_address kind;")
+    lines.append("    bool plain_http;")
+    lines.append("    lantern_peer_over_link over_plain_http;")
+    lines.append("    lantern_peer_over_link over_https;")
+    lines.append("} peer_link_case;")
+    lines.append("static const peer_link_case peer_link_cases[] = {")
+    for case in links["cases"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {c_string(case['address'])}, "
+                     f"LANTERN_PEER_ADDRESS_{kinds[case['kind']]}, {'true' if case['plain_http'] else 'false'}, "
+                     f"LANTERN_PEER_OVER_LINK_{over[case['over_plain_http']]}, "
+                     f"LANTERN_PEER_OVER_LINK_{over[case['over_https']]} }},")
+    lines.append("};")
+    lines.append("")
     # § 6.1, Annex A.1: the system version a package asks for (min-system.json)
     system = json.loads((vectors / "min-system.json").read_text(encoding="utf-8"))
     lines.append("typedef struct system_case")

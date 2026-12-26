@@ -275,7 +275,7 @@ func (r *route) origins() []*origin {
 		grant := r.grant.Grant
 		for _, access := range r.peers {
 			blob, err := lantern.BlobURL(access.peer.URL, r.app.SHA256)
-			if err != nil || checkPeerURL(access.peer.URL) != nil || r.left[blob] {
+			if err != nil || checkPeerURL(access.peer.URL, r.c.PeerLinks()) != nil || r.left[blob] {
 				continue
 			}
 			all = append(all, &origin{kind: fromPeer, url: blob, grant: true, open: func(ctx context.Context, start, end int64) (*http.Response, error) {

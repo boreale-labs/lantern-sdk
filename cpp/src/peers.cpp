@@ -71,6 +71,22 @@ std::optional<unsigned> ipv6_first(std::string_view host) noexcept
     return value;
 }
 
+// Whether `host` has the form of an IPv6 address (a zone allowed): what is
+// told from a name, not a full check of its groups.
+bool ipv6_form(std::string_view host) noexcept
+{
+    const std::string_view address = host.substr(0, host.find('%'));
+    return address.contains(':') && address.size() <= 45
+        && std::ranges::all_of(address, [](char c) { return c == ':' || c == '.' || hex_digits({ &c, 1 }); });
+}
+
+// 169.254.0.0/16 (RFC 3927).
+bool link_ipv4(std::string_view host) noexcept
+{
+    const auto v4 = ipv4(host);
+    return v4 && (*v4)[0] == 169 && (*v4)[1] == 254;
+}
+
 Error refused(std::string_view why)
 {
     return Error::make(Category::refused, why);
@@ -88,6 +104,58 @@ bool is_private_host(std::string_view host) noexcept
     if (const auto first = ipv6_first(host))
         return (*first & 0xFE00U) == 0xFC00U || (*first & 0xFFC0U) == 0xFE80U;
     return false;
+}
+
+bool is_link_host(std::string_view host) noexcept
+{
+    if (link_ipv4(host))
+        return true;
+    // A socket bound to "::" shows an IPv4 caller as ::ffff:a.b.c.d
+    constexpr std::string_view mapped = "::ffff:";
+    return host.size() > mapped.size()
+        && std::ranges::equal(host.substr(0, mapped.size()), mapped,
+            [](char a, char b) { return (a >= 'A' && a <= 'F' ? static_cast<char>(a + 32) : a) == b; })
+        && link_ipv4(host.substr(mapped.size()));
+}
+
+std::optional<PeerAddress> peer_address(std::string_view host) noexcept
+{
+    if (is_loopback_host(host))
+        return PeerAddress::loopback;
+    if (is_private_host(host))
+        return PeerAddress::private_network;
+    if (is_link_host(host))
+        return PeerAddress::link;
+    if (ipv4(host) || ipv6_form(host))
+        return PeerAddress::elsewhere;
+    return std::nullopt;
+}
+
+std::string_view peer_address_name(PeerAddress address) noexcept
+{
+    switch (address)
+    {
+        case PeerAddress::loopback:
+            return "loopback";
+        case PeerAddress::private_network:
+            return "private";
+        case PeerAddress::link:
+            return "link";
+        case PeerAddress::elsewhere:
+            break;
+    }
+    return "elsewhere";
+}
+
+PeerOverLink peer_over_link(std::string_view address, bool tls) noexcept
+{
+    // L-19.8-2: plain HTTP is not spoken on a link between two devices
+    return is_link_host(address) && !tls ? PeerOverLink::refuse : PeerOverLink::states;
+}
+
+bool near_peer(std::string_view address, bool tls, bool link) noexcept
+{
+    return is_private_host(address) || is_loopback_host(address) || (link && tls && is_link_host(address));
 }
 
 Result<void> check_untrusted_scheme(const UrlParts& url) noexcept
@@ -339,7 +407,7 @@ bool peer_serves(const PeerReply& reply, std::string_view uid) noexcept
     return std::ranges::any_of(reply.servers, [&](const String& server) { return server == uid; });
 }
 
-Result<String> peer_blob_url(const PeerEndpoint& peer, const Digest& sha256, Allocator allocator)
+Result<String> peer_blob_url(const PeerEndpoint& peer, const Digest& sha256, Allocator allocator, bool link)
 {
     if (peer.base.empty() || peer.base.front() != '/'
         || peer.base.find_first_of("?# ") != std::string_view::npos || peer.port == 0)
@@ -357,8 +425,13 @@ Result<String> peer_blob_url(const PeerEndpoint& peer, const Digest& sha256, All
     const auto parts = split_url(url);
     if (!parts)
         return std::unexpected(parts.error());
-    // A peer is on the LAN (SPEC.md 19.5): a grant goes to no name and no public address, `tls=1` or not
-    if (!is_private_host(parts->host) && !is_loopback_host(parts->host))
+    // L-19.8-2: a grant never goes in the clear over a link between two devices
+    if (peer_over_link(parts->host, peer.tls) == PeerOverLink::refuse)
+        return fail(
+            Category::refused, "plain HTTP is not spoken on a link between two devices (SPEC.md 19.8)");
+    // A peer is on the LAN (SPEC.md 19.5): a grant goes to no name and no public address, `tls=1` or not;
+    // to a link's peer only while the app says that its user opened or joined one (L-19.8-3)
+    if (!near_peer(parts->host, peer.tls, link))
         return fail(Category::refused, "a peer is at an address of a private network (SPEC.md 19.5)");
     // L-19.4-6: a grant goes over plain HTTP to a private network only
     if (auto scheme = check_untrusted_scheme(*parts); !scheme)
@@ -373,6 +446,9 @@ namespace
 
 constexpr std::string_view problem_403
     = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/forbidden","title":"Forbidden","status":403,"code":"forbidden","detail":"A grant of a server this peer paired with, for this file, not expired (SPEC.md 19.4).","language":"en"})";
+// L-19.8-1: to a request that came over plain HTTP from a link between two devices
+constexpr std::string_view problem_link
+    = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/forbidden","title":"Forbidden","status":403,"code":"forbidden","detail":"A peer speaks HTTPS on a link between two devices.","language":"en"})";
 constexpr std::string_view problem_404
     = R"({"schema":1,"type":"https://lantern.boreale.dev/errors/not-found","title":"Not found","status":404,"code":"not_found","detail":"This peer does not hold that file.","language":"en"})";
 constexpr std::string_view problem_405
@@ -576,9 +652,14 @@ bool PeerGate::too_fast(std::string_view address, std::int64_t now) noexcept
 
 PeerAnswer PeerGate::handle(const PeerRequest& request)
 {
-    // L-19.4-3: only while its user allows it, and only to its own networks
-    if (!enabled_ || !(is_private_host(request.remote_address) || is_loopback_host(request.remote_address)))
+    // L-19.4-3: only while its user allows it, and only to its own networks; a link between two devices
+    // is one of them over HTTPS, once its user opened it (L-19.8-1, L-19.8-3)
+    if (!enabled_)
         return problem(403, problem_403);
+    if (!near_peer(request.remote_address, request.tls, links_))
+        return problem(403,
+            peer_over_link(request.remote_address, request.tls) == PeerOverLink::refuse ? problem_link
+                                                                                        : problem_403);
     const std::int64_t now = clock_->unix_seconds();
     if (too_fast(request.remote_address, now))
         return problem(429, problem_429, 1);

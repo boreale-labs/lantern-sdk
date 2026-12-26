@@ -110,6 +110,14 @@ Result<void> PeerTrust::admit(const PeerEndpoint& peer, const std::optional<Dige
 {
     if (peer.tls && !presented)
         return fail(Category::usage, "a peer over HTTPS is judged by the key its connection shows");
+    // L-19.8-2: a peer that answers plain HTTP on a link between two devices is refused before all
+    // this: nobody is asked, no "trust once" stands, and a `plain` pin is neither used nor kept for it
+    if (peer_over_link(peer.host, peer.tls) == PeerOverLink::refuse)
+    {
+        last_.reset();
+        return fail(Category::refused,
+            "the peer was refused: plain HTTP is not spoken on a link between two devices (SPEC.md 19.8)");
+    }
     // L-19.5-6: no pin is looked up or kept for a peer with no uid; a uid that is no UUID is none
     const bool has_uid = is_peer_uid(peer.uid);
     std::optional<PeerPin> pin;

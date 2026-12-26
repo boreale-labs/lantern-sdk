@@ -23,7 +23,8 @@ import 'dart:typed_data';
 import 'documents.dart' show schema;
 import 'error.dart' show InsecureTransportException;
 import 'limits.dart' show clip, datagram, nameBytes, printable, utf8Length;
-import 'peers.dart' show Peer, lowerHex, peerIdentity, peerUrlZone, scopedHost;
+import 'peers.dart'
+    show Peer, isLinkAddress, lowerHex, peerIdentity, peerUrlZone, scopedHost;
 
 part 'dnssd_server.dart';
 

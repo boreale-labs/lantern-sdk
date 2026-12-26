@@ -572,6 +572,69 @@ static void a_console_lends_on_a_permit(void)
 }
 
 /* § 19.5: what the app gives to the system's discovery, or answers itself */
+/* The consoles a permit may go to, with those of a link between two devices or not */
+static size_t consoles_asked(attic* f, const lantern_kept_permit* kept, bool links)
+{
+    lantern_peer_endpoint found[3];
+    lantern_peer_identity said[3];
+    const lantern_peer_endpoint* peers[3];
+    const lantern_peer_identity* identities[3];
+    const char* const hosts[] = { "169.254.12.34", "169.254.12.35", "192.168.1.20" };
+    const char* const uids[]
+        = { PEER, "7c1e5a90-6d2f-4b83-a914-3f8e2d7b6c01", "3b8d2f61-9a4c-4e75-b0d2-6c1f8e3a9d47" };
+    for (size_t i = 0; i < 3; ++i)
+    {
+        found[i]      = LANTERN_INIT(lantern_peer_endpoint);
+        found[i].host = hosts[i];
+        found[i].port = 47116;
+        found[i].base = "/lantern";
+        found[i].tls  = i != 1; /* the second answers plain HTTP on the link */
+        said[i]       = LANTERN_INIT(lantern_peer_identity);
+        said[i].uid   = uids[i];
+        peers[i]      = &found[i];
+        identities[i] = &said[i];
+    }
+    lantern_error error       = LANTERN_INIT(lantern_error);
+    lantern_nearby_file* none = NULL;
+    lantern_nearby_file* file = NULL;
+    const int64_t now         = lantern_client_server_time(f->client);
+    CHECK_CALL(lantern_nearby_file_create_with_links(
+                   f->memory, &f->target, kept, NULL, NULL, 0, now, links, &f->allocator, &none, &error),
+        LANTERN_OK, &error);
+    CHECK_CALL(lantern_nearby_file_create_with_links(f->memory, &f->target, kept, peers, identities, 3, now,
+                   links, &f->allocator, &file, &error),
+        LANTERN_OK, &error);
+    const size_t consoles = lantern_nearby_file_left(file) - lantern_nearby_file_left(none);
+    if (!links)
+    {
+        /* false is lantern_nearby_file_create() */
+        lantern_nearby_file* same = NULL;
+        CHECK_CALL(lantern_nearby_file_create(
+                       f->memory, &f->target, kept, peers, identities, 3, now, &f->allocator, &same, &error),
+            LANTERN_OK, &error);
+        CHECK(lantern_nearby_file_left(same) == lantern_nearby_file_left(file));
+        lantern_nearby_file_free(same);
+    }
+    lantern_nearby_file_free(file);
+    lantern_nearby_file_free(none);
+    return consoles;
+}
+
+/* [L-19.8-3] [L-27.5-7] Without its server too: closed by default, HTTPS alone */
+static void a_permit_goes_to_a_link_s_console_only_once_open(void)
+{
+    attic f;
+    if (attic_open(&f))
+    {
+        lantern_kept_permit* kept = permit_of(&f);
+        CHECK(lantern_kept_permit_peers(kept));
+        CHECK(consoles_asked(&f, kept, false) == 1); /* the home's */
+        CHECK(consoles_asked(&f, kept, true) == 2); /* and the link's, over HTTPS */
+        lantern_kept_permit_free(kept);
+    }
+    attic_close(&f);
+}
+
 static void a_device_that_shares_says_so(void)
 {
     lantern_error error            = LANTERN_INIT(lantern_error);
@@ -666,6 +729,8 @@ const test_case offline_tests[] = {
     { "offline: a file while the server is away", a_file_while_the_server_is_away },
     { "offline: a mirror that shows another key", a_mirror_that_shows_another_key },
     { "offline: a console lends on a permit", a_console_lends_on_a_permit },
+    { "offline: a permit goes to a link's console only once open (L-19.8-3)",
+        a_permit_goes_to_a_link_s_console_only_once_open },
     { "offline: a device that shares says so", a_device_that_shares_says_so },
     { "offline: what erases a permit", what_erases_a_permit },
     { "offline: NULL arguments are told", null_arguments_are_told },

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 54).
+specification's **draft 0.11** (C API version 55).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -768,6 +768,12 @@ Each family maps onto the C++ client's, with the rules above:
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
 
+Version 55 of the API only added to version 54, for a link between two devices (SPEC.md § 19.8,
+[below](#peers-and-the-devices-system)): `lantern_peer_address_of()`, `lantern_is_link_host()`,
+`lantern_peer_over_link_of()`, `lantern_near_peer()` with their constants, `lantern_client_set_peer_links()` and
+`lantern_client_peer_links()`, `lantern_nearby_file_create_with_links()`, `lantern_peer_gate_set_links()` and
+`lantern_peer_responder_set_links()`. A program built for version 54 asks no peer of such a link and answers none.
+
 Version 54 of the API only added to version 53, to read a server's companions (§ 26) from the JSON an app fetched itself:
 `lantern_read_companions()`, `lantern_read_companion_invitation()`, their getters and their `_free()`. No call of
 `lantern_client` asks for them yet.
@@ -961,6 +967,25 @@ lantern_client_download_from_peer_with_trust(
   and closes the connection on false. A transport that does not say so never
   gets the request of a peer over HTTPS (`LANTERN_ERROR_UNSUPPORTED`), and an
   answer given before the key was accepted is not read.
+
+Two consoles can join each other by a radio link of their own, with no router
+(§ 19.8). Its addresses (`169.254.0.0/16`) are among a device's networks over
+HTTPS alone, and only while the app says that its user opened or joined one:
+`lantern_client_set_peer_links(client, true)`, for the time of the transfer,
+lets the client ask the link's peers, `lantern_nearby_file_create_with_links()`
+those a permit goes to, and `lantern_peer_gate_set_links(gate, true)` with
+`lantern_peer_responder_set_links(responder, true)` lets a peer answer them;
+all are off by default (L-19.8-3). A peer that answers plain HTTP there is
+refused (`LANTERN_ERROR_REFUSED`) without a question, whatever the client was
+told, and a `plain` pin is neither used nor kept for it (L-19.8-2); a gate
+answers `403` to a request that came from such an address without
+`lantern_peer_request.tls`, and a responder without a certificate stays silent
+to its datagrams (L-19.8-1). `lantern_peer_address_of()` says where an address
+stands (`LANTERN_PEER_ADDRESS_LOOPBACK`, `_PRIVATE`, `_LINK`, `_ELSEWHERE`),
+`lantern_peer_over_link_of()` what a client does of a peer there (test
+vectors: `vectors/peer-links.json`), and `lantern_is_private_host()` is never
+true for the link. Opening the link itself, on its user's request, is the
+app's. The Swift and Kotlin bindings do not open the range yet.
 
 An app's `min_system` (§ 6.1) is said before its download, never after. With
 the device's version in `lantern_client_config.system`

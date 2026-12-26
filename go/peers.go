@@ -156,19 +156,29 @@ func GrantKey(peers *HandshakePeers) []byte {
 	return key
 }
 
-// IsPrivateAddress is whether host (an address, IPv6 in brackets or not) is of a private network:
-// 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 or fe80::/10 (SPEC.md § 19.2). A name is
-// not: what it resolves to is not known here.
-func IsPrivateAddress(host string) bool {
+// peerAddr is host as an address: IPv6 in brackets or not, without its interface's zone, an IPv4
+// one that a socket bound to "::" shows as ::ffff:a.b.c.d as that IPv4 one. False for a name.
+func peerAddr(host string) (netip.Addr, bool) {
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	if i := strings.IndexByte(host, '%'); i >= 0 { // an interface's zone
 		host = host[:i]
 	}
 	addr, err := netip.ParseAddr(host)
 	if err != nil {
+		return netip.Addr{}, false
+	}
+	return addr.Unmap(), true
+}
+
+// IsPrivateAddress is whether host (an address, IPv6 in brackets or not) is of a private network:
+// 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7 or fe80::/10 (SPEC.md § 19.2). A name is
+// not: what it resolves to is not known here. Nor is an address of a link between two devices
+// (§ 19.8, IsLinkAddress), where plain HTTP is never spoken.
+func IsPrivateAddress(host string) bool {
+	addr, ok := peerAddr(host)
+	if !ok {
 		return false
 	}
-	addr = addr.Unmap()
 	if addr.Is4() {
 		return addr.IsPrivate()
 	}
@@ -176,8 +186,75 @@ func IsPrivateAddress(host string) bool {
 	return b[0]&0xfe == 0xfc || b[0] == 0xfe && b[1]&0xc0 == 0x80
 }
 
+// PeerAddressKind is where a peer's address stands (SPEC.md § 19.2, § 19.8).
+type PeerAddressKind string
+
+// AddressLoopback is loopback, AddressPrivate a private network of § 19.2, AddressLink a link
+// between two devices (169.254.0.0/16, § 19.8) and AddressElsewhere any other address. AddressNone
+// is for what is no address: a name, which a resolver could point anywhere.
+const (
+	AddressNone      PeerAddressKind = ""
+	AddressLoopback  PeerAddressKind = "loopback"
+	AddressPrivate   PeerAddressKind = "private"
+	AddressLink      PeerAddressKind = "link"
+	AddressElsewhere PeerAddressKind = "elsewhere"
+)
+
+// linkNetwork is where the addresses of a link between two devices are (SPEC.md § 19.8, RFC 3927):
+// one of a device's networks, where a peer speaks HTTPS alone.
+var linkNetwork = netip.MustParsePrefix("169.254.0.0/16")
+
+// PeerAddress is where a peer's address stands (SPEC.md § 19.2, § 19.8); AddressNone for a name.
+// Test vectors: vectors/peer-links.json.
+func PeerAddress(host string) PeerAddressKind {
+	addr, ok := peerAddr(host)
+	switch {
+	case !ok:
+		return AddressNone
+	case addr.IsLoopback():
+		return AddressLoopback
+	case IsPrivateAddress(host):
+		return AddressPrivate
+	case linkNetwork.Contains(addr):
+		return AddressLink
+	}
+	return AddressElsewhere
+}
+
+// IsLinkAddress is whether host is an address of a link between two devices (SPEC.md § 19.8,
+// 169.254.0.0/16): HTTPS alone.
+func IsLinkAddress(host string) bool { return PeerAddress(host) == AddressLink }
+
+// PeerLinkVerdict is what a client does of a peer before § 19.6's states (SPEC.md § 19.8).
+type PeerLinkVerdict string
+
+// PeerLinkRefuse refuses the peer, with no question to its user and no pin used or kept
+// (L-19.8-2). PeerLinkStates goes on to § 19.6 and § 27.5 as they are.
+const (
+	PeerLinkRefuse PeerLinkVerdict = "refuse"
+	PeerLinkStates PeerLinkVerdict = "states"
+)
+
+// PeerOverLink is what a client does of a peer at address before § 19.6's states (SPEC.md § 19.8):
+// PeerLinkRefuse for one that answers plain HTTP on a link between two devices (L-19.8-2),
+// PeerLinkStates otherwise.
+func PeerOverLink(address string, tls bool) PeerLinkVerdict {
+	if IsLinkAddress(address) && !tls {
+		return PeerLinkRefuse
+	}
+	return PeerLinkStates
+}
+
+// NearPeer is whether a peer at address is one of this device's networks to a client: a private
+// network (or loopback, PlainHTTPToPeer), or, when its user opened or joined a link between two
+// devices (link, off unless the app says so: L-19.8-3), an address of that link over HTTPS
+// (L-19.8-1, L-19.8-2).
+func NearPeer(address string, tls, link bool) bool {
+	return PlainHTTPToPeer(address) || link && tls && IsLinkAddress(address)
+}
+
 // PlainHTTPToPeer is whether plain HTTP may go to host: a private network's (SPEC.md § 19.2), or
-// loopback (§ 2, for testing).
+// loopback (§ 2, for testing); never an address of a link between two devices (L-19.8-2).
 func PlainHTTPToPeer(host string) bool {
 	return IsPrivateAddress(host) || IsLoopback(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
 }

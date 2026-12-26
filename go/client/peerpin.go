@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -33,6 +34,16 @@ type PeerQuestion struct {
 // PeerDecider asks the user. A client that has no one to ask (a transfer in the background) gives
 // none, and the peer is refused (L-19.6-5).
 type PeerDecider func(ctx context.Context, q PeerQuestion) lantern.PeerChoice
+
+// PeerLinks is whether the client asks the peers of a link between two devices (SPEC.md § 19.8):
+// Options.PeerLinks, or what SetPeerLinks said last.
+func (c *Client) PeerLinks() bool { return c.peerLinks.Load() }
+
+// SetPeerLinks says whether this device's user opened or joined a link between two devices
+// (SPEC.md § 19.8), for the time of the transfer they chose: on, the link's peers are asked too,
+// over HTTPS alone (L-19.8-2); off, as a client is unless the app says so, none of them is, nor
+// even connected to (L-19.8-3).
+func (c *Client) SetPeerLinks(on bool) { c.peerLinks.Store(on) }
 
 // peerAccess is one transfer's way to a peer: its connections are judged (SPEC.md § 19.6), and the
 // user is asked once a transfer, not once a range.
@@ -99,8 +110,12 @@ func (a *peerAccess) tlsClient(ctx context.Context) *http.Client {
 // peerGate puts a peer in its state and acts on it (SPEC.md § 19.6): it goes on in Known, pins in
 // First sight, and asks in the other four, never choosing for the user (L-19.6-5). presented is the
 // fingerprint of the connection's certificate, "" over plain HTTP. It gives ErrPeerRefused when the
-// grant must not be sent.
+// grant must not be sent. A peer that answers plain HTTP on a link between two devices is refused
+// before any of this, without a question, and no pin is used or kept for it (SPEC.md § 19.8, L-19.8-2).
 func (c *Client) peerGate(ctx context.Context, peer *lantern.Peer, presented string) error {
+	if plainOnLink(peer) {
+		return fmt.Errorf("%w: %s: a peer speaks HTTPS on a link between two devices (SPEC.md § 19.8)", lantern.ErrPeerRefused, peer.URL)
+	}
 	var pin *lantern.PeerPin
 	if peer.UID != "" { // a peer with no uid has no pin to look up (L-19.5-6)
 		var err error
@@ -132,6 +147,19 @@ func (c *Client) peerGate(ctx context.Context, peer *lantern.Peer, presented str
 		return c.keepPeerPin(peer, lantern.PeerPin{Mode: lantern.PinPlain})
 	}
 	return fmt.Errorf("%w: %s (%s)", lantern.ErrPeerRefused, peer.URL, state)
+}
+
+// plainOnLink is whether peer answers plain HTTP at an address of a link between two devices
+// (SPEC.md § 19.8): by the address it was found at, and by the one its URL names.
+func plainOnLink(peer *lantern.Peer) bool {
+	if peer.TLS {
+		return false
+	}
+	if lantern.PeerOverLink(peer.Address, false) == lantern.PeerLinkRefuse {
+		return true
+	}
+	u, err := url.Parse(peer.URL)
+	return err == nil && lantern.PeerOverLink(u.Hostname(), false) == lantern.PeerLinkRefuse
 }
 
 func (c *Client) keepPeerPin(peer *lantern.Peer, pin lantern.PeerPin) error {

@@ -360,7 +360,13 @@ extension ClientOffline on Client {
         const <Place>[],
         memory,
         patience: _patience,
-        nearby: Nearby(good, sources.peers, app.sha256, () => memory.now),
+        nearby: Nearby(
+          good,
+          sources.peers,
+          app.sha256,
+          () => memory.now,
+          link: sources.peerLinks,
+        ),
       ),
       false,
     );

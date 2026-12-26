@@ -119,7 +119,7 @@ Result<void> refusal_of(const PeerConnectionCheck& check, Result<void> sent)
 
 Result<bool> Client::peer_holds(const PeerEndpoint& peer, const Grant& grant, PeerTrust& trust)
 {
-    const auto url = peer_blob_url(peer, grant.sha256, allocator_);
+    const auto url = peer_blob_url(peer, grant.sha256, allocator_, peer_links_);
     if (!url)
         return std::unexpected(url.error());
     if (!header_value(grant.grant))
@@ -156,7 +156,7 @@ Result<void> Client::download_from_peer(const PeerEndpoint& peer, const Grant& g
         return fail(Category::usage, "a grant for another file than the one downloaded");
     if (!header_value(grant.grant))
         return fail(Category::usage, "a grant that is not a header value");
-    const auto url = peer_blob_url(peer, target.sha256, allocator_);
+    const auto url = peer_blob_url(peer, target.sha256, allocator_, peer_links_);
     if (!url)
         return std::unexpected(url.error());
     const std::array<Header, 1> extra { { { "Lantern-Grant", grant.grant } } };

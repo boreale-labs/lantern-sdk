@@ -198,6 +198,16 @@ LANTERN_API lantern_status lantern_nearby_file_create(lantern_source_memory* mem
     size_t peer_count, int64_t now, const lantern_allocator* allocator, lantern_nearby_file** out,
     lantern_error* error)
 {
+    return lantern_nearby_file_create_with_links(
+        memory, target, kept, peers, identities, peer_count, now, false, allocator, out, error);
+}
+
+LANTERN_API lantern_status lantern_nearby_file_create_with_links(lantern_source_memory* memory,
+    const lantern_download_target* target, const lantern_kept_permit* kept,
+    const lantern_peer_endpoint* const* peers, const lantern_peer_identity* const* identities,
+    size_t peer_count, int64_t now, bool links, const lantern_allocator* allocator, lantern_nearby_file** out,
+    lantern_error* error)
+{
     if (memory == nullptr || target == nullptr || out == nullptr || (peers == nullptr && peer_count != 0))
         return usage(error, "a NULL argument");
     *out = nullptr;
@@ -214,7 +224,7 @@ LANTERN_API lantern_status lantern_nearby_file_create(lantern_source_memory* mem
         found.push_back(endpoint_of(copy_struct(peers[i]), identities == nullptr ? nullptr : identities[i]));
     }
     *out = box_new<lantern_nearby_file>(resource.get(), memory->memory, target_of(copy_struct(target)),
-        kept == nullptr ? nullptr : &kept->kept, found, now, memory_of);
+        kept == nullptr ? nullptr : &kept->kept, found, now, memory_of, links);
     return ok(error);
 }
 

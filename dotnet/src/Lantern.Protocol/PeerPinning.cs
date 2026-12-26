@@ -138,7 +138,8 @@ public delegate Task<PeerChoice> PeerPrompt(PeerQuestion question, CancellationT
 /// <summary>
 /// What was decided about a peer's connection: the state, the choice (<see cref="PeerChoice.Refuse"/> when it was not
 /// asked and <see cref="State"/> does not ask, then <see cref="Allowed"/> is what the state says), and whether the
-/// grant may go.
+/// grant may go. A peer that answers plain HTTP on a link between two devices is refused with nobody asked (L-19.8-2):
+/// <see cref="PeerState.Unprotected"/>, no <see cref="Choice"/>, not <see cref="Allowed"/>.
 /// </summary>
 /// <param name="Peer">The peer.</param>
 /// <param name="State">The state.</param>
@@ -208,7 +209,9 @@ public static class PeerPinning
     /// <summary>
     /// Decides what to do with a peer whose connection shows <paramref name="presented"/> (SPEC.md § 19.6), keeping
     /// or forgetting pins as the rules say. A state that asks goes to <paramref name="prompt"/>; with none (a transfer
-    /// in the background), or when it fails to answer a defined choice, the peer is refused (L-19.6-5).
+    /// in the background), or when it fails to answer a defined choice, the peer is refused (L-19.6-5). A peer that answers
+    /// plain HTTP on a link between two devices (§ 19.8) is refused before all this: nobody is asked, and a <c>plain</c>
+    /// pin is neither used nor kept for it (L-19.8-2).
     /// </summary>
     /// <param name="peer">The peer, as discovery gave it.</param>
     /// <param name="presented">The fingerprint of the certificate of the connection the client will use, or <c>null</c> over plain HTTP.</param>
@@ -219,6 +222,11 @@ public static class PeerPinning
     {
         ArgumentNullException.ThrowIfNull(peer);
         ArgumentNullException.ThrowIfNull(store);
+        if (PeerRules.OverLink(peer.Address, peer.Tls) == PeerOverLink.Refuse)
+        {
+            return new PeerDecision(peer, PeerState.Unprotected, null, false, null);
+        }
+
         // A pin belongs to a peer, by its uid, never to an address or to another uid (L-19.6-6); none is read or kept
         // for a peer with no uid (L-19.5-6).
         var identified = peer.Identified;

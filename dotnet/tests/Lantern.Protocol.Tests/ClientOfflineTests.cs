@@ -528,6 +528,24 @@ public sealed class ClientOfflineTests
         Assert.Equal(Source.Named, await shelf.SalonAsync(shelf.App, near.Mirror));
     }
 
+    // L-19.8-3, L-27.5-7: without its server too, a link between two devices is closed by default, and HTTPS alone.
+    [Fact]
+    public async Task APermitGoesToALinksConsoleOnlyOnceOpen()
+    {
+        var shelf = await Shelf.StartAsync();
+        var kept = Shelf.With(shelf.Kept, []);
+        static Peer At(string address, bool tls, int n) =>
+            new(address, 47116, "/l", tls, $"0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4{n}", "Noor's console", 1, [DemoLibrary.Uid], $"{(tls ? "https" : "http")}://{address}:47116/l");
+        Peer[] found = [At("169.254.12.34", true, 1), At("169.254.12.34", false, 2), At("192.168.1.20", true, 3), At("192.0.2.10", true, 4)];
+        string[] Asked(bool? link) =>
+            [.. (link is { } open ? new Nearby(kept, found, shelf.App.Sha256, TimeProvider.System, open) : new Nearby(kept, found, shelf.App.Sha256, TimeProvider.System))
+                .Holders(_ => false).Select(h => h.Peer!.Address)];
+        Assert.Equal(["192.168.1.20"], Asked(null));
+        Assert.Equal(["192.168.1.20"], Asked(false));
+        Assert.Equal(["169.254.12.34", "192.168.1.20"], Asked(true));
+        Assert.False(shelf.From(found).PeerLinks);
+    }
+
     // L-27.5-7, L-27.5-9, L-27.6-8
     [Fact]
     public async Task AConsoleThatTheServerVouchesForGives()

@@ -575,7 +575,7 @@ Result<DeltaReport> Client::download_with_index(const DownloadTarget& target, co
             || !same_digest(peer.grant->sha256, target.sha256) || peer.grant->size != target.size
             || !header_value(peer.grant->grant))
             continue;
-        const auto url = peer_blob_url(peer.endpoint, target.sha256, allocator_);
+        const auto url = peer_blob_url(peer.endpoint, target.sha256, allocator_, peer_links_);
         if (!url)
             continue;
         RangeSource& source = sources.emplace_back();
