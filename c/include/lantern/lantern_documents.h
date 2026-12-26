@@ -134,6 +134,9 @@ typedef struct lantern_pickup_refusal lantern_pickup_refusal;
 typedef struct lantern_pickup_created lantern_pickup_created;
 typedef struct lantern_pickup_console lantern_pickup_console;
 typedef struct lantern_pickup_consoles lantern_pickup_consoles;
+typedef struct lantern_companion lantern_companion;
+typedef struct lantern_companions lantern_companions;
+typedef struct lantern_companion_invitation lantern_companion_invitation;
 typedef struct lantern_peer_reply lantern_peer_reply;
 typedef struct lantern_grant_source lantern_grant_source;
 typedef struct lantern_grant lantern_grant;
@@ -1117,6 +1120,25 @@ LANTERN_API const lantern_pickup_console* lantern_pickup_consoles_get_items_at(c
 LANTERN_API bool lantern_pickup_consoles_get_total(const lantern_pickup_consoles* value, uint64_t* out);
 LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_consoles* value);
 
+/* Companion: Another server that a server names to its devices. */
+LANTERN_API lantern_str lantern_companion_get_uid(const lantern_companion* value);
+LANTERN_API lantern_str lantern_companion_get_name(const lantern_companion* value);
+LANTERN_API size_t lantern_companion_get_urls_count(const lantern_companion* value);
+LANTERN_API lantern_str lantern_companion_get_urls_at(const lantern_companion* value, size_t index);
+LANTERN_API bool lantern_companion_get_spki(const lantern_companion* value, uint8_t out[32]);
+
+/* Companions: GET <base>/v1/companions. */
+LANTERN_API size_t lantern_companions_get_items_count(const lantern_companions* value);
+LANTERN_API const lantern_companion* lantern_companions_get_items_at(const lantern_companions* value, size_t index);
+
+/* CompanionInvitation: POST <base>/v1/companions/{uid}/invitation → 201. */
+LANTERN_API lantern_str lantern_companion_invitation_get_uid(const lantern_companion_invitation* value);
+LANTERN_API lantern_str lantern_companion_invitation_get_code(const lantern_companion_invitation* value);
+LANTERN_API size_t lantern_companion_invitation_get_scopes_count(const lantern_companion_invitation* value);
+LANTERN_API lantern_str lantern_companion_invitation_get_scopes_at(const lantern_companion_invitation* value, size_t index);
+LANTERN_API const lantern_rating_cap* lantern_companion_invitation_get_rating_cap(const lantern_companion_invitation* value);
+LANTERN_API lantern_str lantern_companion_invitation_get_expires(const lantern_companion_invitation* value);
+
 /* PeerReply: A peer's answer, unicast, to a discovery request that asks for peers. */
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value);
 LANTERN_API lantern_str lantern_peer_reply_get_uid(const lantern_peer_reply* value);
@@ -1314,6 +1336,12 @@ LANTERN_API lantern_status lantern_read_pickup_consoles(const char* text, size_t
 /* pickup-console.json */
 LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_pickup_console** out, lantern_error* error);
+/* companions.json */
+LANTERN_API lantern_status lantern_read_companions(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_companions** out, lantern_error* error);
+/* companion-invitation.json */
+LANTERN_API lantern_status lantern_read_companion_invitation(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_companion_invitation** out, lantern_error* error);
 /* discovery-peer.json */
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error);
@@ -1374,6 +1402,8 @@ LANTERN_API void lantern_pickup_free(lantern_pickup* value);
 LANTERN_API void lantern_pickup_created_free(lantern_pickup_created* value);
 LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value);
 LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value);
+LANTERN_API void lantern_companions_free(lantern_companions* value);
+LANTERN_API void lantern_companion_invitation_free(lantern_companion_invitation* value);
 LANTERN_API void lantern_peer_reply_free(lantern_peer_reply* value);
 LANTERN_API void lantern_grant_free(lantern_grant* value);
 LANTERN_API void lantern_sync_state_free(lantern_sync_state* value);

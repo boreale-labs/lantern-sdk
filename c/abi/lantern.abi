@@ -227,7 +227,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 53
+define LANTERN_C_API_VERSION: 54
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -628,6 +628,21 @@ function lantern_code_for_status: lantern_code lantern_code_for_status(uint16_t 
 function lantern_code_from_name: lantern_code lantern_code_from_name(const char*name)
 function lantern_code_name: const char*lantern_code_name(lantern_code code)
 function lantern_commit_pin: lantern_status lantern_commit_pin(lantern_pin_store*store, const char*platform, const char*id, const lantern_pin_check*check, bool user_accepted_change, lantern_error*error)
+function lantern_companion_get_name: lantern_str lantern_companion_get_name(const lantern_companion*value)
+function lantern_companion_get_spki: bool lantern_companion_get_spki(const lantern_companion*value, uint8_t out[32])
+function lantern_companion_get_uid: lantern_str lantern_companion_get_uid(const lantern_companion*value)
+function lantern_companion_get_urls_at: lantern_str lantern_companion_get_urls_at(const lantern_companion*value, size_t index)
+function lantern_companion_get_urls_count: size_t lantern_companion_get_urls_count(const lantern_companion*value)
+function lantern_companion_invitation_free: void lantern_companion_invitation_free(lantern_companion_invitation*value)
+function lantern_companion_invitation_get_code: lantern_str lantern_companion_invitation_get_code(const lantern_companion_invitation*value)
+function lantern_companion_invitation_get_expires: lantern_str lantern_companion_invitation_get_expires(const lantern_companion_invitation*value)
+function lantern_companion_invitation_get_rating_cap: const lantern_rating_cap*lantern_companion_invitation_get_rating_cap(const lantern_companion_invitation*value)
+function lantern_companion_invitation_get_scopes_at: lantern_str lantern_companion_invitation_get_scopes_at(const lantern_companion_invitation*value, size_t index)
+function lantern_companion_invitation_get_scopes_count: size_t lantern_companion_invitation_get_scopes_count(const lantern_companion_invitation*value)
+function lantern_companion_invitation_get_uid: lantern_str lantern_companion_invitation_get_uid(const lantern_companion_invitation*value)
+function lantern_companions_free: void lantern_companions_free(lantern_companions*value)
+function lantern_companions_get_items_at: const lantern_companion*lantern_companions_get_items_at(const lantern_companions*value, size_t index)
+function lantern_companions_get_items_count: size_t lantern_companions_get_items_count(const lantern_companions*value)
 function lantern_connection_check_accept: bool lantern_connection_check_accept(lantern_connection_check*check, const uint8_t*spki_der, size_t size)
 function lantern_connection_check_accept_certificate: bool lantern_connection_check_accept_certificate(lantern_connection_check*check, const uint8_t*certificate_der, size_t size)
 function lantern_credential_store_create: lantern_status lantern_credential_store_create(const lantern_credential_callbacks*callbacks, const lantern_allocator*allocator, lantern_credential_store**out, lantern_error*error)
@@ -1342,6 +1357,8 @@ function lantern_read_changes: lantern_status lantern_read_changes(const char*te
 function lantern_read_cheat_set: lantern_status lantern_read_cheat_set(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_cheat_set**out, lantern_error*error)
 function lantern_read_cheat_sets: lantern_status lantern_read_cheat_sets(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_cheat_sets**out, lantern_error*error)
 function lantern_read_chunk_index: lantern_status lantern_read_chunk_index(const char*bytes, size_t size, const lantern_app_chunks*chunks, const uint8_t sha256[32], uint64_t file_size, const lantern_allocator*allocator, lantern_chunk_index**out, lantern_error*error)
+function lantern_read_companion_invitation: lantern_status lantern_read_companion_invitation(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_companion_invitation**out, lantern_error*error)
+function lantern_read_companions: lantern_status lantern_read_companions(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_companions**out, lantern_error*error)
 function lantern_read_discovery_datagram: lantern_status lantern_read_discovery_datagram(const uint8_t*bytes, size_t size, const lantern_allocator*allocator, lantern_discovery_reply**out, lantern_error*error)
 function lantern_read_discovery_reply: lantern_status lantern_read_discovery_reply(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_discovery_reply**out, lantern_error*error)
 function lantern_read_grant: lantern_status lantern_read_grant(const char*text, size_t size, const lantern_limits*limits, const lantern_allocator*allocator, lantern_grant**out, lantern_error*error)
@@ -1932,6 +1949,9 @@ opaque lantern_chunk_index
 opaque lantern_client
 opaque lantern_client_app
 opaque lantern_clock
+opaque lantern_companion
+opaque lantern_companion_invitation
+opaque lantern_companions
 opaque lantern_connection_check
 opaque lantern_credential_store
 opaque lantern_credentials_sink

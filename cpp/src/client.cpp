@@ -132,6 +132,9 @@ std::uint64_t feature(const Handshake& handshake, Family family) noexcept
         case Family::queue:
             value = f.queue;
             break;
+        case Family::companions:
+            value = f.companions;
+            break;
     }
     return value.value_or(0);
 }
@@ -184,6 +187,8 @@ std::string_view family_name(Family family) noexcept
             return "pickups";
         case Family::queue:
             return "queue";
+        case Family::companions:
+            return "companions";
         case Family::offline:
             return "offline";
     }
@@ -603,7 +608,7 @@ void Client::update_accept_schema()
         { Family::library, Family::titles, Family::changes, Family::sections, Family::homebrew, Family::saves,
             Family::cheats, Family::requests, Family::admin, Family::events, Family::peers, Family::sync,
             Family::encrypted_saves, Family::deltas, Family::account, Family::messages, Family::app_backups,
-            Family::telemetry, Family::pickups, Family::queue, Family::offline })
+            Family::telemetry, Family::pickups, Family::queue, Family::offline, Family::companions })
     {
         if (feature(*handshake_, family) > known_schema)
         {

@@ -16,7 +16,9 @@ on the device (with their store, once the server's owner turns them on, § 9.5);
 what the consoles say of themselves once their user agreed (telemetry, with its
 store and the uses its owner makes of it, § 5.10); games left for a console (with
 their store, § 23); the line of those who wait for a file (with the
-application's own, § 25); permits, for when the server is away (with their store, § 27);
+application's own, § 25); the other servers of its owner, with an invitation
+there for a device that asks (with the application's own, § 26); permits, for
+when the server is away (with their store, § 27);
 events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
@@ -42,6 +44,7 @@ from lantern.server.app_app_backups import AppBackupRoutes
 from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
+from lantern.server.app_companions import CompanionRoutes
 from lantern.server.app_messages import MessageRoutes
 from lantern.server.app_offline import OfflineRoutes
 from lantern.server.app_pickups import PickupRoutes
@@ -67,6 +70,7 @@ class LanternApp(
     TelemetryRoutes,
     PickupRoutes,
     QueueRoutes,
+    CompanionRoutes,
     OfflineRoutes,
     AdminRoutes,
     AppBase,
@@ -176,6 +180,8 @@ class LanternApp(
     - `queue`: the line of the application (a FileLine, SPEC.md § 25), asked before the bytes of a file are sent: who
       waits is told its place with a 503 `queued`, and asks again at the time it is given. `turn_came()` tells a device
       that its turn has come. LanternApp decides nothing: see lantern.server.line. It may be set while the server runs.
+    - `companions`: the other servers of the same owner (a CompanionBook, SPEC.md § 26), named to the devices whose
+      token is bound to a key, with an invitation there for each that asks: see lantern.server.companions.
     - `cheat_writes`: with a library that writes cheat sets (a CheatWriter,
       as MemoryLibrary is), take them from the accounts with cheats.write
       (SPEC.md § 10); without, writing answers 405.

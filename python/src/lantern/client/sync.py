@@ -43,6 +43,8 @@ from lantern._generated.models import (
     CheatSets,
     ChunksRef,
     ClientApp,
+    Companion,
+    CompanionInvitation,
     Encryption,
     Grant,
     Handshake,
@@ -417,6 +419,20 @@ class LanternClient:
             except (TransportError, UnexpectedResponse, ServerError, SlowDown):
                 pass
         raise error
+
+    # The server's companions (SPEC.md § 26).
+
+    def companions(self) -> list[Companion]:
+        """The other servers of the same owner, where this account has a place (SPEC.md § 26.1), in the order advised:
+        read it while all goes well, once a day at most, and keep it. What to offer of it: lantern.companions. Only a
+        token bound to a device key hears of them; for a server that offers `companions`: NotFound otherwise."""
+        return self._send(self.core.companions())
+
+    def companion_invitation(self, uid: str) -> CompanionInvitation:
+        """An invitation to the companion `uid`, for this device alone and an hour at most (SPEC.md § 26.2). Ask the
+        user first (L-26.3-3), and send its code only to a server that `lantern.companions.may_redeem` takes. A
+        ServerError with `retry_after` when the companion is away, TooManyRequests after ten in an hour."""
+        return self._send(self.core.companion_invitation(uid))
 
     # The line for files (SPEC.md § 25).
 

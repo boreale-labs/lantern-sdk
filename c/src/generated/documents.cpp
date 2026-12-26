@@ -5229,6 +5229,93 @@ LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_co
     return v ? view(v->next) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_companion_get_uid(const lantern_companion* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->uid) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_companion_get_name(const lantern_companion* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API size_t lantern_companion_get_urls_count(const lantern_companion* value)
+{
+    const auto* v = as(value);
+    return v ? v->urls.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_companion_get_urls_at(const lantern_companion* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->urls.size())
+        return empty_str();
+    return view(v->urls[index]);
+}
+
+LANTERN_API bool lantern_companion_get_spki(const lantern_companion* value, uint8_t out[32])
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->spki)
+        return false;
+    copy_digest(*v->spki, out);
+    return true;
+}
+
+LANTERN_API size_t lantern_companions_get_items_count(const lantern_companions* value)
+{
+    const auto* v = as(value);
+    return v ? v->items.size() : 0;
+}
+
+LANTERN_API const lantern_companion* lantern_companions_get_items_at(const lantern_companions* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->items.size())
+        return nullptr;
+    return wrap(&v->items[index]);
+}
+
+LANTERN_API lantern_str lantern_companion_invitation_get_uid(const lantern_companion_invitation* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->uid) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_companion_invitation_get_code(const lantern_companion_invitation* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->code) : empty_str();
+}
+
+LANTERN_API size_t lantern_companion_invitation_get_scopes_count(const lantern_companion_invitation* value)
+{
+    const auto* v = as(value);
+    return v ? v->scopes.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_companion_invitation_get_scopes_at(const lantern_companion_invitation* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->scopes.size())
+        return empty_str();
+    return view(v->scopes[index]);
+}
+
+LANTERN_API const lantern_rating_cap* lantern_companion_invitation_get_rating_cap(const lantern_companion_invitation* value)
+{
+    const auto* v = as(value);
+    return v && v->rating_cap ? wrap(&*v->rating_cap) : nullptr;
+}
+
+LANTERN_API lantern_str lantern_companion_invitation_get_expires(const lantern_companion_invitation* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->expires) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_peer_reply_get_lantern(const lantern_peer_reply* value)
 {
     const auto* v = as(value);
@@ -5827,6 +5914,20 @@ LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t 
         [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickup_console(input, options); });
 }
 
+LANTERN_API lantern_status lantern_read_companions(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_companions** out, lantern_error* error)
+{
+    return read_text<lantern::Companions>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_companions(input, options); });
+}
+
+LANTERN_API lantern_status lantern_read_companion_invitation(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_companion_invitation** out, lantern_error* error)
+{
+    return read_text<lantern::CompanionInvitation>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_companion_invitation(input, options); });
+}
+
 LANTERN_API lantern_status lantern_read_peer_reply(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_peer_reply** out, lantern_error* error)
 {
@@ -6081,6 +6182,16 @@ LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value)
 }
 
 LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_companions_free(lantern_companions* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_companion_invitation_free(lantern_companion_invitation* value)
 {
     unbox(as_mutable(value));
 }

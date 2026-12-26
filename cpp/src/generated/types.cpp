@@ -5643,6 +5643,118 @@ bool bind(BindContext& c, PickupConsoles& out)
     return true;
 }
 
+bool bind(BindContext& c, Companion& out)
+{
+    if (!c.begin_object("Companion"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "uid")
+        {
+            if (!c.once(seen, 0, "Companion.uid") || !c.string(out.uid, 4096, "Companion.uid"))
+                return false;
+        }
+        else if (key == "name")
+        {
+            if (!c.once(seen, 1, "Companion.name") || !c.string(out.name, 512, "Companion.name"))
+                return false;
+        }
+        else if (key == "urls")
+        {
+            if (!c.once(seen, 2, "Companion.urls") || !c.strings(out.urls, 4, 512, "Companion.urls"))
+                return false;
+        }
+        else if (key == "spki")
+        {
+            if (!c.once(seen, 3, "Companion.spki") || !c.digest(out.spki, "Companion.spki"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "Companion.uid", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "Companion.name", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "Companion.urls", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, Companions& out)
+{
+    if (!c.begin_object("Companions"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "items")
+        {
+            if (!c.once(seen, 0, "Companions.items") || !bind_lenient(c, out.items))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    return true;
+}
+
+bool bind(BindContext& c, CompanionInvitation& out)
+{
+    if (!c.begin_object("CompanionInvitation"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "uid")
+        {
+            if (!c.once(seen, 0, "CompanionInvitation.uid") || !c.string(out.uid, 4096, "CompanionInvitation.uid"))
+                return false;
+        }
+        else if (key == "code")
+        {
+            if (!c.once(seen, 1, "CompanionInvitation.code") || !c.string(out.code, 4096, "CompanionInvitation.code"))
+                return false;
+        }
+        else if (key == "scopes")
+        {
+            if (!c.once(seen, 2, "CompanionInvitation.scopes") || !c.strings(out.scopes, SIZE_MAX, 4096, "CompanionInvitation.scopes"))
+                return false;
+        }
+        else if (key == "rating_cap")
+        {
+            if (!c.once(seen, 3, "CompanionInvitation.rating_cap") || !(out.rating_cap.emplace(c.allocator()), bind(c, *out.rating_cap)))
+                return false;
+        }
+        else if (key == "expires")
+        {
+            if (!c.once(seen, 4, "CompanionInvitation.expires") || !c.string(out.expires, 4096, "CompanionInvitation.expires"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "CompanionInvitation.uid", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "CompanionInvitation.code", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "CompanionInvitation.scopes", "missing");
+    if ((seen & (std::uint64_t{1} << 4U)) == 0)
+        return c.fail(Category::invalid_response, "CompanionInvitation.expires", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, InstalledApp& out)
 {
     if (!c.begin_object("InstalledApp"))
@@ -7231,6 +7343,18 @@ Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptio
 {
     return read_document<PickupConsole>(text, known_schema, options,
                                  [](BindContext& c, PickupConsole& value) { return bind(c, value); });
+}
+
+Read<Companions> read_companions(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<Companions>(text, known_schema, options,
+                                 [](BindContext& c, Companions& value) { return bind(c, value); });
+}
+
+Read<CompanionInvitation> read_companion_invitation(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<CompanionInvitation>(text, known_schema, options,
+                                 [](BindContext& c, CompanionInvitation& value) { return bind(c, value); });
 }
 
 Read<PeerReply> read_peer_reply(std::string_view text, const DecodeOptions& options)

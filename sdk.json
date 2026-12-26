@@ -951,7 +951,7 @@
       "family": "companions",
       "support": {
         "cpp": {
-          "client": "no",
+          "client": "yes",
           "server": "no"
         },
         "c": {
@@ -959,8 +959,8 @@
           "server": "no"
         },
         "python": {
-          "client": "no",
-          "server": "no"
+          "client": "yes",
+          "server": "yes"
         },
         "typescript": {
           "client": "no",

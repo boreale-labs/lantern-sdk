@@ -28,6 +28,7 @@ from lantern.server.app_backups import (
     MemoryAppBackups,
     StoredAppBackup,
 )
+from lantern.server.companions import CompanionAsk, CompanionAway, CompanionBook, CompanionCode
 from lantern.server.deprecation import Deprecated
 from lantern.server.discovery import DiscoveryResponder, advertise_dnssd, discovery_reply
 from lantern.server.files import FileRef, file_response, parse_range
@@ -136,6 +137,10 @@ __all__ = [
     "ChangeLog",
     "CheatWriter",
     "ChunkSource",
+    "CompanionAsk",
+    "CompanionAway",
+    "CompanionBook",
+    "CompanionCode",
     "Cursors",
     "Deprecated",
     "Device",

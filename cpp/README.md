@@ -58,7 +58,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `telemetry` | ✓ | ✓ |
 | `pickups` | ✓ | – |
 | `queue` | ✓ | ✓ |
-| `companions` | – | – |
+| `companions` | ✓ | – |
 | `offline` | ✓ | ✓ |
 <!-- families:end -->
 
@@ -126,6 +126,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 - **Games left for a console** (§ 23, `pickups.hpp`): what this console does with one left from elsewhere
   (`none`, `ask` or `auto`, its user's choice), those that wait for it, what became of each, and leaving some for the
   account's consoles. A pickup gives no right and skips no check.
+- **The server's companions** (§ 26, `companions.hpp`): the other servers of the same owner, an invitation there for
+  this console, and which one to offer, to trust, or to follow at another address
+  ([below](#the-servers-companions)).
 - **What a server says of itself** (§ 4.2, `icon.hpp`): `about` in the
   handshake, and its icon, checked before anything decodes it.
 - **A maintenance of the server** (§ 4.4, `maintenance.hpp`): the families it
@@ -1468,6 +1471,38 @@ const auto left = client->leave_pickups(games);   // `items`, and `refused` with
 client->withdraw_pickup(left.value()->items.front().id);
 ```
 
+## The server's companions
+
+A person who runs several servers may have one name the others to its devices, each with an invitation (§ 26): the user
+says yes once, types nothing, and the console goes on from one when the other is down.
+
+```cpp
+const auto list = client->companions();              // once a day at most, while all goes well, and kept
+for (const lantern::Companion& there : list.value()->items)
+{
+    if (!lantern::may_offer(there, {.known = my_uids, .refused = said_no_to}))
+        continue;
+    if (!ask_its_user(there.name, there.urls.front(), client->server()->name))   // before anything is asked
+    {
+        remember_the_no(there.uid);                  // not asked again by itself
+        continue;
+    }
+    const auto invited = client->companion_invitation(there.uid);   // this device alone, an hour at most
+    lantern::ServerTrust trust;
+    if (there.spki)
+        trust.pin(*there.spki);                      // otherwise the CA store vouches for it
+    // a Client at one of there.urls, over that trust, and its handshake; then:
+    if (lantern::may_redeem(there, its_handshake.uid, trust.seen(), !there.spki))
+        pair_with(there, invited.value()->code);     // PairingOptions::invitation, and a new device key
+}
+```
+
+- Where `may_redeem()` says no, stop and say so: there is no way to go on anyway (L-26.3-6).
+- Set `by_companion` when the server that names them is itself known only as a companion: none is offered.
+- What was agreed to on one server is not on the other (L-26.3-7), and one that leaves the list stays (L-26.3-8).
+- A server that no longer answers may be in a companion's list at another address: `at_new_address()` says to `use` it,
+  to `ask` its user first, or to `stop`. Send it nothing of that server's before.
+
 ## Which console a package is for
 
 An app, and a homebrew's package, may say the consoles they are made for (`consoles`, § 6.1: `switch1`,
@@ -2140,8 +2175,8 @@ if (done)
   (`lantern/inflate.hpp`, no dependency, the limits of § 13 applying once
   decompressed); it does not read `zstd` or `br`, which a platform brings by
   an adapter later. The server writes them (see above).
-- **The server's side of § 23 and § 24**: `lantern::Server` takes no game for a console and has no page a web site may
-  link to; the Python library has both.
+- **The server's side of § 23, § 24 and § 26**: `lantern::Server` takes no game for a console, has no page a web site
+  may link to and names no companion; the Python library has all three.
 - **The server's side of § 19.7**: `lantern::Server` names no source in the
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are

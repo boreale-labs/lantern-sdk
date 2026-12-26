@@ -1983,6 +1983,57 @@ inline lantern_pickup_consoles* wrap_mutable(lantern::PickupConsoles* value) noe
     return reinterpret_cast<lantern_pickup_consoles*>(value);
 }
 
+inline const lantern::Companion* as(const lantern_companion* value) noexcept
+{
+    return reinterpret_cast<const lantern::Companion*>(value);
+}
+inline lantern::Companion* as_mutable(lantern_companion* value) noexcept
+{
+    return reinterpret_cast<lantern::Companion*>(value);
+}
+inline const lantern_companion* wrap(const lantern::Companion* value) noexcept
+{
+    return reinterpret_cast<const lantern_companion*>(value);
+}
+inline lantern_companion* wrap_mutable(lantern::Companion* value) noexcept
+{
+    return reinterpret_cast<lantern_companion*>(value);
+}
+
+inline const lantern::Companions* as(const lantern_companions* value) noexcept
+{
+    return reinterpret_cast<const lantern::Companions*>(value);
+}
+inline lantern::Companions* as_mutable(lantern_companions* value) noexcept
+{
+    return reinterpret_cast<lantern::Companions*>(value);
+}
+inline const lantern_companions* wrap(const lantern::Companions* value) noexcept
+{
+    return reinterpret_cast<const lantern_companions*>(value);
+}
+inline lantern_companions* wrap_mutable(lantern::Companions* value) noexcept
+{
+    return reinterpret_cast<lantern_companions*>(value);
+}
+
+inline const lantern::CompanionInvitation* as(const lantern_companion_invitation* value) noexcept
+{
+    return reinterpret_cast<const lantern::CompanionInvitation*>(value);
+}
+inline lantern::CompanionInvitation* as_mutable(lantern_companion_invitation* value) noexcept
+{
+    return reinterpret_cast<lantern::CompanionInvitation*>(value);
+}
+inline const lantern_companion_invitation* wrap(const lantern::CompanionInvitation* value) noexcept
+{
+    return reinterpret_cast<const lantern_companion_invitation*>(value);
+}
+inline lantern_companion_invitation* wrap_mutable(lantern::CompanionInvitation* value) noexcept
+{
+    return reinterpret_cast<lantern_companion_invitation*>(value);
+}
+
 inline const lantern::PeerReply* as(const lantern_peer_reply* value) noexcept
 {
     return reinterpret_cast<const lantern::PeerReply*>(value);

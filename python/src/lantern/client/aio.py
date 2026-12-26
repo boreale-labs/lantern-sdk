@@ -44,6 +44,8 @@ from lantern._generated.models import (
     CheatSets,
     ChunksRef,
     ClientApp,
+    Companion,
+    CompanionInvitation,
     Encryption,
     Grant,
     Handshake,
@@ -429,6 +431,16 @@ class AsyncLanternClient:
             except (TransportError, UnexpectedResponse, ServerError, SlowDown):
                 pass
         raise error
+
+    # The server's companions (SPEC.md § 26).
+
+    async def companions(self) -> list[Companion]:
+        """LanternClient.companions(), awaited."""
+        return await self._send(self.core.companions())
+
+    async def companion_invitation(self, uid: str) -> CompanionInvitation:
+        """LanternClient.companion_invitation(), awaited."""
+        return await self._send(self.core.companion_invitation(uid))
 
     # The line for files (SPEC.md § 25).
 

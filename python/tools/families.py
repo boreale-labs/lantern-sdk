@@ -8,12 +8,12 @@ import sys
 
 sys.path.insert(0, "tests")
 
-from demo import EVERY_SCOPE, demo_accounts, make_lantern
+from demo import EVERY_SCOPE, DemoCompanions, demo_accounts, make_lantern
 from lantern import ed25519
 from lantern.server.library import Account
 from lantern.vocabulary import FAMILIES
 
-# Its token is bound to its key, without which there is no permit (SPEC.md § 27).
-console = Account(scopes=frozenset(EVERY_SCOPE), device="console", key=ed25519.public_key(bytes(32)))
-offered = make_lantern(accounts=demo_accounts()).features(console)
+# Its token is bound to its key, without which there is no permit (SPEC.md § 27) and no companion (§ 26).
+console = Account(name="mira", scopes=frozenset(EVERY_SCOPE), device="console", key=ed25519.public_key(bytes(32)))
+offered = make_lantern(accounts=demo_accounts(), companions=DemoCompanions()).features(console)
 print(json.dumps({"families": list(FAMILIES), "server": [f for f in FAMILIES if offered.get(f)]}))
