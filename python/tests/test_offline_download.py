@@ -867,7 +867,10 @@ def hurried(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_holder_that_drips_is_left_for_the_next(kind: str, what: str, world: World) -> None:
     """Annex B.19: a byte now and then never trips a timeout, nor does it hold a file."""
     seen: list[str] = []
-    bad, (_, north) = world.server(dripper(world, what, seen)), world.peer()
+    bad, (peer, north) = world.server(dripper(world, what, seen)), world.peer()
+    # A holder's first request waits for what its server withdrew, which the hurried delays do not allow for on a
+    # loaded machine: it has asked already, as a peer that shares has when it starts.
+    assert peer.holder is not None and peer.holder.follow()
     world.line.said = None
     assert world.right(world.get(kind, bad, north)) and what in seen
 
