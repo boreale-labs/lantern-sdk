@@ -497,7 +497,7 @@ public sealed partial class LanternServer
             var after = SincePosition("t", since, journal.Epoch, journal.Oldest, current);
             var changes = await journal.TitleChangesAsync(after, platform, Languages(request), ct).ConfigureAwait(false);
             var hider = await HiderAsync(caller, ct).ConfigureAwait(false);
-            titles = [.. changes.Titles.Where(t => !hider.HidesRated(t.Ratings))];
+            titles = await SheetsAsync(request, caller, [.. changes.Titles.Where(t => !hider.HidesRated(t.Ratings))], ct).ConfigureAwait(false);
             removed = changes.Removed;
         }
 
@@ -522,6 +522,37 @@ public sealed partial class LanternServer
             .. (await _library.TitlesAsync(Languages(request), ct).ConfigureAwait(false))
                 .Where(t => (platform is null || t.Platform == platform) && !hider.HidesRated(t.Ratings)),
         ];
+    }
+
+    /// <summary>
+    /// <paramref name="titles"/> as this caller reads them: <c>similar</c> cut to the other titles of the platform that are
+    /// served to them, so that a rating cap or a share hides a game there too (SPEC.md § 7.1, L-7.1-6).
+    /// </summary>
+    private async Task<List<Title>> SheetsAsync(ServerRequest request, Caller caller, List<Title> titles, CancellationToken ct)
+    {
+        if (titles.TrueForAll(t => t.Similar is not { Count: > 0 }))
+        {
+            return titles;
+        }
+
+        var served = (await TitlesOfAsync(request, caller, null, ct).ConfigureAwait(false)).Select(t => (t.Platform, t.TitleId)).ToHashSet();
+        return [.. titles.Select(title =>
+        {
+            if (title.Similar is not { } similar)
+            {
+                return title;
+            }
+
+            var kept = similar.Distinct().Where(id => id != title.TitleId && served.Contains((title.Platform, id))).ToList();
+            var json = title.ToJson();
+            json.Remove("similar");
+            if (kept.Count > 0)
+            {
+                json["similar"] = new JsonArray([.. kept.Select(id => (JsonNode)JsonValue.Create(id))]);
+            }
+
+            return Title.FromJson(Docs.Bare(json));
+        })];
     }
 
     /// <summary><c>GET &lt;base&gt;/v1/titles?ids=</c> (SPEC.md § 7.2).</summary>
@@ -558,7 +589,7 @@ public sealed partial class LanternServer
             }
         }
 
-        return JsonReply(request, 200, new Titles { Schema = Documents.Schema, TitlesValue = titles, Unknown = unknown }.ToJson());
+        return JsonReply(request, 200, new Titles { Schema = Documents.Schema, TitlesValue = await SheetsAsync(request, caller, titles, ct).ConfigureAwait(false), Unknown = unknown }.ToJson());
     }
 
     /// <summary><c>GET &lt;base&gt;/v1/titles/{title_id}</c> (SPEC.md § 7.1).</summary>
@@ -567,7 +598,8 @@ public sealed partial class LanternServer
         var q = Query(request);
         var platform = PlatformOf(request, q, required: false);
         var found = (await TitlesOfAsync(request, caller, platform, ct).ConfigureAwait(false)).Where(t => t.TitleId == id).ToList();
-        return JsonReply(request, 200, Docs.Replied(One(found, "title").ToJson()));
+        var sheet = await SheetsAsync(request, caller, [One(found, "title")], ct).ConfigureAwait(false);
+        return JsonReply(request, 200, Docs.Replied(sheet[0].ToJson()));
     }
 
     /// <summary>

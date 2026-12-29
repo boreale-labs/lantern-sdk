@@ -25,7 +25,7 @@
 //! image the library holds on its own server (a path from `/`) has no file here and is left out of
 //! the document; an address of elsewhere is marked `external`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -295,6 +295,21 @@ fn keep_image(image: &mut Image) -> bool {
         return true;
     }
     false
+}
+
+/// `similar` cut to the other titles of the platform the library holds
+/// (SPEC.md § 7.1, L-7.1-6).
+fn known_similar(title: &mut Title, exported: &HashSet<String>) {
+    let Some(similar) = title.similar.take() else {
+        return;
+    };
+    let mut kept: Vec<String> = Vec::new();
+    for id in similar {
+        if id != title.title_id && exported.contains(&id) && !kept.contains(&id) {
+            kept.push(id);
+        }
+    }
+    title.similar = Some(kept).filter(|k| !k.is_empty());
 }
 
 fn keep_images(
@@ -600,7 +615,9 @@ impl Exporter<'_> {
         .into_iter()
         .cloned()
         .collect();
+        let exported: HashSet<String> = titles.iter().map(|t| t.title_id.clone()).collect();
         for mut title in titles {
+            known_similar(&mut title, &exported);
             segment_ok(&title.title_id, "a title_id")?;
             keep_images(
                 &mut title.icon,

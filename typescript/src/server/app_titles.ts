@@ -45,6 +45,23 @@ export abstract class AppTitles extends AppQueue {
     return response;
   }
 
+  /** The sheets as this caller reads them: `similar` cut to the other titles of the platform that are served to them,
+   * so that a rating cap or a share hides a game there too (SPEC.md § 7.1, L-7.1-6). */
+  private async sheets(account: Account, languages: string[], titles: Title[]): Promise<Title[]> {
+    if (!titles.some((t) => t.similar?.length)) return titles;
+    const hide = await this.hides(account);
+    const served = new Set(
+      (await this.library.titles(languages))
+        .filter((t) => !hide(t.platform, t.title_id))
+        .map((t) => `${t.platform}/${t.title_id}`),
+    );
+    return titles.map((t) => {
+      const { similar, ...rest } = t;
+      const kept = [...new Set(similar)].filter((i) => i !== t.title_id && served.has(`${t.platform}/${i}`));
+      return kept.length > 0 ? { ...rest, similar: kept } : rest;
+    });
+  }
+
   async hTitles(request: ServerRequest, account: Account): Promise<ServerResponse> {
     const platform = platformOf(request);
     const ids = (request.query.get("ids") ?? "").split(",").filter(Boolean);
@@ -63,7 +80,11 @@ export abstract class AppTitles extends AppQueue {
       )
       .sort((a, b) => (a.platform + "/" + a.title_id < b.platform + "/" + b.title_id ? -1 : 1));
     const known = new Set(titles.map((t) => t.title_id));
-    return jsonResponse(request, { schema: SCHEMA, titles, unknown: [...new Set(ids)].filter((i) => !known.has(i)) });
+    return jsonResponse(request, {
+      schema: SCHEMA,
+      titles: await this.sheets(account, request.languages, titles),
+      unknown: [...new Set(ids)].filter((i) => !known.has(i)),
+    });
   }
 
   async hTitle(request: ServerRequest, account: Account, args: string[]): Promise<ServerResponse> {
@@ -74,7 +95,8 @@ export abstract class AppTitles extends AppQueue {
         t.title_id === args[0] && (platform === undefined || t.platform === platform) && !hide(t.platform, t.title_id),
     );
     const title: Title = one(found, "title");
-    return jsonResponse(request, { schema: SCHEMA, ...title });
+    const [sheet] = await this.sheets(account, request.languages, [title]);
+    return jsonResponse(request, { schema: SCHEMA, ...sheet });
   }
 
   async hTitleChanges(request: ServerRequest, account: Account): Promise<ServerResponse> {
@@ -99,7 +121,8 @@ export abstract class AppTitles extends AppQueue {
       const after = this.since.position("t", since, journal.epoch, await journal.oldest(), current);
       const [titles, removed] = await journal.titleChanges(after, platform, request.languages);
       const hide = await this.hides(account);
-      doc["titles"] = titles.filter((t) => !hide(t.platform, t.title_id));
+      const seen = titles.filter((t) => !hide(t.platform, t.title_id));
+      doc["titles"] = await this.sheets(account, request.languages, seen);
       doc["removed"] = removed;
     }
     return jsonResponse(request, doc);

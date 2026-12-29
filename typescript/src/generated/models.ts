@@ -3613,6 +3613,11 @@ export interface Title {
   banner?: Image;
   screenshots?: Image[];
   video?: Video;
+  scores?: TitleScores[];
+  popularity?: TitlePopularity;
+  similar?: string[];
+  also_on?: TitleAlsoOn[];
+  credits?: TitleCredits[];
   atlas?: string;
 }
 
@@ -3638,6 +3643,11 @@ export function readTitle(value: unknown, where = "Title"): Title {
   m.opt(o, "banner", where, readImage);
   m.opt(o, "screenshots", where, m.list(readImage));
   m.opt(o, "video", where, readVideo);
+  m.opt(o, "scores", where, m.list(readTitleScores));
+  m.opt(o, "popularity", where, readTitlePopularity);
+  m.opt(o, "similar", where, m.list(m.str));
+  m.opt(o, "also_on", where, m.list(readTitleAlsoOn));
+  m.opt(o, "credits", where, m.list(readTitleCredits));
   m.opt(o, "atlas", where, m.str);
   return o as unknown as Title;
 }
@@ -3678,6 +3688,84 @@ export function readVideo(value: unknown, where = "Video"): Video {
   m.req(o, "url", where, m.str);
   m.req(o, "external", where, m.bool);
   return o as unknown as Video;
+}
+
+/**
+ * TitleScores.
+ *
+ * From common.json#/$defs/title/scores[].
+ */
+export interface TitleScores {
+  source: string;
+  by: string;
+  score: number;
+  count?: number;
+}
+
+export function readTitleScores(value: unknown, where = "TitleScores"): TitleScores {
+  const o = m.obj(value, where);
+  m.req(o, "source", where, m.str);
+  m.req(o, "by", where, m.str);
+  m.req(o, "score", where, m.int);
+  m.opt(o, "count", where, m.int);
+  return o as unknown as TitleScores;
+}
+
+/**
+ * TitlePopularity.
+ *
+ * From common.json#/$defs/title/popularity.
+ */
+export interface TitlePopularity {
+  score: number;
+  trend?: number;
+}
+
+export function readTitlePopularity(value: unknown, where = "TitlePopularity"): TitlePopularity {
+  const o = m.obj(value, where);
+  m.req(o, "score", where, m.int);
+  m.opt(o, "trend", where, m.int);
+  return o as unknown as TitlePopularity;
+}
+
+/**
+ * TitleAlsoOn.
+ *
+ * From common.json#/$defs/title/also_on[].
+ */
+export interface TitleAlsoOn {
+  store: string;
+  name: string;
+  url?: string;
+}
+
+export function readTitleAlsoOn(value: unknown, where = "TitleAlsoOn"): TitleAlsoOn {
+  const o = m.obj(value, where);
+  m.req(o, "store", where, m.str);
+  m.req(o, "name", where, m.str);
+  m.opt(o, "url", where, m.str);
+  return o as unknown as TitleAlsoOn;
+}
+
+/**
+ * TitleCredits.
+ *
+ * From common.json#/$defs/title/credits[].
+ */
+export interface TitleCredits {
+  about: string;
+  source: string;
+  url?: string;
+  license?: string;
+}
+
+export function readTitleCredits(value: unknown, where = "TitleCredits"): TitleCredits {
+  const o = m.obj(value, where);
+  m.req(o, "about", where, m.str);
+  m.req(o, "source", where, m.str);
+  m.opt(o, "url", where, m.str);
+  m.opt(o, "license", where, m.str);
+  return o as unknown as TitleCredits;
 }
 
 /**

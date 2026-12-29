@@ -725,6 +725,15 @@ impl MemoryLibrary {
         if title.screenshots.as_ref().is_some_and(|s| s.len() > 16) {
             return Err("a title has 16 screenshots at most".to_owned());
         }
+        if title.scores.as_ref().is_some_and(|s| s.len() > 8) {
+            return Err("a title has 8 scores at most".to_owned());
+        }
+        if title.similar.as_ref().is_some_and(|s| s.len() > 16)
+            || title.also_on.as_ref().is_some_and(|s| s.len() > 16)
+            || title.credits.as_ref().is_some_and(|s| s.len() > 16)
+        {
+            return Err("a title has 16 similar titles, stores and credits at most".to_owned());
+        }
         title.schema = None;
         let mut state = self.write()?;
         self.record(

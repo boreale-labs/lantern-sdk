@@ -4,6 +4,7 @@
 // installed.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -775,6 +776,18 @@ void write_app_json(json::Writer& w, const App& app);
 // A title's members (§ 7.1), a homebrew entry's (§ 8.1, with the manifests of its packages or without) and a
 // cheat set's (§ 10), in an object the caller has opened: the documents of a static library (§ 21).
 void write_title_document_members(json::Writer& w, const Title& title);
+
+// `similar` cut to the other titles of the platform that `served` has (SPEC.md § 7.1, L-7.1-6).
+template <class Served> void cut_similar(Title& title, Served served)
+{
+    Vector<String> kept(title.similar.get_allocator());
+    for (const String& id : title.similar)
+    {
+        if (id != title.title_id && served(std::string_view(id)) && !std::ranges::contains(kept, id))
+            kept.push_back(id);
+    }
+    title.similar = std::move(kept);
+}
 void write_homebrew_document_members(json::Writer& w, const Homebrew& entry, bool with_manifest);
 void write_cheat_document_members(json::Writer& w, const CheatSet& set);
 // An image (§ 7.1) and the ratings (§ 7.1) as documents write them.

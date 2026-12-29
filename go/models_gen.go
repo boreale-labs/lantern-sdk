@@ -3006,27 +3006,32 @@ func (m TelemetryEntryHistory) MarshalJSON() ([]byte, error) { return model.Enco
 //
 // From common.json#/$defs/title.
 type Title struct {
-	Schema      *int64   `json:"schema"`
-	Platform    string   `json:"platform" lantern:"required"`
-	TitleID     string   `json:"title_id" lantern:"required"`
-	Language    *string  `json:"language"`
-	Name        string   `json:"name" lantern:"required"`
-	Publisher   *string  `json:"publisher"`
-	Developer   *string  `json:"developer"`
-	Release     *string  `json:"release"`
-	Updated     *string  `json:"updated"`
-	Genres      []string `json:"genres"`
-	Tags        []string `json:"tags"`
-	Players     *Players `json:"players"`
-	Ratings     []Rating `json:"ratings"`
-	Languages   []string `json:"languages"`
-	Summary     *string  `json:"summary"`
-	Description *string  `json:"description"`
-	Icon        *Image   `json:"icon"`
-	Banner      *Image   `json:"banner"`
-	Screenshots []Image  `json:"screenshots"`
-	Video       *Video   `json:"video"`
-	Atlas       *string  `json:"atlas"`
+	Schema      *int64           `json:"schema"`
+	Platform    string           `json:"platform" lantern:"required"`
+	TitleID     string           `json:"title_id" lantern:"required"`
+	Language    *string          `json:"language"`
+	Name        string           `json:"name" lantern:"required"`
+	Publisher   *string          `json:"publisher"`
+	Developer   *string          `json:"developer"`
+	Release     *string          `json:"release"`
+	Updated     *string          `json:"updated"`
+	Genres      []string         `json:"genres"`
+	Tags        []string         `json:"tags"`
+	Players     *Players         `json:"players"`
+	Ratings     []Rating         `json:"ratings"`
+	Languages   []string         `json:"languages"`
+	Summary     *string          `json:"summary"`
+	Description *string          `json:"description"`
+	Icon        *Image           `json:"icon"`
+	Banner      *Image           `json:"banner"`
+	Screenshots []Image          `json:"screenshots"`
+	Video       *Video           `json:"video"`
+	Scores      []TitleScores    `json:"scores"`
+	Popularity  *TitlePopularity `json:"popularity"`
+	Similar     []string         `json:"similar"`
+	AlsoOn      []TitleAlsoOn    `json:"also_on"`
+	Credits     []TitleCredits   `json:"credits"`
+	Atlas       *string          `json:"atlas"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -3086,6 +3091,75 @@ func (m *Video) UnmarshalJSON(data []byte) error { return model.Decode(data, m) 
 
 // MarshalJSON writes Video with the fields it kept.
 func (m Video) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TitleScores is titleScores.
+//
+// From common.json#/$defs/title/scores[].
+type TitleScores struct {
+	Source string `json:"source" lantern:"required"`
+	By     string `json:"by" lantern:"required"`
+	Score  int64  `json:"score" lantern:"required"`
+	Count  *int64 `json:"count"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TitleScores, keeping the fields it does not know.
+func (m *TitleScores) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TitleScores with the fields it kept.
+func (m TitleScores) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TitlePopularity is titlePopularity.
+//
+// From common.json#/$defs/title/popularity.
+type TitlePopularity struct {
+	Score int64  `json:"score" lantern:"required"`
+	Trend *int64 `json:"trend"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TitlePopularity, keeping the fields it does not know.
+func (m *TitlePopularity) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TitlePopularity with the fields it kept.
+func (m TitlePopularity) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TitleAlsoOn is titleAlsoOn.
+//
+// From common.json#/$defs/title/also_on[].
+type TitleAlsoOn struct {
+	Store string  `json:"store" lantern:"required"`
+	Name  string  `json:"name" lantern:"required"`
+	URL   *string `json:"url"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TitleAlsoOn, keeping the fields it does not know.
+func (m *TitleAlsoOn) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TitleAlsoOn with the fields it kept.
+func (m TitleAlsoOn) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TitleCredits is titleCredits.
+//
+// From common.json#/$defs/title/credits[].
+type TitleCredits struct {
+	About   string  `json:"about" lantern:"required"`
+	Source  string  `json:"source" lantern:"required"`
+	URL     *string `json:"url"`
+	License *string `json:"license"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TitleCredits, keeping the fields it does not know.
+func (m *TitleCredits) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TitleCredits with the fields it kept.
+func (m TitleCredits) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // TitleChanges is GET <base>/v1/titles/changes (SPEC.md § 7.3).
 //

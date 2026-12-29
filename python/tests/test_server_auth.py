@@ -15,8 +15,8 @@ from demo import DEMO_KEY, DEMO_TOKEN, build_library, demo_accounts, make_lanter
 from lantern import schema
 from lantern import signatures as sig
 from lantern.http import Headers
-from lantern.models import RatingCap
-from lantern.server import LanternApp, ServerRequest, ServerResponse
+from lantern.models import Rating, RatingCap, Title
+from lantern.server import LanternApp, MemoryLibrary, ServerRequest, ServerResponse
 from lantern.server.accounts import AccountError, MemoryAccounts, User, token_hash, typed_code
 from lantern.server.pairing import Limiter, approval_page
 from lantern.server.title_requests import StoredRequest
@@ -317,6 +317,33 @@ def test_a_rating_cap_hides_what_is_above_it() -> None:
     file_id = hidden[0]["file"].rsplit("/", 1)[-1]
     assert capped("GET", f"{BASE}/files/{file_id}").status == 404
     assert all(c["title_id"] != title for c in doc(capped("GET", BASE + "/cheats"))["cheats"])
+
+
+def test_a_rating_cap_hides_a_similar_title_too() -> None:
+    """L-7.1-6: `similar` names only what the caller is served."""
+    accounts = demo_accounts()
+    token = "et_capped-0000000000000000000000000000"
+    accounts.add_token(token, "mira", "Ines's console", ["library"], key=KEY.public, rating_cap=RatingCap(age=3))
+    app = lantern(accounts=accounts)
+    library = app.library
+    assert isinstance(library, MemoryLibrary)
+    mild, grim = "0100ABCD00090000", "0100ABCD00092000"
+    library.add_title(
+        Title(
+            platform="switch",
+            title_id=mild,
+            name="Day Garden",
+            ratings=[Rating(system="PEGI", rating="3")],
+            similar=[grim],
+        )
+    )
+    library.add_title(
+        Title(platform="switch", title_id=grim, name="Night Garden", ratings=[Rating(system="PEGI", rating="18")])
+    )
+    assert doc(mira(app, "GET", f"{BASE}/titles/{mild}"))["similar"] == [grim]
+    for path in (f"{BASE}/titles/{mild}", f"{BASE}/titles?ids={mild}"):
+        seen = doc(call(app, "GET", path, token=token, key=KEY))
+        assert "similar" not in (seen["titles"][0] if "titles" in seen else seen)
 
 
 def test_an_account_cap_holds_for_its_devices() -> None:

@@ -157,6 +157,10 @@ Result<void> check_title(const Title& title)
             "images: 16 screenshots at most, each a path of this server or an absolute URL marked external");
     if (title.video && (!title.video->external || !is_absolute_web_url(title.video->url)))
         return fail(Category::usage, "a video is always external: an absolute URL");
+    if (title.scores.size() > 8)
+        return fail(Category::usage, "a title has 8 scores at most");
+    if (title.similar.size() > 16 || title.also_on.size() > 16 || title.credits.size() > 16)
+        return fail(Category::usage, "a title has 16 similar titles, stores and credits at most");
     return {};
 }
 

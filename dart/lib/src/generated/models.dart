@@ -8909,6 +8909,11 @@ final class Title {
   final Image? banner;
   final List<Image>? screenshots;
   final Video? video;
+  final List<TitleScores>? scores;
+  final TitlePopularity? popularity;
+  final List<String>? similar;
+  final List<TitleAlsoOn>? alsoOn;
+  final List<TitleCredits>? credits;
   final String? atlas;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
@@ -8934,11 +8939,16 @@ final class Title {
     this.banner,
     this.screenshots,
     this.video,
+    this.scores,
+    this.popularity,
+    this.similar,
+    this.alsoOn,
+    this.credits,
     this.atlas,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'platform', 'title_id', 'language', 'name', 'publisher', 'developer', 'release', 'updated', 'genres', 'tags', 'players', 'ratings', 'languages', 'summary', 'description', 'icon', 'banner', 'screenshots', 'video', 'atlas'};
+  static const Set<String> keys = <String>{'schema', 'platform', 'title_id', 'language', 'name', 'publisher', 'developer', 'release', 'updated', 'genres', 'tags', 'players', 'ratings', 'languages', 'summary', 'description', 'icon', 'banner', 'screenshots', 'video', 'scores', 'popularity', 'similar', 'also_on', 'credits', 'atlas'};
 
   factory Title.fromJson(Object? data, [String where = 'Title']) {
     final o = asObject(data, where);
@@ -8963,6 +8973,11 @@ final class Title {
       banner: opt<Image>(o, 'banner', where, Image.fromJson),
       screenshots: opt<List<Image>>(o, 'screenshots', where, (v, w) => asList<Image>(v, w, Image.fromJson)),
       video: opt<Video>(o, 'video', where, Video.fromJson),
+      scores: opt<List<TitleScores>>(o, 'scores', where, (v, w) => asList<TitleScores>(v, w, TitleScores.fromJson)),
+      popularity: opt<TitlePopularity>(o, 'popularity', where, TitlePopularity.fromJson),
+      similar: opt<List<String>>(o, 'similar', where, (v, w) => asList<String>(v, w, asString)),
+      alsoOn: opt<List<TitleAlsoOn>>(o, 'also_on', where, (v, w) => asList<TitleAlsoOn>(v, w, TitleAlsoOn.fromJson)),
+      credits: opt<List<TitleCredits>>(o, 'credits', where, (v, w) => asList<TitleCredits>(v, w, TitleCredits.fromJson)),
       atlas: opt<String>(o, 'atlas', where, asString),
       extra: extras(o, keys),
     );
@@ -9045,9 +9060,29 @@ final class Title {
     if (f19 != null) {
       out['video'] = f19.toJson();
     }
-    final f20 = atlas;
+    final f20 = scores;
     if (f20 != null) {
-      out['atlas'] = f20;
+      out['scores'] = [for (final e141 in f20) e141.toJson()];
+    }
+    final f21 = popularity;
+    if (f21 != null) {
+      out['popularity'] = f21.toJson();
+    }
+    final f22 = similar;
+    if (f22 != null) {
+      out['similar'] = [for (final e142 in f22) e142];
+    }
+    final f23 = alsoOn;
+    if (f23 != null) {
+      out['also_on'] = [for (final e143 in f23) e143.toJson()];
+    }
+    final f24 = credits;
+    if (f24 != null) {
+      out['credits'] = [for (final e144 in f24) e144.toJson()];
+    }
+    final f25 = atlas;
+    if (f25 != null) {
+      out['atlas'] = f25;
     }
     out.addAll(extra);
     return out;
@@ -9153,6 +9188,193 @@ final class Video {
   }
 }
 
+/// TitleScores.
+///
+/// From `common.json#/$defs/title/scores[]`.
+final class TitleScores {
+  final String source;
+  final String by;
+  final int score;
+  final int? count;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TitleScores({
+    required this.source,
+    required this.by,
+    required this.score,
+    this.count,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'source', 'by', 'score', 'count'};
+
+  factory TitleScores.fromJson(Object? data, [String where = 'TitleScores']) {
+    final o = asObject(data, where);
+    return TitleScores(
+      source: req<String>(o, 'source', where, asString),
+      by: req<String>(o, 'by', where, asString),
+      score: req<int>(o, 'score', where, asInt),
+      count: opt<int>(o, 'count', where, asInt),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = source;
+    out['source'] = f0;
+    final f1 = by;
+    out['by'] = f1;
+    final f2 = score;
+    out['score'] = f2;
+    final f3 = count;
+    if (f3 != null) {
+      out['count'] = f3;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// TitlePopularity.
+///
+/// From `common.json#/$defs/title/popularity`.
+final class TitlePopularity {
+  final int score;
+  final int? trend;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TitlePopularity({
+    required this.score,
+    this.trend,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'score', 'trend'};
+
+  factory TitlePopularity.fromJson(Object? data, [String where = 'TitlePopularity']) {
+    final o = asObject(data, where);
+    return TitlePopularity(
+      score: req<int>(o, 'score', where, asInt),
+      trend: opt<int>(o, 'trend', where, asInt),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = score;
+    out['score'] = f0;
+    final f1 = trend;
+    if (f1 != null) {
+      out['trend'] = f1;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// TitleAlsoOn.
+///
+/// From `common.json#/$defs/title/also_on[]`.
+final class TitleAlsoOn {
+  final String store;
+  final String name;
+  final String? url;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TitleAlsoOn({
+    required this.store,
+    required this.name,
+    this.url,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'store', 'name', 'url'};
+
+  factory TitleAlsoOn.fromJson(Object? data, [String where = 'TitleAlsoOn']) {
+    final o = asObject(data, where);
+    return TitleAlsoOn(
+      store: req<String>(o, 'store', where, asString),
+      name: req<String>(o, 'name', where, asString),
+      url: opt<String>(o, 'url', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = store;
+    out['store'] = f0;
+    final f1 = name;
+    out['name'] = f1;
+    final f2 = url;
+    if (f2 != null) {
+      out['url'] = f2;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// TitleCredits.
+///
+/// From `common.json#/$defs/title/credits[]`.
+final class TitleCredits {
+  final String about;
+  final String source;
+  final String? url;
+  final String? license;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TitleCredits({
+    required this.about,
+    required this.source,
+    this.url,
+    this.license,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'about', 'source', 'url', 'license'};
+
+  factory TitleCredits.fromJson(Object? data, [String where = 'TitleCredits']) {
+    final o = asObject(data, where);
+    return TitleCredits(
+      about: req<String>(o, 'about', where, asString),
+      source: req<String>(o, 'source', where, asString),
+      url: opt<String>(o, 'url', where, asString),
+      license: opt<String>(o, 'license', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = about;
+    out['about'] = f0;
+    final f1 = source;
+    out['source'] = f1;
+    final f2 = url;
+    if (f2 != null) {
+      out['url'] = f2;
+    }
+    final f3 = license;
+    if (f3 != null) {
+      out['license'] = f3;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
 /// GET \<base\>/v1/titles/changes (SPEC.md § 7.3).
 ///
 /// From `title-changes`.
@@ -9194,9 +9416,9 @@ final class TitleChanges {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e141 in f1) e141.toJson()];
+    out['titles'] = [for (final e145 in f1) e145.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e142 in f2) e142.toJson()];
+    out['removed'] = [for (final e146 in f2) e146.toJson()];
     final f3 = since;
     out['since'] = f3;
     final f4 = more;
@@ -9286,12 +9508,12 @@ final class Titles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e143 in f1) e143.toJson()];
+    out['titles'] = [for (final e147 in f1) e147.toJson()];
     final f2 = unknown;
-    out['unknown'] = [for (final e144 in f2) e144];
+    out['unknown'] = [for (final e148 in f2) e148];
     final f3 = next;
     if (f3 != null || nulls.contains('next')) {
-      out['next'] = switch (f3) { final e145? => e145, _ => null };
+      out['next'] = switch (f3) { final e149? => e149, _ => null };
     }
     out.addAll(extra);
     return out;

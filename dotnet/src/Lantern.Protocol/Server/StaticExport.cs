@@ -218,6 +218,24 @@ public sealed class StaticWriter
         && (o["external"] is JsonValue e && e.TryGetValue<bool>(out var external) && external
             || o["url"] is JsonValue u && u.TryGetValue<string>(out var url) && StaticLayout.RelativeOk(url));
 
+    // `similar` cut to the other titles of the platform the library holds (SPEC.md § 7.1, L-7.1-6).
+    private static JsonObject KnownSimilar(JsonObject output, Title title, HashSet<string> exported)
+    {
+        if (title.Similar is not { } similar)
+        {
+            return output;
+        }
+
+        var kept = similar.Distinct().Where(id => id != title.TitleId && exported.Contains(id)).ToList();
+        output.Remove("similar");
+        if (kept.Count > 0)
+        {
+            output["similar"] = new JsonArray([.. kept.Select(id => (JsonNode)JsonValue.Create(id))]);
+        }
+
+        return output;
+    }
+
     // A title's images kept as § 21.1 allows: external, or below the root.
     private static JsonObject TitleImages(Title title)
     {
@@ -384,7 +402,8 @@ public sealed class StaticWriter
             .OrderBy(t => HomebrewRules.CaselessKey(t.Name), StringComparer.Ordinal)
             .ThenBy(t => t.TitleId, StringComparer.Ordinal)
             .ToList();
-        var kept = titles.Select(TitleImages).ToList();
+        var exported = titles.Select(t => t.TitleId).ToHashSet(StringComparer.Ordinal);
+        var kept = titles.Select(t => KnownSimilar(TitleImages(t), t, exported)).ToList();
         for (var i = 0; i < titles.Count; i++)
         {
             await PutAsync(StaticLayout.Title(p, titles[i].TitleId), Schema1(kept[i]), cancellationToken).ConfigureAwait(false);

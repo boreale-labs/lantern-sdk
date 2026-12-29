@@ -538,6 +538,74 @@ inline lantern_title_video* wrap_mutable(lantern::TitleVideo* value) noexcept
     return reinterpret_cast<lantern_title_video*>(value);
 }
 
+inline const lantern::TitleScore* as(const lantern_title_score* value) noexcept
+{
+    return reinterpret_cast<const lantern::TitleScore*>(value);
+}
+inline lantern::TitleScore* as_mutable(lantern_title_score* value) noexcept
+{
+    return reinterpret_cast<lantern::TitleScore*>(value);
+}
+inline const lantern_title_score* wrap(const lantern::TitleScore* value) noexcept
+{
+    return reinterpret_cast<const lantern_title_score*>(value);
+}
+inline lantern_title_score* wrap_mutable(lantern::TitleScore* value) noexcept
+{
+    return reinterpret_cast<lantern_title_score*>(value);
+}
+
+inline const lantern::TitlePopularity* as(const lantern_title_popularity* value) noexcept
+{
+    return reinterpret_cast<const lantern::TitlePopularity*>(value);
+}
+inline lantern::TitlePopularity* as_mutable(lantern_title_popularity* value) noexcept
+{
+    return reinterpret_cast<lantern::TitlePopularity*>(value);
+}
+inline const lantern_title_popularity* wrap(const lantern::TitlePopularity* value) noexcept
+{
+    return reinterpret_cast<const lantern_title_popularity*>(value);
+}
+inline lantern_title_popularity* wrap_mutable(lantern::TitlePopularity* value) noexcept
+{
+    return reinterpret_cast<lantern_title_popularity*>(value);
+}
+
+inline const lantern::TitleAlsoOn* as(const lantern_title_also_on* value) noexcept
+{
+    return reinterpret_cast<const lantern::TitleAlsoOn*>(value);
+}
+inline lantern::TitleAlsoOn* as_mutable(lantern_title_also_on* value) noexcept
+{
+    return reinterpret_cast<lantern::TitleAlsoOn*>(value);
+}
+inline const lantern_title_also_on* wrap(const lantern::TitleAlsoOn* value) noexcept
+{
+    return reinterpret_cast<const lantern_title_also_on*>(value);
+}
+inline lantern_title_also_on* wrap_mutable(lantern::TitleAlsoOn* value) noexcept
+{
+    return reinterpret_cast<lantern_title_also_on*>(value);
+}
+
+inline const lantern::TitleCredit* as(const lantern_title_credit* value) noexcept
+{
+    return reinterpret_cast<const lantern::TitleCredit*>(value);
+}
+inline lantern::TitleCredit* as_mutable(lantern_title_credit* value) noexcept
+{
+    return reinterpret_cast<lantern::TitleCredit*>(value);
+}
+inline const lantern_title_credit* wrap(const lantern::TitleCredit* value) noexcept
+{
+    return reinterpret_cast<const lantern_title_credit*>(value);
+}
+inline lantern_title_credit* wrap_mutable(lantern::TitleCredit* value) noexcept
+{
+    return reinterpret_cast<lantern_title_credit*>(value);
+}
+
 inline const lantern::Title* as(const lantern_title* value) noexcept
 {
     return reinterpret_cast<const lantern::Title*>(value);

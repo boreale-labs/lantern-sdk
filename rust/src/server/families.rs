@@ -5,7 +5,7 @@
 //! Each of them leaves out what the caller's rating cap hides (SPEC.md § 5.6,
 //! [`super::caps`]): a title above it, its apps and cheat sets, a homebrew above it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
@@ -425,6 +425,7 @@ impl Server {
                 .into_iter()
                 .filter(|t| !hider.hides_rated(t.ratings.as_deref()))
                 .collect();
+            self.cut_similar(request, caller, &mut document.titles)?;
             document.removed = removed;
         }
         json_reply(request, 200, &document)
@@ -448,6 +449,41 @@ impl Server {
             .filter(|t| platform.is_none_or(|p| t.platform == p))
             .filter(|t| !hider.hides_rated(t.ratings.as_deref()))
             .collect())
+    }
+
+    /// Cuts each title's `similar` to the other titles of its platform that are
+    /// served to this caller, so that a rating cap or a share hides a game
+    /// there too (SPEC.md § 7.1, L-7.1-6).
+    fn cut_similar(
+        &self,
+        request: &Request,
+        caller: &Caller,
+        titles: &mut [Title],
+    ) -> Result<(), Problem> {
+        if titles.iter().all(|t| t.similar.is_none()) {
+            return Ok(());
+        }
+        let served: HashSet<(String, String)> = self
+            .titles_of(request, caller, None)?
+            .into_iter()
+            .map(|t| (t.platform, t.title_id))
+            .collect();
+        for title in titles {
+            let Some(similar) = title.similar.take() else {
+                continue;
+            };
+            let mut kept: Vec<String> = Vec::new();
+            for id in similar {
+                if id != title.title_id
+                    && !kept.contains(&id)
+                    && served.contains(&(title.platform.clone(), id.clone()))
+                {
+                    kept.push(id);
+                }
+            }
+            title.similar = Some(kept).filter(|k| !k.is_empty());
+        }
+        Ok(())
     }
 
     /// `GET <base>/v1/titles?ids=` (SPEC.md § 7.2).
@@ -481,6 +517,7 @@ impl Server {
             .filter(|t| ids.contains(&t.title_id.as_str()))
             .collect();
         titles.sort_by(|a, b| (&a.platform, &a.title_id).cmp(&(&b.platform, &b.title_id)));
+        self.cut_similar(request, caller, &mut titles)?;
         let mut unknown: Vec<String> = Vec::new();
         for id in ids {
             if titles.iter().all(|t| t.title_id != id) && !unknown.iter().any(|u| u == id) {
@@ -509,6 +546,7 @@ impl Server {
             .filter(|t| t.title_id == id)
             .collect();
         let mut title = one(&mut found, "title")?;
+        self.cut_similar(request, caller, std::slice::from_mut(&mut title))?;
         title.schema = Some(SCHEMA);
         json_reply(request, 200, &title)
     }

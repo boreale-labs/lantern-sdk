@@ -638,6 +638,16 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     if ((title.screenshots?.length ?? 0) > 16) {
       throw ArgumentError('a title has 16 screenshots at most');
     }
+    if ((title.scores?.length ?? 0) > 8) {
+      throw ArgumentError('a title has 8 scores at most');
+    }
+    if ((title.similar?.length ?? 0) > 16 ||
+        (title.alsoOn?.length ?? 0) > 16 ||
+        (title.credits?.length ?? 0) > 16) {
+      throw ArgumentError(
+        'a title has 16 similar titles, stores and credits at most',
+      );
+    }
     final stored = Title.fromJson(title.toJson()..remove('schema'));
     _log.record(
       ChangeKind.title,

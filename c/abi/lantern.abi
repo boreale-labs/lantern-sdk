@@ -234,7 +234,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 55
+define LANTERN_C_API_VERSION: 56
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -1802,6 +1802,9 @@ function lantern_telemetry_transfers_get_groups_at: const lantern_telemetry_tran
 function lantern_telemetry_transfers_get_groups_count: size_t lantern_telemetry_transfers_get_groups_count(const lantern_telemetry_transfers*value)
 function lantern_telemetry_transfers_get_last_week: lantern_str lantern_telemetry_transfers_get_last_week(const lantern_telemetry_transfers*value)
 function lantern_telemetry_use_word: const char*lantern_telemetry_use_word(uint32_t use)
+function lantern_title_also_on_get_name: lantern_str lantern_title_also_on_get_name(const lantern_title_also_on*value)
+function lantern_title_also_on_get_store: lantern_str lantern_title_also_on_get_store(const lantern_title_also_on*value)
+function lantern_title_also_on_get_url: lantern_str lantern_title_also_on_get_url(const lantern_title_also_on*value)
 function lantern_title_changes_free: void lantern_title_changes_free(lantern_title_changes*value)
 function lantern_title_changes_get_more: bool lantern_title_changes_get_more(const lantern_title_changes*value, bool*out)
 function lantern_title_changes_get_removed_at: const lantern_removed_title*lantern_title_changes_get_removed_at(const lantern_title_changes*value, size_t index)
@@ -1812,9 +1815,17 @@ function lantern_title_changes_get_titles_count: size_t lantern_title_changes_ge
 function lantern_title_changes_sink_added: lantern_status lantern_title_changes_sink_added(lantern_title_changes_sink*sink, const lantern_title_entry*title)
 function lantern_title_changes_sink_more: lantern_status lantern_title_changes_sink_more(lantern_title_changes_sink*sink, uint64_t through)
 function lantern_title_changes_sink_removed: lantern_status lantern_title_changes_sink_removed(lantern_title_changes_sink*sink, const char*platform, const char*title_id)
+function lantern_title_credit_get_about: lantern_str lantern_title_credit_get_about(const lantern_title_credit*value)
+function lantern_title_credit_get_license: lantern_str lantern_title_credit_get_license(const lantern_title_credit*value)
+function lantern_title_credit_get_source: lantern_str lantern_title_credit_get_source(const lantern_title_credit*value)
+function lantern_title_credit_get_url: lantern_str lantern_title_credit_get_url(const lantern_title_credit*value)
 function lantern_title_free: void lantern_title_free(lantern_title*value)
+function lantern_title_get_also_on_at: const lantern_title_also_on*lantern_title_get_also_on_at(const lantern_title*value, size_t index)
+function lantern_title_get_also_on_count: size_t lantern_title_get_also_on_count(const lantern_title*value)
 function lantern_title_get_atlas: lantern_str lantern_title_get_atlas(const lantern_title*value)
 function lantern_title_get_banner: const lantern_image*lantern_title_get_banner(const lantern_title*value)
+function lantern_title_get_credits_at: const lantern_title_credit*lantern_title_get_credits_at(const lantern_title*value, size_t index)
+function lantern_title_get_credits_count: size_t lantern_title_get_credits_count(const lantern_title*value)
 function lantern_title_get_description: lantern_str lantern_title_get_description(const lantern_title*value)
 function lantern_title_get_developer: lantern_str lantern_title_get_developer(const lantern_title*value)
 function lantern_title_get_genres_at: lantern_str lantern_title_get_genres_at(const lantern_title*value, size_t index)
@@ -1826,12 +1837,17 @@ function lantern_title_get_languages_count: size_t lantern_title_get_languages_c
 function lantern_title_get_name: lantern_str lantern_title_get_name(const lantern_title*value)
 function lantern_title_get_platform: lantern_str lantern_title_get_platform(const lantern_title*value)
 function lantern_title_get_players: const lantern_title_players*lantern_title_get_players(const lantern_title*value)
+function lantern_title_get_popularity: const lantern_title_popularity*lantern_title_get_popularity(const lantern_title*value)
 function lantern_title_get_publisher: lantern_str lantern_title_get_publisher(const lantern_title*value)
 function lantern_title_get_ratings_at: const lantern_rating*lantern_title_get_ratings_at(const lantern_title*value, size_t index)
 function lantern_title_get_ratings_count: size_t lantern_title_get_ratings_count(const lantern_title*value)
 function lantern_title_get_release: lantern_str lantern_title_get_release(const lantern_title*value)
+function lantern_title_get_scores_at: const lantern_title_score*lantern_title_get_scores_at(const lantern_title*value, size_t index)
+function lantern_title_get_scores_count: size_t lantern_title_get_scores_count(const lantern_title*value)
 function lantern_title_get_screenshots_at: const lantern_image*lantern_title_get_screenshots_at(const lantern_title*value, size_t index)
 function lantern_title_get_screenshots_count: size_t lantern_title_get_screenshots_count(const lantern_title*value)
+function lantern_title_get_similar_at: lantern_str lantern_title_get_similar_at(const lantern_title*value, size_t index)
+function lantern_title_get_similar_count: size_t lantern_title_get_similar_count(const lantern_title*value)
 function lantern_title_get_summary: lantern_str lantern_title_get_summary(const lantern_title*value)
 function lantern_title_get_tags_at: lantern_str lantern_title_get_tags_at(const lantern_title*value, size_t index)
 function lantern_title_get_tags_count: size_t lantern_title_get_tags_count(const lantern_title*value)
@@ -1842,6 +1858,8 @@ function lantern_title_players_get_max: bool lantern_title_players_get_max(const
 function lantern_title_players_get_min: bool lantern_title_players_get_min(const lantern_title_players*value, uint64_t*out)
 function lantern_title_players_get_online: bool lantern_title_players_get_online(const lantern_title_players*value, bool*out)
 function lantern_title_players_get_online_max: bool lantern_title_players_get_online_max(const lantern_title_players*value, uint64_t*out)
+function lantern_title_popularity_get_score: bool lantern_title_popularity_get_score(const lantern_title_popularity*value, uint64_t*out)
+function lantern_title_popularity_get_trend: bool lantern_title_popularity_get_trend(const lantern_title_popularity*value, int64_t*out)
 function lantern_title_request_free: void lantern_title_request_free(lantern_title_request*value)
 function lantern_title_request_get_created: lantern_str lantern_title_request_get_created(const lantern_title_request*value)
 function lantern_title_request_get_id: lantern_str lantern_title_request_get_id(const lantern_title_request*value)
@@ -1855,6 +1873,10 @@ function lantern_title_request_get_user: lantern_str lantern_title_request_get_u
 function lantern_title_requests_free: void lantern_title_requests_free(lantern_title_requests*value)
 function lantern_title_requests_get_requests_at: const lantern_title_request*lantern_title_requests_get_requests_at(const lantern_title_requests*value, size_t index)
 function lantern_title_requests_get_requests_count: size_t lantern_title_requests_get_requests_count(const lantern_title_requests*value)
+function lantern_title_score_get_by: lantern_str lantern_title_score_get_by(const lantern_title_score*value)
+function lantern_title_score_get_count: bool lantern_title_score_get_count(const lantern_title_score*value, uint64_t*out)
+function lantern_title_score_get_score: bool lantern_title_score_get_score(const lantern_title_score*value, uint64_t*out)
+function lantern_title_score_get_source: lantern_str lantern_title_score_get_source(const lantern_title_score*value)
 function lantern_title_sink_add: lantern_status lantern_title_sink_add(lantern_title_sink*sink, const lantern_title_entry*title)
 function lantern_title_video_get_external: bool lantern_title_video_get_external(const lantern_title_video*value, bool*out)
 function lantern_title_video_get_url: lantern_str lantern_title_video_get_url(const lantern_title_video*value)
@@ -2147,11 +2169,15 @@ opaque lantern_telemetry_system_custom
 opaque lantern_telemetry_transfer_group
 opaque lantern_telemetry_transfers
 opaque lantern_title
+opaque lantern_title_also_on
 opaque lantern_title_changes
 opaque lantern_title_changes_sink
+opaque lantern_title_credit
 opaque lantern_title_players
+opaque lantern_title_popularity
 opaque lantern_title_request
 opaque lantern_title_requests
+opaque lantern_title_score
 opaque lantern_title_sink
 opaque lantern_title_video
 opaque lantern_titles
@@ -2337,7 +2363,10 @@ struct lantern_telemetry_system_input: size_t struct_size; const char*model; con
 struct lantern_text_choice: const char*id; const char*label
 struct lantern_text_item: const lantern_text_run*runs; size_t run_count
 struct lantern_text_run: const char*text; bool bold
-struct lantern_title_entry: size_t struct_size; const char*platform; const char*title_id; const char*language; const char*name; const char*publisher; const char*developer; const char*release; const char*updated; const char*const*genres; size_t genre_count; const char*const*tags; size_t tag_count; bool has_players; bool has_players_min; uint64_t players_min; bool has_players_max; uint64_t players_max; bool has_players_online; bool players_online; bool has_players_online_max; uint64_t players_online_max; const lantern_rating_entry*ratings; size_t rating_count; const char*const*languages; size_t language_count; const char*summary; const char*description; const lantern_image_entry*icon; const lantern_image_entry*banner; const lantern_image_entry*screenshots; size_t screenshot_count; const char*video_url; bool video_external; const char*atlas
+struct lantern_title_credit_entry: const char*about; const char*source; const char*url; const char*license
+struct lantern_title_entry: size_t struct_size; const char*platform; const char*title_id; const char*language; const char*name; const char*publisher; const char*developer; const char*release; const char*updated; const char*const*genres; size_t genre_count; const char*const*tags; size_t tag_count; bool has_players; bool has_players_min; uint64_t players_min; bool has_players_max; uint64_t players_max; bool has_players_online; bool players_online; bool has_players_online_max; uint64_t players_online_max; const lantern_rating_entry*ratings; size_t rating_count; const char*const*languages; size_t language_count; const char*summary; const char*description; const lantern_image_entry*icon; const lantern_image_entry*banner; const lantern_image_entry*screenshots; size_t screenshot_count; const char*video_url; bool video_external; const char*atlas; const lantern_title_score_entry*scores; size_t score_count; bool has_popularity; uint64_t popularity_score; bool has_popularity_trend; int64_t popularity_trend; const char*const*similar; size_t similar_count; const lantern_title_store_entry*also_on; size_t also_on_count; const lantern_title_credit_entry*credits; size_t credit_count
+struct lantern_title_score_entry: const char*source; const char*by; uint64_t score; bool has_count; uint64_t count
+struct lantern_title_store_entry: const char*store; const char*name; const char*url
 struct lantern_transport_callbacks: size_t struct_size; void*user; lantern_status(*send)(void*user, const lantern_request*request, lantern_response*response, lantern_error*error); void(*release)(void*user); bool checks_peers; bool judges_mirrors
 struct lantern_udp_callbacks: size_t struct_size; void*user; lantern_status(*send_to)(void*user, const char*address, uint16_t port, const uint8_t*bytes, size_t size); lantern_status(*receive)(void*user, uint8_t*buffer, size_t capacity, uint32_t timeout_ms, lantern_datagram*out, bool*received); void(*release)(void*user); bool(*is_ipv6)(void*user)
 struct lantern_upload_callbacks: size_t struct_size; void*user; lantern_status(*read)(void*user, uint64_t offset, uint8_t*out, size_t size); void(*release)(void*user)

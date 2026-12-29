@@ -64,6 +64,10 @@ from lantern.models import (
     Requires,
     Signature,
     Title,
+    TitleAlsoOn,
+    TitleCredits,
+    TitlePopularity,
+    TitleScores,
 )
 from lantern.server import (
     DELTAS_MAX,
@@ -260,6 +264,12 @@ def build_library(delta: bool = False, chunker: str = ALG) -> MemoryLibrary:
             ratings=[Rating(system="PEGI", rating="7")],
             languages=["en", "fr"],
             summary="Guide a drifting lantern between quiet planets.",
+            # The fuller sheet (§ 7.1). Of `similar`, only Copper Moth is served: not itself, nor a game unknown here.
+            scores=[TitleScores(source="Example Press", by="critics", score=82, count=41)],
+            popularity=TitlePopularity(score=64, trend=12),
+            similar=["0100CD3400020000", "0100AB1200010000", "0100000000990000"],
+            also_on=[TitleAlsoOn(store="steam", name="Steam", url="https://store.example.org/app/900010")],
+            credits=[TitleCredits(about="summary", source="Example Encyclopedia", license="CC-BY-SA-4.0")],
         )
     )
     lib.add_title(

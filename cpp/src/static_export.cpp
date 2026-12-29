@@ -438,6 +438,12 @@ Result<void> Exporter::build_platform(std::string_view platform)
             return ok;
         Title doc(*title, allocator_);
         keep_images(doc.icon, &doc.banner, doc.screenshots);
+        detail::cut_similar(doc,
+            [&](std::string_view id)
+            {
+                return std::ranges::any_of(titles_,
+                    [&](const Title& other) { return other.platform == platform && other.title_id == id; });
+            });
         String object(allocator_);
         json::Writer w(object);
         w.begin_object();

@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 55
+#define LANTERN_C_API_VERSION 56
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -4053,6 +4053,35 @@ typedef struct lantern_rating_entry
     const char* system; /* "esrb", "pegi", ... */
     const char* rating;
 } lantern_rating_entry;
+/* Since API 56. One source's score of a game (§ 7.1): `source` is the name a
+ * person reads, `by` `critics`, `players` or another word, `score` 0 to 100.
+ * Passed in an array: frozen, like the two that follow. */
+typedef struct lantern_title_score_entry
+{
+    const char* source;
+    const char* by;
+    uint64_t score;
+    bool has_count; /* how many reviews or votes it comes from */
+    uint64_t count;
+} lantern_title_score_entry;
+/* Since API 56. Another store that sells the game: `store` a lower-case word,
+ * `url` (NULL: none) the game's https page there. */
+typedef struct lantern_title_store_entry
+{
+    const char* store;
+    const char* name;
+    const char* url;
+} lantern_title_store_entry;
+/* Since API 56. Whom a part of the sheet comes from: `about` the field it
+ * credits, `source` the name to show, `url` and `license` (SPDX) NULL when
+ * none. */
+typedef struct lantern_title_credit_entry
+{
+    const char* about;
+    const char* source;
+    const char* url;
+    const char* license;
+} lantern_title_credit_entry;
 /* A title (§ 7.1) the library serves, its texts in the language it chose for
  * the request (`language`: what the caller's Accept-Language got). `platform`,
  * `title_id` and `name` are required. */
@@ -4093,6 +4122,19 @@ typedef struct lantern_title_entry
     const char* video_url; /* NULL: none */
     bool video_external;
     const char* atlas;
+    /* Since API 56: the fuller sheet. */
+    const lantern_title_score_entry* scores;
+    size_t score_count;
+    bool has_popularity; /* `popularity_score` is 1 to 100 */
+    uint64_t popularity_score;
+    bool has_popularity_trend; /* in percent, -100 at least */
+    int64_t popularity_trend;
+    const char* const* similar; /* title ids; the server keeps those it serves to the caller */
+    size_t similar_count;
+    const lantern_title_store_entry* also_on;
+    size_t also_on_count;
+    const lantern_title_credit_entry* credits;
+    size_t credit_count;
 } lantern_title_entry;
 /* A shelf (§ 6.5): its id, its title and its apps' ids in order. */
 typedef struct lantern_section_entry
