@@ -60,14 +60,23 @@ bool switch_title_id(std::string_view id) noexcept
     return value && (*value & 0x1FFFU) == 0;
 }
 
+// The first Switch game's title of a Switch 2 Edition's program (04, its lowest 13 bits 1 to 7FF).
+std::optional<std::uint64_t> switch_edition_title(std::uint64_t id) noexcept
+{
+    const std::uint64_t low = id & 0x1FFFU;
+    if ((id >> 56U) != 0x04U || low == 0 || low >= 0x800U)
+        return std::nullopt;
+    return id - low - (std::uint64_t { 0x03 } << 56U);
+}
+
 bool switch_app_id(std::string_view type, std::string_view title_id, std::string_view app_id) noexcept
 {
     const auto title = parse_hex16(title_id);
     const auto app   = parse_hex16(app_id);
     if (!title || !app || (*title & 0x1FFFU) != 0)
         return false;
-    if (type == "base")
-        return *app == *title;
+    if (type == "base") // its title, or the program of its Switch 2 Edition
+        return *app == *title || switch_edition_title(*app) == title;
     if (type == "update")
         return *app == *title + 0x800U;
     if (type == "dlc")

@@ -18,6 +18,7 @@ import {
   signatures as sig,
 } from "../../src/index.ts";
 import { nodeSha256 } from "../../src/node/index.ts";
+import { vectors } from "../helpers.ts";
 
 describe("bytes", () => {
   test("base64 and base64url, strictly", () => {
@@ -189,6 +190,15 @@ describe("profiles (Annex A)", () => {
     assert.equal(profiles.switchUpdateId("0100ABCD00010000"), "0100ABCD00010800");
     assert.ok(profiles.appIdOk("switch", "0100ABCD00010800", "update"));
     assert.ok(!profiles.appIdOk("switch", "0100abcd00010800"));
+  });
+  test("Switch ids of the vectors, a Switch 2 Edition's among them", () => {
+    const file = vectors<{ cases: { name: string; app_id: string; title_id: string; type: string }[] }>("switch-ids");
+    for (const c of file.cases) {
+      assert.deepEqual(profiles.switchIds(c.app_id), [c.title_id, c.type], c.name);
+      assert.ok(profiles.appIdOk("switch", c.app_id, c.type), c.name);
+    }
+    for (const id of ["04004D300C5AE800", "04004D300C5AF001", "01004D300C5AE001"])
+      assert.ok(!profiles.appIdOk("switch", id, "base"), id);
   });
   test("cheat paths", () => {
     assert.equal(

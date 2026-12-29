@@ -104,3 +104,29 @@ fn uids_are_uuids_of_their_version() {
     assert_eq!(v7, "01234567-89ab-7000-8000-000000000000");
     assert!(!is_uuid("6f1c2a8e-…") && !is_uuid("6f1c2a8e1c2a8e1c2a8e1c2a8e1c2a8e1c2a"));
 }
+
+#[test]
+fn switch_ids_of_the_vectors() {
+    let path = format!(
+        "{}/../spec/vectors/switch-ids.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    for case in file["cases"].as_array().unwrap() {
+        let app_id = case["app_id"].as_str().unwrap();
+        let kind = case["type"].as_str().unwrap();
+        let (title, split) = switch_ids(app_id).unwrap();
+        assert_eq!(title, case["title_id"].as_str().unwrap(), "{app_id}");
+        let split = match split {
+            SwitchKind::Base => "base",
+            SwitchKind::Update => "update",
+            SwitchKind::Dlc => "dlc",
+        };
+        assert_eq!(split, kind, "{app_id}");
+        assert!(app_id_ok("switch", app_id, Some(kind)), "{app_id}");
+    }
+    for app_id in ["04004D300C5AE800", "04004D300C5AF001", "01004D300C5AE001"] {
+        assert!(!app_id_ok("switch", app_id, Some("base")), "{app_id}");
+    }
+}

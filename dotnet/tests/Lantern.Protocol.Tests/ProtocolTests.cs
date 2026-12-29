@@ -241,6 +241,24 @@ public class ProfilesTests
     }
 
     [Fact]
+    public void SwitchIdsOfTheVectors()
+    {
+        foreach (var c in Spec.Vectors("switch-ids").GetProperty("cases").EnumerateArray())
+        {
+            var appId = c.GetProperty("app_id").GetString()!;
+            var type = c.GetProperty("type").GetString()!;
+            var (title, kind) = Profiles.SwitchIds(appId);
+            Assert.Equal((c.GetProperty("title_id").GetString(), type), (title, kind.ToString().ToLowerInvariant()));
+            Assert.True(Profiles.AppIdOk("switch", appId, type), appId);
+        }
+
+        foreach (var id in new[] { "04004D300C5AE800", "04004D300C5AF001", "01004D300C5AE001" })
+        {
+            Assert.False(Profiles.AppIdOk("switch", id, "base"), id);
+        }
+    }
+
+    [Fact]
     public void VersionsAsThePlatformsWriteThem()
     {
         Assert.Equal(196608, Profiles.SwitchVersionCode("v196608"));

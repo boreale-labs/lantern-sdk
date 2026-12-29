@@ -121,6 +121,9 @@ RegExp _either(String a, String b) => RegExp('(?:$a)|(?:$b)');
 
 const String _switchId = r'^[0-9A-F]{16}$';
 const String _switchTitle = r'^[0-9A-F]{12}[02468ACE]000$';
+// A base is its title, or a Switch 2 Edition's program: 04, its lowest 13 bits 1 to 7FF (hex).
+const String _switchBase =
+    r'^([0-9A-F]{12}[02468ACE]000|04[0-9A-F]{10}[02468ACE](00[1-9A-F]|0[1-9A-F][0-9A-F]|[1-7][0-9A-F]{2}))$';
 const String _n3dsTitle = r'^0004000[02][0-9A-F]{8}$';
 const String _vitaTitle = r'^[A-Z0-9]{9}$';
 const String _vitaContent =
@@ -136,7 +139,7 @@ final Profile _switch = Profile(
   titleId: _re(_switchTitle),
   appIds: {
     '': _re(_switchId),
-    'base': _re(_switchTitle),
+    'base': _re(_switchBase),
     'update': _re(r'^[0-9A-F]{12}[02468ACE]800$'),
   },
   formats: const ['nsp', 'nsz', 'xci', 'xcz', 'nup'],
@@ -333,12 +336,18 @@ BigInt _switchNumber(String text, String form, String what) {
 
 String _hex16(BigInt n) => n.toRadixString(16).toUpperCase().padLeft(16, '0');
 
-/// The title id and the kind of a Switch app id (Annex A.1).
+/// The title id and the kind of a Switch app id (Annex A.1). A Switch 2
+/// Edition's program (04, its lowest 13 bits 1 to 7FF) is a base under the first
+/// Switch game's title id, 04 changed to 01.
 ///
 /// Throws a [DocumentException] when [appId] is not 16 upper-case hex digits.
 (String, SwitchKind) switchIds(String appId) {
   final n = _switchNumber(appId, _switchId, 'a Switch id');
   final low = (n & BigInt.from(0x1fff)).toInt();
+  if (n >> 56 == BigInt.from(0x04) && low > 0 && low < 0x800) {
+    final title = n - BigInt.from(low) - (BigInt.from(0x03) << 56);
+    return (_hex16(title), SwitchKind.base);
+  }
   final kind = switch (low) {
     0 => SwitchKind.base,
     0x800 => SwitchKind.update,
