@@ -449,10 +449,12 @@ TEST_CASE("asks client: a device held to what the server requires knows it")
     CHECK(s.client->held());
     CHECK(read_asks(s.client->asks()).required.uses.contains(Use::history));
 
-    // Asking for a code again, as another app of the console would, says nothing of this token
+    // Asking for a code again, as another app of the console would, says nothing of this token; what the
+    // server requires now is what its refusal said
     s.status = 200;
     s.answer = std::string(code_json);
-    REQUIRE(s.pair(TelemetryChoices { { Part::system }, { Use::view } }));
+    CHECK_FALSE(s.pair(TelemetryChoices { { Part::system }, { Use::view } }));
+    REQUIRE(s.pair(TelemetryChoices { { Part::system }, { Use::view, Use::history } }));
     CHECK(s.client->held());
 
     // Other credentials are another device

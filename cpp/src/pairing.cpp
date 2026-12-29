@@ -42,7 +42,7 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
             Category::usage, "an app's name and version are 1 to 512 bytes without control characters");
 
     // § 5.10: where the server requires something, its user answered first, or no code is asked for
-    const AsksRead asked = read_asks(handshake_->asks ? &*handshake_->asks : nullptr);
+    const AsksRead asked = read_asks(asks());
     if (asked.older)
     {
         Error error = Error::make(Category::unsupported,
@@ -167,7 +167,7 @@ Result<PairingPlan> Client::plan_pairing(
 {
     if (!handshake_)
         return fail(Category::usage, "no handshake yet: call handshake() first");
-    return lantern::plan_pairing(handshake_->asks ? &*handshake_->asks : nullptr, reads, answer);
+    return lantern::plan_pairing(asks(), reads, answer);
 }
 
 Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)

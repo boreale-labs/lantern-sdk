@@ -13,7 +13,7 @@ namespace
 {
 
 // The body of a 202 or of a problem at a poll address: a few members, never more.
-constexpr std::size_t max_poll_body = 16 * 1024;
+constexpr std::size_t max_poll_body = std::size_t { 16 } * 1024;
 
 // The choices this library knows among `words`; false when one of them is another's.
 bool known(std::span<const String> words, TelemetryChoices& out)
@@ -94,7 +94,7 @@ PairingPlan plan_pairing(
         plan.why = PairingRefusal::older;
         return plan;
     }
-    if (said.required.empty())
+    if (said.required.empty() || asks == nullptr || !asks->telemetry)
     {
         plan.pair = true;
         return plan;

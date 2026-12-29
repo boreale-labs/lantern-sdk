@@ -408,7 +408,7 @@ class Client
     // Reason::asks_older (L-5.10-71). A server answers 403 `agreement_required` to an `agreed` that lacks
     // what it requires: asks() is then what its problem says.
     [[nodiscard]] Result<Pairing> start_pairing(const PairingOptions& options);
-    // What to do before asking for a code, from the handshake's `asks` (asks.hpp): the screen to show first
+    // What to do before asking for a code, from asks() (asks.hpp): the screen to show first
     // where the server requires something, then, with its user's answer, what start_pairing() sends. `reads`:
     // the sections of telemetry this app can read. Needs the handshake.
     [[nodiscard]] Result<PairingPlan> plan_pairing(
