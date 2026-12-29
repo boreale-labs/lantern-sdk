@@ -464,12 +464,45 @@ Future<void> _addExtras(MemoryLibrary library, App android) async {
   );
   library
     ..addTitle(
-      _title(
-        'Lumen Drift',
-        '0100AB1200010000',
-        const ['racing', 'puzzle'],
-        ('PEGI', '7'),
-        cover,
+      // The fuller sheet (§ 7.1). Of `similar`, only Copper Moth is served:
+      // not itself, nor a game unknown here.
+      Title.fromJson(
+        _title(
+          'Lumen Drift',
+          '0100AB1200010000',
+          const ['racing', 'puzzle'],
+          ('PEGI', '7'),
+          cover,
+        ).toJson()..addAll({
+          'scores': [
+            {
+              'source': 'Example Press',
+              'by': 'critics',
+              'score': 82,
+              'count': 41,
+            },
+          ],
+          'popularity': {'score': 64, 'trend': 12},
+          'similar': [
+            '0100CD3400020000',
+            '0100AB1200010000',
+            '0100000000990000',
+          ],
+          'also_on': [
+            {
+              'store': 'steam',
+              'name': 'Steam',
+              'url': 'https://store.example.org/app/900010',
+            },
+          ],
+          'credits': [
+            {
+              'about': 'summary',
+              'source': 'Example Encyclopedia',
+              'license': 'CC-BY-SA-4.0',
+            },
+          ],
+        }),
       ),
     )
     ..addTitle(

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 55).
+specification's **draft 0.11** (C API version 56).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -767,6 +767,12 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+
+Version 56 of the API only added to version 55, for a fuller sheet of a game (SPEC.md § 7.1): the members `scores`,
+`popularity_score`, `popularity_trend`, `similar`, `also_on` and `credits` of `lantern_title_entry`, with
+`lantern_title_score_entry`, `lantern_title_store_entry` and `lantern_title_credit_entry`, and the getters of the same
+fields of a `lantern_title`. The server names in `similar` only the titles it serves to the caller. A program built for
+version 55 gives none of these.
 
 Version 55 of the API only added to version 54, for a link between two devices (SPEC.md § 19.8,
 [below](#peers-and-the-devices-system)): `lantern_peer_address_of()`, `lantern_is_link_host()`,

@@ -541,6 +541,14 @@ def _images(doc: JSONObject) -> None:
             del doc["screenshots"]
 
 
+def _similar(doc: JSONObject, title: Title, exported: set[str]) -> None:
+    """`similar` cut to the other titles of the platform the library holds (SPEC.md § 7.1, L-7.1-6)."""
+    similar: list[JSONValue] = [i for i in dict.fromkeys(title.similar or ()) if i != title.title_id and i in exported]
+    doc.pop("similar", None)
+    if similar:
+        doc["similar"] = similar
+
+
 def _image(img: JSONObject) -> JSONObject | None:
     url = img.get("url")
     if img.get("external") is True or relative_ok(url):
@@ -639,10 +647,12 @@ def export(
         ):
             docs[layout_path("apps", p, page=n)] = _dump(page)
         tdocs = []
+        exported = {t.title_id for t in titles if t.platform == p}
         for t in sorted((t for t in titles if t.platform == p), key=lambda t: (caseless(t.name), t.title_id)):
             doc = t.to_json()
             doc.pop("schema", None)
             _images(doc)
+            _similar(doc, t, exported)
             tdocs.append(doc)
             docs[layout_path("title", p, t.title_id)] = _dump({"schema": SCHEMA, **doc})
         for n, page in enumerate(

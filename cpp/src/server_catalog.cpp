@@ -70,6 +70,80 @@ void write_players_member(json::Writer& w, const TitlePlayers& players)
     w.end_object();
 }
 
+// The fuller sheet of § 7.1: scores, popularity, similar titles, other stores and credits.
+void write_fuller_sheet(json::Writer& w, const Title& title)
+{
+    if (!title.scores.empty())
+    {
+        w.key("scores");
+        w.begin_array();
+        for (const TitleScore& score : title.scores)
+        {
+            w.begin_object();
+            w.key("source");
+            w.string(score.source);
+            w.key("by");
+            w.string(score.by);
+            w.key("score");
+            w.number(score.score);
+            if (score.count)
+            {
+                w.key("count");
+                w.number(*score.count);
+            }
+            w.end_object();
+        }
+        w.end_array();
+    }
+    if (title.popularity)
+    {
+        w.key("popularity");
+        w.begin_object();
+        w.key("score");
+        w.number(title.popularity->score);
+        if (title.popularity->trend)
+        {
+            w.key("trend");
+            w.number(*title.popularity->trend);
+        }
+        w.end_object();
+    }
+    write_words_member(w, "similar", title.similar);
+    if (!title.also_on.empty())
+    {
+        w.key("also_on");
+        w.begin_array();
+        for (const TitleAlsoOn& store : title.also_on)
+        {
+            w.begin_object();
+            w.key("store");
+            w.string(store.store);
+            w.key("name");
+            w.string(store.name);
+            write_text_member(w, "url", store.url);
+            w.end_object();
+        }
+        w.end_array();
+    }
+    if (!title.credits.empty())
+    {
+        w.key("credits");
+        w.begin_array();
+        for (const TitleCredit& credit : title.credits)
+        {
+            w.begin_object();
+            w.key("about");
+            w.string(credit.about);
+            w.key("source");
+            w.string(credit.source);
+            write_text_member(w, "url", credit.url);
+            write_text_member(w, "license", credit.license);
+            w.end_object();
+        }
+        w.end_array();
+    }
+}
+
 // A title's members (§ 7.1), in an object the caller has opened.
 void write_title_members(json::Writer& w, const Title& title)
 {
@@ -125,6 +199,25 @@ void write_title_members(json::Writer& w, const Title& title)
         w.boolean(title.video->external);
         w.end_object();
     }
+    write_fuller_sheet(w, title);
+}
+
+// A title as this caller reads it: `similar` names only the other titles of its platform that are served to
+// them, so that a rating cap or a share hides a game there too (§ 7.1, L-7.1-6).
+Title served_sheet(
+    const Title& title, const Vector<Title>& all, const CapFilter& cap, const Allocator& allocator)
+{
+    Title sheet(title, allocator);
+    detail::cut_similar(sheet,
+        [&](std::string_view id)
+        {
+            return std::ranges::any_of(all,
+                [&](const Title& other) {
+                    return other.platform == title.platform && other.title_id == id
+                        && !cap.hides(other.ratings);
+                });
+        });
+    return sheet;
 }
 
 void write_title_object(json::Writer& w, const Title& title)
@@ -299,7 +392,7 @@ Answer titles_route(const ServerState& state, const ServerRequest& request, cons
     w.key("titles");
     w.begin_array();
     for (const Title* title : chosen)
-        write_title_object(w, *title);
+        write_title_object(w, served_sheet(*title, *all, *cap, state.allocator));
     w.end_array();
     w.key("unknown");
     w.begin_array();
@@ -345,7 +438,7 @@ Answer title_route(
     w.begin_object();
     w.key("schema");
     w.number(known_schema);
-    write_title_members(w, *found);
+    write_title_members(w, served_sheet(*found, *all, *cap, state.allocator));
     w.end_object();
     return json_response(state, request, std::move(out));
 }
@@ -400,8 +493,17 @@ Answer title_changes_route(const ServerState& state, const ServerRequest& reques
     w.number(known_schema);
     w.key("titles");
     w.begin_array();
+    // What `similar` may name: asked for only when a changed title names one
+    Vector<Title> all(state.allocator);
+    if (std::ranges::any_of(delta.titles, [](const Title& title) { return !title.similar.empty(); }))
+    {
+        auto read = state.library->titles(languages_of(request), state.allocator);
+        if (!read)
+            return std::unexpected(internal_error(state));
+        all = std::move(*read);
+    }
     for (const Title& title : delta.titles)
-        write_title_object(w, title);
+        write_title_object(w, served_sheet(title, all, *cap, state.allocator));
     w.end_array();
     w.key("removed");
     w.begin_array();

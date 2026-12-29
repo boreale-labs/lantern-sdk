@@ -1091,7 +1091,26 @@ static lantern_status library_titles(
     lumen.screenshot_count    = 1;
     lumen.video_url           = "https://video.example.org/lumen-drift";
     lumen.video_external      = true;
-    lantern_status status     = lantern_title_sink_add(sink, &lumen);
+    /* The fuller sheet. Of `similar`, only Copper Moth is served: not itself, nor a game unknown here. */
+    const lantern_title_score_entry scores[] = { { "Example Press", "critics", 82, true, 41 } };
+    const lantern_title_store_entry stores[]
+        = { { "steam", "Steam", "https://store.example.org/app/900010" } };
+    const lantern_title_credit_entry credits[]
+        = { { "summary", "Example Encyclopedia", NULL, "CC-BY-SA-4.0" } };
+    const char* const similar[] = { "0100CD3400020000", "0100AB1200010000", "0100000000990000" };
+    lumen.scores                = scores;
+    lumen.score_count           = 1;
+    lumen.has_popularity        = true;
+    lumen.popularity_score      = 64;
+    lumen.has_popularity_trend  = true;
+    lumen.popularity_trend      = 12;
+    lumen.similar               = similar;
+    lumen.similar_count         = 3;
+    lumen.also_on               = stores;
+    lumen.also_on_count         = 1;
+    lumen.credits               = credits;
+    lumen.credit_count          = 1;
+    lantern_status status       = lantern_title_sink_add(sink, &lumen);
     if (status != LANTERN_OK)
         return status;
 

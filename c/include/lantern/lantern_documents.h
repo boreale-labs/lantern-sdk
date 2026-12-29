@@ -49,6 +49,10 @@ typedef struct lantern_title_players lantern_title_players;
 typedef struct lantern_rating lantern_rating;
 typedef struct lantern_image lantern_image;
 typedef struct lantern_title_video lantern_title_video;
+typedef struct lantern_title_score lantern_title_score;
+typedef struct lantern_title_popularity lantern_title_popularity;
+typedef struct lantern_title_also_on lantern_title_also_on;
+typedef struct lantern_title_credit lantern_title_credit;
 typedef struct lantern_title lantern_title;
 typedef struct lantern_titles lantern_titles;
 typedef struct lantern_removed_title lantern_removed_title;
@@ -410,6 +414,27 @@ LANTERN_API bool lantern_image_get_external(const lantern_image* value, bool* ou
 LANTERN_API lantern_str lantern_title_video_get_url(const lantern_title_video* value);
 LANTERN_API bool lantern_title_video_get_external(const lantern_title_video* value, bool* out);
 
+/* TitleScore. */
+LANTERN_API lantern_str lantern_title_score_get_source(const lantern_title_score* value);
+LANTERN_API lantern_str lantern_title_score_get_by(const lantern_title_score* value);
+LANTERN_API bool lantern_title_score_get_score(const lantern_title_score* value, uint64_t* out);
+LANTERN_API bool lantern_title_score_get_count(const lantern_title_score* value, uint64_t* out);
+
+/* TitlePopularity. */
+LANTERN_API bool lantern_title_popularity_get_score(const lantern_title_popularity* value, uint64_t* out);
+LANTERN_API bool lantern_title_popularity_get_trend(const lantern_title_popularity* value, int64_t* out);
+
+/* TitleAlsoOn. */
+LANTERN_API lantern_str lantern_title_also_on_get_store(const lantern_title_also_on* value);
+LANTERN_API lantern_str lantern_title_also_on_get_name(const lantern_title_also_on* value);
+LANTERN_API lantern_str lantern_title_also_on_get_url(const lantern_title_also_on* value);
+
+/* TitleCredit. */
+LANTERN_API lantern_str lantern_title_credit_get_about(const lantern_title_credit* value);
+LANTERN_API lantern_str lantern_title_credit_get_source(const lantern_title_credit* value);
+LANTERN_API lantern_str lantern_title_credit_get_url(const lantern_title_credit* value);
+LANTERN_API lantern_str lantern_title_credit_get_license(const lantern_title_credit* value);
+
 /* Title: What the server knows about a game on one platform. */
 LANTERN_API lantern_str lantern_title_get_platform(const lantern_title* value);
 LANTERN_API lantern_str lantern_title_get_title_id(const lantern_title* value);
@@ -435,6 +460,15 @@ LANTERN_API const lantern_image* lantern_title_get_banner(const lantern_title* v
 LANTERN_API size_t lantern_title_get_screenshots_count(const lantern_title* value);
 LANTERN_API const lantern_image* lantern_title_get_screenshots_at(const lantern_title* value, size_t index);
 LANTERN_API const lantern_title_video* lantern_title_get_video(const lantern_title* value);
+LANTERN_API size_t lantern_title_get_scores_count(const lantern_title* value);
+LANTERN_API const lantern_title_score* lantern_title_get_scores_at(const lantern_title* value, size_t index);
+LANTERN_API const lantern_title_popularity* lantern_title_get_popularity(const lantern_title* value);
+LANTERN_API size_t lantern_title_get_similar_count(const lantern_title* value);
+LANTERN_API lantern_str lantern_title_get_similar_at(const lantern_title* value, size_t index);
+LANTERN_API size_t lantern_title_get_also_on_count(const lantern_title* value);
+LANTERN_API const lantern_title_also_on* lantern_title_get_also_on_at(const lantern_title* value, size_t index);
+LANTERN_API size_t lantern_title_get_credits_count(const lantern_title* value);
+LANTERN_API const lantern_title_credit* lantern_title_get_credits_at(const lantern_title* value, size_t index);
 LANTERN_API lantern_str lantern_title_get_atlas(const lantern_title* value);
 
 /* Titles: GET <base>/v1/titles?ids=…. */

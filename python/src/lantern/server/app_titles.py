@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from lantern._base import SCHEMA, DocumentError, JSONObject
+from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
 from lantern._generated.models import (
     Homebrew,
     HomebrewUpdatesRequest,
@@ -39,8 +39,25 @@ class TitleRoutes(AppBase):
 
     # Titles (SPEC.md § 7).
 
-    def _title(self, title: Title) -> JSONObject:
-        return title.to_json()
+    def _sheets(self, account: Account, languages: Sequence[str], titles: Sequence[Title]) -> list[JSONObject]:
+        """The sheets as this caller reads them: `similar` cut to the other titles of the platform that are served
+        to them, so that a rating cap or a share hides a game there too (SPEC.md § 7.1, L-7.1-6)."""
+        docs = [t.to_json() for t in titles]
+        if any(t.similar for t in titles):
+            hide = self.hides(account)
+            served = {
+                (t.platform, t.title_id) for t in self.library.titles(languages) if not hide(t.platform, t.title_id)
+            }
+            for title, doc in zip(titles, docs, strict=True):
+                similar: list[JSONValue] = [
+                    i
+                    for i in dict.fromkeys(title.similar or ())
+                    if i != title.title_id and (title.platform, i) in served
+                ]
+                doc.pop("similar", None)
+                if similar:
+                    doc["similar"] = similar
+        return docs
 
     def h_media(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         """An image of a title, on this origin, content-addressed (SPEC.md § 7.1, L-7.1-2): hidden like the
@@ -90,7 +107,7 @@ class TitleRoutes(AppBase):
             request,
             {
                 "schema": SCHEMA,
-                "titles": [self._title(t) for t in titles],
+                "titles": [*self._sheets(account, request.languages, titles)],
                 "unknown": [i for i in dict.fromkeys(ids) if i not in known],
             },
         )
@@ -106,7 +123,8 @@ class TitleRoutes(AppBase):
             and not hide(t.platform, t.title_id)
         ]
         title = _one(found, "title")
-        return json_response(request, {"schema": SCHEMA, **self._title(title)})
+        [sheet] = self._sheets(account, request.languages, [title])
+        return json_response(request, {"schema": SCHEMA, **sheet})
 
     def h_title_changes(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         platform = platform_of(request)
@@ -129,7 +147,8 @@ class TitleRoutes(AppBase):
             after = self.since.position("t", since, journal.epoch, journal.oldest(), current)
             titles, removed = journal.title_changes(after, platform, request.languages)
             hide, view = self.hides(account), self.view_of(account)
-            doc["titles"] = [self._title(t) for t in titles if not hide(t.platform, t.title_id)]
+            seen = [t for t in titles if not hide(t.platform, t.title_id)]
+            doc["titles"] = [*self._sheets(account, request.languages, seen)]
             doc["removed"] = [r.to_json() for r in removed if view is None or view.title_gone(r.platform, r.title_id)]
         return json_response(request, doc)
 

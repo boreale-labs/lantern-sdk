@@ -869,7 +869,11 @@ LANTERN_API lantern_status lantern_title_sink_add(lantern_title_sink* sink, cons
         || (given.tag_count > 0 && given.tags == nullptr)
         || (given.rating_count > 0 && given.ratings == nullptr)
         || (given.language_count > 0 && given.languages == nullptr)
-        || (given.screenshot_count > 0 && given.screenshots == nullptr))
+        || (given.screenshot_count > 0 && given.screenshots == nullptr)
+        || (given.score_count > 0 && given.scores == nullptr)
+        || (given.similar_count > 0 && given.similar == nullptr)
+        || (given.also_on_count > 0 && given.also_on == nullptr)
+        || (given.credit_count > 0 && given.credits == nullptr))
         return LANTERN_ERROR_USAGE;
     const lantern::Allocator allocator = sink->out->get_allocator();
     lantern::Title out(allocator);
@@ -937,6 +941,49 @@ LANTERN_API lantern_status lantern_title_sink_add(lantern_title_sink* sink, cons
         out.video      = std::move(video);
     }
     out.atlas.assign(text(given.atlas));
+    for (std::size_t i = 0; i < given.score_count; ++i)
+    {
+        const lantern_title_score_entry& score = given.scores[i];
+        if (text(score.source).empty() || text(score.by).empty())
+            return LANTERN_ERROR_USAGE;
+        out.scores.emplace_back();
+        out.scores.back().source.assign(text(score.source));
+        out.scores.back().by.assign(text(score.by));
+        out.scores.back().score = score.score;
+        if (score.has_count)
+            out.scores.back().count = score.count;
+    }
+    if (given.has_popularity)
+    {
+        lantern::TitlePopularity popularity;
+        popularity.score = given.popularity_score;
+        if (given.has_popularity_trend)
+            popularity.trend = given.popularity_trend;
+        out.popularity = popularity;
+    }
+    for (std::size_t i = 0; i < given.similar_count; ++i)
+        out.similar.emplace_back(text(given.similar[i]));
+    for (std::size_t i = 0; i < given.also_on_count; ++i)
+    {
+        const lantern_title_store_entry& store = given.also_on[i];
+        if (text(store.store).empty() || text(store.name).empty())
+            return LANTERN_ERROR_USAGE;
+        out.also_on.emplace_back();
+        out.also_on.back().store.assign(text(store.store));
+        out.also_on.back().name.assign(text(store.name));
+        out.also_on.back().url.assign(text(store.url));
+    }
+    for (std::size_t i = 0; i < given.credit_count; ++i)
+    {
+        const lantern_title_credit_entry& credit = given.credits[i];
+        if (text(credit.about).empty() || text(credit.source).empty())
+            return LANTERN_ERROR_USAGE;
+        out.credits.emplace_back();
+        out.credits.back().about.assign(text(credit.about));
+        out.credits.back().source.assign(text(credit.source));
+        out.credits.back().url.assign(text(credit.url));
+        out.credits.back().license.assign(text(credit.license));
+    }
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }

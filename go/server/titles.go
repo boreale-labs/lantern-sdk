@@ -156,7 +156,38 @@ func (s *Server) handleTitles(w http.ResponseWriter, r *http.Request) *Problem {
 			unknown = append(unknown, id)
 		}
 	}
+	if p := s.sheets(r, hide, found); p != nil {
+		return p
+	}
 	s.writeJSON(w, r, http.StatusOK, lantern.Titles{Schema: lantern.Schema, Titles: found, Unknown: unknown})
+	return nil
+}
+
+// sheets cuts each title's `similar` to the other titles of its platform that are served to this caller, so that a
+// rating cap or a share hides a game there too (SPEC.md § 7.1, L-7.1-6). The library's own slices are left as they are.
+func (s *Server) sheets(r *http.Request, hide func(platform, titleID string) bool, titles []lantern.Title) *Problem {
+	if !slices.ContainsFunc(titles, func(t lantern.Title) bool { return len(t.Similar) > 0 }) {
+		return nil
+	}
+	all, err := s.titleSource().Titles(r.Context(), languagesOf(r))
+	if err != nil {
+		return s.fail(r, err)
+	}
+	served := map[[2]string]bool{}
+	for _, t := range all {
+		if !hide(t.Platform, t.TitleID) {
+			served[[2]string{t.Platform, t.TitleID}] = true
+		}
+	}
+	for i, t := range titles {
+		var kept []string
+		for _, id := range t.Similar {
+			if id != t.TitleID && served[[2]string{t.Platform, id}] && !slices.Contains(kept, id) {
+				kept = append(kept, id)
+			}
+		}
+		titles[i].Similar = kept
+	}
 	return nil
 }
 
@@ -189,6 +220,11 @@ func (s *Server) handleTitle(w http.ResponseWriter, r *http.Request) *Problem {
 	if p != nil {
 		return p
 	}
+	one := []lantern.Title{title}
+	if p := s.sheets(r, hide, one); p != nil {
+		return p
+	}
+	title = one[0]
 	schema := int64(lantern.Schema)
 	title.Schema = &schema
 	s.writeJSON(w, r, http.StatusOK, title)
@@ -234,6 +270,9 @@ func (s *Server) handleTitleChanges(w http.ResponseWriter, r *http.Request) *Pro
 			if !hide(t.Platform, t.TitleID) {
 				doc.Titles = append(doc.Titles, t)
 			}
+		}
+		if p := s.sheets(r, hide, doc.Titles); p != nil {
+			return p
 		}
 		if removed != nil {
 			doc.Removed = removed

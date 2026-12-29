@@ -145,6 +145,14 @@ function image(value: Image | undefined): Image | undefined {
   return value.external === true || relativeOk(value.url) ? value : undefined;
 }
 
+/** `similar` cut to the other titles of the platform the library holds (SPEC.md § 7.1, L-7.1-6). */
+function knownSimilar(title: Title, exported: Set<string>): Title {
+  const { similar, ...rest } = title;
+  if (similar === undefined) return title;
+  const kept = [...new Set(similar)].filter((i) => i !== title.title_id && exported.has(i));
+  return kept.length > 0 ? { ...rest, similar: kept } : rest;
+}
+
 /** A title's images kept as § 21.1 allows: external, or below the root; the others left out. */
 function titleImages(title: Title): Title {
   const out: Title = { ...title };
@@ -324,7 +332,8 @@ export class StaticWriter {
       const titles = input.titles
         .filter((t) => t.platform === p)
         .sort((a, b) => byKeys([caseless(a.name), a.title_id], [caseless(b.name), b.title_id]))
-        .map(titleImages);
+        .map(titleImages)
+        .map((t, _i, all) => knownSimilar(t, new Set(all.map((x) => x.title_id))));
       for (const t of titles)
         await this.#put(layoutPath("title", { platform: p, id: t.title_id }), { schema: SCHEMA, ...t });
       const titlePages = pages(titles, this.pageSize);

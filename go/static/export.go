@@ -587,6 +587,14 @@ func (w *writer) titles(p string) error {
 			return err
 		}
 		doc.Icon, doc.Banner, doc.Screenshots = image(doc.Icon), image(doc.Banner), images(doc.Screenshots)
+		// `similar` cut to the other titles of the platform the library holds (SPEC.md § 7.1, L-7.1-6).
+		var similar []string
+		for _, id := range doc.Similar {
+			if id != doc.TitleID && known[id] && !slices.Contains(similar, id) {
+				similar = append(similar, id)
+			}
+		}
+		doc.Similar = similar
 		doc.Schema = nil
 		items = append(items, doc)
 		one := doc

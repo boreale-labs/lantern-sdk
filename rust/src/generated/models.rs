@@ -2986,6 +2986,16 @@ pub struct Title {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<Video>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scores: Option<Vec<TitleScores>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub popularity: Option<TitlePopularity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similar: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub also_on: Option<Vec<TitleAlsoOn>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<Vec<TitleCredits>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub atlas: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
@@ -3019,6 +3029,68 @@ pub struct Players {
 pub struct Video {
     pub url: String,
     pub external: bool,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// TitleScores.
+///
+/// From `common.json#/$defs/title/scores[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TitleScores {
+    pub source: String,
+    pub by: String,
+    pub score: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// TitlePopularity.
+///
+/// From `common.json#/$defs/title/popularity`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TitlePopularity {
+    pub score: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trend: Option<i64>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// TitleAlsoOn.
+///
+/// From `common.json#/$defs/title/also_on[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TitleAlsoOn {
+    pub store: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// TitleCredits.
+///
+/// From `common.json#/$defs/title/credits[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TitleCredits {
+    pub about: String,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,

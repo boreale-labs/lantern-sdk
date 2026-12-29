@@ -1537,6 +1537,151 @@ bool bind(BindContext& c, TitleVideo& out)
     return true;
 }
 
+bool bind(BindContext& c, TitleScore& out)
+{
+    if (!c.begin_object("TitleScore"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "source")
+        {
+            if (!c.once(seen, 0, "TitleScore.source") || !c.string(out.source, 32, "TitleScore.source"))
+                return false;
+        }
+        else if (key == "by")
+        {
+            if (!c.once(seen, 1, "TitleScore.by") || !c.string(out.by, 4096, "TitleScore.by"))
+                return false;
+        }
+        else if (key == "score")
+        {
+            if (!c.once(seen, 2, "TitleScore.score") || !c.u64(out.score, 0U, 100U, "TitleScore.score"))
+                return false;
+        }
+        else if (key == "count")
+        {
+            if (!c.once(seen, 3, "TitleScore.count") || !c.u64(out.count, 0U, 9007199254740991U, "TitleScore.count"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "TitleScore.source", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "TitleScore.by", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "TitleScore.score", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, TitlePopularity& out)
+{
+    if (!c.begin_object("TitlePopularity"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "score")
+        {
+            if (!c.once(seen, 0, "TitlePopularity.score") || !c.u64(out.score, 1U, 100U, "TitlePopularity.score"))
+                return false;
+        }
+        else if (key == "trend")
+        {
+            if (!c.once(seen, 1, "TitlePopularity.trend") || !c.i64(out.trend, -100, 2147483647, "TitlePopularity.trend"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "TitlePopularity.score", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, TitleAlsoOn& out)
+{
+    if (!c.begin_object("TitleAlsoOn"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "store")
+        {
+            if (!c.once(seen, 0, "TitleAlsoOn.store") || !c.string(out.store, 4096, "TitleAlsoOn.store"))
+                return false;
+        }
+        else if (key == "name")
+        {
+            if (!c.once(seen, 1, "TitleAlsoOn.name") || !c.string(out.name, 64, "TitleAlsoOn.name"))
+                return false;
+        }
+        else if (key == "url")
+        {
+            if (!c.once(seen, 2, "TitleAlsoOn.url") || !c.string(out.url, 4096, "TitleAlsoOn.url"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "TitleAlsoOn.store", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "TitleAlsoOn.name", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, TitleCredit& out)
+{
+    if (!c.begin_object("TitleCredit"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "about")
+        {
+            if (!c.once(seen, 0, "TitleCredit.about") || !c.string(out.about, 4096, "TitleCredit.about"))
+                return false;
+        }
+        else if (key == "source")
+        {
+            if (!c.once(seen, 1, "TitleCredit.source") || !c.string(out.source, 64, "TitleCredit.source"))
+                return false;
+        }
+        else if (key == "url")
+        {
+            if (!c.once(seen, 2, "TitleCredit.url") || !c.string(out.url, 4096, "TitleCredit.url"))
+                return false;
+        }
+        else if (key == "license")
+        {
+            if (!c.once(seen, 3, "TitleCredit.license") || !c.string(out.license, 64, "TitleCredit.license"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "TitleCredit.about", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "TitleCredit.source", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Title& out)
 {
     if (!c.begin_object("Title"))
@@ -1640,9 +1785,34 @@ bool bind(BindContext& c, Title& out)
             if (!c.once(seen, 18, "Title.video") || !(out.video.emplace(c.allocator()), bind(c, *out.video)))
                 return false;
         }
+        else if (key == "scores")
+        {
+            if (!c.once(seen, 19, "Title.scores") || !c.array(out.scores, 8, "Title.scores", [&](TitleScore& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (key == "popularity")
+        {
+            if (!c.once(seen, 20, "Title.popularity") || !(out.popularity.emplace(c.allocator()), bind(c, *out.popularity)))
+                return false;
+        }
+        else if (key == "similar")
+        {
+            if (!c.once(seen, 21, "Title.similar") || !c.strings(out.similar, 16, 4096, "Title.similar"))
+                return false;
+        }
+        else if (key == "also_on")
+        {
+            if (!c.once(seen, 22, "Title.also_on") || !c.array(out.also_on, 16, "Title.also_on", [&](TitleAlsoOn& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (key == "credits")
+        {
+            if (!c.once(seen, 23, "Title.credits") || !c.array(out.credits, 16, "Title.credits", [&](TitleCredit& item) { return bind(c, item); }))
+                return false;
+        }
         else if (key == "atlas")
         {
-            if (!c.once(seen, 19, "Title.atlas") || !c.string(out.atlas, 4096, "Title.atlas"))
+            if (!c.once(seen, 24, "Title.atlas") || !c.string(out.atlas, 4096, "Title.atlas"))
                 return false;
         }
         else if (!c.skip())

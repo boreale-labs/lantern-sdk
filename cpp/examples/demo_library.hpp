@@ -303,6 +303,24 @@ inline Result<void> fill_titles(MemoryLibrary& library)
     lumen.video.emplace();
     lumen.video->url      = "https://video.example.org/lumen-drift";
     lumen.video->external = true;
+    // The fuller sheet. Of `similar`, only Copper Moth is served: not itself, nor a game unknown here.
+    lumen.scores.emplace_back();
+    lumen.scores.back().source = "Example Press";
+    lumen.scores.back().by     = "critics";
+    lumen.scores.back().score  = 82;
+    lumen.scores.back().count  = 41;
+    lumen.popularity.emplace();
+    lumen.popularity->score = 64;
+    lumen.popularity->trend = 12;
+    lumen.similar           = { "0100CD3400020000", "0100AB1200010000", "0100000000990000" };
+    lumen.also_on.emplace_back();
+    lumen.also_on.back().store = "steam";
+    lumen.also_on.back().name  = "Steam";
+    lumen.also_on.back().url   = "https://store.example.org/app/900010";
+    lumen.credits.emplace_back();
+    lumen.credits.back().about   = "summary";
+    lumen.credits.back().source  = "Example Encyclopedia";
+    lumen.credits.back().license = "CC-BY-SA-4.0";
     if (auto done = put(lumen); !done)
         return done;
 

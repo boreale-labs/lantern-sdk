@@ -124,6 +124,23 @@ Map<String, Object?>? _image(Object? value) {
       : null;
 }
 
+/// `similar` cut to the other titles of the platform the library holds
+/// (SPEC.md § 7.1, L-7.1-6).
+Map<String, Object?> _knownSimilar(
+  Map<String, Object?> doc,
+  Title title,
+  Set<String> exported,
+) {
+  final similar = title.similar;
+  if (similar == null) return doc;
+  final kept = [
+    for (final id in {...similar})
+      if (id != title.titleId && exported.contains(id)) id,
+  ];
+  if (kept.isEmpty) return doc..remove('similar');
+  return doc..['similar'] = kept;
+}
+
 /// A title's images kept as § 21.1 allows: external, or below the root.
 Map<String, Object?> _titleImages(Title title) {
   final out = Map<String, Object?>.of(title.toJson());
@@ -272,7 +289,10 @@ final class StaticWriter {
             [caselessKey(b.name), b.titleId],
           ),
         );
-      final kept = [for (final t in titles) _titleImages(t)];
+      final exported = {for (final t in titles) t.titleId};
+      final kept = [
+        for (final t in titles) _knownSimilar(_titleImages(t), t, exported),
+      ];
       for (final (i, t) in titles.indexed) {
         await _put(Layout.title(p, t.titleId), {
           ..._bare(kept[i]),

@@ -82,6 +82,16 @@ public sealed partial class MemoryLibrary
             throw new ArgumentException("a title has 16 screenshots at most", nameof(title));
         }
 
+        if ((title.Scores?.Count ?? 0) > 8)
+        {
+            throw new ArgumentException("a title has 8 scores at most", nameof(title));
+        }
+
+        if ((title.Similar?.Count ?? 0) > 16 || (title.AlsoOn?.Count ?? 0) > 16 || (title.Credits?.Count ?? 0) > 16)
+        {
+            throw new ArgumentException("a title has 16 similar titles, stores and credits at most", nameof(title));
+        }
+
         var stored = Title.FromJson(Docs.Bare(title.ToJson()));
         lock (_lock)
         {

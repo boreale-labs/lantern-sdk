@@ -8,6 +8,8 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Lantern.Server;
 
 namespace Lantern.Demo;
@@ -192,7 +194,14 @@ public static class DemoLibrary
     {
         var name = library.AddMedia(Pixel, "png");
         var cover = new Image { Url = MemoryLibrary.MediaPath(Base, name), Width = 1, Height = 1, Sha256 = name[..^4] };
-        library.AddTitle(MakeTitle("Lumen Drift", "0100AB1200010000", ["racing", "puzzle"], ("PEGI", "7"), cover));
+        // The fuller sheet (§ 7.1). Of `similar`, only Copper Moth is served: not itself, nor a game unknown here.
+        var lumen = MakeTitle("Lumen Drift", "0100AB1200010000", ["racing", "puzzle"], ("PEGI", "7"), cover).ToJson();
+        lumen["scores"] = new JsonArray(new JsonObject { ["source"] = "Example Press", ["by"] = "critics", ["score"] = 82, ["count"] = 41 });
+        lumen["popularity"] = new JsonObject { ["score"] = 64, ["trend"] = 12 };
+        lumen["similar"] = new JsonArray("0100CD3400020000", "0100AB1200010000", "0100000000990000");
+        lumen["also_on"] = new JsonArray(new JsonObject { ["store"] = "steam", ["name"] = "Steam", ["url"] = "https://store.example.org/app/900010" });
+        lumen["credits"] = new JsonArray(new JsonObject { ["about"] = "summary", ["source"] = "Example Encyclopedia", ["license"] = "CC-BY-SA-4.0" });
+        library.AddTitle(Title.FromJson(JsonSerializer.SerializeToElement(lumen)));
         library.AddTitle(MakeTitle("Copper Moth", "0100CD3400020000", ["adventure"], ("ESRB", "T"), cover));
         library.AddTitle(MakeTitle("Éclat du Verger", "0100AA7800040000", ["simulation"], ("PEGI", "3"), cover));
         var (pad, padFiles) = MakeHomebrew(

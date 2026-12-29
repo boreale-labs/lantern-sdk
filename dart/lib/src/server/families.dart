@@ -516,6 +516,34 @@ extension _Families on LanternServer {
     ];
   }
 
+  /// [titles] as this caller reads them: `similar` cut to the other titles of
+  /// the platform that are served to them, so that a rating cap or a share
+  /// hides a game there too (SPEC.md § 7.1, L-7.1-6).
+  Future<List<Title>> _sheets(
+    ServerRequest request,
+    Caller caller,
+    List<Title> titles,
+  ) async {
+    if (titles.every((t) => t.similar?.isEmpty ?? true)) return titles;
+    final served = {
+      for (final t in await _titlesOf(request, caller, null))
+        (t.platform, t.titleId),
+    };
+    Title cut(Title title) {
+      final similar = title.similar;
+      if (similar == null) return title;
+      final kept = [
+        for (final id in {...similar})
+          if (id != title.titleId && served.contains((title.platform, id))) id,
+      ];
+      final json = title.toJson()..['similar'] = kept;
+      if (kept.isEmpty) json.remove('similar');
+      return Title.fromJson(json);
+    }
+
+    return [for (final t in titles) cut(t)];
+  }
+
   /// `GET <base>/v1/titles?ids=` (SPEC.md § 7.2).
   Future<ServerReply> _titles(ServerRequest request, Caller caller) async {
     final q = _query(request);
@@ -556,7 +584,11 @@ extension _Families on LanternServer {
     return _jsonReply(
       request,
       200,
-      Titles(schema: docs.schema, titles: titles, unknown: unknown).toJson(),
+      Titles(
+        schema: docs.schema,
+        titles: await _sheets(request, caller, titles),
+        unknown: unknown,
+      ).toJson(),
     );
   }
 
@@ -572,7 +604,9 @@ extension _Families on LanternServer {
       for (final t in await _titlesOf(request, caller, platform))
         if (t.titleId == id) t,
     ];
-    final title = _one(found, 'title');
+    final title = (await _sheets(request, caller, [
+      _one(found, 'title'),
+    ])).single;
     return _jsonReply(
       request,
       200,

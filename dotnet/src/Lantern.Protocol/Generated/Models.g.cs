@@ -9203,12 +9203,22 @@ public sealed class Title
 
     public Video? Video { get; init; }
 
+    public IReadOnlyList<TitleScores>? Scores { get; init; }
+
+    public TitlePopularity? Popularity { get; init; }
+
+    public IReadOnlyList<string>? Similar { get; init; }
+
+    public IReadOnlyList<TitleAlsoOn>? AlsoOn { get; init; }
+
+    public IReadOnlyList<TitleCredits>? Credits { get; init; }
+
     public string? Atlas { get; init; }
 
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "platform", "title_id", "language", "name", "publisher", "developer", "release", "updated", "genres", "tags", "players", "ratings", "languages", "summary", "description", "icon", "banner", "screenshots", "video", "atlas"];
+    private static readonly HashSet<string> Keys = ["schema", "platform", "title_id", "language", "name", "publisher", "developer", "release", "updated", "genres", "tags", "players", "ratings", "languages", "summary", "description", "icon", "banner", "screenshots", "video", "scores", "popularity", "similar", "also_on", "credits", "atlas"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Title FromJson(JsonElement data, string where = "Title")
@@ -9236,6 +9246,11 @@ public sealed class Title
             Banner = Read.Optional(data, "banner", where, Image.FromJson),
             Screenshots = Read.Optional(data, "screenshots", where, Read.List(Image.FromJson)),
             Video = Read.Optional(data, "video", where, Video.FromJson),
+            Scores = Read.Optional(data, "scores", where, Read.List(TitleScores.FromJson)),
+            Popularity = Read.Optional(data, "popularity", where, TitlePopularity.FromJson),
+            Similar = Read.Optional(data, "similar", where, Read.List(Read.String)),
+            AlsoOn = Read.Optional(data, "also_on", where, Read.List(TitleAlsoOn.FromJson)),
+            Credits = Read.Optional(data, "credits", where, Read.List(TitleCredits.FromJson)),
             Atlas = Read.Optional(data, "atlas", where, Read.String),
             Extra = Read.Extras(data, Keys),
         };
@@ -9333,9 +9348,34 @@ public sealed class Title
             o["video"] = f19.ToJson();
         }
 
-        if (Atlas is { } f20)
+        if (Scores is { } f20)
         {
-            o["atlas"] = JsonValue.Create(f20);
+            o["scores"] = Write.List(f20, e141 => e141.ToJson());
+        }
+
+        if (Popularity is { } f21)
+        {
+            o["popularity"] = f21.ToJson();
+        }
+
+        if (Similar is { } f22)
+        {
+            o["similar"] = Write.List(f22, e142 => JsonValue.Create(e142));
+        }
+
+        if (AlsoOn is { } f23)
+        {
+            o["also_on"] = Write.List(f23, e143 => e143.ToJson());
+        }
+
+        if (Credits is { } f24)
+        {
+            o["credits"] = Write.List(f24, e144 => e144.ToJson());
+        }
+
+        if (Atlas is { } f25)
+        {
+            o["atlas"] = JsonValue.Create(f25);
         }
 
         foreach (var (key, value) in Extra)
@@ -9452,6 +9492,202 @@ public sealed class Video
     }
 }
 
+/// <summary>TitleScores. From `common.json#/$defs/title/scores[]`.</summary>
+public sealed class TitleScores
+{
+    public required string Source { get; init; }
+
+    public required string By { get; init; }
+
+    public required long Score { get; init; }
+
+    public long? Count { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["source", "by", "score", "count"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static TitleScores FromJson(JsonElement data, string where = "TitleScores")
+    {
+        Read.Object(data, where);
+        return new TitleScores
+        {
+            Source = Read.Required(data, "source", where, Read.String),
+            By = Read.Required(data, "by", where, Read.String),
+            Score = Read.Required(data, "score", where, Read.Long),
+            Count = Read.OptionalValue(data, "count", where, Read.Long),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["source"] = JsonValue.Create(Source);
+        o["by"] = JsonValue.Create(By);
+        o["score"] = JsonValue.Create(Score);
+        if (Count is { } f3)
+        {
+            o["count"] = JsonValue.Create(f3);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>TitlePopularity. From `common.json#/$defs/title/popularity`.</summary>
+public sealed class TitlePopularity
+{
+    public required long Score { get; init; }
+
+    public long? Trend { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["score", "trend"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static TitlePopularity FromJson(JsonElement data, string where = "TitlePopularity")
+    {
+        Read.Object(data, where);
+        return new TitlePopularity
+        {
+            Score = Read.Required(data, "score", where, Read.Long),
+            Trend = Read.OptionalValue(data, "trend", where, Read.Long),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["score"] = JsonValue.Create(Score);
+        if (Trend is { } f1)
+        {
+            o["trend"] = JsonValue.Create(f1);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>TitleAlsoOn. From `common.json#/$defs/title/also_on[]`.</summary>
+public sealed class TitleAlsoOn
+{
+    public required string Store { get; init; }
+
+    public required string Name { get; init; }
+
+    public string? Url { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["store", "name", "url"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static TitleAlsoOn FromJson(JsonElement data, string where = "TitleAlsoOn")
+    {
+        Read.Object(data, where);
+        return new TitleAlsoOn
+        {
+            Store = Read.Required(data, "store", where, Read.String),
+            Name = Read.Required(data, "name", where, Read.String),
+            Url = Read.Optional(data, "url", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["store"] = JsonValue.Create(Store);
+        o["name"] = JsonValue.Create(Name);
+        if (Url is { } f2)
+        {
+            o["url"] = JsonValue.Create(f2);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>TitleCredits. From `common.json#/$defs/title/credits[]`.</summary>
+public sealed class TitleCredits
+{
+    public required string About { get; init; }
+
+    public required string Source { get; init; }
+
+    public string? Url { get; init; }
+
+    public string? License { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["about", "source", "url", "license"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static TitleCredits FromJson(JsonElement data, string where = "TitleCredits")
+    {
+        Read.Object(data, where);
+        return new TitleCredits
+        {
+            About = Read.Required(data, "about", where, Read.String),
+            Source = Read.Required(data, "source", where, Read.String),
+            Url = Read.Optional(data, "url", where, Read.String),
+            License = Read.Optional(data, "license", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["about"] = JsonValue.Create(About);
+        o["source"] = JsonValue.Create(Source);
+        if (Url is { } f2)
+        {
+            o["url"] = JsonValue.Create(f2);
+        }
+
+        if (License is { } f3)
+        {
+            o["license"] = JsonValue.Create(f3);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
 /// <summary>GET &lt;base&gt;/v1/titles/changes (SPEC.md § 7.3). From `title-changes`.</summary>
 public sealed class TitleChanges
 {
@@ -9490,8 +9726,8 @@ public sealed class TitleChanges
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(Titles, e141 => e141.ToJson());
-        o["removed"] = Write.List(Removed, e142 => e142.ToJson());
+        o["titles"] = Write.List(Titles, e145 => e145.ToJson());
+        o["removed"] = Write.List(Removed, e146 => e146.ToJson());
         o["since"] = JsonValue.Create(Since);
         o["more"] = JsonValue.Create(More);
         foreach (var (key, value) in Extra)
@@ -9581,8 +9817,8 @@ public sealed class Titles
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(TitlesValue, e143 => e143.ToJson());
-        o["unknown"] = Write.List(Unknown, e144 => JsonValue.Create(e144));
+        o["titles"] = Write.List(TitlesValue, e147 => e147.ToJson());
+        o["unknown"] = Write.List(Unknown, e148 => JsonValue.Create(e148));
         if (Next is { } f3)
         {
             o["next"] = JsonValue.Create(f3);

@@ -487,13 +487,29 @@ fn add_extras(library: &MemoryLibrary, android: &App) -> Result<(), String> {
     cover.width = Some(1);
     cover.height = Some(1);
     cover.sha256 = Some(name.trim_end_matches(".png").to_owned());
-    library.add_title(title(
+    // The fuller sheet (§ 7.1). Of `similar`, only Copper Moth is served: not
+    // itself, nor a game unknown here.
+    let mut lumen = serde_json::to_value(title(
         "Lumen Drift",
         "0100AB1200010000",
         &["racing", "puzzle"],
         ("PEGI", "7"),
         &cover,
-    ))?;
+    ))
+    .map_err(|e| e.to_string())?;
+    lumen["scores"] = serde_json::json!([
+        {"source": "Example Press", "by": "critics", "score": 82, "count": 41}
+    ]);
+    lumen["popularity"] = serde_json::json!({"score": 64, "trend": 12});
+    lumen["similar"] =
+        serde_json::json!(["0100CD3400020000", "0100AB1200010000", "0100000000990000"]);
+    lumen["also_on"] = serde_json::json!([
+        {"store": "steam", "name": "Steam", "url": "https://store.example.org/app/900010"}
+    ]);
+    lumen["credits"] = serde_json::json!([
+        {"about": "summary", "source": "Example Encyclopedia", "license": "CC-BY-SA-4.0"}
+    ]);
+    library.add_title(serde_json::from_value(lumen).map_err(|e| e.to_string())?)?;
     library.add_title(title(
         "Copper Moth",
         "0100CD3400020000",

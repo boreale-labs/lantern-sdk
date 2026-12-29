@@ -1532,6 +1532,96 @@ LANTERN_API bool lantern_title_video_get_external(const lantern_title_video* val
     return true;
 }
 
+LANTERN_API lantern_str lantern_title_score_get_source(const lantern_title_score* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->source) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_score_get_by(const lantern_title_score* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->by) : empty_str();
+}
+
+LANTERN_API bool lantern_title_score_get_score(const lantern_title_score* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->score;
+    return true;
+}
+
+LANTERN_API bool lantern_title_score_get_count(const lantern_title_score* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->count)
+        return false;
+    *out = *v->count;
+    return true;
+}
+
+LANTERN_API bool lantern_title_popularity_get_score(const lantern_title_popularity* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->score;
+    return true;
+}
+
+LANTERN_API bool lantern_title_popularity_get_trend(const lantern_title_popularity* value, int64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->trend)
+        return false;
+    *out = *v->trend;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_title_also_on_get_store(const lantern_title_also_on* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->store) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_also_on_get_name(const lantern_title_also_on* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_also_on_get_url(const lantern_title_also_on* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->url) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_credit_get_about(const lantern_title_credit* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->about) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_credit_get_source(const lantern_title_credit* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->source) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_credit_get_url(const lantern_title_credit* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->url) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_title_credit_get_license(const lantern_title_credit* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->license) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_title_get_platform(const lantern_title* value)
 {
     const auto* v = as(value);
@@ -1684,6 +1774,68 @@ LANTERN_API const lantern_title_video* lantern_title_get_video(const lantern_tit
 {
     const auto* v = as(value);
     return v && v->video ? wrap(&*v->video) : nullptr;
+}
+
+LANTERN_API size_t lantern_title_get_scores_count(const lantern_title* value)
+{
+    const auto* v = as(value);
+    return v ? v->scores.size() : 0;
+}
+
+LANTERN_API const lantern_title_score* lantern_title_get_scores_at(const lantern_title* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->scores.size())
+        return nullptr;
+    return wrap(&v->scores[index]);
+}
+
+LANTERN_API const lantern_title_popularity* lantern_title_get_popularity(const lantern_title* value)
+{
+    const auto* v = as(value);
+    return v && v->popularity ? wrap(&*v->popularity) : nullptr;
+}
+
+LANTERN_API size_t lantern_title_get_similar_count(const lantern_title* value)
+{
+    const auto* v = as(value);
+    return v ? v->similar.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_title_get_similar_at(const lantern_title* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->similar.size())
+        return empty_str();
+    return view(v->similar[index]);
+}
+
+LANTERN_API size_t lantern_title_get_also_on_count(const lantern_title* value)
+{
+    const auto* v = as(value);
+    return v ? v->also_on.size() : 0;
+}
+
+LANTERN_API const lantern_title_also_on* lantern_title_get_also_on_at(const lantern_title* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->also_on.size())
+        return nullptr;
+    return wrap(&v->also_on[index]);
+}
+
+LANTERN_API size_t lantern_title_get_credits_count(const lantern_title* value)
+{
+    const auto* v = as(value);
+    return v ? v->credits.size() : 0;
+}
+
+LANTERN_API const lantern_title_credit* lantern_title_get_credits_at(const lantern_title* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->credits.size())
+        return nullptr;
+    return wrap(&v->credits[index]);
 }
 
 LANTERN_API lantern_str lantern_title_get_atlas(const lantern_title* value)

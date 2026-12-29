@@ -1336,6 +1336,135 @@ struct TitleVideo
     ~TitleVideo()                          = default;
 };
 
+struct TitleScore
+{
+    using allocator_type = Allocator;
+
+    String source;
+    String by;
+    std::uint64_t score = 0;
+    std::optional<std::uint64_t> count;
+
+    TitleScore() : TitleScore(allocator_type{}) {}
+    explicit TitleScore(const allocator_type& allocator)
+        : source(allocator),
+          by(allocator)
+    {
+    }
+    TitleScore(const TitleScore& other, const allocator_type& allocator)
+        : source(other.source, allocator),
+          by(other.by, allocator),
+          score(other.score),
+          count(other.count)
+    {
+    }
+    TitleScore(TitleScore&& other, const allocator_type& allocator)
+        : source(std::move(other.source), allocator),
+          by(std::move(other.by), allocator),
+          score(other.score),
+          count(other.count)
+    {
+    }
+    TitleScore(const TitleScore&)            = default;
+    TitleScore(TitleScore&&) noexcept        = default;
+    TitleScore& operator=(const TitleScore&) = default;
+    TitleScore& operator=(TitleScore&&)      = default;
+    ~TitleScore()                          = default;
+};
+
+struct TitlePopularity
+{
+    using allocator_type = Allocator;
+
+    std::uint64_t score = 0;
+    std::optional<std::int64_t> trend;
+
+    TitlePopularity() : TitlePopularity(allocator_type{}) {}
+    explicit TitlePopularity(const allocator_type& /*allocator*/) {}
+    TitlePopularity(const TitlePopularity& other, const allocator_type& /*allocator*/)
+        : score(other.score),
+          trend(other.trend)
+    {
+    }
+    TitlePopularity(const TitlePopularity&)            = default;
+    TitlePopularity(TitlePopularity&&) noexcept        = default;
+    TitlePopularity& operator=(const TitlePopularity&) = default;
+    TitlePopularity& operator=(TitlePopularity&&)      = default;
+    ~TitlePopularity()                          = default;
+};
+
+struct TitleAlsoOn
+{
+    using allocator_type = Allocator;
+
+    String store;
+    String name;
+    String url;
+
+    TitleAlsoOn() : TitleAlsoOn(allocator_type{}) {}
+    explicit TitleAlsoOn(const allocator_type& allocator)
+        : store(allocator),
+          name(allocator),
+          url(allocator)
+    {
+    }
+    TitleAlsoOn(const TitleAlsoOn& other, const allocator_type& allocator)
+        : store(other.store, allocator),
+          name(other.name, allocator),
+          url(other.url, allocator)
+    {
+    }
+    TitleAlsoOn(TitleAlsoOn&& other, const allocator_type& allocator)
+        : store(std::move(other.store), allocator),
+          name(std::move(other.name), allocator),
+          url(std::move(other.url), allocator)
+    {
+    }
+    TitleAlsoOn(const TitleAlsoOn&)            = default;
+    TitleAlsoOn(TitleAlsoOn&&) noexcept        = default;
+    TitleAlsoOn& operator=(const TitleAlsoOn&) = default;
+    TitleAlsoOn& operator=(TitleAlsoOn&&)      = default;
+    ~TitleAlsoOn()                          = default;
+};
+
+struct TitleCredit
+{
+    using allocator_type = Allocator;
+
+    String about;
+    String source;
+    String url;
+    String license;
+
+    TitleCredit() : TitleCredit(allocator_type{}) {}
+    explicit TitleCredit(const allocator_type& allocator)
+        : about(allocator),
+          source(allocator),
+          url(allocator),
+          license(allocator)
+    {
+    }
+    TitleCredit(const TitleCredit& other, const allocator_type& allocator)
+        : about(other.about, allocator),
+          source(other.source, allocator),
+          url(other.url, allocator),
+          license(other.license, allocator)
+    {
+    }
+    TitleCredit(TitleCredit&& other, const allocator_type& allocator)
+        : about(std::move(other.about), allocator),
+          source(std::move(other.source), allocator),
+          url(std::move(other.url), allocator),
+          license(std::move(other.license), allocator)
+    {
+    }
+    TitleCredit(const TitleCredit&)            = default;
+    TitleCredit(TitleCredit&&) noexcept        = default;
+    TitleCredit& operator=(const TitleCredit&) = default;
+    TitleCredit& operator=(TitleCredit&&)      = default;
+    ~TitleCredit()                          = default;
+};
+
 // What the server knows about a game on one platform.
 struct Title
 {
@@ -1360,6 +1489,11 @@ struct Title
     std::optional<Image> banner;
     Vector<Image> screenshots;
     std::optional<TitleVideo> video;
+    Vector<TitleScore> scores;
+    std::optional<TitlePopularity> popularity;
+    Vector<String> similar;
+    Vector<TitleAlsoOn> also_on;
+    Vector<TitleCredit> credits;
     String atlas;
 
     Title() : Title(allocator_type{}) {}
@@ -1379,6 +1513,10 @@ struct Title
           summary(allocator),
           description(allocator),
           screenshots(allocator),
+          scores(allocator),
+          similar(allocator),
+          also_on(allocator),
+          credits(allocator),
           atlas(allocator)
     {
     }
@@ -1402,6 +1540,11 @@ struct Title
           banner(with_allocator(other.banner, allocator)),
           screenshots(other.screenshots, allocator),
           video(with_allocator(other.video, allocator)),
+          scores(other.scores, allocator),
+          popularity(with_allocator(other.popularity, allocator)),
+          similar(other.similar, allocator),
+          also_on(other.also_on, allocator),
+          credits(other.credits, allocator),
           atlas(other.atlas, allocator)
     {
     }
@@ -1425,6 +1568,11 @@ struct Title
           banner(with_allocator(std::move(other.banner), allocator)),
           screenshots(std::move(other.screenshots), allocator),
           video(with_allocator(std::move(other.video), allocator)),
+          scores(std::move(other.scores), allocator),
+          popularity(with_allocator(std::move(other.popularity), allocator)),
+          similar(std::move(other.similar), allocator),
+          also_on(std::move(other.also_on), allocator),
+          credits(std::move(other.credits), allocator),
           atlas(std::move(other.atlas), allocator)
     {
     }
@@ -6375,6 +6523,10 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Rating& out);
 [[nodiscard]] bool bind(BindContext& c, Image& out);
 [[nodiscard]] bool bind(BindContext& c, TitleVideo& out);
+[[nodiscard]] bool bind(BindContext& c, TitleScore& out);
+[[nodiscard]] bool bind(BindContext& c, TitlePopularity& out);
+[[nodiscard]] bool bind(BindContext& c, TitleAlsoOn& out);
+[[nodiscard]] bool bind(BindContext& c, TitleCredit& out);
 [[nodiscard]] bool bind(BindContext& c, Title& out);
 [[nodiscard]] bool bind(BindContext& c, Titles& out);
 [[nodiscard]] bool bind(BindContext& c, RemovedTitle& out);

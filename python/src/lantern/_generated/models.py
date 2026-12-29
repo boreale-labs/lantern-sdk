@@ -6400,10 +6400,15 @@ class Title:
     banner: Image | None = None
     screenshots: list[Image] | None = None
     video: Video | None = None
+    scores: list[TitleScores] | None = None
+    popularity: TitlePopularity | None = None
+    similar: list[str] | None = None
+    also_on: list[TitleAlsoOn] | None = None
+    credits: list[TitleCredits] | None = None
     atlas: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "title_id", "language", "name", "publisher", "developer", "release", "updated", "genres", "tags", "players", "ratings", "languages", "summary", "description", "icon", "banner", "screenshots", "video", "atlas"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "title_id", "language", "name", "publisher", "developer", "release", "updated", "genres", "tags", "players", "ratings", "languages", "summary", "description", "icon", "banner", "screenshots", "video", "scores", "popularity", "similar", "also_on", "credits", "atlas"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Title") -> Title:
@@ -6429,6 +6434,11 @@ class Title:
             banner=_m.opt(o, "banner", where, Image.from_json),
             screenshots=_m.opt(o, "screenshots", where, lambda v, w: _m.as_list(v, w, Image.from_json)),
             video=_m.opt(o, "video", where, Video.from_json),
+            scores=_m.opt(o, "scores", where, lambda v, w: _m.as_list(v, w, TitleScores.from_json)),
+            popularity=_m.opt(o, "popularity", where, TitlePopularity.from_json),
+            similar=_m.opt(o, "similar", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            also_on=_m.opt(o, "also_on", where, lambda v, w: _m.as_list(v, w, TitleAlsoOn.from_json)),
+            credits=_m.opt(o, "credits", where, lambda v, w: _m.as_list(v, w, TitleCredits.from_json)),
             atlas=_m.opt(o, "atlas", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
@@ -6472,6 +6482,16 @@ class Title:
             out["screenshots"] = _m.json_list(x.to_json() for x in self.screenshots)
         if self.video is not None:
             out["video"] = self.video.to_json()
+        if self.scores is not None:
+            out["scores"] = _m.json_list(x.to_json() for x in self.scores)
+        if self.popularity is not None:
+            out["popularity"] = self.popularity.to_json()
+        if self.similar is not None:
+            out["similar"] = _m.json_list(self.similar)
+        if self.also_on is not None:
+            out["also_on"] = _m.json_list(x.to_json() for x in self.also_on)
+        if self.credits is not None:
+            out["credits"] = _m.json_list(x.to_json() for x in self.credits)
         if self.atlas is not None:
             out["atlas"] = self.atlas
         out.update(self.extra)
@@ -6549,6 +6569,146 @@ class Video:
         out: JSONObject = {}
         out["url"] = self.url
         out["external"] = self.external
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TitleScores:
+    """TitleScores..
+
+    From common.json#/$defs/title/scores[].
+    """
+
+    source: str
+    by: str
+    score: int
+    count: int | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"source", "by", "score", "count"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TitleScores") -> TitleScores:
+        o = _m.obj(data, where)
+        return cls(
+            source=_m.req(o, "source", where, _m.as_str),
+            by=_m.req(o, "by", where, _m.as_str),
+            score=_m.req(o, "score", where, _m.as_int),
+            count=_m.opt(o, "count", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["source"] = self.source
+        out["by"] = self.by
+        out["score"] = self.score
+        if self.count is not None:
+            out["count"] = self.count
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TitlePopularity:
+    """TitlePopularity..
+
+    From common.json#/$defs/title/popularity.
+    """
+
+    score: int
+    trend: int | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"score", "trend"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TitlePopularity") -> TitlePopularity:
+        o = _m.obj(data, where)
+        return cls(
+            score=_m.req(o, "score", where, _m.as_int),
+            trend=_m.opt(o, "trend", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["score"] = self.score
+        if self.trend is not None:
+            out["trend"] = self.trend
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TitleAlsoOn:
+    """TitleAlsoOn..
+
+    From common.json#/$defs/title/also_on[].
+    """
+
+    store: str
+    name: str
+    url: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"store", "name", "url"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TitleAlsoOn") -> TitleAlsoOn:
+        o = _m.obj(data, where)
+        return cls(
+            store=_m.req(o, "store", where, _m.as_str),
+            name=_m.req(o, "name", where, _m.as_str),
+            url=_m.opt(o, "url", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["store"] = self.store
+        out["name"] = self.name
+        if self.url is not None:
+            out["url"] = self.url
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TitleCredits:
+    """TitleCredits..
+
+    From common.json#/$defs/title/credits[].
+    """
+
+    about: str
+    source: str
+    url: str | None = None
+    license: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"about", "source", "url", "license"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TitleCredits") -> TitleCredits:
+        o = _m.obj(data, where)
+        return cls(
+            about=_m.req(o, "about", where, _m.as_str),
+            source=_m.req(o, "source", where, _m.as_str),
+            url=_m.opt(o, "url", where, _m.as_str),
+            license=_m.opt(o, "license", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["about"] = self.about
+        out["source"] = self.source
+        if self.url is not None:
+            out["url"] = self.url
+        if self.license is not None:
+            out["license"] = self.license
         out.update(self.extra)
         return out
 
@@ -7012,9 +7172,13 @@ __all__ = [
     "TelemetryTransferGroup",
     "TelemetryTransfers",
     "Title",
+    "TitleAlsoOn",
     "TitleChanges",
+    "TitleCredits",
+    "TitlePopularity",
     "TitleRequest",
     "TitleRequests",
+    "TitleScores",
     "Titles",
     "Upload",
     "UploadRequest",
