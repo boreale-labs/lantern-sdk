@@ -552,6 +552,7 @@ def test_a_client_pairs_with_a_server_that_requires() -> None:
         assert c.handshake().account.scopes == ["account", "library"]
 
 
+@pytest.mark.conformance
 def test_the_suite_passes_a_server_that_requires(tmp_path: Path) -> None:
     """The suite says `agreed` in its own pairings where the server requires something."""
     pytest.importorskip("flask")
