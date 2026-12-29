@@ -235,7 +235,8 @@ static void library_accessors(void)
     lantern_apps_page* page = NULL;
     REQUIRE_STATUS(lantern_read_apps_page(text, size, NULL, NULL, &page, NULL), LANTERN_OK);
     REQUIRE(lantern_apps_page_get_items_count(page) >= 2);
-    const lantern_app* app = lantern_apps_page_get_items_at(page, 1); // the base game, after its Switch 2 Edition
+    const lantern_app* app
+        = lantern_apps_page_get_items_at(page, 1); // the base game, after its Switch 2 Edition
     CHECK(STR_EQ(lantern_app_get_name(app), "Frostline Tales"));
     CHECK(STR_EQ(lantern_app_get_file(app), "/api/lantern/v1/files/f_Pq02Rt"));
     uint64_t value = 0;
