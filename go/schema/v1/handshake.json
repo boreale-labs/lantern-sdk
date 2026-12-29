@@ -500,6 +500,9 @@
       "required": [
         "lifetime"
       ]
+    },
+    "asks": {
+      "$ref": "common.json#/$defs/asks"
     }
   },
   "required": [

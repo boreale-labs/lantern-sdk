@@ -145,6 +145,7 @@ REQUIRED += [
     "handshake.auth",
     "pairing.offered",
     "pairing.code",
+    "pairing.state",
     "pairing.verify-complete",
     "pairing.waiting",
     "pairing.slow-down",

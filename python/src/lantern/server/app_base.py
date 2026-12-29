@@ -40,6 +40,7 @@ from lantern.server.about import ServerAbout, Text, in_language, language_of
 from lantern.server.accounts import (
     Accounts,
     Device,
+    parse_time,
     utc,
 )
 from lantern.server.activity import (
@@ -559,6 +560,7 @@ class AppBase:
         route, args = chosen
         family = self._family(route, request)
         self.allow(account, family, request.remote)
+        self.hold(account, family, route.handler)
         if route.handler != "file":  # a file begun before the maintenance goes on: h_file() looks
             self.check_open(request, account, family)
         handler: Handler = getattr(self, "h_" + route.handler)
@@ -607,6 +609,7 @@ class AppBase:
             rating_cap=ratings.stricter(device.rating_cap, user.rating_cap),
             device=device.id,
             device_name=device.device,
+            paired=device.created,
         )
 
     # Maintenance (SPEC.md § 4.4).
@@ -780,6 +783,48 @@ class AppBase:
             return []
         return named(self.companions, self.uid, self.owner(account), account.device, address)
 
+    def agreement_required(self, detail: str) -> ProblemError:
+        """The `403` of a pairing without what the server requires, and of a device that no longer meets it, with
+        `asks` as the handshake gives it (L-5.10-73, L-5.10-75)."""
+        asks = self.telemetry.asks() if self.telemetry is not None else None
+        return ProblemError(
+            403,
+            "agreement_required",
+            detail + " An app that does not ask for it is older than this server: update it.",
+            title="Agreement required",
+            members={"asks": asks or {}},
+        )
+
+    def held(self, account: Account) -> bool:
+        """Whether the caller's device is held to what the server requires (L-5.10-75): it no longer meets it,
+        and is past what L-5.10-77, L-5.10-82 and L-5.10-83 give it."""
+        if self.telemetry is None or account.device is None or account.name is None:
+            return False
+        paired = parse_time(account.paired)
+        if paired is None or not self.telemetry.settings.required:
+            return False
+        return self.telemetry.holds(account.name, account.device, paired, "account" in account.scopes)
+
+    def hold(self, account: Account, family: str, handler: str) -> None:
+        """Raises the `403` of a held device, for every route but the handshake's, the account's (SPEC.md § 5.8)
+        and telemetry's: there its user sees what the server has, agrees again, erases it or signs out."""
+        if family in ("pairing", "telemetry", "account", "account.read", "sign_out") or handler.startswith("account"):
+            return
+        if self.held(account):
+            raise self.agreement_required("This device no longer shares what this server requires.")
+
+    def held_devices(self, user: str | None = None) -> list[Device]:
+        """The devices, of an account or of every one, that the server holds now: for its own pages."""
+        if self.accounts is None or self.telemetry is None or not self.telemetry.settings.required:
+            return []
+        found = []
+        for device in self.accounts.devices(user):
+            paired, owner = parse_time(device.created), self.accounts.user(device.user)
+            scopes = set(device.scopes) & set(owner.scopes) if owner is not None else set()
+            if paired is not None and self.telemetry.holds(device.user, device.id, paired, "account" in scopes):
+                found.append(device)
+        return found
+
     def allow(self, account: Account, family: str, address: str | None = None) -> None:
         if not self.offered(family):
             raise not_found("This server does not offer it.")
@@ -909,6 +954,9 @@ class AppBase:
         if self.telemetry is not None and features["telemetry"]:
             limits.update(self.telemetry.limits())
             doc["telemetry"] = self.telemetry.announce()
+        asks = self.telemetry.asks() if self.telemetry is not None and self.desk is not None else None
+        if asks is not None:  # the same for every caller, before any token (L-4.2-19)
+            doc["asks"] = asks
         if features["pickups"]:
             limits.update(self.pickup_limits.document())
         doc["limits"] = limits

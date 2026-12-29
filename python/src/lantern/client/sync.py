@@ -86,6 +86,7 @@ from lantern._generated.models import (
     Titles,
 )
 from lantern._generated.models import Homebrew as HomebrewEntry
+from lantern.asks import PairingProgress
 from lantern.canonical import canonical
 from lantern.chunks import INDEX_LIMIT, Collector, Index, Piece, Seed, UnusableIndex, read_index
 from lantern.client.auth import DeviceSigner, Pairing, check_pairing_code, invitation_link
@@ -95,6 +96,7 @@ from lantern.client.core import (
     USER_AGENT,
     Call,
     ClientCore,
+    PairingWaiting,
     UploadState,
     chunked,
     events_of,
@@ -1428,17 +1430,23 @@ class LanternClient:
         key: DeviceKey | None | bool = True,
         invitation: str | None = None,
         app: ClientApp | None = None,
+        agreed: Sequence[str] | None = None,
     ) -> Pairing:
         """Asks to pair: makes a device key (`key=True`, a new one; a DeviceKey
         given; or False for a bearer-only token), sends it with the device's
         name, the scopes asked for, an invitation's code when there is one and
         the app (`app`, its name and version, that the account's user will see),
         and gives what the device shows. The key of the server's connection is
-        pinned from then on when no CA vouched for it."""
+        pinned from then on when no CA vouched for it.
+
+        `agreed`: where the server requires something (the handshake's `asks`, SPEC.md § 5.10), the required
+        choices that its user accepted on the screen shown first, `lantern.asks.pairing_plan().agreed`. It is
+        sent only to such a server; NotAgreed, and nothing sent, when a required use is not in it, or when the
+        server requires a choice that this version does not know."""
         if self.core.hello is None:
             self.handshake()
         device_key = DeviceKey.generate() if key is True else key if isinstance(key, DeviceKey) else None
-        doc = self._send(self.core.pairing(device, scopes, device_key, invitation, app))
+        doc = self._send(self.core.pairing(device, scopes, device_key, invitation, app, agreed=agreed))
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
         self._pin_seen(spki)
@@ -1455,10 +1463,17 @@ class LanternClient:
         """One poll: the token's document once approved (then the client uses it), None while waiting.
         Gone when refused, expired or already collected."""
         signer = DeviceSigner(pairing.key, self.core.now) if pairing.key is not None else None
-        token = self._send(self.core.poll(pairing.poll_url, signer))
-        if token is not None:
-            self.set_token(token.token, pairing.key if token.bound is not False else None)
-        return token
+        try:
+            answer = self._send(self.core.poll(pairing.poll_url, signer))
+        except Gone as e:  # refused or expired when the server says which, ended otherwise (L-5.2-20)
+            pairing.read(410, e.problem.to_json() if e.problem is not None else None)
+            raise
+        if isinstance(answer, PairingWaiting):
+            pairing.read(202, answer.doc)
+            return None
+        pairing.read(200)
+        self.set_token(answer.token, pairing.key if answer.bound is not False else None)
+        return answer
 
     def wait_for_pairing(
         self,
@@ -1466,15 +1481,25 @@ class LanternClient:
         *,
         store: ServerStore | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        on_progress: Callable[[PairingProgress], object] | None = None,
     ) -> ServerRecord:
         """Polls every `interval` until the user approves (or refuses: Gone), within the code's life; then
-        keeps the server in `store` and gives its record. A 429 slows the polls down (RFC 8628 § 3.5)."""
+        keeps the server in `store` and gives its record. A 429 slows the polls down (RFC 8628 § 3.5).
+        `on_progress` is told after each poll where the pairing stands and the seconds left (L-5.2-21), and at
+        the end which one it was: `refused`, `expired`, or `ended` when the server did not say."""
         interval = pairing.interval
         while True:
             if pairing.expired:
+                pairing.state = "expired"
+                if on_progress is not None:
+                    on_progress(pairing.progress)
                 raise Gone(410)
             try:
                 token = self.poll_pairing(pairing)
+            except Gone:
+                if on_progress is not None:
+                    on_progress(pairing.progress)
+                raise
             except SlowDown as e:
                 interval = max(interval + 5, float(e.retry_after or 0))
                 token = None
@@ -1487,6 +1512,8 @@ class LanternClient:
                 if store is not None:
                     store.save(record)
                 return record
+            if on_progress is not None:
+                on_progress(pairing.progress)
             sleep(interval)
 
     @classmethod
@@ -1498,6 +1525,7 @@ class LanternClient:
         *,
         store: ServerStore | None = None,
         app: ClientApp | None = None,
+        agreed: Sequence[str] | None = None,
         **options: object,
     ) -> tuple[LanternClient, ServerRecord]:
         """Redeems an invitation's link (SPEC.md § 5.5): the key it names is pinned without asking the user,
@@ -1506,7 +1534,7 @@ class LanternClient:
         if found.spki is not None and "transport" not in options:
             options["pin"] = found.spki
         client = cls(found.url, **options)  # type: ignore[arg-type]
-        pairing = client.pair(device, scopes, invitation=found.code, app=app)
+        pairing = client.pair(device, scopes, invitation=found.code, app=app, agreed=agreed)
         return client, client.wait_for_pairing(pairing, store=store, sleep=lambda s: time.sleep(min(s, 1.0)))
 
     # Saves (SPEC.md § 9).

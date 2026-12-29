@@ -33,6 +33,7 @@
         "signature_replayed",
         "forbidden",
         "account_frozen",
+        "agreement_required",
         "not_found",
         "conflict",
         "gone",
@@ -58,6 +59,17 @@
     "queue": {
       "$ref": "common.json#/$defs/queue",
       "description": "With the code queued: where the device stands in the line (SPEC.md § 25)."
+    },
+    "asks": {
+      "$ref": "common.json#/$defs/asks",
+      "description": "With the code agreement_required: what the handshake gives (SPEC.md § 5.10)."
+    },
+    "pairing": {
+      "description": "With a 410 at a poll address: how the pairing ended (SPEC.md § 5.2).",
+      "enum": [
+        "refused",
+        "expired"
+      ]
     }
   },
   "required": [
@@ -121,6 +133,28 @@
         },
         "required": [
           "queue"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "agreement_required"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 403
+          }
+        },
+        "required": [
+          "asks"
         ]
       }
     }

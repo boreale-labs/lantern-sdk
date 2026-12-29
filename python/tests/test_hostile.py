@@ -13,6 +13,7 @@ import lantern
 from fakes import FakeTransport
 from hostile_server import FILE, FILE_SHA256, SCENARIOS, HostileServer, message_picture, scenarios
 from lantern import homebrew as hb
+from lantern.asks import PairingProgress
 from lantern.client import LanternClient
 from lantern.discovery import FoundPeer
 from lantern.models import App, QueuePlace
@@ -69,6 +70,7 @@ COVERED = {
     "replayed-challenge",
     "pairing-elsewhere",
     "pairing-interval",
+    "pairing-state",
     "redirect",
     "later-for-ever",
     "maintenance-hostile",
@@ -281,6 +283,20 @@ def test_a_pairing_interval_outside_1_to_60(hostile: HostileServer) -> None:
                 c.pair("Lea's console", ["library"])
     assert [r["path"] for r in hostile.requests].count("/api/lantern/v1/pairing") == 5
     assert not any("/pairing/p_hostile" in r["path"] for r in hostile.requests)
+
+
+@pytest.mark.parametrize("hostile", ["pairing-state"], indirect=True)
+def test_a_pairing_state_that_cannot_be(hostile: HostileServer) -> None:
+    # L-5.2-19, L-5.2-20: a time beyond a code's life, a negative one, a text, a state of 64 KiB, what is not JSON,
+    # an array, a megabyte: each read as waiting, on the device's own count; then an end the server names wrongly
+    shown: list[PairingProgress] = []
+    with client(hostile, token=None) as c:
+        pairing = c.pair("Lea's console", ["library"], key=False)
+        with pytest.raises(lantern.Gone):
+            c.wait_for_pairing(pairing, sleep=lambda s: None, on_progress=shown.append)
+    assert [p.state for p in shown] == ["waiting"] * 7 + ["ended"]
+    assert all(p.left is not None and 590 <= p.left <= 600 for p in shown[:-1]) and shown[-1].left is None
+    assert [r["path"] for r in hostile.requests].count("/api/lantern/v1/pairing/p_hostile") == 8
 
 
 @pytest.mark.parametrize("hostile", ["redirect"], indirect=True)

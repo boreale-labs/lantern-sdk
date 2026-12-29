@@ -802,6 +802,7 @@ impl Server {
                 key: p.key_fingerprint,
                 created: Some(format_rfc3339(p.created)),
                 expires: format_rfc3339(p.expires),
+                agreed: None,
                 extra: Map::new(),
             })
             .collect();

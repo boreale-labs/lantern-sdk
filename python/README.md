@@ -194,6 +194,47 @@ with lantern.LanternClient.paired(store.server(record.uid)) as client:
   `LanternClient.from_invitation(link, "Ines's console", ["library"])`.
 - The handshake shows the token's rating cap (§ 5.6): `client.rating_cap`.
 
+#### What a server asks for, and where a pairing stands
+
+A server's owner may **propose** a choice of telemetry, or **require** it (§ 5.10): its handshake says so to every
+caller in `asks`, before any token. `lantern.asks` holds what a client does with it, and does no input or output:
+
+```python
+from lantern import NotAgreed, asks
+
+READS = ("system", "play")  # the sections this app can read on its console
+plan = asks.pairing_plan_of(client.handshake(), READS)
+if plan.why == "older":  # the server requires a choice that this version does not know: no pairing
+    say("This app is older than what this server asks: update it.")
+elif plan.screen is not None:  # the server requires something: ask before the code
+    accepted = show(plan.screen)  # the choices accepted; () when its user refused
+    plan = asks.pairing_plan_of(client.hello, READS, accepted)
+if plan.pair:
+    pairing = client.pair("Lea's console", ["library", "account"], agreed=plan.agreed)
+    record = client.wait_for_pairing(pairing, store=store, on_progress=draw)  # draw(progress): state and seconds left
+```
+
+- `plan.screen` names the lines: `required`, marked and locked, under words that say that to refuse one is not to use
+  this server and that refusing sends nothing; `unread`, the required sections that this app does not read, which are
+  not asked and are no refusal; `proposed`, which may start at "Yes" and say that the server proposes them;
+  `optional`, which start at "No" as before; `history_days` (`None`: without a limit) and `rankings_accounts`, to say
+  on the lines of `history` and `rankings`. Nothing is agreed to before the act that closes the screen.
+- Where the server requires nothing, `plan.screen` is `None` and the app asks once paired, as before
+  ([Telemetry](#telemetry)); what the server only proposes is then read with `asks.read_asks(hello.asks).proposed`.
+- `pair(agreed=...)` sends `agreed` only to a server that requires something. It raises `NotAgreed`, and sends
+  nothing, when a required use is not in it (`why` is `refused`) or when the server requires a choice that this
+  version does not know (`older`): no code is asked for.
+- `AgreementRequired` (403 `agreement_required`) is a server's own refusal, at the pairing or later on any route when
+  the device no longer shares what is required; `e.asks` is what it asks for. The app then calls nothing of that
+  server but the handshake, the account's routes and telemetry, says which choice is required and where to agree
+  again, and does not ask by itself. Before a required choice is stopped, say that the server requires it and that
+  the app will no longer use that server.
+- `pairing.progress` is what to show under the code: `state` (`waiting`; `seen` once someone gave the code on the
+  server's page; then `paired`, `refused`, `expired`, or `ended` when the server did not say which) and `left`, the
+  seconds left to the code, counted by a clock that does not jump from the last time the server said. An older
+  server says neither: the state stays `waiting`, and the count starts from the code's own `expires`. At the end,
+  stop, say which end it was and offer a new code: ask for none without that press.
+
 ### Writing
 
 ```python
@@ -1235,6 +1276,12 @@ the accounts that hold it:
   signs the user in and calls `app.desk.approve()`); without it, LanternApp
   serves a page that shows the code and the server's fingerprint and
   approves nothing, and approval goes through the administration API;
+- where a pairing stands (§ 5.2): a poll that waits answers `202` with `{state, expires}`. A `pair_page` calls
+  `app.desk.saw(entry)` once a signed-in user has given the code, which turns the state to `seen`, shows
+  `entry.agreed` (what the device's user agreed to of what the server requires) next to the device's name, and
+  `app.desk.left(entry)`, the seconds left to the code, to count down the same time as the device. A pairing that
+  was refused or that expired answers `410` with `pairing: refused` or `expired` for ten minutes; one that was
+  collected says nothing. `desk.poll()` is as before (`None` while waiting), and `desk.answer()` gives the state;
 - invitations (§ 5.5), redeemed at pairing and approved at once, counted
   so that devices redeeming one together never pass its `devices`; a link
   that carries the server's `spki` when no CA vouches for its key;
@@ -1674,6 +1721,28 @@ What consoles say of themselves (§ 5.10), for the accounts that agreed:
 - nothing of a document is logged, or said in an error. An entry past `entries` for one account gets `413`, and none
   is dropped;
 - turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it;
+- **what the server asks for**: `required=` names the sections and uses without which no device uses the server, and
+  `proposed=` those an app may show as already chosen, saying that the server proposes them. Both are empty by
+  default, so every choice is optional and nothing is ticked, until the owner sets them:
+
+  ```python
+  app.telemetry.settings = TelemetrySettings(
+      uses=("view", "statistics", "history"),
+      required=("system", "view"),  # with one of view, statistics, messages and rankings at least
+      proposed=("play", "statistics"),
+      held_from=datetime(2027, 1, 12, tzinfo=UTC),  # the devices paired by then keep their access until then
+  )
+  app.held_devices()  # the devices that no longer share what is required, for the server's own pages
+  ```
+
+  The handshake then gives `asks` to every caller. A pairing request whose `agreed` lacks a required use gets `403`
+  `agreement_required` and no code, before an invitation is spent, and never for a section, which an app may not
+  read. A device that sent an entry without what is required, or none within a day of its pairing, is **held**: the
+  same `403` on every route but the handshake, the account's and telemetry's, until it sends a document that meets
+  it; nothing is erased nor revoked, a token without the scope `account` is never held, and what is only proposed
+  holds no one. An app that does not know `asks` cannot pair with a server that requires something: say so next to
+  the setting. A box ticked in advance is no consent in European law, nor is access that depends on one: these two
+  settings are the owner's to decide;
 - with the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
 
   ```python
@@ -1847,7 +1916,8 @@ an https URL. Answering until the `Sunset` (L-3.4-3) is the server's own duty.
 A server's error answer raises the `lantern.ProblemError` of its status:
 `BadRequest` (400, 405, 416), `Unauthorized` and its signature refusals
 (`SignatureRequired`, `SignatureInvalid`, `SignatureExpired`,
-`SignatureReplayed`), `Forbidden` and `AccountFrozen`, `NotFound`, `Conflict`, `Gone` (an expired cursor or token:
+`SignatureReplayed`), `Forbidden`, `AccountFrozen` and `AgreementRequired` ([what a server
+requires](#what-a-server-asks-for-and-where-a-pairing-stands)), `NotFound`, `Conflict`, `Gone` (an expired cursor or token:
 read again from the start), `TooLarge`, `Unprocessable`, `SlowDown`,
 `ServerError` and `Unavailable`, `InMaintenance` (a `503` that says so, [apart from the
 others](#a-maintenance-of-the-server)), `Queued` ([a file that waits](#waiting-ones-turn)), and `PreconditionFailed` (412, a sync
@@ -1862,7 +1932,8 @@ that is not its document's), `TransportError` and `InsecureTransport`, and
 `UnexpectedResponse` (a redirect, an unexpected status or content type),
 `PinMismatch` (a server's key that is not the one pinned), `ConsentRequired`
 and `SyncReset` (sync, § 20), `RefusedBackup` (an encrypted backup that
-does not open). All derive from `lantern.LanternError`.
+does not open), `NotAgreed` (a pairing that the server's requirements rule
+out, before anything is sent). All derive from `lantern.LanternError`.
 
 ## The malicious test server
 

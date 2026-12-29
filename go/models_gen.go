@@ -71,6 +71,7 @@ var ErrorCodes = []string{
 	"signature_replayed",
 	"forbidden",
 	"account_frozen",
+	"agreement_required",
 	"not_found",
 	"conflict",
 	"gone",
@@ -621,6 +622,7 @@ type AdminPairing struct {
 	Created *string    `json:"created"`
 	Expires string     `json:"expires" lantern:"required"`
 	App     *ClientApp `json:"app"`
+	Agreed  []string   `json:"agreed"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1262,6 +1264,7 @@ type Handshake struct {
 	Maintenance *Maintenance        `json:"maintenance" lantern:"tolerant"`
 	Pages       []string            `json:"pages"`
 	Offline     *HandshakeOffline   `json:"offline"`
+	Asks        *Asks               `json:"asks"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1504,6 +1507,42 @@ func (m *HandshakeOffline) UnmarshalJSON(data []byte) error { return model.Decod
 
 // MarshalJSON writes HandshakeOffline with the fields it kept.
 func (m HandshakeOffline) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Asks is what a server proposes to every device, and requires of it before it pairs (SPEC.md § 4.2, § 5.10): the same for every caller, with or without a token.
+//
+// From common.json#/$defs/asks.
+type Asks struct {
+	Telemetry *TelemetryAsks `json:"telemetry"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Asks, keeping the fields it does not know.
+func (m *Asks) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Asks with the fields it kept.
+func (m Asks) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// TelemetryAsks is the sections and uses of telemetry that a server proposes and requires (SPEC.md § 5.10).
+//
+// From common.json#/$defs/telemetry_asks.
+type TelemetryAsks struct {
+	Sections         []string `json:"sections" lantern:"required"`
+	Uses             []string `json:"uses" lantern:"required"`
+	Required         []string `json:"required" lantern:"required"`
+	Proposed         []string `json:"proposed" lantern:"required"`
+	HistoryDays      *int64   `json:"history_days"`
+	RankingsAccounts *int64   `json:"rankings_accounts"`
+	HeldFrom         *string  `json:"held_from"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads TelemetryAsks, keeping the fields it does not know.
+func (m *TelemetryAsks) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes TelemetryAsks with the fields it kept.
+func (m TelemetryAsks) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Homebrew is A homebrew (SPEC.md § 8.1).
 //
@@ -2234,6 +2273,7 @@ type PairingRequest struct {
 	Key        *DeviceKey `json:"key"`
 	Invitation *string    `json:"invitation"`
 	App        *ClientApp `json:"app"`
+	Agreed     []string   `json:"agreed"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -2259,6 +2299,23 @@ func (m *DeviceKey) UnmarshalJSON(data []byte) error { return model.Decode(data,
 
 // MarshalJSON writes DeviceKey with the fields it kept.
 func (m DeviceKey) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// PairingState is the body a 202 may have while a pairing waits (SPEC.md § 5.2).
+//
+// From pairing-state.
+type PairingState struct {
+	Schema  int64  `json:"schema" lantern:"required"`
+	State   string `json:"state" lantern:"required"`
+	Expires int64  `json:"expires" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads PairingState, keeping the fields it does not know.
+func (m *PairingState) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes PairingState with the fields it kept.
+func (m PairingState) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // PairingToken is GET poll once the user approved on the server's side (SPEC.md § 5.2).
 //
@@ -2463,6 +2520,8 @@ type Problem struct {
 	Language    *string      `json:"language"`
 	Maintenance *Maintenance `json:"maintenance" lantern:"tolerant"`
 	Queue       *QueuePlace  `json:"queue" lantern:"tolerant"`
+	Asks        *Asks        `json:"asks"`
+	Pairing     *string      `json:"pairing"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -3354,6 +3413,7 @@ var DocumentNames = []string{
 	"offline-withdrawn",
 	"pairing-code",
 	"pairing-request",
+	"pairing-state",
 	"pairing-token",
 	"pickup",
 	"pickup-console",
@@ -3494,6 +3554,8 @@ func NewDocument(name string) any {
 		return new(PairingCode)
 	case "pairing-request":
 		return new(PairingRequest)
+	case "pairing-state":
+		return new(PairingState)
 	case "pairing-token":
 		return new(PairingToken)
 	case "pickup":

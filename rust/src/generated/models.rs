@@ -75,6 +75,7 @@ pub const ERROR_CODES: &[&str] = &[
     "signature_replayed",
     "forbidden",
     "account_frozen",
+    "agreement_required",
     "not_found",
     "conflict",
     "gone",
@@ -634,6 +635,8 @@ pub struct AdminPairing {
     pub expires: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<ClientApp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -650,6 +653,7 @@ impl std::fmt::Debug for AdminPairing {
             .field("created", &self.created)
             .field("expires", &self.expires)
             .field("app", &self.app)
+            .field("agreed", &self.agreed)
             .field("extra", &self.extra)
             .finish()
     }
@@ -1253,6 +1257,8 @@ pub struct Handshake {
     pub pages: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline: Option<HandshakeOffline>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1496,6 +1502,40 @@ pub struct HandshakeOffline {
     pub lifetime: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peers: Option<bool>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// What a server proposes to every device, and requires of it before it pairs (SPEC.md § 4.2, § 5.10): the same for every caller, with or without a token.
+///
+/// From `common.json#/$defs/asks`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Asks {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<TelemetryAsks>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The sections and uses of telemetry that a server proposes and requires (SPEC.md § 5.10).
+///
+/// From `common.json#/$defs/telemetry_asks`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct TelemetryAsks {
+    pub sections: Vec<String>,
+    pub uses: Vec<String>,
+    pub required: Vec<String>,
+    pub proposed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rankings_accounts: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_from: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2199,6 +2239,8 @@ pub struct PairingRequest {
     pub invitation: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<ClientApp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2213,6 +2255,7 @@ impl std::fmt::Debug for PairingRequest {
             .field("key", &self.key)
             .field("invitation", &"<redacted>")
             .field("app", &self.app)
+            .field("agreed", &self.agreed)
             .field("extra", &self.extra)
             .finish()
     }
@@ -2226,6 +2269,20 @@ impl std::fmt::Debug for PairingRequest {
 pub struct DeviceKey {
     pub alg: String,
     pub public_key: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The body a 202 may have while a pairing waits (SPEC.md § 5.2).
+///
+/// From `pairing-state`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PairingState {
+    pub schema: i64,
+    pub state: String,
+    pub expires: i64,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2442,6 +2499,10 @@ pub struct Problem {
     pub maintenance: Option<Maintenance>,
     #[serde(default, deserialize_with = "crate::lenient", skip_serializing_if = "Option::is_none")]
     pub queue: Option<QueuePlace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks: Option<Asks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3258,6 +3319,7 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "offline-withdrawn" => go::<OfflineWithdrawn>(value),
         "pairing-code" => go::<PairingCode>(value),
         "pairing-request" => go::<PairingRequest>(value),
+        "pairing-state" => go::<PairingState>(value),
         "pairing-token" => go::<PairingToken>(value),
         "pickup" => go::<Pickup>(value),
         "pickup-console" => go::<PickupConsole>(value),

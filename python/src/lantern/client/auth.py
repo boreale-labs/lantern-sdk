@@ -13,13 +13,15 @@ pairing, and invitations.
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
 
-from lantern._base import DocumentError
+from lantern._base import DocumentError, JSONValue
 from lantern._generated.models import PairingCode
+from lantern.asks import PairingProgress, pairing_state
 from lantern.client.transport import Request
 from lantern.http import origin, plain_http_allowed
 from lantern.signatures import DeviceKey, new_nonce, sign_request
@@ -57,7 +59,11 @@ class Pairing:
     `fingerprint` (the short fingerprint of the key of the server the client
     talks to: the user compares it with the one the server's page shows),
     and `verify_complete` as a QR code the client draws, the code and the
-    fingerprint kept next to it. Then poll."""
+    fingerprint kept next to it. Then poll.
+
+    While it waits, `progress` is what to show under the code (L-5.2-21): the state in words, and the seconds left,
+    counted by a clock that does not jump from the last `expires` the server gave, never from a date. At the end,
+    stop polling, say which end it was, and offer a new code: ask for none without that press (Annex B.27)."""
 
     document: PairingCode
     key: DeviceKey | None
@@ -65,6 +71,10 @@ class Pairing:
     poll_url: str
     started: float = field(default_factory=time.monotonic)
     interval: float = 5.0
+    #: Where it stands, as the last poll said: one of lantern.asks.PAIRING_STATES.
+    state: str = "waiting"
+    #: The seconds left when the server last said, and when that was read; None before, and with an older server.
+    _said: tuple[float, float] | None = None
 
     @property
     def code(self) -> str:
@@ -86,11 +96,38 @@ class Pairing:
 
     @property
     def deadline(self) -> float:
+        """When the code ends, by time.monotonic(): from the server's last `expires`, or from the code's own."""
+        if self._said is not None:
+            return self._said[0] + self._said[1]
         return self.started + self.document.expires
+
+    @property
+    def left(self) -> float:
+        """The seconds left to the code, by this device's own count; 0 once there is none."""
+        return max(0.0, self.deadline - time.monotonic())
 
     @property
     def expired(self) -> bool:
         return time.monotonic() >= self.deadline
+
+    @property
+    def progress(self) -> PairingProgress:
+        """What to show now: the state and the whole seconds left; `expired` once the count is over, whatever
+        the server last said."""
+        if self.state not in ("waiting", "seen"):
+            return PairingProgress(self.state)
+        return pairing_state(202, {"state": self.state}, math.ceil(self.left))
+
+    def read(self, status: int, doc: JSONValue = None) -> PairingProgress:
+        """Takes a poll's answer, its status and its body (None without one): the state, and the server's
+        `expires` when it gave one that can be (L-5.2-19, L-5.2-20). Gives what to show."""
+        now = time.monotonic()
+        counted = math.ceil(max(0.0, self.deadline - now))
+        found = pairing_state(status, doc, counted)
+        if found.left is not None and found.left != counted:
+            self._said = (now, float(found.left))
+        self.state = found.state
+        return found
 
 
 def check_pairing_code(doc: PairingCode, root: str) -> None:

@@ -4226,6 +4226,9 @@ const Map<String, String> schemas = <String, String>{
         },
         "app": {
           "$ref": "common.json#/$defs/client_app"
+        },
+        "agreed": {
+          "$ref": "common.json#/$defs/agreed"
         }
       },
       "not": {
@@ -4486,6 +4489,86 @@ const Map<String, String> schemas = <String, String>{
       "description": "What a server does with telemetry (SPEC.md § 5.10): view, statistics, messages, rankings, downloads or history. A later version adds some: a client agrees to none that it does not know.",
       "type": "string",
       "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "telemetry_asks": {
+      "description": "The sections and uses of telemetry that a server proposes and requires (SPEC.md § 5.10). A choice in neither list is optional; none is in both.",
+      "type": "object",
+      "properties": {
+        "sections": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_section"
+          }
+        },
+        "uses": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "common.json#/$defs/telemetry_use"
+          }
+        },
+        "required": {
+          "description": "The sections and uses without which no device uses the server. With any, one of view, statistics, messages and rankings at least.",
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          }
+        },
+        "proposed": {
+          "description": "Those a client may show as made, saying that the server proposes them.",
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          }
+        },
+        "history_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "limits.telemetry_history_days: absent where history is offered, without a limit."
+        },
+        "rankings_accounts": {
+          "$ref": "common.json#/$defs/rankings_accounts",
+          "description": "limits.rankings_accounts; absent, read as 1."
+        },
+        "held_from": {
+          "$ref": "common.json#/$defs/time",
+          "description": "A device paired before a choice became required is held to it only from then."
+        }
+      },
+      "required": [
+        "sections",
+        "uses",
+        "required",
+        "proposed"
+      ]
+    },
+    "asks": {
+      "description": "What a server proposes to every device, and requires of it before it pairs (SPEC.md § 4.2, § 5.10): the same for every caller, with or without a token. A later version adds members, each with a required of its own: a client that finds one that is not empty in a member it does not know does not pair.",
+      "type": "object",
+      "properties": {
+        "telemetry": {
+          "$ref": "common.json#/$defs/telemetry_asks"
+        }
+      }
+    },
+    "agreed": {
+      "description": "In a pairing request: the choices the server requires that the device's user agreed to, without the sections its app does not read (SPEC.md § 5.10). Sent only to a server that requires something.",
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
+      }
     },
     "console_id": {
       "description": "A console's id in telemetry (SPEC.md § 5.10): drawn at random by the client, for one server and account.",
@@ -7974,6 +8057,9 @@ const Map<String, String> schemas = <String, String>{
       "required": [
         "lifetime"
       ]
+    },
+    "asks": {
+      "$ref": "common.json#/$defs/asks"
     }
   },
   "required": [
@@ -9177,12 +9263,44 @@ const Map<String, String> schemas = <String, String>{
     },
     "app": {
       "$ref": "common.json#/$defs/client_app"
+    },
+    "agreed": {
+      "$ref": "common.json#/$defs/agreed"
     }
   },
   "required": [
     "schema",
     "device",
     "scopes"
+  ]
+}
+''',
+  'pairing-state': r'''{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pairing-state.json",
+  "title": "Pairing state",
+  "description": "The body a 202 may have while a pairing waits (SPEC.md § 5.2).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "state": {
+      "description": "waiting until someone gave the code on the server's side, then seen while they decide. A later version adds states: a client reads one it does not know as waiting.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "expires": {
+      "description": "Seconds left to the code.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 600
+    }
+  },
+  "required": [
+    "schema",
+    "state",
+    "expires"
   ]
 }
 ''',
@@ -9570,6 +9688,7 @@ const Map<String, String> schemas = <String, String>{
         "signature_replayed",
         "forbidden",
         "account_frozen",
+        "agreement_required",
         "not_found",
         "conflict",
         "gone",
@@ -9595,6 +9714,17 @@ const Map<String, String> schemas = <String, String>{
     "queue": {
       "$ref": "common.json#/$defs/queue",
       "description": "With the code queued: where the device stands in the line (SPEC.md § 25)."
+    },
+    "asks": {
+      "$ref": "common.json#/$defs/asks",
+      "description": "With the code agreement_required: what the handshake gives (SPEC.md § 5.10)."
+    },
+    "pairing": {
+      "description": "With a 410 at a poll address: how the pairing ended (SPEC.md § 5.2).",
+      "enum": [
+        "refused",
+        "expired"
+      ]
     }
   },
   "required": [
@@ -9658,6 +9788,28 @@ const Map<String, String> schemas = <String, String>{
         },
         "required": [
           "queue"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "code": {
+            "const": "agreement_required"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": 403
+          }
+        },
+        "required": [
+          "asks"
         ]
       }
     }
