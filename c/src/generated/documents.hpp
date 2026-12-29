@@ -249,6 +249,40 @@ inline lantern_handshake_offline* wrap_mutable(lantern::HandshakeOffline* value)
     return reinterpret_cast<lantern_handshake_offline*>(value);
 }
 
+inline const lantern::TelemetryAsks* as(const lantern_telemetry_asks* value) noexcept
+{
+    return reinterpret_cast<const lantern::TelemetryAsks*>(value);
+}
+inline lantern::TelemetryAsks* as_mutable(lantern_telemetry_asks* value) noexcept
+{
+    return reinterpret_cast<lantern::TelemetryAsks*>(value);
+}
+inline const lantern_telemetry_asks* wrap(const lantern::TelemetryAsks* value) noexcept
+{
+    return reinterpret_cast<const lantern_telemetry_asks*>(value);
+}
+inline lantern_telemetry_asks* wrap_mutable(lantern::TelemetryAsks* value) noexcept
+{
+    return reinterpret_cast<lantern_telemetry_asks*>(value);
+}
+
+inline const lantern::ServerAsks* as(const lantern_server_asks* value) noexcept
+{
+    return reinterpret_cast<const lantern::ServerAsks*>(value);
+}
+inline lantern::ServerAsks* as_mutable(lantern_server_asks* value) noexcept
+{
+    return reinterpret_cast<lantern::ServerAsks*>(value);
+}
+inline const lantern_server_asks* wrap(const lantern::ServerAsks* value) noexcept
+{
+    return reinterpret_cast<const lantern_server_asks*>(value);
+}
+inline lantern_server_asks* wrap_mutable(lantern::ServerAsks* value) noexcept
+{
+    return reinterpret_cast<lantern_server_asks*>(value);
+}
+
 inline const lantern::Handshake* as(const lantern_handshake* value) noexcept
 {
     return reinterpret_cast<const lantern::Handshake*>(value);

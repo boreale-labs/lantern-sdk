@@ -32,6 +32,8 @@ typedef struct lantern_about lantern_about;
 typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
 typedef struct lantern_maintenance lantern_maintenance;
 typedef struct lantern_handshake_offline lantern_handshake_offline;
+typedef struct lantern_telemetry_asks lantern_telemetry_asks;
+typedef struct lantern_server_asks lantern_server_asks;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
 typedef struct lantern_app_include lantern_app_include;
@@ -280,6 +282,24 @@ LANTERN_API bool lantern_maintenance_get_retry(const lantern_maintenance* value,
 LANTERN_API bool lantern_handshake_offline_get_lifetime(const lantern_handshake_offline* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_offline_get_peers(const lantern_handshake_offline* value, bool* out);
 
+/* TelemetryAsks: The sections and uses of telemetry that a server proposes and requires. */
+LANTERN_API size_t lantern_telemetry_asks_get_sections_count(const lantern_telemetry_asks* value);
+LANTERN_API lantern_str lantern_telemetry_asks_get_sections_at(const lantern_telemetry_asks* value, size_t index);
+LANTERN_API size_t lantern_telemetry_asks_get_uses_count(const lantern_telemetry_asks* value);
+LANTERN_API lantern_str lantern_telemetry_asks_get_uses_at(const lantern_telemetry_asks* value, size_t index);
+LANTERN_API size_t lantern_telemetry_asks_get_required_count(const lantern_telemetry_asks* value);
+LANTERN_API lantern_str lantern_telemetry_asks_get_required_at(const lantern_telemetry_asks* value, size_t index);
+LANTERN_API size_t lantern_telemetry_asks_get_proposed_count(const lantern_telemetry_asks* value);
+LANTERN_API lantern_str lantern_telemetry_asks_get_proposed_at(const lantern_telemetry_asks* value, size_t index);
+LANTERN_API bool lantern_telemetry_asks_get_history_days(const lantern_telemetry_asks* value, uint64_t* out);
+LANTERN_API bool lantern_telemetry_asks_get_rankings_accounts(const lantern_telemetry_asks* value, uint64_t* out);
+LANTERN_API lantern_str lantern_telemetry_asks_get_held_from(const lantern_telemetry_asks* value);
+
+/* ServerAsks: What a server proposes to every device, and requires of it before it pairs. */
+LANTERN_API const lantern_telemetry_asks* lantern_server_asks_get_telemetry(const lantern_server_asks* value);
+LANTERN_API size_t lantern_server_asks_get_extra_count(const lantern_server_asks* value);
+LANTERN_API bool lantern_server_asks_get_extra_at(const lantern_server_asks* value, size_t index, lantern_str* key, lantern_str* json);
+
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_name(const lantern_handshake* value);
@@ -303,6 +323,7 @@ LANTERN_API const lantern_maintenance* lantern_handshake_get_maintenance(const l
 LANTERN_API size_t lantern_handshake_get_pages_count(const lantern_handshake* value);
 LANTERN_API lantern_str lantern_handshake_get_pages_at(const lantern_handshake* value, size_t index);
 LANTERN_API const lantern_handshake_offline* lantern_handshake_get_offline(const lantern_handshake* value);
+LANTERN_API const lantern_server_asks* lantern_handshake_get_asks(const lantern_handshake* value);
 
 /* DiscoveryReply: A server's answer, unicast, to a discovery request on UDP 47115. */
 LANTERN_API lantern_str lantern_discovery_reply_get_lantern(const lantern_discovery_reply* value);
@@ -691,6 +712,8 @@ LANTERN_API lantern_str lantern_problem_get_code(const lantern_problem* value);
 LANTERN_API lantern_str lantern_problem_get_language(const lantern_problem* value);
 LANTERN_API const lantern_maintenance* lantern_problem_get_maintenance(const lantern_problem* value);
 LANTERN_API const lantern_queue_place* lantern_problem_get_queue(const lantern_problem* value);
+LANTERN_API const lantern_server_asks* lantern_problem_get_asks(const lantern_problem* value);
+LANTERN_API lantern_str lantern_problem_get_pairing(const lantern_problem* value);
 
 /* PairingCode: The answer to a pairing request. */
 LANTERN_API lantern_str lantern_pairing_code_get_code(const lantern_pairing_code* value);
@@ -778,6 +801,8 @@ LANTERN_API lantern_str lantern_admin_pairing_get_key(const lantern_admin_pairin
 LANTERN_API lantern_str lantern_admin_pairing_get_created(const lantern_admin_pairing* value);
 LANTERN_API lantern_str lantern_admin_pairing_get_expires(const lantern_admin_pairing* value);
 LANTERN_API const lantern_client_app* lantern_admin_pairing_get_app(const lantern_admin_pairing* value);
+LANTERN_API size_t lantern_admin_pairing_get_agreed_count(const lantern_admin_pairing* value);
+LANTERN_API lantern_str lantern_admin_pairing_get_agreed_at(const lantern_admin_pairing* value, size_t index);
 
 /* AdminPairings: GET <base>/v1/admin/pairings. */
 LANTERN_API size_t lantern_admin_pairings_get_items_count(const lantern_admin_pairings* value);

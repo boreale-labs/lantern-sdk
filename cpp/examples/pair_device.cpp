@@ -1,7 +1,13 @@
-// The README's pairing example: a device key, the code and the QR code's
-// address shown, the polls signed, the token kept.
+// The README's pairing example: what the server requires asked first, a
+// device key, the code and the QR code's address shown, the polls signed
+// with where the pairing stands and the time left, the token kept.
 //
 //     pair_device http://127.0.0.1:8080 "Lea's Switch"
+//     pair_device http://127.0.0.1:8080 "Lea's Switch" agree
+//
+// `agree` stands for the screen of an app: its user agreeing to what the
+// server requires (SPEC.md § 5.10). Without it, nothing is sent to a server
+// that requires something.
 //
 // Over the loopback adapter (plain HTTP on 127.0.0.1 only); an app gives
 // its own Transport, with TLS and a ServerTrust (adapters/curl,
@@ -40,6 +46,49 @@ class Kept final : public lantern::CredentialStore
     lantern::Result<void> erase(std::string_view) override { return {}; }
 };
 
+// The words of one line of the screen: its sections, then its uses.
+void print(const char* label, const lantern::TelemetryChoices& choices)
+{
+    std::printf("%s:", label);
+    for (const lantern::TelemetrySection section : lantern::telemetry_sections)
+    {
+        if (choices.sections.contains(section))
+        {
+            const std::string_view word = lantern::telemetry_word(section);
+            std::printf(" %.*s", static_cast<int>(word.size()), word.data());
+        }
+    }
+    for (const lantern::TelemetryUse use : lantern::telemetry_uses)
+    {
+        if (choices.uses.contains(use))
+        {
+            const std::string_view word = lantern::telemetry_word(use);
+            std::printf(" %.*s", static_cast<int>(word.size()), word.data());
+        }
+    }
+    std::printf("\n");
+}
+
+const char* words(lantern::PairingStage stage)
+{
+    switch (stage)
+    {
+    case lantern::PairingStage::waiting:
+        return "waiting for the code to be entered on the server's page";
+    case lantern::PairingStage::seen:
+        return "code entered: approve this device on the server's page";
+    case lantern::PairingStage::paired:
+        return "connected";
+    case lantern::PairingStage::refused:
+        return "refused on the server";
+    case lantern::PairingStage::expired:
+        return "this code expired";
+    case lantern::PairingStage::ended:
+        break;
+    }
+    return "this code is no longer good";
+}
+
 int report(const lantern::Error& error)
 {
     std::fprintf(stderr, "error (%u): %.*s\n", static_cast<unsigned>(error.status()),
@@ -53,7 +102,7 @@ int main(int argc, char** argv)
 {
     if (argc < 3)
     {
-        std::fprintf(stderr, "usage: pair_device ORIGIN DEVICE-NAME\n");
+        std::fprintf(stderr, "usage: pair_device ORIGIN DEVICE-NAME [agree]\n");
         return 2;
     }
     lantern::posix::LoopbackTransport transport;
@@ -73,6 +122,32 @@ int main(int argc, char** argv)
     lantern::PairingOptions options;
     options.device = argv[2];
     options.scopes = scopes;
+
+    // What the server requires is asked before any code (§ 5.10). This example reads the system alone
+    const lantern::TelemetrySections reads { lantern::TelemetrySection::system };
+    auto plan = client->plan_pairing(reads);
+    if (!plan)
+        return report(plan.error());
+    if (plan->why == lantern::PairingRefusal::older)
+    {
+        std::fprintf(stderr, "this example is older than what this server asks\n");
+        return 1;
+    }
+    if (plan->screen)
+    {
+        print("required by this server", plan->screen->required);
+        print("proposed by this server", plan->screen->proposed);
+        print("optional", plan->screen->optional);
+        if (argc < 4 || std::string_view(argv[3]) != "agree")
+        {
+            std::printf("refused: nothing was sent. Run again with `agree` to accept what is required.\n");
+            return 0;
+        }
+        plan = client->plan_pairing(reads, plan->screen->required); // what its user accepted on the screen
+        if (!plan)
+            return report(plan.error());
+    }
+    options.agreed = plan->agreed;
     auto pairing   = client->start_pairing(options); // with a new device key
     if (!pairing)
         return report(pairing.error());
@@ -85,8 +160,15 @@ int main(int argc, char** argv)
     {
         std::this_thread::sleep_for(std::chrono::seconds(pairing->wait));
         const auto polled = client->poll_pairing(*pairing, &store); // signed by the device key
+        // Where it stands, and the seconds left by this device's own count (§ 5.2)
+        std::printf("%s", words(pairing->standing.state));
+        if (const auto left = pairing->left())
+            std::printf(" (%u:%02u left)", *left / 60, *left % 60);
+        std::printf("\n");
         if (!polled)
             return report(polled.error());
+        if (pairing->standing.over() && *polled != lantern::PollState::paired)
+            return 1; // expired by this device's count: an app offers a new code, and asks for none by itself
         if (*polled == lantern::PollState::paired)
             break;
     }

@@ -155,6 +155,7 @@ add_library(lantern
     src/sync.cpp
     src/sync_client.cpp
     src/sync_store.cpp
+    src/asks.cpp
     src/telemetry.cpp
     src/telemetry_store.cpp
     src/tls.cpp

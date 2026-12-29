@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/pairing-state.json",
+  "title": "Pairing state",
+  "description": "The body a 202 may have while a pairing waits (SPEC.md § 5.2).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "state": {
+      "description": "waiting until someone gave the code on the server's side, then seen while they decide. A later version adds states: a client reads one it does not know as waiting.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+    },
+    "expires": {
+      "description": "Seconds left to the code.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 600
+    }
+  },
+  "required": [
+    "schema",
+    "state",
+    "expires"
+  ]
+}

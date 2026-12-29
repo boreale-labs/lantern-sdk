@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 56).
+specification's **draft 0.11** (C API version 57).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -773,6 +773,12 @@ Version 56 of the API only added to version 55, for a fuller sheet of a game (SP
 `lantern_title_score_entry`, `lantern_title_store_entry` and `lantern_title_credit_entry`, and the getters of the same
 fields of a `lantern_title`. The server names in `similar` only the titles it serves to the caller. A program built for
 version 55 gives none of these.
+
+Version 57 of the API only added to version 56, the getters of what the specification's documents gained for what a
+server asks for (SPEC.md § 5.10, § 5.2): `lantern_handshake_get_asks()` and `lantern_problem_get_asks()` (a `lantern_server_asks`, with its `lantern_telemetry_asks`),
+`lantern_problem_get_pairing()`, and `agreed` of a waiting pairing (`lantern_admin_pairing_get_agreed_count()`,
+`_get_agreed_at()`). The C client does not act on them yet: it sends no `agreed` and says nothing of where a pairing
+stands, and the code `agreement_required` is read as `LANTERN_CODE_UNKNOWN`, with its status 403.
 
 Version 55 of the API only added to version 54, for a link between two devices (SPEC.md § 19.8,
 [below](#peers-and-the-devices-system)): `lantern_peer_address_of()`, `lantern_is_link_host()`,

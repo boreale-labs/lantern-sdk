@@ -78,6 +78,7 @@ ERROR_CODES: tuple[str, ...] = (
     "signature_replayed",
     "forbidden",
     "account_frozen",
+    "agreement_required",
     "not_found",
     "conflict",
     "gone",
@@ -1266,9 +1267,10 @@ class AdminPairing:
     created: str | None = None
     expires: str
     app: ClientApp | None = None
+    agreed: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "code", "device", "scopes", "key", "created", "expires", "app"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "code", "device", "scopes", "key", "created", "expires", "app", "agreed"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminPairing") -> AdminPairing:
@@ -1282,6 +1284,7 @@ class AdminPairing:
             created=_m.opt(o, "created", where, _m.as_str),
             expires=_m.req(o, "expires", where, _m.as_str),
             app=_m.opt(o, "app", where, ClientApp.from_json),
+            agreed=_m.opt(o, "agreed", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1298,6 +1301,8 @@ class AdminPairing:
         out["expires"] = self.expires
         if self.app is not None:
             out["app"] = self.app.to_json()
+        if self.agreed is not None:
+            out["agreed"] = _m.json_list(self.agreed)
         out.update(self.extra)
         return out
 
@@ -2623,9 +2628,10 @@ class Handshake:
     maintenance: Maintenance | None = None
     pages: list[str] | None = None
     offline: HandshakeOffline | None = None
+    asks: Asks | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages", "offline"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "uid", "name", "software", "base", "versions", "platforms", "motd", "account", "features", "limits", "language", "auth", "peers", "static", "about", "telemetry", "maintenance", "pages", "offline", "asks"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Handshake") -> Handshake:
@@ -2651,6 +2657,7 @@ class Handshake:
             maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
             pages=_m.opt(o, "pages", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             offline=_m.opt(o, "offline", where, HandshakeOffline.from_json),
+            asks=_m.opt(o, "asks", where, Asks.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2688,6 +2695,8 @@ class Handshake:
             out["pages"] = _m.json_list(self.pages)
         if self.offline is not None:
             out["offline"] = self.offline.to_json()
+        if self.asks is not None:
+            out["asks"] = self.asks.to_json()
         out.update(self.extra)
         return out
 
@@ -3217,6 +3226,82 @@ class HandshakeOffline:
         out["lifetime"] = self.lifetime
         if self.peers is not None:
             out["peers"] = self.peers
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Asks:
+    """What a server proposes to every device, and requires of it before it pairs (SPEC.md § 4.2, § 5.10): the same for every caller, with or without a token.
+
+    From common.json#/$defs/asks.
+    """
+
+    telemetry: TelemetryAsks | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"telemetry"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Asks") -> Asks:
+        o = _m.obj(data, where)
+        return cls(
+            telemetry=_m.opt(o, "telemetry", where, TelemetryAsks.from_json),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.telemetry is not None:
+            out["telemetry"] = self.telemetry.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class TelemetryAsks:
+    """The sections and uses of telemetry that a server proposes and requires (SPEC.md § 5.10).
+
+    From common.json#/$defs/telemetry_asks.
+    """
+
+    sections: list[str]
+    uses: list[str]
+    required: list[str]
+    proposed: list[str]
+    history_days: int | None = None
+    rankings_accounts: int | None = None
+    held_from: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"sections", "uses", "required", "proposed", "history_days", "rankings_accounts", "held_from"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "TelemetryAsks") -> TelemetryAsks:
+        o = _m.obj(data, where)
+        return cls(
+            sections=_m.req(o, "sections", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            uses=_m.req(o, "uses", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            required=_m.req(o, "required", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            proposed=_m.req(o, "proposed", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            history_days=_m.opt(o, "history_days", where, _m.as_int),
+            rankings_accounts=_m.opt(o, "rankings_accounts", where, _m.as_int),
+            held_from=_m.opt(o, "held_from", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["sections"] = _m.json_list(self.sections)
+        out["uses"] = _m.json_list(self.uses)
+        out["required"] = _m.json_list(self.required)
+        out["proposed"] = _m.json_list(self.proposed)
+        if self.history_days is not None:
+            out["history_days"] = self.history_days
+        if self.rankings_accounts is not None:
+            out["rankings_accounts"] = self.rankings_accounts
+        if self.held_from is not None:
+            out["held_from"] = self.held_from
         out.update(self.extra)
         return out
 
@@ -4719,9 +4804,10 @@ class PairingRequest:
     key: DeviceKey | None = None
     invitation: str | None = None
     app: ClientApp | None = None
+    agreed: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "scopes", "key", "invitation", "app"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "scopes", "key", "invitation", "app", "agreed"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "PairingRequest") -> PairingRequest:
@@ -4733,6 +4819,7 @@ class PairingRequest:
             key=_m.opt(o, "key", where, DeviceKey.from_json),
             invitation=_m.opt(o, "invitation", where, _m.as_str),
             app=_m.opt(o, "app", where, ClientApp.from_json),
+            agreed=_m.opt(o, "agreed", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -4747,6 +4834,8 @@ class PairingRequest:
             out["invitation"] = self.invitation
         if self.app is not None:
             out["app"] = self.app.to_json()
+        if self.agreed is not None:
+            out["agreed"] = _m.json_list(self.agreed)
         out.update(self.extra)
         return out
 
@@ -4777,6 +4866,39 @@ class DeviceKey:
         out: JSONObject = {}
         out["alg"] = self.alg
         out["public_key"] = self.public_key
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class PairingState:
+    """The body a 202 may have while a pairing waits (SPEC.md § 5.2).
+
+    From pairing-state.
+    """
+
+    schema: int
+    state: str
+    expires: int
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "state", "expires"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "PairingState") -> PairingState:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            state=_m.req(o, "state", where, _m.as_str),
+            expires=_m.req(o, "expires", where, _m.as_int),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["state"] = self.state
+        out["expires"] = self.expires
         out.update(self.extra)
         return out
 
@@ -5203,9 +5325,11 @@ class Problem:
     language: str | None = None
     maintenance: Maintenance | None = None
     queue: QueuePlace | None = None
+    asks: Asks | None = None
+    pairing: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language", "maintenance", "queue"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "type", "title", "status", "detail", "code", "language", "maintenance", "queue", "asks", "pairing"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Problem") -> Problem:
@@ -5220,6 +5344,8 @@ class Problem:
             language=_m.opt(o, "language", where, _m.as_str),
             maintenance=_m.opt(o, "maintenance", where, _m.ignoring(Maintenance.from_json)),
             queue=_m.opt(o, "queue", where, _m.ignoring(QueuePlace.from_json)),
+            asks=_m.opt(o, "asks", where, Asks.from_json),
+            pairing=_m.opt(o, "pairing", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -5240,6 +5366,10 @@ class Problem:
             out["maintenance"] = self.maintenance.to_json()
         if self.queue is not None:
             out["queue"] = self.queue.to_json()
+        if self.asks is not None:
+            out["asks"] = self.asks.to_json()
+        if self.pairing is not None:
+            out["pairing"] = self.pairing
         out.update(self.extra)
         return out
 
@@ -6982,6 +7112,7 @@ DOCUMENTS: dict[str, type[Any]] = {
     "offline-withdrawn": OfflineWithdrawn,
     "pairing-code": PairingCode,
     "pairing-request": PairingRequest,
+    "pairing-state": PairingState,
     "pairing-token": PairingToken,
     "pickup": Pickup,
     "pickup-console": PickupConsole,
@@ -7047,6 +7178,7 @@ __all__ = [
     "AppEncryption",
     "AppIncludes",
     "AppsPage",
+    "Asks",
     "Changes",
     "CheatSet",
     "CheatSets",
@@ -7114,6 +7246,7 @@ __all__ = [
     "Package",
     "PairingCode",
     "PairingRequest",
+    "PairingState",
     "PairingToken",
     "Pickup",
     "PickupConsole",
@@ -7160,6 +7293,7 @@ __all__ = [
     "SyncWrite",
     "Telemetry",
     "TelemetryApp",
+    "TelemetryAsks",
     "TelemetryEntries",
     "TelemetryEntry",
     "TelemetryEntryHistory",

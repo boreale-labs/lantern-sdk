@@ -29,6 +29,9 @@
     },
     "app": {
       "$ref": "common.json#/$defs/client_app"
+    },
+    "agreed": {
+      "$ref": "common.json#/$defs/agreed"
     }
   },
   "required": [

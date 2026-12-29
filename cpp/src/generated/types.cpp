@@ -735,6 +735,86 @@ bool bind(BindContext& c, HandshakeOffline& out)
     return true;
 }
 
+bool bind(BindContext& c, TelemetryAsks& out)
+{
+    if (!c.begin_object("TelemetryAsks"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "sections")
+        {
+            if (!c.once(seen, 0, "TelemetryAsks.sections") || !c.strings(out.sections, 32, 4096, "TelemetryAsks.sections"))
+                return false;
+        }
+        else if (key == "uses")
+        {
+            if (!c.once(seen, 1, "TelemetryAsks.uses") || !c.strings(out.uses, 32, 4096, "TelemetryAsks.uses"))
+                return false;
+        }
+        else if (key == "required")
+        {
+            if (!c.once(seen, 2, "TelemetryAsks.required") || !c.strings(out.required, 64, 4096, "TelemetryAsks.required"))
+                return false;
+        }
+        else if (key == "proposed")
+        {
+            if (!c.once(seen, 3, "TelemetryAsks.proposed") || !c.strings(out.proposed, 64, 4096, "TelemetryAsks.proposed"))
+                return false;
+        }
+        else if (key == "history_days")
+        {
+            if (!c.once(seen, 4, "TelemetryAsks.history_days") || !c.u64(out.history_days, 1U, UINT64_MAX, "TelemetryAsks.history_days"))
+                return false;
+        }
+        else if (key == "rankings_accounts")
+        {
+            if (!c.once(seen, 5, "TelemetryAsks.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "TelemetryAsks.rankings_accounts"))
+                return false;
+        }
+        else if (key == "held_from")
+        {
+            if (!c.once(seen, 6, "TelemetryAsks.held_from") || !c.string(out.held_from, 4096, "TelemetryAsks.held_from"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryAsks.sections", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryAsks.uses", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryAsks.required", "missing");
+    if ((seen & (std::uint64_t{1} << 3U)) == 0)
+        return c.fail(Category::invalid_response, "TelemetryAsks.proposed", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, ServerAsks& out)
+{
+    if (!c.begin_object("ServerAsks"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "telemetry")
+        {
+            if (!c.once(seen, 0, "ServerAsks.telemetry") || !(out.telemetry.emplace(c.allocator()), bind(c, *out.telemetry)))
+                return false;
+        }
+        else if (!c.keep_member(out.extra, key, "ServerAsks"))
+            return false;
+    }
+    if (c.failed())
+        return false;
+    return true;
+}
+
 bool bind(BindContext& c, Handshake& out)
 {
     if (!c.begin_object("Handshake"))
@@ -836,6 +916,11 @@ bool bind(BindContext& c, Handshake& out)
         else if (key == "offline")
         {
             if (!c.once(seen, 18, "Handshake.offline") || !(out.offline.emplace(c.allocator()), bind(c, *out.offline)))
+                return false;
+        }
+        else if (key == "asks")
+        {
+            if (!c.once(seen, 19, "Handshake.asks") || !bind_ignored(c, out.asks, "Handshake.asks", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
                 return false;
         }
         else if (!c.skip())
@@ -3056,6 +3141,16 @@ bool bind(BindContext& c, Problem& out)
             if (!c.once(seen, 7, "Problem.queue") || !bind_ignored(c, out.queue, "Problem.queue", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
                 return false;
         }
+        else if (key == "asks")
+        {
+            if (!c.once(seen, 8, "Problem.asks") || !bind_ignored(c, out.asks, "Problem.asks", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
+                return false;
+        }
+        else if (key == "pairing")
+        {
+            if (!c.once(seen, 9, "Problem.pairing") || !bind_ignored(c, out.pairing, "Problem.pairing", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "Problem.pairing"); }))
+                return false;
+        }
         else if (!c.skip())
             return false;
     }
@@ -3590,6 +3685,11 @@ bool bind(BindContext& c, AdminPairing& out)
         else if (key == "app")
         {
             if (!c.once(seen, 7, "AdminPairing.app") || !(out.app.emplace(c.allocator()), bind(c, *out.app)))
+                return false;
+        }
+        else if (key == "agreed")
+        {
+            if (!c.once(seen, 8, "AdminPairing.agreed") || !c.strings(out.agreed, 64, 4096, "AdminPairing.agreed"))
                 return false;
         }
         else if (!c.skip())
@@ -6139,6 +6239,11 @@ bool bind(BindContext& c, PairingRequest& out)
             if (!c.once(seen, 4, "PairingRequest.app") || !(out.app.emplace(c.allocator()), bind(c, *out.app)))
                 return false;
         }
+        else if (key == "agreed")
+        {
+            if (!c.once(seen, 5, "PairingRequest.agreed") || !c.strings(out.agreed, 64, 4096, "PairingRequest.agreed"))
+                return false;
+        }
         else if (!c.skip())
             return false;
     }
@@ -7691,6 +7796,16 @@ void write(json::Writer& w, const PairingRequest& value)
     {
         w.key("app");
         write(w, *value.app);
+    }
+    if (!value.agreed.empty())
+    {
+        w.key("agreed");
+        w.begin_array();
+        for (const auto& item : value.agreed)
+        {
+            w.string(item);
+        }
+        w.end_array();
     }
     w.end_object();
 }

@@ -72,6 +72,7 @@ public static partial class Vocabulary
         "signature_replayed",
         "forbidden",
         "account_frozen",
+        "agreement_required",
         "not_found",
         "conflict",
         "gone",

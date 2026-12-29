@@ -19,6 +19,7 @@
 #include <span>
 #include <string_view>
 
+#include <lantern/asks.hpp>
 #include <lantern/chunks.hpp>
 #include <lantern/credentials.hpp>
 #include <lantern/device_key.hpp>
@@ -148,6 +149,10 @@ struct PairingOptions
     bool bind_key = true;
     // The app and its version (§ 5.2), shown beside the device to its user and to the administrators.
     const ClientApp* app = nullptr;
+    // What its user agreed to of what the server requires (§ 5.10): PairingPlan::agreed, once they answered
+    // the screen that asks.hpp describes. Needed for a server whose `asks` requires something, and sent to
+    // such a server alone (L-5.10-72).
+    std::optional<TelemetryChoices> agreed;
 };
 
 // A pairing in progress, kept by the app while it polls.
@@ -165,6 +170,18 @@ struct Pairing
     std::uint32_t wait = 5;
     // `wait` as it was before a maintenance made it longer (§ 4.4), and will be again.
     std::optional<std::uint32_t> usual_wait;
+    // Where it stands, as the last poll read it (§ 5.2): say it in words under the code, and stop polling
+    // once standing.over(). A server of before says nothing: it stays `waiting`, then ends as `ended`.
+    PairingStanding standing;
+    // The time left to the code, from the `expires` of the code, then of each 202 that has one.
+    PairingCountdown countdown;
+
+    // The seconds left to show now, 0 once the code expired; nothing once the pairing is over.
+    [[nodiscard]] std::optional<std::uint32_t> left(
+        PairingCountdown::Time now = std::chrono::steady_clock::now()) const noexcept
+    {
+        return standing.over() ? std::nullopt : countdown.left(now);
+    }
 
     explicit Pairing(const allocator_type& allocator = {})
         : code(allocator)
@@ -178,7 +195,7 @@ struct Pairing
 
 enum class PollState : std::uint8_t
 {
-    waiting, // 202: poll again after Pairing::wait seconds
+    waiting, // 202: poll again after Pairing::wait seconds, unless Pairing::standing is over (expired here)
     paired, // 200: the client holds its token (and key) now
 };
 
@@ -384,11 +401,33 @@ class Client
     // Over a certificate no CA vouches for, the ServerTrust's key is taken
     // (it sends nothing secret yet), shown in Pairing::fingerprint and
     // pinned for the polls (§ 5.3). Needs the handshake.
+    //
+    // A server whose `asks` requires something (§ 5.10) is asked for a code only with PairingOptions::agreed:
+    // without it, Category::usage and Reason::agreement_needed, and nothing is sent (L-5.10-70). One that
+    // requires what this library does not know is not asked at all: Category::unsupported and
+    // Reason::asks_older (L-5.10-71). A server answers 403 `agreement_required` to an `agreed` that lacks
+    // what it requires: asks() is then what its problem says.
     [[nodiscard]] Result<Pairing> start_pairing(const PairingOptions& options);
+    // What to do before asking for a code, from the handshake's `asks` (asks.hpp): the screen to show first
+    // where the server requires something, then, with its user's answer, what start_pairing() sends. `reads`:
+    // the sections of telemetry this app can read. Needs the handshake.
+    [[nodiscard]] Result<PairingPlan> plan_pairing(
+        TelemetrySections reads, const std::optional<TelemetryChoices>& answer = std::nullopt) const;
+    // What the server proposes and requires, as its handshake said it, or the last 403 `agreement_required`
+    // since; null when it asks for nothing, or before any handshake.
+    [[nodiscard]] const ServerAsks* asks() const noexcept;
+    // Whether the server holds this device to what it requires: its last answer to this token was 403
+    // `agreement_required` (L-5.10-75). The app then calls nothing of this server but the handshake, the
+    // account (§ 5.8) and telemetry (§ 5.10), says which choice the server requires and where to agree
+    // again, and does not ask by itself (L-5.10-80). False again once a document of telemetry was taken, or
+    // with other credentials.
+    [[nodiscard]] bool held() const noexcept { return held_; }
     // GET poll, signed by the pairing's key (§ 5.4): `waiting` until the
     // user approves; `paired` once, with the token set on this client and
     // kept in `store` when one is given. 410 (gone): refused, expired or
-    // collected; 429 (slow_down) makes Pairing::wait longer.
+    // collected; 429 (slow_down) makes Pairing::wait longer. Each poll moves Pairing::standing and
+    // Pairing::countdown; a 410 says there which end it was (`refused`, `expired`, or `ended` when the server
+    // does not say), and is still an error here.
     [[nodiscard]] Result<PollState> poll_pairing(Pairing& pairing, CredentialStore* store = nullptr);
 
     // GET /.well-known/lantern (§ 4.2). Every other call needs it first: it
@@ -1026,6 +1065,9 @@ class Client
     String base_;
     String accept_schema_;
     std::optional<Handshake> handshake_;
+    // What a 403 `agreement_required` said since the handshake, and whether it was to this token
+    std::optional<ServerAsks> asks_said_;
+    bool held_ = false;
     SyncConsent sync_consent_;
     String sync_generation_;
     String sync_device_;

@@ -72,6 +72,7 @@ export const ERROR_CODES = [
   "signature_replayed",
   "forbidden",
   "account_frozen",
+  "agreement_required",
   "not_found",
   "conflict",
   "gone",
@@ -744,6 +745,7 @@ export interface AdminPairing {
   created?: string;
   expires: string;
   app?: ClientApp;
+  agreed?: string[];
 }
 
 export function readAdminPairing(value: unknown, where = "AdminPairing"): AdminPairing {
@@ -756,6 +758,7 @@ export function readAdminPairing(value: unknown, where = "AdminPairing"): AdminP
   m.opt(o, "created", where, m.str);
   m.req(o, "expires", where, m.str);
   m.opt(o, "app", where, readClientApp);
+  m.opt(o, "agreed", where, m.list(m.str));
   return o as unknown as AdminPairing;
 }
 
@@ -1519,6 +1522,7 @@ export interface Handshake {
   maintenance?: Maintenance;
   pages?: string[];
   offline?: HandshakeOffline;
+  asks?: Asks;
 }
 
 export function readHandshake(value: unknown, where = "Handshake"): Handshake {
@@ -1543,6 +1547,7 @@ export function readHandshake(value: unknown, where = "Handshake"): Handshake {
   m.lenient(o, "maintenance", where, readMaintenance);
   m.opt(o, "pages", where, m.list(m.str));
   m.opt(o, "offline", where, readHandshakeOffline);
+  m.opt(o, "asks", where, readAsks);
   return o as unknown as Handshake;
 }
 
@@ -1830,6 +1835,48 @@ export function readHandshakeOffline(value: unknown, where = "HandshakeOffline")
   m.req(o, "lifetime", where, m.int);
   m.opt(o, "peers", where, m.bool);
   return o as unknown as HandshakeOffline;
+}
+
+/**
+ * What a server proposes to every device, and requires of it before it pairs (SPEC.md § 4.2, § 5.10): the same for every caller, with or without a token.
+ *
+ * From common.json#/$defs/asks.
+ */
+export interface Asks {
+  telemetry?: TelemetryAsks;
+}
+
+export function readAsks(value: unknown, where = "Asks"): Asks {
+  const o = m.obj(value, where);
+  m.opt(o, "telemetry", where, readTelemetryAsks);
+  return o as unknown as Asks;
+}
+
+/**
+ * The sections and uses of telemetry that a server proposes and requires (SPEC.md § 5.10).
+ *
+ * From common.json#/$defs/telemetry_asks.
+ */
+export interface TelemetryAsks {
+  sections: string[];
+  uses: string[];
+  required: string[];
+  proposed: string[];
+  history_days?: number;
+  rankings_accounts?: number;
+  held_from?: string;
+}
+
+export function readTelemetryAsks(value: unknown, where = "TelemetryAsks"): TelemetryAsks {
+  const o = m.obj(value, where);
+  m.req(o, "sections", where, m.list(m.str));
+  m.req(o, "uses", where, m.list(m.str));
+  m.req(o, "required", where, m.list(m.str));
+  m.req(o, "proposed", where, m.list(m.str));
+  m.opt(o, "history_days", where, m.int);
+  m.opt(o, "rankings_accounts", where, m.int);
+  m.opt(o, "held_from", where, m.str);
+  return o as unknown as TelemetryAsks;
 }
 
 /**
@@ -2666,6 +2713,7 @@ export interface PairingRequest {
   key?: DeviceKey;
   invitation?: string;
   app?: ClientApp;
+  agreed?: string[];
 }
 
 export function readPairingRequest(value: unknown, where = "PairingRequest"): PairingRequest {
@@ -2676,6 +2724,7 @@ export function readPairingRequest(value: unknown, where = "PairingRequest"): Pa
   m.opt(o, "key", where, readDeviceKey);
   m.opt(o, "invitation", where, m.str);
   m.opt(o, "app", where, readClientApp);
+  m.opt(o, "agreed", where, m.list(m.str));
   return o as unknown as PairingRequest;
 }
 
@@ -2694,6 +2743,25 @@ export function readDeviceKey(value: unknown, where = "DeviceKey"): DeviceKey {
   m.req(o, "alg", where, m.str);
   m.req(o, "public_key", where, m.str);
   return o as unknown as DeviceKey;
+}
+
+/**
+ * The body a 202 may have while a pairing waits (SPEC.md § 5.2).
+ *
+ * From pairing-state.
+ */
+export interface PairingState {
+  schema: number;
+  state: string;
+  expires: number;
+}
+
+export function readPairingState(value: unknown, where = "PairingState"): PairingState {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "state", where, m.str);
+  m.req(o, "expires", where, m.int);
+  return o as unknown as PairingState;
 }
 
 /**
@@ -2941,6 +3009,8 @@ export interface Problem {
   language?: string;
   maintenance?: Maintenance;
   queue?: QueuePlace;
+  asks?: Asks;
+  pairing?: string;
 }
 
 export function readProblem(value: unknown, where = "Problem"): Problem {
@@ -2954,6 +3024,8 @@ export function readProblem(value: unknown, where = "Problem"): Problem {
   m.opt(o, "language", where, m.str);
   m.lenient(o, "maintenance", where, readMaintenance);
   m.lenient(o, "queue", where, readQueuePlace);
+  m.opt(o, "asks", where, readAsks);
+  m.opt(o, "pairing", where, m.str);
   return o as unknown as Problem;
 }
 
@@ -3946,6 +4018,7 @@ export interface Documents {
   "offline-withdrawn": OfflineWithdrawn;
   "pairing-code": PairingCode;
   "pairing-request": PairingRequest;
+  "pairing-state": PairingState;
   "pairing-token": PairingToken;
   "pickup": Pickup;
   "pickup-console": PickupConsole;
@@ -4032,6 +4105,7 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "offline-withdrawn": readOfflineWithdrawn,
   "pairing-code": readPairingCode,
   "pairing-request": readPairingRequest,
+  "pairing-state": readPairingState,
   "pairing-token": readPairingToken,
   "pickup": readPickup,
   "pickup-console": readPickupConsole,

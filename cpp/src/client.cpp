@@ -519,6 +519,7 @@ Result<void> Client::set_bearer_token(std::string_view token)
     wipe_token();
     token_.assign(token);
     signer_.reset();
+    held_ = false;
     another_caller(another);
     return {};
 }
@@ -558,6 +559,7 @@ void Client::wipe_token() noexcept
 void Client::clear_bearer_token() noexcept
 {
     wipe_token();
+    held_ = false;
     signer_.reset();
     another_caller(true);
 }
@@ -902,6 +904,7 @@ Error Client::problem(
 {
     std::optional<Maintenance> maintenance;
     std::optional<QueuePlace> place;
+    std::optional<ServerAsks> asks;
     Error error = Error::from_status(status);
     // § 12: a problem document says the code; one the library cannot read
     // (another schema, another form) leaves the status alone to act on
@@ -920,6 +923,8 @@ Error Client::problem(
                 maintenance.emplace(*p.maintenance, allocator_);
             if (p.queue)
                 place.emplace(*p.queue, allocator_);
+            if (p.asks)
+                asks.emplace(*p.asks, allocator_);
         }
     }
     std::uint32_t seconds = 0;
@@ -945,8 +950,27 @@ Error Client::problem(
         else
             error.set_retry_after(queued_refused(place, error.retry_after()));
     }
+    if (error.code() == Code::agreement_required)
+    {
+        // § 5.10; a mirror's says nothing of the server's
+        if (untrusted || status != 403)
+            error.set_code(Code::unknown, "agreement_required");
+        else
+        {
+            if (asks)
+                asks_said_ = std::move(asks);
+            held_ = !token_.empty();
+        }
+    }
     refine_signature_error(error);
     return error;
+}
+
+const ServerAsks* Client::asks() const noexcept
+{
+    if (asks_said_)
+        return &*asks_said_;
+    return handshake_ && handshake_->asks ? &*handshake_->asks : nullptr;
 }
 
 Error Client::problem(const Response& response)
@@ -1018,6 +1042,7 @@ Read<Handshake> Client::handshake(std::chrono::milliseconds within)
     if (std::ranges::find(document.versions, std::uint64_t { 1 }) == document.versions.end())
         return fail(Category::unsupported, "the server does not serve version 1 of the protocol");
     handshake_.emplace(document, allocator_);
+    asks_said_.reset();
     base_.assign(document.base);
     update_accept_schema();
     maintenance_seen(document.maintenance);

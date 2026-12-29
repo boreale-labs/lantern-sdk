@@ -234,7 +234,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 56
+define LANTERN_C_API_VERSION: 57
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -348,6 +348,8 @@ function lantern_admin_messages_get_items_at: const lantern_message*lantern_admi
 function lantern_admin_messages_get_items_count: size_t lantern_admin_messages_get_items_count(const lantern_admin_messages*value)
 function lantern_admin_messages_get_next: lantern_str lantern_admin_messages_get_next(const lantern_admin_messages*value)
 function lantern_admin_messages_get_total: bool lantern_admin_messages_get_total(const lantern_admin_messages*value, uint64_t*out)
+function lantern_admin_pairing_get_agreed_at: lantern_str lantern_admin_pairing_get_agreed_at(const lantern_admin_pairing*value, size_t index)
+function lantern_admin_pairing_get_agreed_count: size_t lantern_admin_pairing_get_agreed_count(const lantern_admin_pairing*value)
 function lantern_admin_pairing_get_app: const lantern_client_app*lantern_admin_pairing_get_app(const lantern_admin_pairing*value)
 function lantern_admin_pairing_get_code: lantern_str lantern_admin_pairing_get_code(const lantern_admin_pairing*value)
 function lantern_admin_pairing_get_created: lantern_str lantern_admin_pairing_get_created(const lantern_admin_pairing*value)
@@ -798,6 +800,7 @@ function lantern_handshake_features_get_titles: bool lantern_handshake_features_
 function lantern_handshake_free: void lantern_handshake_free(lantern_handshake*value)
 function lantern_handshake_get_about: const lantern_about*lantern_handshake_get_about(const lantern_handshake*value)
 function lantern_handshake_get_account: const lantern_handshake_account*lantern_handshake_get_account(const lantern_handshake*value)
+function lantern_handshake_get_asks: const lantern_server_asks*lantern_handshake_get_asks(const lantern_handshake*value)
 function lantern_handshake_get_auth: const lantern_handshake_auth*lantern_handshake_get_auth(const lantern_handshake*value)
 function lantern_handshake_get_base: lantern_str lantern_handshake_get_base(const lantern_handshake*value)
 function lantern_handshake_get_features: const lantern_handshake_features*lantern_handshake_get_features(const lantern_handshake*value)
@@ -1329,10 +1332,12 @@ function lantern_port_original_title_get_title_id: lantern_str lantern_port_orig
 function lantern_prefer_variant: const lantern_app*lantern_prefer_variant(const lantern_app*const*variants, size_t count)
 function lantern_prefer_variant_for_console: const lantern_app*lantern_prefer_variant_for_console(const lantern_app*const*variants, size_t count, const char*console)
 function lantern_problem_free: void lantern_problem_free(lantern_problem*value)
+function lantern_problem_get_asks: const lantern_server_asks*lantern_problem_get_asks(const lantern_problem*value)
 function lantern_problem_get_code: lantern_str lantern_problem_get_code(const lantern_problem*value)
 function lantern_problem_get_detail: lantern_str lantern_problem_get_detail(const lantern_problem*value)
 function lantern_problem_get_language: lantern_str lantern_problem_get_language(const lantern_problem*value)
 function lantern_problem_get_maintenance: const lantern_maintenance*lantern_problem_get_maintenance(const lantern_problem*value)
+function lantern_problem_get_pairing: lantern_str lantern_problem_get_pairing(const lantern_problem*value)
 function lantern_problem_get_queue: const lantern_queue_place*lantern_problem_get_queue(const lantern_problem*value)
 function lantern_problem_get_status: bool lantern_problem_get_status(const lantern_problem*value, uint64_t*out)
 function lantern_problem_get_title: lantern_str lantern_problem_get_title(const lantern_problem*value)
@@ -1526,6 +1531,9 @@ function lantern_sections_get_sections_at: const lantern_section*lantern_section
 function lantern_sections_get_sections_count: size_t lantern_sections_get_sections_count(const lantern_sections*value)
 function lantern_server_app_backups_mode: lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server*server)
 function lantern_server_approve_pairing: lantern_status lantern_server_approve_pairing(const lantern_server*server, lantern_str code, lantern_str account, const char*const*scopes, size_t scope_count, const lantern_allocator*allocator, lantern_strings**granted, lantern_error*error)
+function lantern_server_asks_get_extra_at: bool lantern_server_asks_get_extra_at(const lantern_server_asks*value, size_t index, lantern_str*key, lantern_str*json)
+function lantern_server_asks_get_extra_count: size_t lantern_server_asks_get_extra_count(const lantern_server_asks*value)
+function lantern_server_asks_get_telemetry: const lantern_telemetry_asks*lantern_server_asks_get_telemetry(const lantern_server_asks*value)
 function lantern_server_base: lantern_str lantern_server_base(const lantern_server*server)
 function lantern_server_check_open: lantern_status lantern_server_check_open(const lantern_server*server, const lantern_server_request*request, lantern_str family, lantern_str file, uint64_t length, lantern_server_response**out, lantern_error*error)
 function lantern_server_create: lantern_status lantern_server_create(const lantern_server_options*options, lantern_library*library, lantern_random*random, lantern_clock*clock, const lantern_allocator*allocator, lantern_server**out, lantern_error*error)
@@ -1688,6 +1696,17 @@ function lantern_telemetry_app_get_title_id: lantern_str lantern_telemetry_app_g
 function lantern_telemetry_app_get_type: lantern_str lantern_telemetry_app_get_type(const lantern_telemetry_app*value)
 function lantern_telemetry_app_get_version_code: bool lantern_telemetry_app_get_version_code(const lantern_telemetry_app*value, uint64_t*out)
 function lantern_telemetry_app_get_version_name: lantern_str lantern_telemetry_app_get_version_name(const lantern_telemetry_app*value)
+function lantern_telemetry_asks_get_held_from: lantern_str lantern_telemetry_asks_get_held_from(const lantern_telemetry_asks*value)
+function lantern_telemetry_asks_get_history_days: bool lantern_telemetry_asks_get_history_days(const lantern_telemetry_asks*value, uint64_t*out)
+function lantern_telemetry_asks_get_proposed_at: lantern_str lantern_telemetry_asks_get_proposed_at(const lantern_telemetry_asks*value, size_t index)
+function lantern_telemetry_asks_get_proposed_count: size_t lantern_telemetry_asks_get_proposed_count(const lantern_telemetry_asks*value)
+function lantern_telemetry_asks_get_rankings_accounts: bool lantern_telemetry_asks_get_rankings_accounts(const lantern_telemetry_asks*value, uint64_t*out)
+function lantern_telemetry_asks_get_required_at: lantern_str lantern_telemetry_asks_get_required_at(const lantern_telemetry_asks*value, size_t index)
+function lantern_telemetry_asks_get_required_count: size_t lantern_telemetry_asks_get_required_count(const lantern_telemetry_asks*value)
+function lantern_telemetry_asks_get_sections_at: lantern_str lantern_telemetry_asks_get_sections_at(const lantern_telemetry_asks*value, size_t index)
+function lantern_telemetry_asks_get_sections_count: size_t lantern_telemetry_asks_get_sections_count(const lantern_telemetry_asks*value)
+function lantern_telemetry_asks_get_uses_at: lantern_str lantern_telemetry_asks_get_uses_at(const lantern_telemetry_asks*value, size_t index)
+function lantern_telemetry_asks_get_uses_count: size_t lantern_telemetry_asks_get_uses_count(const lantern_telemetry_asks*value)
 function lantern_telemetry_draft_create: lantern_status lantern_telemetry_draft_create(const lantern_client_app_input*app, const lantern_allocator*allocator, lantern_telemetry_draft**out, lantern_error*error)
 function lantern_telemetry_draft_document: const lantern_telemetry*lantern_telemetry_draft_document(const lantern_telemetry_draft*draft)
 function lantern_telemetry_draft_free: void lantern_telemetry_draft_free(lantern_telemetry_draft*draft)
@@ -2124,6 +2143,7 @@ opaque lantern_section_period
 opaque lantern_section_sink
 opaque lantern_sections
 opaque lantern_server
+opaque lantern_server_asks
 opaque lantern_server_icon
 opaque lantern_server_line
 opaque lantern_server_maintenance
@@ -2151,6 +2171,7 @@ opaque lantern_system_decider
 opaque lantern_telemetry
 opaque lantern_telemetry_agreement
 opaque lantern_telemetry_app
+opaque lantern_telemetry_asks
 opaque lantern_telemetry_draft
 opaque lantern_telemetry_entries
 opaque lantern_telemetry_entry

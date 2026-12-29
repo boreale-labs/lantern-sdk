@@ -123,6 +123,12 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   being one; nothing leaves outside of that agreement. `ranking_of()` says which ranking a
   section is (§ 6.5). A server keeps it, with its history, for the uses its owner named and
   each user agreed to, and makes the rankings, from as many accounts as its owner chooses.
+- **What a server asks for** (§ 5.10, `asks.hpp`): the choices of telemetry that its owner proposes or
+  requires, read in the handshake before any token; the screen to show before the code where something is
+  required, `agreed` in the pairing request, no code asked for when its user refuses or when the app is older
+  than what the server asks, and a device held to it (`403` `agreement_required`). While a code is shown
+  (§ 5.2): where the pairing stands (`waiting`, `seen`, `refused`, `expired`) and the time left, counted by
+  the device's own clock.
 - **Games left for a console** (§ 23, `pickups.hpp`): what this console does with one left from elsewhere
   (`none`, `ask` or `auto`, its user's choice), those that wait for it, what became of each, and leaving some for the
   account's consoles. A pickup gives no right and skips no check.
@@ -1236,11 +1242,62 @@ if (!client->sign_in(store).value_or(false))  // nothing kept for this uid
     auto pairing   = client->start_pairing(options);
     // Show pairing->code.code, a QR code of pairing->code.verify_complete,
     // and pairing->fingerprint_view(), side by side (Annex B.6)
-    while (client->poll_pairing(*pairing, &store) == lantern::PollState::waiting)
-        sleep(pairing->wait);
+    while (client->poll_pairing(*pairing, &store) == lantern::PollState::waiting
+        && !pairing->standing.over())
+        sleep(pairing->wait);                 // and show pairing->standing and pairing->left()
 }
 client->apps();                               // signed with the device key
 ```
+
+**Where a pairing stands** (§ 5.2, Annex B.27). Each poll moves `Pairing::standing`: `waiting`, then `seen`
+once someone gave the code on the server's side, then `paired`, or how it ended: `refused`, `expired`, or
+`ended` when the server does not say (an older one never does). `Pairing::left()` is the time left to the
+code, in seconds, counted by a clock that does not jump from the `expires` of the code, then of each `202`
+that has one: show it every second, under the code and the fingerprint, which stay. A `410` is still an
+error of `poll_pairing()`, and `standing` says which end it was; once `standing.over()`, stop polling and
+offer a new code, which the app asks for only when its user presses.
+
+### What a server asks for
+
+A server's owner may **propose** a choice of telemetry (a section, a use) or **require** it: no device then
+uses the server without it (§ 5.10). The handshake says so before any token, in `asks`, and the client asks
+its user before it asks for a code ([`asks.hpp`](include/lantern/asks.hpp)):
+
+```cpp
+const lantern::TelemetrySections reads { lantern::TelemetrySection::system, lantern::TelemetrySection::play };
+auto plan = client->plan_pairing(reads);              // `reads`: the sections this app can read
+if (plan->why == lantern::PairingRefusal::older)      // it requires a choice of a later version
+    return say("This app is older than what this server asks. Update it.");
+if (plan->screen)                                     // something is required: the screen first
+{
+    // plan->screen->required: locked, "Required by this server"; ->unread: required sections this app
+    // does not read, said on their line; ->proposed: start at "Yes", "Proposed by this server";
+    // ->optional: start at "No"; ->history_days and ->rankings_accounts as on the agreement's screen
+    const lantern::TelemetryChoices accepted = ask(*plan->screen);  // nothing at all: refused
+    plan = client->plan_pairing(reads, accepted);
+    if (!plan->pair)                                  // PairingRefusal::refused: no code, nothing sent
+        return;
+}
+options.agreed = plan->agreed;                        // the required choices they agreed to, or nothing
+auto pairing   = client->start_pairing(options);
+```
+
+- A line shown as made is no agreement: nothing is agreed to, and nothing leaves, before the act that closes
+  the screen. Refusing stays one press, and sends nothing, not even the refusal.
+- `start_pairing()` asks a server that requires something for a code only with `agreed`
+  (`Reason::agreement_needed` otherwise, and nothing sent), and never one that requires what this library
+  does not know (`Reason::asks_older`). `agreed` goes to no server that requires nothing.
+- Once paired, ask for telemetry as before ([Telemetry](#telemetry)): `plan_telemetry()` then
+  `TelemetryPlan::answered()` with what its user accepted on that screen, and send the first document at
+  once. Each app of a console keeps its own agreement, even where they share a token.
+- A server answers `403` `agreement_required` (`Code::agreement_required`) to a pairing without what it
+  requires, and may **hold** a device that no longer meets it: every call then fails with that code but the
+  handshake, the account and telemetry. `Client::held()` says so and `Client::asks()` what it requires now;
+  the app calls nothing else, says which choice the server requires and where to agree again, and does not
+  ask by itself. `asks()->telemetry->held_from` is the time from which the server holds the devices paired
+  before a choice became required (`parse_sync_time()` reads it).
+- Before its user stops a required choice, the app says that this server requires it and that the app will
+  no longer use the server (Annex B.18); stopping stays as easy.
 
 An invitation's link gives its code and the server's whole fingerprint:
 
@@ -2079,8 +2136,8 @@ An `Error` has:
   and `effective_code()`, the code to act on: the server's, or the one its
   status implies (§ 12); draft 0.4's `key_required`, `signature_required`,
   `signature_invalid`, `signature_expired` and `signature_replayed`, and
-  draft 0.5's `precondition_failed` (412) and draft 0.11's `maintenance`
-  and `queued` (503) included;
+  draft 0.5's `precondition_failed` (412), draft 0.11's `maintenance`
+  and `queued` (503) and `agreement_required` (403, § 5.10) included;
 - `detail()` and `title()`, for people, bounded and without control
   characters, and `retry_after()`.
 
@@ -2199,6 +2256,9 @@ if (done)
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
+- **The server's side of what a server asks for** (§ 5.10, § 5.2): `lantern::Server` gives no `asks`, takes no
+  `agreed`, holds no device and says nothing in a `202`; the client reads them all (see
+  [What a server asks for](#what-a-server-asks-for)).
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

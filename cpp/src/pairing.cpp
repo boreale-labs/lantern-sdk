@@ -41,6 +41,30 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
         return fail(
             Category::usage, "an app's name and version are 1 to 512 bytes without control characters");
 
+    // § 5.10: where the server requires something, its user answered first, or no code is asked for
+    const AsksRead asked = read_asks(handshake_->asks ? &*handshake_->asks : nullptr);
+    if (asked.older)
+    {
+        Error error = Error::make(Category::unsupported,
+            "the server requires a choice this version does not know: update the app (SPEC.md 5.10)");
+        error.set_reason(Reason::asks_older);
+        return std::unexpected(error);
+    }
+    if (!asked.required.empty())
+    {
+        if (!options.agreed)
+        {
+            Error error = Error::make(Category::usage,
+                "the server requires choices of telemetry: ask its user first, see asks.hpp (SPEC.md 5.10)");
+            error.set_reason(Reason::agreement_needed);
+            return std::unexpected(error);
+        }
+        if (!asked.required.includes(*options.agreed) || !options.agreed->uses.includes(asked.required.uses))
+            return fail(Category::usage,
+                "`agreed` is the required choices its user agreed to, every required use among them: "
+                "PairingPlan::agreed (SPEC.md 5.10)");
+    }
+
     Pairing pairing(allocator_);
     PairingRequest request(allocator_);
     request.device.assign(options.device);
@@ -49,6 +73,20 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
     request.invitation.assign(options.invitation);
     if (options.app != nullptr)
         request.app.emplace(*options.app, allocator_);
+    if (!asked.required.empty())
+    {
+        // L-5.10-72: to a server that requires something alone, in the specification's order
+        for (const TelemetrySection section : telemetry_sections)
+        {
+            if (options.agreed->sections.contains(section))
+                request.agreed.emplace_back(telemetry_word(section));
+        }
+        for (const TelemetryUse use : telemetry_uses)
+        {
+            if (options.agreed->uses.contains(use))
+                request.agreed.emplace_back(telemetry_word(use));
+        }
+    }
     if (options.bind_key)
     {
         if (random_ == nullptr)
@@ -71,7 +109,10 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
     call.url       = *url;
     call.body      = bytes_of(body);
     call.anonymous = true;
-    auto code      = read<PairingCode>(call, read_pairing_code);
+    // A refusal here says nothing of the token this client may hold already
+    const bool held = held_;
+    auto code       = read<PairingCode>(call, read_pairing_code);
+    held_           = held;
     if (!code)
         return std::unexpected(code.error());
     if (!*code)
@@ -113,8 +154,20 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
             trust_->pin(*pairing.spki);
     }
     pairing.wait = static_cast<std::uint32_t>(std::clamp<std::uint64_t>(document.interval, 1, max_interval));
-    pairing.code = std::move(document);
+    // L-5.2-21: the time left is counted from here, by a clock that does not jump
+    pairing.countdown.take(
+        static_cast<std::uint32_t>(std::min<std::uint64_t>(document.expires, max_pairing_seconds)));
+    pairing.standing = { PairingStage::waiting, pairing.countdown.left() };
+    pairing.code     = std::move(document);
     return pairing;
+}
+
+Result<PairingPlan> Client::plan_pairing(
+    TelemetrySections reads, const std::optional<TelemetryChoices>& answer) const
+{
+    if (!handshake_)
+        return fail(Category::usage, "no handshake yet: call handshake() first");
+    return lantern::plan_pairing(handshake_->asks ? &*handshake_->asks : nullptr, reads, answer);
 }
 
 Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
@@ -159,8 +212,18 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
         pairing.wait = *pairing.usual_wait;
         pairing.usual_wait.reset();
     }
-    if (response->status == 202)
-        return PollState::waiting;
+    if (response->status == 202 || response->status == 410)
+    {
+        // § 5.2: where it stands and the seconds left, when the server says them; a 410, which end it was
+        const auto now   = std::chrono::steady_clock::now();
+        pairing.standing = pairing_standing(response->status, response->body, pairing.countdown.left(now));
+        if (response->status == 202 && pairing.standing.left)
+            pairing.countdown.take(*pairing.standing.left, now);
+        else if (pairing.standing.over())
+            pairing.countdown.stop();
+        if (response->status == 202)
+            return PollState::waiting;
+    }
     if (response->status == 429)
     {
         // RFC 8628's slow_down: poll less often, and at least as late as asked
@@ -204,6 +267,8 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
         if (auto kept = store->store(uid, credentials); !kept)
             return std::unexpected(kept.error());
     }
+    pairing.standing = { PairingStage::paired, std::nullopt };
+    pairing.countdown.stop();
     return PollState::paired;
 }
 
