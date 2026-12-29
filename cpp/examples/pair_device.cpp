@@ -73,18 +73,18 @@ const char* words(lantern::PairingStage stage)
 {
     switch (stage)
     {
-    case lantern::PairingStage::waiting:
-        return "waiting for the code to be entered on the server's page";
-    case lantern::PairingStage::seen:
-        return "code entered: approve this device on the server's page";
-    case lantern::PairingStage::paired:
-        return "connected";
-    case lantern::PairingStage::refused:
-        return "refused on the server";
-    case lantern::PairingStage::expired:
-        return "this code expired";
-    case lantern::PairingStage::ended:
-        break;
+        case lantern::PairingStage::waiting:
+            return "waiting for the code to be entered on the server's page";
+        case lantern::PairingStage::seen:
+            return "code entered: approve this device on the server's page";
+        case lantern::PairingStage::paired:
+            return "connected";
+        case lantern::PairingStage::refused:
+            return "refused on the server";
+        case lantern::PairingStage::expired:
+            return "this code expired";
+        case lantern::PairingStage::ended:
+            break;
     }
     return "this code is no longer good";
 }
