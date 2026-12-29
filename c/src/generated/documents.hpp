@@ -249,6 +249,40 @@ inline lantern_handshake_offline* wrap_mutable(lantern::HandshakeOffline* value)
     return reinterpret_cast<lantern_handshake_offline*>(value);
 }
 
+inline const lantern::HandshakeAsksTelemetry* as(const lantern_handshake_asks_telemetry* value) noexcept
+{
+    return reinterpret_cast<const lantern::HandshakeAsksTelemetry*>(value);
+}
+inline lantern::HandshakeAsksTelemetry* as_mutable(lantern_handshake_asks_telemetry* value) noexcept
+{
+    return reinterpret_cast<lantern::HandshakeAsksTelemetry*>(value);
+}
+inline const lantern_handshake_asks_telemetry* wrap(const lantern::HandshakeAsksTelemetry* value) noexcept
+{
+    return reinterpret_cast<const lantern_handshake_asks_telemetry*>(value);
+}
+inline lantern_handshake_asks_telemetry* wrap_mutable(lantern::HandshakeAsksTelemetry* value) noexcept
+{
+    return reinterpret_cast<lantern_handshake_asks_telemetry*>(value);
+}
+
+inline const lantern::HandshakeAsks* as(const lantern_handshake_asks* value) noexcept
+{
+    return reinterpret_cast<const lantern::HandshakeAsks*>(value);
+}
+inline lantern::HandshakeAsks* as_mutable(lantern_handshake_asks* value) noexcept
+{
+    return reinterpret_cast<lantern::HandshakeAsks*>(value);
+}
+inline const lantern_handshake_asks* wrap(const lantern::HandshakeAsks* value) noexcept
+{
+    return reinterpret_cast<const lantern_handshake_asks*>(value);
+}
+inline lantern_handshake_asks* wrap_mutable(lantern::HandshakeAsks* value) noexcept
+{
+    return reinterpret_cast<lantern_handshake_asks*>(value);
+}
+
 inline const lantern::Handshake* as(const lantern_handshake* value) noexcept
 {
     return reinterpret_cast<const lantern::Handshake*>(value);
@@ -1046,6 +1080,23 @@ inline const lantern_queue_place* wrap(const lantern::QueuePlace* value) noexcep
 inline lantern_queue_place* wrap_mutable(lantern::QueuePlace* value) noexcept
 {
     return reinterpret_cast<lantern_queue_place*>(value);
+}
+
+inline const lantern::ProblemAsks* as(const lantern_problem_asks* value) noexcept
+{
+    return reinterpret_cast<const lantern::ProblemAsks*>(value);
+}
+inline lantern::ProblemAsks* as_mutable(lantern_problem_asks* value) noexcept
+{
+    return reinterpret_cast<lantern::ProblemAsks*>(value);
+}
+inline const lantern_problem_asks* wrap(const lantern::ProblemAsks* value) noexcept
+{
+    return reinterpret_cast<const lantern_problem_asks*>(value);
+}
+inline lantern_problem_asks* wrap_mutable(lantern::ProblemAsks* value) noexcept
+{
+    return reinterpret_cast<lantern_problem_asks*>(value);
 }
 
 inline const lantern::Problem* as(const lantern_problem* value) noexcept

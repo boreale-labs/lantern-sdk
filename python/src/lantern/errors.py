@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 
 from lantern._base import DocumentError, LanternError
-from lantern._generated.models import ERROR_CODES, Maintenance, Problem, QueuePlace
+from lantern._generated.models import ERROR_CODES, Asks, Maintenance, Problem, QueuePlace
 from lantern.limits import load_json, printable
 from lantern.line import RETRY as QUEUE_RETRY
 from lantern.line import read_place
@@ -32,6 +32,7 @@ from lantern.vocabulary import decimal_text
 
 __all__ = [
     "AccountFrozen",
+    "AgreementRequired",
     "BadRequest",
     "Conflict",
     "DocumentError",
@@ -42,6 +43,7 @@ __all__ = [
     "IntegrityError",
     "LanternError",
     "NewerSchema",
+    "NotAgreed",
     "NotFound",
     "PinMismatch",
     "PreconditionFailed",
@@ -137,6 +139,32 @@ class Forbidden(ProblemError):
 
 class AccountFrozen(Forbidden):
     """403 `account_frozen`: the account may do nothing for now."""
+
+
+class AgreementRequired(Forbidden):
+    """403 `agreement_required` (SPEC.md § 5.10): a pairing without what the server requires, or a device that no
+    longer meets it. `asks` is what the server asks for, as its handshake gives it (lantern.asks.read_asks() reads
+    it), None when the answer had none. An app that gets it calls nothing of that server but the handshake, the
+    account's routes (§ 5.8) and telemetry, says which choice the server requires and where to agree again, and does
+    not ask by itself (L-5.10-80)."""
+
+    def __init__(self, status: int, problem: Problem | None = None, headers: Mapping[str, str] | None = None) -> None:
+        super().__init__(status, problem, headers)
+        self.asks: Asks | None = problem.asks if problem is not None else None
+
+
+class NotAgreed(LanternError):
+    """No code was asked for, and nothing was sent (L-5.10-70, L-5.10-71): the server requires choices that its
+    user did not agree to (`why` is `refused`: ask them first, lantern.asks.pairing_plan()), or one that this
+    version does not know (`older`: say that the app is older than what this server asks)."""
+
+    def __init__(self, why: str) -> None:
+        self.why = why
+        super().__init__(
+            "this server requires a choice that this version does not know: update the app"
+            if why == "older"
+            else "this server requires choices that its user has not agreed to: ask before pairing"
+        )
 
 
 class NotFound(ProblemError):
@@ -307,6 +335,8 @@ def problem_error(status: int, body: bytes, headers: Mapping[str, str] | None = 
     cls = _BY_STATUS.get(status) or (ServerError if status >= 500 else ProblemError)
     if cls is Forbidden and problem is not None and problem.code == "account_frozen":
         cls = AccountFrozen
+    if cls is Forbidden and problem is not None and problem.code == "agreement_required":
+        cls = AgreementRequired
     if cls is Unauthorized and problem is not None and problem.code in _SIGNATURE_ERRORS:
         cls = _SIGNATURE_ERRORS[problem.code]
     if cls is Unavailable and problem is not None and problem.code == "maintenance":

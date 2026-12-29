@@ -74,6 +74,7 @@ const List<String> errorCodes = <String>[
   'signature_replayed',
   'forbidden',
   'account_frozen',
+  'agreement_required',
   'not_found',
   'conflict',
   'gone',
@@ -1727,13 +1728,13 @@ final class AdminPairings {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e21 in f1) e21.toJson()];
+    out['items'] = [for (final e22 in f1) e22.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e22? => e22, _ => null };
+    out['next'] = switch (f3) { final e23? => e23, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -1751,6 +1752,7 @@ final class AdminPairing {
   final String? created;
   final String expires;
   final ClientApp? app;
+  final List<String>? agreed;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -1763,10 +1765,11 @@ final class AdminPairing {
     this.created,
     required this.expires,
     this.app,
+    this.agreed,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'id', 'code', 'device', 'scopes', 'key', 'created', 'expires', 'app'};
+  static const Set<String> keys = <String>{'id', 'code', 'device', 'scopes', 'key', 'created', 'expires', 'app', 'agreed'};
 
   factory AdminPairing.fromJson(Object? data, [String where = 'AdminPairing']) {
     final o = asObject(data, where);
@@ -1779,6 +1782,7 @@ final class AdminPairing {
       created: opt<String>(o, 'created', where, asString),
       expires: req<String>(o, 'expires', where, asString),
       app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
+      agreed: opt<List<String>>(o, 'agreed', where, (v, w) => asList<String>(v, w, asString)),
       extra: extras(o, keys),
     );
   }
@@ -1807,6 +1811,10 @@ final class AdminPairing {
     final f7 = app;
     if (f7 != null) {
       out['app'] = f7.toJson();
+    }
+    final f8 = agreed;
+    if (f8 != null) {
+      out['agreed'] = [for (final e21 in f8) e21];
     }
     out.addAll(extra);
     return out;
@@ -1900,13 +1908,13 @@ final class AdminRequests {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e23 in f1) e23.toJson()];
+    out['items'] = [for (final e24 in f1) e24.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e24? => e24, _ => null };
+    out['next'] = switch (f3) { final e25? => e25, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -2050,7 +2058,7 @@ final class AdminUser {
     final f2 = state;
     out['state'] = f2;
     final f3 = scopes;
-    out['scopes'] = [for (final e25 in f3) e25];
+    out['scopes'] = [for (final e26 in f3) e26];
     final f4 = devices;
     if (f4 != null) {
       out['devices'] = f4;
@@ -2106,7 +2114,7 @@ final class AdminUserCreate {
     final f1 = name;
     out['name'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e26 in f2) e26];
+    out['scopes'] = [for (final e27 in f2) e27];
     final f3 = state;
     if (f3 != null) {
       out['state'] = f3;
@@ -2158,7 +2166,7 @@ final class AdminUserUpdate {
     }
     final f2 = scopes;
     if (f2 != null) {
-      out['scopes'] = [for (final e27 in f2) e27];
+      out['scopes'] = [for (final e28 in f2) e28];
     }
     out.addAll(extra);
     return out;
@@ -2205,13 +2213,13 @@ final class AdminUsers {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e28 in f1) e28.toJson()];
+    out['items'] = [for (final e29 in f1) e29.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e29? => e29, _ => null };
+    out['next'] = switch (f3) { final e30? => e30, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -2373,13 +2381,13 @@ final class AppBackups {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e30 in f1) e30.toJson()];
+    out['items'] = [for (final e31 in f1) e31.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e31? => e31, _ => null };
+    out['next'] = switch (f3) { final e32? => e32, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -2423,13 +2431,13 @@ final class AppsPage {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e36 in f1) e36.toJson()];
+    out['items'] = [for (final e37 in f1) e37.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e37? => e37, _ => null };
+    out['next'] = switch (f3) { final e38? => e38, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -2547,11 +2555,11 @@ final class App {
     out['format'] = f9;
     final f10 = requires;
     if (f10 != null) {
-      out['requires'] = [for (final e32 in f10) e32];
+      out['requires'] = [for (final e33 in f10) e33];
     }
     final f11 = includes;
     if (f11 != null) {
-      out['includes'] = [for (final e33 in f11) e33.toJson()];
+      out['includes'] = [for (final e34 in f11) e34.toJson()];
     }
     final f12 = sha256;
     out['sha256'] = f12;
@@ -2575,7 +2583,7 @@ final class App {
     }
     final f18 = mirrors;
     if (f18 != null) {
-      out['mirrors'] = [for (final e34 in f18) e34.toJson()];
+      out['mirrors'] = [for (final e35 in f18) e35.toJson()];
     }
     final f19 = chunks;
     if (f19 != null) {
@@ -2583,7 +2591,7 @@ final class App {
     }
     final f20 = consoles;
     if (f20 != null) {
-      out['consoles'] = [for (final e35 in f20) e35];
+      out['consoles'] = [for (final e36 in f20) e36];
     }
     out.addAll(extra);
     return out;
@@ -2783,14 +2791,14 @@ final class Changes {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = added;
-    out['added'] = [for (final e38 in f1) e38.toJson()];
+    out['added'] = [for (final e39 in f1) e39.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e39 in f2) e39];
+    out['removed'] = [for (final e40 in f2) e40];
     final f3 = since;
     out['since'] = f3;
     final f4 = events;
     if (f4 != null) {
-      out['events'] = [for (final e40 in f4) e40.toJson()];
+      out['events'] = [for (final e41 in f4) e41.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -3062,7 +3070,7 @@ final class CheatSets {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = cheats;
-    out['cheats'] = [for (final e41 in f1) e41.toJson()];
+    out['cheats'] = [for (final e42 in f1) e42.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -3115,7 +3123,7 @@ final class ChunkIndex {
     final f3 = chunker;
     out['chunker'] = f3.toJson();
     final f4 = chunks;
-    out['chunks'] = [for (final e43 in f4) [for (final e42 in e43) e42]];
+    out['chunks'] = [for (final e44 in f4) [for (final e43 in e44) e43]];
     out.addAll(extra);
     return out;
   }
@@ -3207,7 +3215,7 @@ final class CompanionInvitation {
     final f2 = code;
     out['code'] = f2;
     final f3 = scopes;
-    out['scopes'] = [for (final e44 in f3) e44];
+    out['scopes'] = [for (final e45 in f3) e45];
     final f4 = ratingCap;
     if (f4 != null) {
       out['rating_cap'] = f4.toJson();
@@ -3251,7 +3259,7 @@ final class Companions {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e46 in f1) e46.toJson()];
+    out['items'] = [for (final e47 in f1) e47.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -3297,7 +3305,7 @@ final class Companion {
     final f1 = name;
     out['name'] = f1;
     final f2 = urls;
-    out['urls'] = [for (final e45 in f2) e45];
+    out['urls'] = [for (final e46 in f2) e46];
     final f3 = spki;
     if (f3 != null) {
       out['spki'] = f3;
@@ -3364,7 +3372,7 @@ final class Discovery {
     final f5 = base;
     out['base'] = f5;
     final f6 = versions;
-    out['versions'] = [for (final e47 in f6) e47];
+    out['versions'] = [for (final e48 in f6) e48];
     out.addAll(extra);
     return out;
   }
@@ -3444,7 +3452,7 @@ final class DiscoveryPeer {
     final f8 = slots;
     out['slots'] = f8;
     final f9 = servers;
-    out['servers'] = [for (final e48 in f9) e48];
+    out['servers'] = [for (final e49 in f9) e49];
     out.addAll(extra);
     return out;
   }
@@ -3548,7 +3556,7 @@ final class Grant {
     out['expires'] = f4;
     final f5 = sources;
     if (f5 != null) {
-      out['sources'] = [for (final e49 in f5) e49.toJson()];
+      out['sources'] = [for (final e50 in f5) e50.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -3626,6 +3634,7 @@ final class Handshake {
   final Maintenance? maintenance;
   final List<String>? pages;
   final HandshakeOffline? offline;
+  final Asks? asks;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -3650,10 +3659,11 @@ final class Handshake {
     this.maintenance,
     this.pages,
     this.offline,
+    this.asks,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'uid', 'name', 'software', 'base', 'versions', 'platforms', 'motd', 'account', 'features', 'limits', 'language', 'auth', 'peers', 'static', 'about', 'telemetry', 'maintenance', 'pages', 'offline'};
+  static const Set<String> keys = <String>{'schema', 'uid', 'name', 'software', 'base', 'versions', 'platforms', 'motd', 'account', 'features', 'limits', 'language', 'auth', 'peers', 'static', 'about', 'telemetry', 'maintenance', 'pages', 'offline', 'asks'};
 
   factory Handshake.fromJson(Object? data, [String where = 'Handshake']) {
     final o = asObject(data, where);
@@ -3678,6 +3688,7 @@ final class Handshake {
       maintenance: opt<Maintenance>(o, 'maintenance', where, lenient(Maintenance.fromJson)),
       pages: opt<List<String>>(o, 'pages', where, (v, w) => asList<String>(v, w, asString)),
       offline: opt<HandshakeOffline>(o, 'offline', where, HandshakeOffline.fromJson),
+      asks: opt<Asks>(o, 'asks', where, Asks.fromJson),
       extra: extras(o, keys),
     );
   }
@@ -3698,9 +3709,9 @@ final class Handshake {
     final f4 = base;
     out['base'] = f4;
     final f5 = versions;
-    out['versions'] = [for (final e50 in f5) e50];
+    out['versions'] = [for (final e51 in f5) e51];
     final f6 = platforms;
-    out['platforms'] = [for (final e51 in f6) e51];
+    out['platforms'] = [for (final e52 in f6) e52];
     final f7 = motd;
     if (f7 != null) {
       out['motd'] = f7;
@@ -3708,7 +3719,7 @@ final class Handshake {
     final f8 = account;
     out['account'] = f8.toJson();
     final f9 = features;
-    out['features'] = {for (final e53 in f9.entries) e53.key: e53.value};
+    out['features'] = {for (final e54 in f9.entries) e54.key: e54.value};
     final f10 = limits;
     if (f10 != null) {
       out['limits'] = f10.toJson();
@@ -3743,11 +3754,15 @@ final class Handshake {
     }
     final f18 = pages;
     if (f18 != null) {
-      out['pages'] = [for (final e60 in f18) e60];
+      out['pages'] = [for (final e61 in f18) e61];
     }
     final f19 = offline;
     if (f19 != null) {
       out['offline'] = f19.toJson();
+    }
+    final f20 = asks;
+    if (f20 != null) {
+      out['asks'] = f20.toJson();
     }
     out.addAll(extra);
     return out;
@@ -3841,7 +3856,7 @@ final class Account {
     final f1 = state;
     out['state'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e52 in f2) e52];
+    out['scopes'] = [for (final e53 in f2) e53];
     final f3 = bound;
     if (f3 != null) {
       out['bound'] = f3;
@@ -4026,15 +4041,15 @@ final class Limits {
     }
     final f14 = messageLevels;
     if (f14 != null) {
-      out['message_levels'] = [for (final e54 in f14) e54];
+      out['message_levels'] = [for (final e55 in f14) e55];
     }
     final f15 = messageDisplays;
     if (f15 != null) {
-      out['message_displays'] = [for (final e55 in f15) e55];
+      out['message_displays'] = [for (final e56 in f15) e56];
     }
     final f16 = messageActions;
     if (f16 != null) {
-      out['message_actions'] = [for (final e56 in f16) e56];
+      out['message_actions'] = [for (final e57 in f16) e57];
     }
     final f17 = messageRich;
     if (f17 != null) {
@@ -4391,9 +4406,9 @@ final class HandshakeTelemetry {
   Map<String, Object?> toJson() {
     final out = <String, Object?>{};
     final f0 = sections;
-    out['sections'] = [for (final e57 in f0) e57];
+    out['sections'] = [for (final e58 in f0) e58];
     final f1 = uses;
-    out['uses'] = [for (final e58 in f1) e58];
+    out['uses'] = [for (final e59 in f1) e59];
     out.addAll(extra);
     return out;
   }
@@ -4456,7 +4471,7 @@ final class Maintenance {
     }
     final f4 = open;
     if (f4 != null) {
-      out['open'] = [for (final e59 in f4) e59];
+      out['open'] = [for (final e60 in f4) e60];
     }
     final f5 = retry;
     if (f5 != null) {
@@ -4501,6 +4516,110 @@ final class HandshakeOffline {
     final f1 = peers;
     if (f1 != null) {
       out['peers'] = f1;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// What a server proposes to every device, and requires of it before it pairs (SPEC.md § 4.2, § 5.10): the same for every caller, with or without a token.
+///
+/// From `common.json#/$defs/asks`.
+final class Asks {
+  final TelemetryAsks? telemetry;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const Asks({
+    this.telemetry,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'telemetry'};
+
+  factory Asks.fromJson(Object? data, [String where = 'Asks']) {
+    final o = asObject(data, where);
+    return Asks(
+      telemetry: opt<TelemetryAsks>(o, 'telemetry', where, TelemetryAsks.fromJson),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = telemetry;
+    if (f0 != null) {
+      out['telemetry'] = f0.toJson();
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// The sections and uses of telemetry that a server proposes and requires (SPEC.md § 5.10).
+///
+/// From `common.json#/$defs/telemetry_asks`.
+final class TelemetryAsks {
+  final List<String> sections;
+  final List<String> uses;
+  final List<String> required;
+  final List<String> proposed;
+  final int? historyDays;
+  final int? rankingsAccounts;
+  final String? heldFrom;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const TelemetryAsks({
+    required this.sections,
+    required this.uses,
+    required this.required,
+    required this.proposed,
+    this.historyDays,
+    this.rankingsAccounts,
+    this.heldFrom,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'sections', 'uses', 'required', 'proposed', 'history_days', 'rankings_accounts', 'held_from'};
+
+  factory TelemetryAsks.fromJson(Object? data, [String where = 'TelemetryAsks']) {
+    final o = asObject(data, where);
+    return TelemetryAsks(
+      sections: req<List<String>>(o, 'sections', where, (v, w) => asList<String>(v, w, asString)),
+      uses: req<List<String>>(o, 'uses', where, (v, w) => asList<String>(v, w, asString)),
+      required: req<List<String>>(o, 'required', where, (v, w) => asList<String>(v, w, asString)),
+      proposed: req<List<String>>(o, 'proposed', where, (v, w) => asList<String>(v, w, asString)),
+      historyDays: opt<int>(o, 'history_days', where, asInt),
+      rankingsAccounts: opt<int>(o, 'rankings_accounts', where, asInt),
+      heldFrom: opt<String>(o, 'held_from', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = sections;
+    out['sections'] = [for (final e62 in f0) e62];
+    final f1 = uses;
+    out['uses'] = [for (final e63 in f1) e63];
+    final f2 = required;
+    out['required'] = [for (final e64 in f2) e64];
+    final f3 = proposed;
+    out['proposed'] = [for (final e65 in f3) e65];
+    final f4 = historyDays;
+    if (f4 != null) {
+      out['history_days'] = f4;
+    }
+    final f5 = rankingsAccounts;
+    if (f5 != null) {
+      out['rankings_accounts'] = f5;
+    }
+    final f6 = heldFrom;
+    if (f6 != null) {
+      out['held_from'] = f6;
     }
     out.addAll(extra);
     return out;
@@ -4638,11 +4757,11 @@ final class Homebrew {
     }
     final f7 = genres;
     if (f7 != null) {
-      out['genres'] = [for (final e61 in f7) e61];
+      out['genres'] = [for (final e66 in f7) e66];
     }
     final f8 = tags;
     if (f8 != null) {
-      out['tags'] = [for (final e62 in f8) e62];
+      out['tags'] = [for (final e67 in f8) e67];
     }
     final f9 = version;
     out['version'] = f9;
@@ -4678,7 +4797,7 @@ final class Homebrew {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e63 in f18) e63.toJson()];
+      out['screenshots'] = [for (final e68 in f18) e68.toJson()];
     }
     final f19 = requires;
     if (f19 != null) {
@@ -4692,11 +4811,11 @@ final class Homebrew {
     out['package'] = f21.toJson();
     final f22 = packages;
     if (f22 != null) {
-      out['packages'] = [for (final e71 in f22) e71.toJson()];
+      out['packages'] = [for (final e76 in f22) e76.toJson()];
     }
     final f23 = consolePackages;
     if (f23 != null) {
-      out['console_packages'] = [for (final e72 in f23) e72.toJson()];
+      out['console_packages'] = [for (final e77 in f23) e77.toJson()];
     }
     final f24 = signature;
     if (f24 != null) {
@@ -4712,7 +4831,7 @@ final class Homebrew {
     }
     final f27 = ratings;
     if (f27 != null) {
-      out['ratings'] = [for (final e78 in f27) e78.toJson()];
+      out['ratings'] = [for (final e83 in f27) e83.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -4830,15 +4949,15 @@ final class Requires {
     out['text'] = f0;
     final f1 = min;
     if (f1 != null) {
-      out['min'] = {for (final e64 in f1.entries) e64.key: e64.value};
+      out['min'] = {for (final e69 in f1.entries) e69.key: e69.value};
     }
     final f2 = gpu;
     if (f2 != null) {
-      out['gpu'] = [for (final e65 in f2) e65];
+      out['gpu'] = [for (final e70 in f2) e70];
     }
     final f3 = homebrew;
     if (f3 != null) {
-      out['homebrew'] = [for (final e66 in f3) e66.toJson()];
+      out['homebrew'] = [for (final e71 in f3) e71.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -4964,11 +5083,11 @@ final class Package {
     }
     final f6 = manifest;
     if (f6 != null) {
-      out['manifest'] = [for (final e67 in f6) e67.toJson()];
+      out['manifest'] = [for (final e72 in f6) e72.toJson()];
     }
     final f7 = arch;
     if (f7 != null) {
-      out['arch'] = [for (final e68 in f7) e68];
+      out['arch'] = [for (final e73 in f7) e73];
     }
     final f8 = signature;
     if (f8 != null) {
@@ -4984,7 +5103,7 @@ final class Package {
     }
     final f11 = mirrors;
     if (f11 != null) {
-      out['mirrors'] = [for (final e69 in f11) e69.toJson()];
+      out['mirrors'] = [for (final e74 in f11) e74.toJson()];
     }
     final f12 = chunks;
     if (f12 != null) {
@@ -4992,7 +5111,7 @@ final class Package {
     }
     final f13 = consoles;
     if (f13 != null) {
-      out['consoles'] = [for (final e70 in f13) e70];
+      out['consoles'] = [for (final e75 in f13) e75];
     }
     out.addAll(extra);
     return out;
@@ -5132,7 +5251,7 @@ final class Port {
     final f3 = assets;
     out['assets'] = f3;
     final f4 = requiresData;
-    out['requires_data'] = [for (final e77 in f4) e77.toJson()];
+    out['requires_data'] = [for (final e82 in f4) e82.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -5194,7 +5313,7 @@ final class PortOriginal {
     }
     final f3 = stores;
     if (f3 != null) {
-      out['stores'] = [for (final e73 in f3) e73.toJson()];
+      out['stores'] = [for (final e78 in f3) e78.toJson()];
     }
     final f4 = title;
     if (f4 != null) {
@@ -5388,7 +5507,7 @@ final class RequiredFile implements RequiredData {
     }
     final f2 = accept;
     if (f2 != null) {
-      out['accept'] = [for (final e74 in f2) e74.toJson()];
+      out['accept'] = [for (final e79 in f2) e79.toJson()];
     }
     final f3 = hint;
     out['hint'] = f3;
@@ -5485,7 +5604,7 @@ final class RequiredDataGroup implements RequiredData {
   Map<String, Object?> toJson() {
     final out = <String, Object?>{};
     final f0 = oneOf;
-    out['one_of'] = [for (final e76 in f0) [for (final e75 in e76) e75.toJson()]];
+    out['one_of'] = [for (final e81 in f0) [for (final e80 in e81) e80.toJson()]];
     final f1 = optional;
     if (f1 != null) {
       out['optional'] = f1;
@@ -5571,13 +5690,13 @@ final class HomebrewPage {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e79 in f1) e79.toJson()];
+    out['items'] = [for (final e84 in f1) e84.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e80? => e80, _ => null };
+    out['next'] = switch (f3) { final e85? => e85, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -5615,7 +5734,7 @@ final class HomebrewUpdatesRequest {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = installed;
-    out['installed'] = [for (final e81 in f1) e81.toJson()];
+    out['installed'] = [for (final e86 in f1) e86.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -5731,7 +5850,7 @@ final class Invitation {
     final f4 = user;
     out['user'] = f4;
     final f5 = scopes;
-    out['scopes'] = [for (final e82 in f5) e82];
+    out['scopes'] = [for (final e87 in f5) e87];
     final f6 = expires;
     out['expires'] = f6;
     final f7 = devices;
@@ -5806,7 +5925,7 @@ final class InvitationCreate {
     final f1 = user;
     out['user'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e83 in f2) e83];
+    out['scopes'] = [for (final e88 in f2) e88];
     final f3 = expires;
     out['expires'] = f3;
     final f4 = devices;
@@ -5864,13 +5983,13 @@ final class Invitations {
       out['schema'] = f0;
     }
     final f1 = items;
-    out['items'] = [for (final e84 in f1) e84.toJson()];
+    out['items'] = [for (final e89 in f1) e89.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e85? => e85, _ => null };
+    out['next'] = switch (f3) { final e90? => e90, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -6018,7 +6137,7 @@ final class MessageRead {
     }
     final f2 = seen;
     if (f2 != null) {
-      out['seen'] = [for (final e86 in f2) e86];
+      out['seen'] = [for (final e91 in f2) e91];
     }
     out.addAll(extra);
     return out;
@@ -6069,7 +6188,7 @@ final class Messages {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e87 in f1) e87.toJson()];
+    out['items'] = [for (final e92 in f1) e92.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
@@ -6081,7 +6200,7 @@ final class Messages {
       out['unread_quiet'] = f4;
     }
     final f5 = next;
-    out['next'] = switch (f5) { final e88? => e88, _ => null };
+    out['next'] = switch (f5) { final e93? => e93, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -6128,16 +6247,16 @@ final class MissingRequest {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = installed;
-    out['installed'] = [for (final e89 in f1) e89.toJson()];
+    out['installed'] = [for (final e94 in f1) e94.toJson()];
     final f2 = want;
-    out['want'] = [for (final e90 in f2) e90];
+    out['want'] = [for (final e95 in f2) e95];
     final f3 = formats;
     if (f3 != null) {
-      out['formats'] = [for (final e91 in f3) e91];
+      out['formats'] = [for (final e96 in f3) e96];
     }
     final f4 = satisfies;
     if (f4 != null) {
-      out['satisfies'] = [for (final e92 in f4) e92];
+      out['satisfies'] = [for (final e97 in f4) e97];
     }
     out.addAll(extra);
     return out;
@@ -6230,7 +6349,7 @@ final class Offline {
     out['files'] = f3.toJson();
     final f4 = mirrors;
     if (f4 != null) {
-      out['mirrors'] = [for (final e93 in f4) e93.toJson()];
+      out['mirrors'] = [for (final e98 in f4) e98.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -6435,7 +6554,7 @@ final class OfflineFiles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = files;
-    out['files'] = [for (final e94 in f1) e94];
+    out['files'] = [for (final e99 in f1) e99];
     out.addAll(extra);
     return out;
   }
@@ -6494,9 +6613,9 @@ final class OfflineWithdrawn {
     final f3 = iat;
     out['iat'] = f3;
     final f4 = keys_;
-    out['keys'] = [for (final e96 in f4) [for (final e95 in e96) e95]];
+    out['keys'] = [for (final e101 in f4) [for (final e100 in e101) e100]];
     final f5 = files;
-    out['files'] = [for (final e98 in f5) [for (final e97 in e98) e97]];
+    out['files'] = [for (final e103 in f5) [for (final e102 in e103) e102]];
     final f6 = signature;
     out['signature'] = f6;
     out.addAll(extra);
@@ -6577,6 +6696,7 @@ final class PairingRequest {
   final DeviceKey? key;
   final String? invitation;
   final ClientApp? app;
+  final List<String>? agreed;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -6587,10 +6707,11 @@ final class PairingRequest {
     this.key,
     this.invitation,
     this.app,
+    this.agreed,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'device', 'scopes', 'key', 'invitation', 'app'};
+  static const Set<String> keys = <String>{'schema', 'device', 'scopes', 'key', 'invitation', 'app', 'agreed'};
 
   factory PairingRequest.fromJson(Object? data, [String where = 'PairingRequest']) {
     final o = asObject(data, where);
@@ -6601,6 +6722,7 @@ final class PairingRequest {
       key: opt<DeviceKey>(o, 'key', where, DeviceKey.fromJson),
       invitation: opt<String>(o, 'invitation', where, asString),
       app: opt<ClientApp>(o, 'app', where, ClientApp.fromJson),
+      agreed: opt<List<String>>(o, 'agreed', where, (v, w) => asList<String>(v, w, asString)),
       extra: extras(o, keys),
     );
   }
@@ -6613,7 +6735,7 @@ final class PairingRequest {
     final f1 = device;
     out['device'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e99 in f2) e99];
+    out['scopes'] = [for (final e104 in f2) e104];
     final f3 = key;
     if (f3 != null) {
       out['key'] = f3.toJson();
@@ -6625,6 +6747,10 @@ final class PairingRequest {
     final f5 = app;
     if (f5 != null) {
       out['app'] = f5.toJson();
+    }
+    final f6 = agreed;
+    if (f6 != null) {
+      out['agreed'] = [for (final e105 in f6) e105];
     }
     out.addAll(extra);
     return out;
@@ -6664,6 +6790,49 @@ final class DeviceKey {
     out['alg'] = f0;
     final f1 = publicKey;
     out['public_key'] = f1;
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// The body a 202 may have while a pairing waits (SPEC.md § 5.2).
+///
+/// From `pairing-state`.
+final class PairingState {
+  final int schema;
+  final String state;
+  final int expires;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const PairingState({
+    required this.schema,
+    required this.state,
+    required this.expires,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'schema', 'state', 'expires'};
+
+  factory PairingState.fromJson(Object? data, [String where = 'PairingState']) {
+    final o = asObject(data, where);
+    return PairingState(
+      schema: req<int>(o, 'schema', where, asInt),
+      state: req<String>(o, 'state', where, asString),
+      expires: req<int>(o, 'expires', where, asInt),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = schema;
+    out['schema'] = f0;
+    final f1 = state;
+    out['state'] = f1;
+    final f2 = expires;
+    out['expires'] = f2;
     out.addAll(extra);
     return out;
   }
@@ -6715,7 +6884,7 @@ final class PairingToken {
     final f1 = token;
     out['token'] = f1;
     final f2 = scopes;
-    out['scopes'] = [for (final e100 in f2) e100];
+    out['scopes'] = [for (final e106 in f2) e106];
     final f3 = expires;
     if (f3 != null) {
       out['expires'] = f3;
@@ -6976,13 +7145,13 @@ final class PickupConsoles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e101 in f1) e101.toJson()];
+    out['items'] = [for (final e107 in f1) e107.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e102? => e102, _ => null };
+    out['next'] = switch (f3) { final e108? => e108, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -7036,10 +7205,10 @@ final class PickupCreate {
     final f2 = platform;
     out['platform'] = f2;
     final f3 = titleIds;
-    out['title_ids'] = [for (final e103 in f3) e103];
+    out['title_ids'] = [for (final e109 in f3) e109];
     final f4 = consoles;
     if (f4 != null) {
-      out['consoles'] = [for (final e104 in f4) e104];
+      out['consoles'] = [for (final e110 in f4) e110];
     }
     final f5 = all;
     if (f5 != null) {
@@ -7085,9 +7254,9 @@ final class PickupCreated {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e105 in f1) e105.toJson()];
+    out['items'] = [for (final e111 in f1) e111.toJson()];
     final f2 = refused;
-    out['refused'] = [for (final e106 in f2) e106.toJson()];
+    out['refused'] = [for (final e112 in f2) e112.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -7219,13 +7388,13 @@ final class Pickups {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e107 in f1) e107.toJson()];
+    out['items'] = [for (final e113 in f1) e113.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e108? => e108, _ => null };
+    out['next'] = switch (f3) { final e114? => e114, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -7244,6 +7413,8 @@ final class Problem {
   final String? language;
   final Maintenance? maintenance;
   final QueuePlace? queue;
+  final Asks? asks;
+  final String? pairing;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -7257,10 +7428,12 @@ final class Problem {
     this.language,
     this.maintenance,
     this.queue,
+    this.asks,
+    this.pairing,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'type', 'title', 'status', 'detail', 'code', 'language', 'maintenance', 'queue'};
+  static const Set<String> keys = <String>{'schema', 'type', 'title', 'status', 'detail', 'code', 'language', 'maintenance', 'queue', 'asks', 'pairing'};
 
   factory Problem.fromJson(Object? data, [String where = 'Problem']) {
     final o = asObject(data, where);
@@ -7274,6 +7447,8 @@ final class Problem {
       language: opt<String>(o, 'language', where, asString),
       maintenance: opt<Maintenance>(o, 'maintenance', where, lenient(Maintenance.fromJson)),
       queue: opt<QueuePlace>(o, 'queue', where, lenient(QueuePlace.fromJson)),
+      asks: opt<Asks>(o, 'asks', where, Asks.fromJson),
+      pairing: opt<String>(o, 'pairing', where, asString),
       extra: extras(o, keys),
     );
   }
@@ -7310,6 +7485,14 @@ final class Problem {
     final f8 = queue;
     if (f8 != null) {
       out['queue'] = f8.toJson();
+    }
+    final f9 = asks;
+    if (f9 != null) {
+      out['asks'] = f9.toJson();
+    }
+    final f10 = pairing;
+    if (f10 != null) {
+      out['pairing'] = f10;
     }
     out.addAll(extra);
     return out;
@@ -7475,7 +7658,7 @@ final class TitleRequests {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = requests;
-    out['requests'] = [for (final e109 in f1) e109.toJson()];
+    out['requests'] = [for (final e115 in f1) e115.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -7665,7 +7848,7 @@ final class Saves {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = saves;
-    out['saves'] = [for (final e110 in f1) e110.toJson()];
+    out['saves'] = [for (final e116 in f1) e116.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -7703,7 +7886,7 @@ final class Sections {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = sections;
-    out['sections'] = [for (final e112 in f1) e112.toJson()];
+    out['sections'] = [for (final e118 in f1) e118.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -7755,7 +7938,7 @@ final class Section {
     final f1 = title;
     out['title'] = f1;
     final f2 = apps;
-    out['apps'] = [for (final e111 in f2) e111];
+    out['apps'] = [for (final e117 in f2) e117];
     final f3 = kind;
     if (f3 != null) {
       out['kind'] = f3;
@@ -7861,7 +8044,7 @@ final class SharedTitles {
     final f3 = platform;
     out['platform'] = f3;
     final f4 = titleIds;
-    out['title_ids'] = [for (final e113 in f4) e113];
+    out['title_ids'] = [for (final e119 in f4) e119];
     final f5 = complete;
     out['complete'] = f5;
     out.addAll(extra);
@@ -7913,7 +8096,7 @@ final class Sync {
       out['device'] = f2;
     }
     final f3 = collections;
-    out['collections'] = {for (final e114 in f3.entries) e114.key: e114.value.toJson()};
+    out['collections'] = {for (final e120 in f3.entries) e120.key: e120.value.toJson()};
     out.addAll(extra);
     return out;
   }
@@ -8011,10 +8194,10 @@ final class SyncCollection {
     final f3 = rev;
     out['rev'] = f3;
     final f4 = items;
-    out['items'] = [for (final e115 in f4) e115.toJson()];
+    out['items'] = [for (final e121 in f4) e121.toJson()];
     final f5 = next;
     if (f5 != null || nulls.contains('next')) {
-      out['next'] = switch (f5) { final e116? => e116, _ => null };
+      out['next'] = switch (f5) { final e122? => e122, _ => null };
     }
     out.addAll(extra);
     return out;
@@ -8121,7 +8304,7 @@ final class SyncWrite {
     final f1 = generation;
     out['generation'] = f1;
     final f2 = items;
-    out['items'] = [for (final e117 in f2) e117.toJson()];
+    out['items'] = [for (final e123 in f2) e123.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -8197,10 +8380,10 @@ final class Telemetry {
     final f1 = consent;
     out['consent'] = f1;
     final f2 = uses;
-    out['uses'] = [for (final e118 in f2) e118];
+    out['uses'] = [for (final e124 in f2) e124];
     final f3 = historyDays;
     if (f3 != null || nulls.contains('history_days')) {
-      out['history_days'] = switch (f3) { final e119? => e119, _ => null };
+      out['history_days'] = switch (f3) { final e125? => e125, _ => null };
     }
     final f4 = rankingsAccounts;
     if (f4 != null) {
@@ -8208,7 +8391,7 @@ final class Telemetry {
     }
     final f5 = refused;
     if (f5 != null) {
-      out['refused'] = [for (final e120 in f5) e120];
+      out['refused'] = [for (final e126 in f5) e126];
     }
     final f6 = app;
     out['app'] = f6.toJson();
@@ -8218,11 +8401,11 @@ final class Telemetry {
     }
     final f8 = apps;
     if (f8 != null) {
-      out['apps'] = [for (final e122 in f8) e122.toJson()];
+      out['apps'] = [for (final e128 in f8) e128.toJson()];
     }
     final f9 = homebrew;
     if (f9 != null) {
-      out['homebrew'] = [for (final e123 in f9) e123.toJson()];
+      out['homebrew'] = [for (final e129 in f9) e129.toJson()];
     }
     final f10 = play;
     if (f10 != null) {
@@ -8286,7 +8469,7 @@ final class TelemetrySystem {
     }
     final f3 = modules;
     if (f3 != null) {
-      out['modules'] = [for (final e121 in f3) e121.toJson()];
+      out['modules'] = [for (final e127 in f3) e127.toJson()];
     }
     out.addAll(extra);
     return out;
@@ -8539,10 +8722,10 @@ final class TelemetryPlay {
     out['last_week'] = f1;
     final f2 = partial;
     if (f2 != null) {
-      out['partial'] = [for (final e124 in f2) e124];
+      out['partial'] = [for (final e130 in f2) e130];
     }
     final f3 = titles;
-    out['titles'] = [for (final e126 in f3) e126.toJson()];
+    out['titles'] = [for (final e132 in f3) e132.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -8580,7 +8763,7 @@ final class TelemetryPlayTitles {
     final f0 = titleId;
     out['title_id'] = f0;
     final f1 = weeks;
-    out['weeks'] = {for (final e125 in f1.entries) e125.key: e125.value};
+    out['weeks'] = {for (final e131 in f1.entries) e131.key: e131.value};
     out.addAll(extra);
     return out;
   }
@@ -8623,7 +8806,7 @@ final class TelemetryTransfers {
     final f1 = lastWeek;
     out['last_week'] = f1;
     final f2 = groups;
-    out['groups'] = [for (final e128 in f2) e128.toJson()];
+    out['groups'] = [for (final e134 in f2) e134.toJson()];
     out.addAll(extra);
     return out;
   }
@@ -8687,7 +8870,7 @@ final class TelemetryTransferGroup {
     final f4 = rate;
     out['rate'] = f4;
     final f5 = slowedBy;
-    out['slowed_by'] = {for (final e127 in f5.entries) e127.key: e127.value};
+    out['slowed_by'] = {for (final e133 in f5.entries) e133.key: e133.value};
     out.addAll(extra);
     return out;
   }
@@ -8731,13 +8914,13 @@ final class TelemetryEntries {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = items;
-    out['items'] = [for (final e134 in f1) e134.toJson()];
+    out['items'] = [for (final e140 in f1) e140.toJson()];
     final f2 = total;
     if (f2 != null) {
       out['total'] = f2;
     }
     final f3 = next;
-    out['next'] = switch (f3) { final e135? => e135, _ => null };
+    out['next'] = switch (f3) { final e141? => e141, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -8827,13 +9010,13 @@ final class TelemetryEntry {
     final f7 = deviceId;
     out['device_id'] = f7;
     final f8 = uses;
-    out['uses'] = [for (final e129 in f8) e129];
+    out['uses'] = [for (final e135 in f8) e135];
     final f9 = sections;
-    out['sections'] = [for (final e130 in f9) e130];
+    out['sections'] = [for (final e136 in f9) e136];
     final f10 = refused;
-    out['refused'] = [for (final e131 in f10) e131];
+    out['refused'] = [for (final e137 in f10) e137];
     final f11 = stopped;
-    out['stopped'] = [for (final e132 in f11) e132];
+    out['stopped'] = [for (final e138 in f11) e138];
     final f12 = history;
     if (f12 != null) {
       out['history'] = f12.toJson();
@@ -8879,7 +9062,7 @@ final class TelemetryEntryHistory {
     final f0 = since;
     out['since'] = f0;
     final f1 = days;
-    out['days'] = switch (f1) { final e133? => e133, _ => null };
+    out['days'] = switch (f1) { final e139? => e139, _ => null };
     out.addAll(extra);
     return out;
   }
@@ -9018,11 +9201,11 @@ final class Title {
     }
     final f9 = genres;
     if (f9 != null) {
-      out['genres'] = [for (final e136 in f9) e136];
+      out['genres'] = [for (final e142 in f9) e142];
     }
     final f10 = tags;
     if (f10 != null) {
-      out['tags'] = [for (final e137 in f10) e137];
+      out['tags'] = [for (final e143 in f10) e143];
     }
     final f11 = players;
     if (f11 != null) {
@@ -9030,11 +9213,11 @@ final class Title {
     }
     final f12 = ratings;
     if (f12 != null) {
-      out['ratings'] = [for (final e138 in f12) e138.toJson()];
+      out['ratings'] = [for (final e144 in f12) e144.toJson()];
     }
     final f13 = languages;
     if (f13 != null) {
-      out['languages'] = [for (final e139 in f13) e139];
+      out['languages'] = [for (final e145 in f13) e145];
     }
     final f14 = summary;
     if (f14 != null) {
@@ -9054,7 +9237,7 @@ final class Title {
     }
     final f18 = screenshots;
     if (f18 != null) {
-      out['screenshots'] = [for (final e140 in f18) e140.toJson()];
+      out['screenshots'] = [for (final e146 in f18) e146.toJson()];
     }
     final f19 = video;
     if (f19 != null) {
@@ -9062,7 +9245,7 @@ final class Title {
     }
     final f20 = scores;
     if (f20 != null) {
-      out['scores'] = [for (final e141 in f20) e141.toJson()];
+      out['scores'] = [for (final e147 in f20) e147.toJson()];
     }
     final f21 = popularity;
     if (f21 != null) {
@@ -9070,15 +9253,15 @@ final class Title {
     }
     final f22 = similar;
     if (f22 != null) {
-      out['similar'] = [for (final e142 in f22) e142];
+      out['similar'] = [for (final e148 in f22) e148];
     }
     final f23 = alsoOn;
     if (f23 != null) {
-      out['also_on'] = [for (final e143 in f23) e143.toJson()];
+      out['also_on'] = [for (final e149 in f23) e149.toJson()];
     }
     final f24 = credits;
     if (f24 != null) {
-      out['credits'] = [for (final e144 in f24) e144.toJson()];
+      out['credits'] = [for (final e150 in f24) e150.toJson()];
     }
     final f25 = atlas;
     if (f25 != null) {
@@ -9416,9 +9599,9 @@ final class TitleChanges {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e145 in f1) e145.toJson()];
+    out['titles'] = [for (final e151 in f1) e151.toJson()];
     final f2 = removed;
-    out['removed'] = [for (final e146 in f2) e146.toJson()];
+    out['removed'] = [for (final e152 in f2) e152.toJson()];
     final f3 = since;
     out['since'] = f3;
     final f4 = more;
@@ -9508,12 +9691,12 @@ final class Titles {
     final f0 = schema;
     out['schema'] = f0;
     final f1 = titles;
-    out['titles'] = [for (final e147 in f1) e147.toJson()];
+    out['titles'] = [for (final e153 in f1) e153.toJson()];
     final f2 = unknown;
-    out['unknown'] = [for (final e148 in f2) e148];
+    out['unknown'] = [for (final e154 in f2) e154];
     final f3 = next;
     if (f3 != null || nulls.contains('next')) {
-      out['next'] = switch (f3) { final e149? => e149, _ => null };
+      out['next'] = switch (f3) { final e155? => e155, _ => null };
     }
     out.addAll(extra);
     return out;
@@ -9770,6 +9953,8 @@ Map<String, Object?>? roundTrip(String document, Object? value) {
       return PairingCode.fromJson(value).toJson();
     case 'pairing-request':
       return PairingRequest.fromJson(value).toJson();
+    case 'pairing-state':
+      return PairingState.fromJson(value).toJson();
     case 'pairing-token':
       return PairingToken.fromJson(value).toJson();
     case 'pickup':

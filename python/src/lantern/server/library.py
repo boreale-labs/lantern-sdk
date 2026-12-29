@@ -65,7 +65,8 @@ class Account:
     bytes: LanternApp then checks the request's signature, SPEC.md § 5.4);
     `rating_cap`, the cap its token carries (§ 5.6); `device`, its device's
     id (§ 5.7), and `device_name`, the name its device paired with (which a
-    save backup shows, § 9.1)."""
+    save backup shows, § 9.1); `paired`, when that was (a time, § 2.3): a
+    device is held to what its server requires by it (§ 5.10)."""
 
     scopes: frozenset[str] = frozenset()
     state: str = "active"
@@ -74,6 +75,7 @@ class Account:
     rating_cap: RatingCap | None = None
     device: str | None = None
     device_name: str | None = None
+    paired: str | None = None
 
     @property
     def bound(self) -> bool:

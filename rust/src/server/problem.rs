@@ -156,6 +156,8 @@ impl Problem {
             language: Some(self.language().to_owned()),
             maintenance: self.maintenance.as_ref().map(|said| said.document.clone()),
             queue: self.queue.as_deref().cloned(),
+            asks: None,
+            pairing: None,
             extra: serde_json::Map::new(),
         }
     }

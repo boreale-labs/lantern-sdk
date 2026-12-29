@@ -57,6 +57,7 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("offline", include_str!("schemas/v1/offline.json")),
     ("pairing-code", include_str!("schemas/v1/pairing-code.json")),
     ("pairing-request", include_str!("schemas/v1/pairing-request.json")),
+    ("pairing-state", include_str!("schemas/v1/pairing-state.json")),
     ("pairing-token", include_str!("schemas/v1/pairing-token.json")),
     ("pickup-console-update", include_str!("schemas/v1/pickup-console-update.json")),
     ("pickup-console", include_str!("schemas/v1/pickup-console.json")),

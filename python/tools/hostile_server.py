@@ -67,6 +67,17 @@ FILE_SHA256 = hashlib.sha256(FILE).hexdigest()
 JSON_LIMIT = 32 << 20  # SPEC.md § 13
 #: The chunk size of upload-chunk-size: 1 TiB, far above the 16 MiB a client takes.
 HOSTILE_CHUNK = 1 << 40
+#: The bodies of the 202 of pairing-state, one per poll, in turn: none says a state and a time that can be.
+HOSTILE_STATES = (
+    b'{"schema":1,"state":"waiting","expires":1099511627776}',
+    b'{"schema":1,"state":"checked","expires":-1}',
+    b'{"schema":1,"state":"waiting","expires":"600"}',
+    b'{"schema":1,"state":"' + b"s" * (1 << 16) + b'","expires":601}',
+    b"<html>waiting</html>",
+    b'["seen",5]',
+    b'{"schema":1,"state":"seen","expires":5,"more":"' + b"m" * (1 << 20) + b'"}',
+)
+
 #: The `interval` of the pairing codes of pairing-interval, one per request, in turn: none is 1 to 60 seconds.
 HOSTILE_INTERVALS = (0, -1, 61, 86400, 1 << 40)
 #: The eight encodings of the points of small order (SPEC.md § 8.4).
@@ -187,6 +198,15 @@ SCENARIOS: dict[str, Scenario] = {
             "to POST /pairing, in turn (1 to 60 at most).",
             "Refuse each as a malformed code (DocumentError or UnexpectedResponse) before anything else: no "
             "logged request is a poll (/pairing/p_hostile), and none waits for the interval.",
+        ),
+        Scenario(
+            "pairing-state",
+            "A pairing whose polls (SPEC.md § 5.2) answer 202 with bodies that cannot be, one per poll, in turn: "
+            "expires of 1 TiB seconds, a negative one, a text, a state of 64 KiB, a body that is not JSON, an array, "
+            "a megabyte of JSON; then 410 with a pairing the specification does not have.",
+            "Read each 202 as waiting and keep the device's own count of the code's 600 seconds (never more, never "
+            "an error); at the 410, stop polling and say that the pairing ended, without saying how.",
+            awaited=True,
         ),
         Scenario(
             "redirect",
@@ -661,6 +681,12 @@ class Handler(BaseHTTPRequestHandler):
             self.message_image(path.rsplit("/", 1)[1])
         elif path.startswith("/elsewhere/"):
             self.send(200, message_picture(), "image/png")
+        elif scenario == "pairing-state" and path == f"{BASE}/v1/pairing/p_hostile":
+            self.server.polls += 1
+            if self.server.polls > len(HOSTILE_STATES):
+                self.problem(410, "gone", {"pairing": "approved"})
+            else:
+                self.send(202, HOSTILE_STATES[self.server.polls - 1])
         elif path == f"{BASE}/v1/pairing" and self.command == "POST":
             elsewhere = "https://192.0.2.10" if scenario == "pairing-elsewhere" else ""
             host = f"http://{self.headers.get('Host') or '127.0.0.1'}"
@@ -895,6 +921,7 @@ class HostileHTTPServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.scenario, self.contexts, self.rotate_after = scenario, contexts, rotate_after
         self.connections = 0
+        self.polls = 0  # the polls answered, to take the next body of pairing-state
         self.pairings = 0  # the pairing codes given, to take the next interval of pairing-interval
         self.requests: list[dict[str, Any]] = []
         self.on_request: Callable[[dict[str, Any]], None] | None = None
