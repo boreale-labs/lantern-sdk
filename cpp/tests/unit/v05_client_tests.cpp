@@ -859,6 +859,11 @@ TEST_CASE("static libraries: lantern.json, pages chained by their cursors, files
     REQUIRE(missing->size() == 2);
     CHECK((*missing)[0].type == "update");
     CHECK((*missing)[1].type == "dlc");
+    // A Switch 2 Edition of that base, unknown to the library, counts as it
+    request.installed.front().app_id = "0400ABCD00010001";
+    const auto edition               = library.missing("switch", request);
+    REQUIRE(edition);
+    CHECK(edition->size() == 2);
     request.installed.clear();
     const auto everything = library.missing("switch", request);
     REQUIRE(everything);

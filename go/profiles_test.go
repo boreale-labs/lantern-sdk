@@ -74,3 +74,21 @@ func TestVersionCodeVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchIDVectors(t *testing.T) {
+	var vectors struct {
+		Cases []struct {
+			Name    string `json:"name"`
+			AppID   string `json:"app_id"`
+			TitleID string `json:"title_id"`
+			Type    string `json:"type"`
+		} `json:"cases"`
+	}
+	testutil.Vectors(t, "switch-ids", &vectors)
+	for _, c := range vectors.Cases {
+		title, kind, err := lantern.SwitchIDs(c.AppID)
+		if err != nil || title != c.TitleID || kind != c.Type {
+			t.Errorf("%s: SwitchIDs(%s) = %s, %s, %v", c.Name, c.AppID, title, kind, err)
+		}
+	}
+}

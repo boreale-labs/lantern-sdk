@@ -84,6 +84,8 @@ fn either(a: &str, b: &str) -> Regex {
 
 const SWITCH_ID: &str = r"^[0-9A-F]{16}$";
 const SWITCH_TITLE: &str = r"^[0-9A-F]{12}[02468ACE]000$";
+// A base is its title, or a Switch 2 Edition's program: 04, its lowest 13 bits 1 to 7FF (hex).
+const SWITCH_BASE: &str = r"^([0-9A-F]{12}[02468ACE]000|04[0-9A-F]{10}[02468ACE](00[1-9A-F]|0[1-9A-F][0-9A-F]|[1-7][0-9A-F]{2}))$";
 const N3DS_TITLE: &str = r"^0004000[02][0-9A-F]{8}$";
 const VITA_TITLE: &str = r"^[A-Z0-9]{9}$";
 const VITA_CONTENT: &str = r"^[A-Z]{2}[0-9]{4}-[A-Z0-9]{9}_[0-9]{2}-[A-Z0-9]{16}$";
@@ -119,7 +121,7 @@ fn switch() -> Profile {
         title_id: Some(re(SWITCH_TITLE)),
         app_ids: HashMap::from([
             ("", re(SWITCH_ID)),
-            ("base", re(SWITCH_TITLE)),
+            ("base", re(SWITCH_BASE)),
             ("update", re(r"^[0-9A-F]{12}[02468ACE]800$")),
         ]),
         formats: Some(&["nsp", "nsz", "xci", "xcz", "nup"]),
@@ -330,14 +332,20 @@ pub enum SwitchKind {
     Dlc,
 }
 
-/// The title id and the kind of a Switch app id (Annex A.1).
+/// The title id and the kind of a Switch app id (Annex A.1). A Switch 2
+/// Edition's program (04, its lowest 13 bits 1 to 7FF) is a base under the first
+/// Switch game's title id, 04 changed to 01.
 ///
 /// # Errors
 ///
 /// [`Error::Document`] when `app_id` is not 16 upper-case hex digits.
 pub fn switch_ids(app_id: &str) -> Result<(String, SwitchKind)> {
     let n = switch_number(app_id, SWITCH_ID, "a Switch id")?;
-    let kind = match n & 0x1fff {
+    let low = n & 0x1fff;
+    if n >> 56 == 0x04 && low > 0 && low < 0x800 {
+        return Ok((format!("{:016X}", n - low - (0x03 << 56)), SwitchKind::Base));
+    }
+    let kind = match low {
         0 => SwitchKind::Base,
         0x800 => SwitchKind::Update,
         _ => SwitchKind::Dlc,

@@ -11,7 +11,8 @@ import (
 var switchAppID = regexp.MustCompile(`^[0-9A-F]{16}$`)
 
 // SwitchIDs are the title id and the type of a Nintendo Switch app id (Annex A.1): a base's id ends
-// in 000 (its lowest 13 bits zero), its update's in 800, an add-on's otherwise.
+// in 000 (its lowest 13 bits zero), its update's in 800, an add-on's otherwise. A Switch 2 Edition's program
+// (04, its lowest 13 bits 1 to 7FF) is a base under the first Switch game's title id, 04 changed to 01.
 func SwitchIDs(appID string) (titleID, kind string, err error) {
 	if !switchAppID.MatchString(appID) {
 		return "", "", fmt.Errorf("%q is not a Switch id", appID)
@@ -19,6 +20,9 @@ func SwitchIDs(appID string) (titleID, kind string, err error) {
 	n, err := strconv.ParseUint(appID, 16, 64)
 	if err != nil {
 		return "", "", err
+	}
+	if low := n & 0x1FFF; n>>56 == 0x04 && low > 0 && low < 0x800 {
+		return fmt.Sprintf("%016X", n&^0x1FFF-0x03<<56), "base", nil
 	}
 	switch n & 0x1FFF {
 	case 0:

@@ -57,6 +57,9 @@ export interface Profile {
 
 const SWITCH_ID = /^[0-9A-F]{16}$/;
 const SWITCH_TITLE = /^[0-9A-F]{12}[02468ACE]000$/;
+// A base is its title, or a Switch 2 Edition's program: 04, its lowest 13 bits 1 to 7FF (hex).
+const SWITCH_BASE =
+  /^([0-9A-F]{12}[02468ACE]000|04[0-9A-F]{10}[02468ACE](00[1-9A-F]|0[1-9A-F][0-9A-F]|[1-7][0-9A-F]{2}))$/;
 const N3DS_TITLE = /^0004000[02][0-9A-F]{8}$/;
 const VITA_TITLE = /^[A-Z0-9]{9}$/;
 const VITA_CONTENT = /^[A-Z]{2}[0-9]{4}-[A-Z0-9]{9}_[0-9]{2}-[A-Z0-9]{16}$/;
@@ -89,7 +92,7 @@ export const SWITCH: Profile = {
   platform: "switch",
   draft: false,
   titleId: SWITCH_TITLE,
-  appIds: { "": SWITCH_ID, base: SWITCH_TITLE, update: /^[0-9A-F]{12}[02468ACE]800$/ },
+  appIds: { "": SWITCH_ID, base: SWITCH_BASE, update: /^[0-9A-F]{12}[02468ACE]800$/ },
   types: BASE_TYPES,
   formats: ["nsp", "nsz", "xci", "xcz", "nup"],
   homebrewFormats: { nro: "/switch/{id}/{id}.nro", ovl: "/switch/.overlays/{file}", zip: ARCHIVE },
@@ -249,12 +252,16 @@ export function roots(p: Profile, homebrewId: string): [string[], string[]] {
 
 /**
  * [title_id, type] of a Switch app id (Annex A.1): the base's id ends in 000
- * (its lowest 13 bits zero), its update's in 800, an add-on's otherwise.
+ * (its lowest 13 bits zero), its update's in 800, an add-on's otherwise. A
+ * Switch 2 Edition's program (04, its lowest 13 bits 1 to 7FF) is a base under
+ * the first Switch game's title id, 04 changed to 01.
  */
 export function switchIds(appId: string): [string, "base" | "update" | "dlc"] {
   if (!SWITCH_ID.test(appId)) throw new RangeError(`${appId} is not a Switch id`);
   const n = BigInt(`0x${appId}`);
   const low = n & 0x1fffn;
+  if (n >> 56n === 0x04n && low > 0n && low < 0x800n)
+    return [((n & ~0x1fffn) - (0x03n << 56n)).toString(16).toUpperCase().padStart(16, "0"), "base"];
   const kind = low === 0n ? "base" : low === 0x800n ? "update" : "dlc";
   return [(n & ~0x1fffn).toString(16).toUpperCase().padStart(16, "0"), kind];
 }

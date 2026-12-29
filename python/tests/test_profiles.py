@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from lantern import profiles
+
+SPEC = Path(__file__).resolve().parents[2] / "spec"
 
 
 def test_known_and_open_platforms() -> None:
@@ -70,6 +75,16 @@ def test_switch_ids() -> None:
         profiles.switch_ids("0100abcd00010000")
     with pytest.raises(ValueError, match="title id"):
         profiles.switch_update_id("0100ABCD00010800")
+
+
+def test_switch_ids_vectors() -> None:
+    file = json.loads((SPEC / "vectors" / "switch-ids.json").read_text(encoding="utf-8"))
+    for case in file["cases"]:
+        assert profiles.switch_ids(case["app_id"]) == (case["title_id"], case["type"]), case["name"]
+        assert profiles.app_id_ok("switch", case["app_id"], case["type"]), case["name"]
+    # not a base: 04 with low bits outside 1 to 7FF, or an edition's low bits under 01
+    for app_id in ("04004D300C5AE800", "04004D300C5AF001", "01004D300C5AE001", "04004D300C5AE000\n"):
+        assert not profiles.app_id_ok("switch", app_id, "base"), app_id
 
 
 def test_version_codes() -> None:

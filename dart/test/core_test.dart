@@ -6,6 +6,7 @@
 // vocabularies.
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart';
@@ -552,6 +553,29 @@ void main() {
         throwsA(isA<DocumentException>()),
       );
     });
+
+    test("Switch ids of the vectors, a Switch 2 Edition's among them", () {
+      final file =
+          jsonDecode(File('../spec/vectors/switch-ids.json').readAsStringSync())
+              as Map<String, Object?>;
+      for (final c in (file['cases']! as List).cast<Map<String, Object?>>()) {
+        final appId = c['app_id']! as String;
+        final (title, kind) = profiles.switchIds(appId);
+        expect((title, kind.name), (c['title_id'], c['type']), reason: appId);
+        expect(
+          profiles.appIdOk('switch', appId, c['type']! as String),
+          isTrue,
+          reason: appId,
+        );
+      }
+      for (final id in [
+        '04004D300C5AE800',
+        '04004D300C5AF001',
+        '01004D300C5AE001',
+      ]) {
+        expect(profiles.appIdOk('switch', id, 'base'), isFalse, reason: id);
+      }
+    }, testOn: 'vm');
 
     test('paths', () {
       final p = profiles.profile('switch')!;

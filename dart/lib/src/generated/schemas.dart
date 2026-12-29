@@ -1877,6 +1877,11 @@ const Map<String, String> schemas = <String, String>{
       "type": "string",
       "pattern": "^[0-9A-F]{12}[02468ACE]000$"
     },
+    "switch_edition_id": {
+      "description": "The app id of a Switch 2 Edition's program (SPEC.md Annex A.1): 04, its lowest 13 bits 1 to 7FF (hex).",
+      "type": "string",
+      "pattern": "^04[0-9A-F]{10}[02468ACE](00[1-9A-F]|0[1-9A-F][0-9A-F]|[1-7][0-9A-F]{2})$"
+    },
     "switch_update_id": {
       "description": "A Switch update's app id (SPEC.md Annex A.1): its game's title id plus 800 (hex).",
       "type": "string",
@@ -2139,7 +2144,14 @@ const Map<String, String> schemas = <String, String>{
                 "then": {
                   "properties": {
                     "app_id": {
-                      "$ref": "common.json#/$defs/switch_title_id"
+                      "anyOf": [
+                        {
+                          "$ref": "common.json#/$defs/switch_title_id"
+                        },
+                        {
+                          "$ref": "common.json#/$defs/switch_edition_id"
+                        }
+                      ]
                     }
                   }
                 }

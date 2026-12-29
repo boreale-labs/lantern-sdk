@@ -61,19 +61,25 @@ Vector<App> missing_apps(std::span<const App> apps, std::string_view platform, c
             && std::ranges::all_of(
                 item.app_id, [](char c) { return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F'); }))
         {
-            // Annex A.1: base ...000, update ...800, an add-on otherwise
+            // Annex A.1: base ...000 or an edition's program, update ...800, an add-on otherwise
             std::uint64_t id  = 0;
             const auto parsed = std::from_chars(item.app_id.data(), item.app_id.data() + 16, id, 16);
             if (parsed.ec != std::errc {})
                 continue;
             const std::uint64_t low = id & 0x1FFFU;
             kind                    = "dlc";
+            std::uint64_t base      = id - low;
             if (low == 0)
                 kind = "base";
+            else if ((id >> 56U) == 0x04U && low < 0x800)
+            {
+                // a Switch 2 Edition is the first Switch game, 04 changed to 01
+                kind = "base";
+                base -= std::uint64_t { 0x03 } << 56U;
+            }
             else if (low == 0x800)
                 kind = "update";
             std::array<char, 16> hex {};
-            const std::uint64_t base = id & ~std::uint64_t { 0x1FFF };
             for (std::size_t i = 0; i < 16; ++i)
                 hex[15 - i] = "0123456789ABCDEF"[(base >> (4 * i)) & 15U];
             title.assign(hex.data(), hex.size());

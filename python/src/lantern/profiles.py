@@ -111,6 +111,8 @@ def _re(pattern: str) -> re.Pattern[str]:
 
 _SWITCH_ID = _re(r"^[0-9A-F]{16}\Z")
 _SWITCH_TITLE = _re(r"^[0-9A-F]{12}[02468ACE]000\Z")
+# A Switch 2 Edition's program id: 04, its lowest 13 bits 1 to 7FF (hex).
+_SWITCH_EDITION = r"^04[0-9A-F]{10}[02468ACE](?:00[1-9A-F]|0[1-9A-F][0-9A-F]|[1-7][0-9A-F]{2})\Z"
 _3DS_TITLE = _re(r"^0004000[02][0-9A-F]{8}\Z")
 _VITA_TITLE = _re(r"^[A-Z0-9]{9}\Z")
 _VITA_CONTENT = _re(r"^[A-Z]{2}[0-9]{4}-[A-Z0-9]{9}_[0-9]{2}-[A-Z0-9]{16}\Z")
@@ -123,7 +125,11 @@ SWITCH = Profile(
     platform="switch",
     draft=False,
     title_id=_SWITCH_TITLE,
-    app_ids={None: _SWITCH_ID, "base": _SWITCH_TITLE, "update": _re(r"^[0-9A-F]{12}[02468ACE]800\Z")},
+    app_ids={
+        None: _SWITCH_ID,
+        "base": _re(f"{_SWITCH_TITLE.pattern}|{_SWITCH_EDITION}"),
+        "update": _re(r"^[0-9A-F]{12}[02468ACE]800\Z"),
+    },
     types=_BASE_TYPES,
     formats=("nsp", "nsz", "xci", "xcz", "nup"),
     homebrew_formats={"nro": "/switch/{id}/{id}.nro", "ovl": "/switch/.overlays/{file}", "zip": ARCHIVE},
@@ -272,11 +278,15 @@ def app_id_ok(platform: str, app_id: str, app_type: str | None = None) -> bool:
 
 def switch_ids(app_id: str) -> tuple[str, str]:
     """(title_id, type) of a Switch app id (Annex A.1): the base's id ends in
-    000 (its lowest 13 bits zero), its update's in 800, an add-on's otherwise."""
+    000 (its lowest 13 bits zero), its update's in 800, an add-on's otherwise. A
+    Switch 2 Edition's program (04, its lowest 13 bits 1 to 7FF) is a base under
+    the first Switch game's title id, 04 changed to 01."""
     if not _SWITCH_ID.match(app_id):
         raise ValueError(f"{app_id!r} is not a Switch id")
     n = int(app_id, 16)
     low = n & 0x1FFF
+    if n >> 56 == 0x04 and 0 < low < 0x800:
+        return f"{(n & ~0x1FFF) - (0x03 << 56):016X}", "base"
     kind = "base" if low == 0 else "update" if low == 0x800 else "dlc"
     return f"{n & ~0x1FFF:016X}", kind
 

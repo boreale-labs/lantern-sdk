@@ -4,6 +4,8 @@
 
 #include "support.hpp"
 
+#include <lantern/json.hpp>
+
 using namespace lantern;
 
 TEST_CASE("profiles: Annex A's platforms")
@@ -152,4 +154,26 @@ TEST_CASE("profiles: homebrew formats and their placement")
     CHECK(find_homebrew_format(*find_profile("vita"), "vpk")->placement == Placement::system_installer);
     CHECK_FALSE(find_homebrew_format(*find_profile("android"), "apk")->client_asks_first);
     CHECK(find_homebrew_format(*find_profile("linux"), "nro") == nullptr);
+}
+
+TEST_CASE("profiles: the Switch ids of the vectors, a Switch 2 Edition's among them (L-A.1-6)")
+{
+    const std::string text = test::spec_file("vectors/switch-ids.json");
+    REQUIRE(!text.empty());
+    auto parsed = json::parse(text);
+    REQUIRE(parsed);
+    const Profile* profile = find_profile("switch");
+    REQUIRE(profile != nullptr);
+    std::size_t count = 0;
+    for (const json::Value& c : parsed->root().find("cases")->items())
+    {
+        ++count;
+        INFO(c.find("name")->text());
+        CHECK(profile->app_id(c.find("type")->text(), c.find("title_id")->text(), c.find("app_id")->text()));
+    }
+    CHECK(count > 0);
+    // an edition is its own game's base, and no other's; 04 alone is not an edition
+    CHECK_FALSE(profile->app_id("base", "010015100B514000", "04004D300C5AE001"));
+    CHECK_FALSE(profile->app_id("base", "01004D300C5AE000", "04004D300C5AE000"));
+    CHECK_FALSE(profile->app_id("base", "01004D300C5AE000", "04004D300C5AE800"));
 }

@@ -106,6 +106,10 @@ public static class Profiles
 
     private const string SwitchId = "^[0-9A-F]{16}$";
     private const string SwitchTitle = "^[0-9A-F]{12}[02468ACE]000$";
+
+    // A base is its title, or a Switch 2 Edition's program: 04, its lowest 13 bits 1 to 7FF (hex).
+    private const string SwitchBase =
+        "^([0-9A-F]{12}[02468ACE]000|04[0-9A-F]{10}[02468ACE](00[1-9A-F]|0[1-9A-F][0-9A-F]|[1-7][0-9A-F]{2}))$";
     private const string N3dsTitle = "^0004000[02][0-9A-F]{8}$";
     private const string VitaTitle = "^[A-Z0-9]{9}$";
     private const string VitaContent = "^[A-Z]{2}[0-9]{4}-[A-Z0-9]{9}_[0-9]{2}-[A-Z0-9]{16}$";
@@ -123,7 +127,7 @@ public static class Profiles
             AppIds = new Dictionary<string, Regex>
             {
                 [string.Empty] = Re(SwitchId),
-                ["base"] = Re(SwitchTitle),
+                ["base"] = Re(SwitchBase),
                 ["update"] = Re("^[0-9A-F]{12}[02468ACE]800$"),
             },
             Formats = ["nsp", "nsz", "xci", "xcz", "nup"],
@@ -316,6 +320,12 @@ public static class Profiles
     {
         var n = SwitchNumber(appId, SwitchId, "a Switch id");
         var low = n & 0x1fff;
+        // A Switch 2 Edition's program: the first Switch game's base, 04 changed to 01.
+        if (n >> 56 == 0x04 && low is > 0 and < 0x800)
+        {
+            return (Hex16(n - low - (0x03UL << 56)), SwitchKind.Base);
+        }
+
         var kind = low switch
         {
             0 => SwitchKind.Base,
