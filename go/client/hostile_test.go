@@ -458,6 +458,47 @@ func TestReferenceHostilePairingInterval(t *testing.T) {
 	}
 }
 
+// L-5.2-19, L-5.2-20: a time beyond a code's life, a negative one, a text, a state of 64 KiB, what is not JSON, an
+// array, a megabyte: each read as waiting, on the device's own count; then an end the server names wrongly.
+func TestReferenceHostilePairingState(t *testing.T) {
+	covers("pairing-state")
+	h := startHostile(t, "pairing-state")
+	c, err := client.New(h.URL, client.Options{Platform: "switch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SleepForTest(func(context.Context, time.Duration) error { return nil })
+	pairing, err := c.Pair(ctx30(t), "Lea's console", []string{"library"}, client.PairOptions{Bearer: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown []lantern.PairingProgress
+	pairing.OnProgress = func(p lantern.PairingProgress) { shown = append(shown, p) }
+	if _, err := c.WaitForPairing(ctx30(t), pairing, nil); !errors.Is(err, lantern.ErrGone) {
+		t.Fatalf("%v: %s", err, h.Expect)
+	}
+	if len(shown) != 8 {
+		t.Fatalf("shown %+v: %s", shown, h.Expect)
+	}
+	for i, p := range shown[:7] {
+		if p.State != "waiting" || p.Left < 590 || p.Left > 600 {
+			t.Errorf("poll %d: %+v: %s", i+1, p, h.Expect)
+		}
+	}
+	if last := shown[7]; last.State != "ended" || last.Left != 0 || !last.Over() {
+		t.Errorf("the end: %+v: %s", last, h.Expect)
+	}
+	polls := 0
+	for _, r := range h.waitFor(t, 9) {
+		if strings.HasSuffix(r.Path, "/pairing/p_hostile") {
+			polls++
+		}
+	}
+	if polls != 8 {
+		t.Errorf("%d polls: %s", polls, h.Expect)
+	}
+}
+
 func TestReferenceHostileRedirect(t *testing.T) {
 	covers("redirect")
 	c, h := hostileClient(t, "redirect")
@@ -823,8 +864,11 @@ func TestReferenceHostileEveryScenario(t *testing.T) {
 		return listed
 	}
 	// those that some languages do not have yet (`--all`) and that have their test here are listed there
-	if every := list("--all"); !slices.ContainsFunc(every, func(s scenario) bool { return s.Name == "message-image" }) {
-		t.Error("message-image is no longer listed")
+	every := list("--all")
+	for _, name := range []string{"message-image", "pairing-state"} {
+		if !slices.ContainsFunc(every, func(s scenario) bool { return s.Name == name }) {
+			t.Errorf("%s is no longer listed", name)
+		}
 	}
 	for _, s := range list() {
 		if _, ok := tested.Load(s.Name); !ok {

@@ -54,6 +54,75 @@ type TelemetrySettings struct {
 	// Entries is how many an account may have, one for each console and app (default 64): 413 beyond, and none is
 	// dropped.
 	Entries int
+	// What the server asks for (L-5.10-65 to L-5.10-83): Required, the sections and uses without which no device
+	// uses the server, and Proposed, those a client may show as already chosen, saying that the server proposes them.
+	// Both are empty by default, and stay so until the owner sets them (L-5.10-67): every choice is then optional, as
+	// before. Each names sections and uses that the server offers, none is in both, and Required holds one of view,
+	// statistics, messages and rankings at least (L-5.10-68). An app that does not know `asks` cannot pair with a
+	// server that requires something: its owner chose so. In European law a box ticked in advance is no consent, nor
+	// is one that access depends on: these are the owner's to decide, and to answer for.
+	Required, Proposed []string
+	// HeldFrom, in UTC: the devices paired by then are held to what is required only from then; give it where a
+	// choice becomes required on a server that already has devices (L-5.10-78). The zero time is none.
+	HeldFrom time.Time
+}
+
+// telemetryGrace is what a device has to send its first entry, once paired, before it may be held (L-5.10-77).
+const telemetryGrace = 24 * time.Hour
+
+// asksChosen is (required, proposed) as `asks` gives them, in the text's order; an error when the owner's choices do
+// not stand: one that the server does not offer, one in both, or a required without a main use (L-5.10-68).
+func asksChosen(required, proposed, sections, uses []string) ([]string, []string, error) {
+	offered := common(slices.Concat(lantern.TelemetrySections, lantern.TelemetryUses), slices.Concat(sections, uses))
+	for _, choice := range slices.Concat(required, proposed) {
+		if !slices.Contains(offered, choice) {
+			return nil, nil, fmt.Errorf("lantern: telemetry required and proposed are among the sections and uses that the server offers, not %q", choice)
+		}
+	}
+	for _, choice := range required {
+		if slices.Contains(proposed, choice) {
+			return nil, nil, fmt.Errorf("lantern: a telemetry choice is required or proposed, not both: %q", choice)
+		}
+	}
+	if len(required) > 0 && len(common(lantern.TelemetryMainUses, required)) == 0 {
+		return nil, nil, errors.New("lantern: telemetry required holds view, statistics, messages or rankings: a document needs one")
+	}
+	return common(offered, required), common(offered, proposed), nil
+}
+
+// asksLacking are the required uses that a pairing request's `agreed` lacks (L-5.10-73); a section never is
+// (L-5.10-74).
+func asksLacking(required, agreed []string) []string {
+	return slices.DeleteFunc(common(lantern.TelemetryUses, required), func(use string) bool { return slices.Contains(agreed, use) })
+}
+
+// asksMet is whether a device meets what its server requires, by the entries that it sent last, as kept: one at
+// least, each with every required use in effect and no required section refused or stopped (L-5.10-75).
+func asksMet(required []string, entries []StoredTelemetry) bool {
+	for _, e := range entries {
+		for _, choice := range required {
+			if slices.Contains(lantern.TelemetryUses, choice) && !slices.Contains(e.Uses, choice) {
+				return false
+			}
+			if slices.Contains(lantern.TelemetrySections, choice) && (slices.Contains(e.Refused, choice) || slices.Contains(e.Stopped, choice)) {
+				return false
+			}
+		}
+	}
+	return len(entries) > 0
+}
+
+// asksHeld is whether a server may hold a device (L-5.10-77, L-5.10-82, L-5.10-83): never one that meets what is
+// required, one whose token has not the scope `account`, which can send no entry, one paired by heldFrom before that
+// time (the zero time: none), nor one without an entry within a day of its pairing.
+func asksHeld(required []string, entries []StoredTelemetry, paired, now, heldFrom time.Time, account bool) bool {
+	if len(required) == 0 || !account || asksMet(required, entries) {
+		return false
+	}
+	if !heldFrom.IsZero() && !paired.After(heldFrom) && now.Before(heldFrom) {
+		return false
+	}
+	return len(entries) > 0 || now.Sub(paired) >= telemetryGrace
 }
 
 func (t TelemetrySettings) withDefaults() (TelemetrySettings, error) {
@@ -76,6 +145,11 @@ func (t TelemetrySettings) withDefaults() (TelemetrySettings, error) {
 	t.Sections = common(lantern.TelemetrySections, t.Sections)
 	t.Uses = common(lantern.TelemetryUses, t.Uses)
 	t.Rankings, t.Unranked = common(lantern.RankingKinds, t.Rankings), slices.Clone(t.Unranked)
+	var err error
+	if t.Required, t.Proposed, err = asksChosen(t.Required, t.Proposed, t.Sections, t.Uses); err != nil {
+		return t, err
+	}
+	t.HeldFrom = t.HeldFrom.UTC()
 	if len(t.Uses) > 0 && len(common(lantern.TelemetryMainUses, t.Uses)) == 0 {
 		return t, errors.New("lantern: telemetry uses hold view, statistics, messages or rankings: the others only add to them")
 	}
@@ -451,6 +525,52 @@ func (t *TelemetryRecords) offered() bool {
 	}
 	entries, err := t.store.Entries(ctx, "")
 	return err != nil || len(entries) > 0
+}
+
+// What the server asks for.
+
+// Asks is the handshake's `asks`, the same for every caller (L-4.2-19, L-5.10-65), with what an account reads in
+// `telemetry` and in `limits` (L-5.10-66); nil while its owner proposes and requires nothing.
+func (t *TelemetryRecords) Asks() *lantern.Asks {
+	s := t.Settings()
+	if len(s.Required) == 0 && len(s.Proposed) == 0 {
+		return nil
+	}
+	said := &lantern.TelemetryAsks{Sections: orEmpty(s.Sections), Uses: orEmpty(s.Uses), Required: orEmpty(s.Required), Proposed: orEmpty(s.Proposed)}
+	if slices.Contains(s.Uses, "history") && s.HistoryDays != lantern.NoLimit { // absent as they are in `limits`
+		said.HistoryDays = ptr(s.HistoryDays)
+	}
+	if s.ranks() {
+		said.RankingsAccounts = ptr(int64(s.RankingsAccounts))
+	}
+	if !s.HeldFrom.IsZero() {
+		said.HeldFrom = ptr(utc(s.HeldFrom))
+	}
+	return &lantern.Asks{Telemetry: said}
+}
+
+// lacking are the uses the server requires that a pairing request's `agreed` lacks: with any, no code (L-5.10-73).
+func (t *TelemetryRecords) lacking(agreed []string) []string {
+	return asksLacking(t.Settings().Required, agreed)
+}
+
+// Holds is whether the device is held to what the server requires (L-5.10-75): paired, when it was; account,
+// whether its token has that scope. A held device is answered `403` `agreement_required` everywhere but on the
+// handshake, the account's routes and telemetry, until it meets what is required again (L-5.10-76); holding erases
+// nothing and revokes nothing.
+func (t *TelemetryRecords) Holds(ctx context.Context, user, deviceID string, paired time.Time, account bool) (bool, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	required := t.settings.Required
+	if len(required) == 0 || !account {
+		return false, nil
+	}
+	entries, err := t.ofLocked(ctx, user)
+	if err != nil {
+		return false, err
+	}
+	entries = slices.DeleteFunc(entries, func(e StoredTelemetry) bool { return e.DeviceID != deviceID })
+	return asksHeld(required, entries, paired, t.now(), t.settings.HeldFrom, account), nil
 }
 
 // What goes by itself.

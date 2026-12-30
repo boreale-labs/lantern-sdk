@@ -757,6 +757,9 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) *Problem {
 	if p := s.allow(acct, rt.family); p != nil {
 		return p
 	}
+	if p := s.hold(r, acct, rt); p != nil {
+		return p
+	}
 	r = r.WithContext(context.WithValue(r.Context(), callerKey{}, acct))
 	if len(args) > 0 {
 		r = r.WithContext(context.WithValue(r.Context(), argKey{}, args))

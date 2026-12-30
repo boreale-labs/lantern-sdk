@@ -29,6 +29,8 @@ var (
 	ErrBadRequest         = errors.New("lantern: bad request (400, 405, 416)")
 	ErrForbidden          = errors.New("lantern: forbidden (403)")
 	ErrAccountFrozen      = errors.New("lantern: account frozen")
+	ErrAgreementRequired  = errors.New("lantern: the server requires an agreement that this device does not have (403)")
+	ErrNotAgreed          = errors.New("lantern: no code asked for: the server requires what was not agreed to")
 	ErrNotFound           = errors.New("lantern: not found (404)")
 	ErrConflict           = errors.New("lantern: conflict (409)")
 	ErrGone               = errors.New("lantern: gone (410)")
@@ -50,7 +52,7 @@ var (
 	ErrUnexpectedResponse = errors.New("lantern: an answer the protocol does not allow here")
 )
 
-// Problem errors form a tree: AccountFrozen is a Forbidden; the signature errors are Unauthorized
+// Problem errors form a tree: AccountFrozen and AgreementRequired are a Forbidden; the signature errors are Unauthorized
 // and SignatureRefused; Unavailable is a ServerError. InMaintenance and Queued are
 // neither: they are no failure.
 var parents = map[error][]error{
@@ -60,6 +62,7 @@ var parents = map[error][]error{
 	ErrSignatureExpired:  {ErrSignatureRefused},
 	ErrSignatureReplayed: {ErrSignatureRefused},
 	ErrAccountFrozen:     {ErrForbidden},
+	ErrAgreementRequired: {ErrForbidden},
 	ErrUnavailable:       {ErrServer},
 	ErrPinMismatch:       {ErrTransport},
 	ErrInsecureTransport: {ErrTransport},
@@ -87,6 +90,12 @@ const DetailLimit = 512
 // ErrQueued (SPEC.md § 25) says that a file waits for its turn, and Queue where this device stands. It is no failure either
 // (L-25.5-1): a client with an Options.OnQueue waits by itself, and gives it only when that says to stop; what is already
 // there is kept, and the next call goes on from it.
+//
+// ErrAgreementRequired (403 `agreement_required`, SPEC.md § 5.10) is a pairing without what the server requires, or a
+// device that no longer meets it. Asks is what the server asks for, as its handshake gives it (ReadAsks reads it), nil
+// when the answer had none. An app that gets it calls nothing of that server but the handshake, the account's routes
+// (§ 5.8) and telemetry, says which choice the server requires and where to agree again, and does not ask by itself
+// (L-5.10-80).
 type ProblemError struct {
 	Status     int
 	Code       string
@@ -96,7 +105,9 @@ type ProblemError struct {
 	// Maintenance is the server's, for ErrInMaintenance alone.
 	Maintenance *Maintenance
 	// Queue is where this device stands in the line for files, for ErrQueued alone, which always waits.
-	Queue   *QueuePlace
+	Queue *QueuePlace
+	// Asks is what the server asks for, for ErrAgreementRequired alone.
+	Asks    *Asks
 	Problem *Problem
 	Headers map[string]string
 	Kind    error
@@ -183,6 +194,9 @@ func NewProblemError(status int, body []byte, headers map[string]string) *Proble
 		if errors.Is(e.Kind, ErrForbidden) && e.Code == "account_frozen" {
 			e.Kind = ErrAccountFrozen
 		}
+		if errors.Is(e.Kind, ErrForbidden) && e.Code == "agreement_required" {
+			e.Kind, e.Asks = ErrAgreementRequired, p.Asks
+		}
 		if k, ok := signatureKinds[e.Code]; ok && errors.Is(e.Kind, ErrUnauthorized) {
 			e.Kind = k
 		}
@@ -234,6 +248,24 @@ func header(h map[string]string, name string) string {
 	}
 	return ""
 }
+
+// NotAgreedError says that no code was asked for, and that nothing was sent (L-5.10-70, L-5.10-71): the server
+// requires choices that its user did not agree to (Why is "refused": ask them first, PlanPairing), or one that this
+// version does not know ("older": say that the app is older than what this server asks). errors.Is(err, ErrNotAgreed)
+// tells.
+type NotAgreedError struct {
+	Why string
+}
+
+func (e *NotAgreedError) Error() string {
+	if e.Why == "older" {
+		return "lantern: this server requires a choice that this version does not know: update the app"
+	}
+	return "lantern: this server requires choices that its user has not agreed to: ask before pairing"
+}
+
+// Is reports ErrNotAgreed.
+func (e *NotAgreedError) Is(target error) bool { return target == ErrNotAgreed }
 
 // NewerSchemaError is a document of a newer schema than this library reads: by SPEC.md § 3.2 it is
 // absent (the feature is unavailable), not an error of the server. The caller treats what it asked

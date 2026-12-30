@@ -109,7 +109,7 @@ var appBackupChecks = []string{
 // pairingChecks are the checks that a server which pairs adds: its codes, the page they open, the polls, the
 // keys and the signatures of requests.
 var pairingChecks = []string{
-	"pairing.offered", "pairing.code", "pairing.verify-complete", "pairing.waiting", "pairing.slow-down",
+	"pairing.offered", "pairing.code", "pairing.verify-complete", "pairing.waiting", "pairing.state", "pairing.slow-down",
 	"pairing.unknown", "pairing.key", "pairing.rate-limit", "handshake.auth", "signatures.unsigned",
 	"signatures.invalid", "signatures.stale", "signatures.replayed", "signatures.digest",
 	"signatures.accept-signature",
@@ -227,6 +227,14 @@ func TestConformanceOfOtherTelemetry(t *testing.T) {
 				TelemetrySettings: server.TelemetrySettings{Uses: c.uses, HistoryDays: lantern.NoLimit, Size: 1 << 16}}, true, levels, c.expected, nil)
 		})
 	}
+}
+
+// A server whose owner requires a section and a use, and proposes another: the suite says `agreed` in its own pairings
+// where the server requires something. L-4.2-19, L-5.2-19, L-5.10-65, L-5.10-66, L-5.10-68, L-5.10-73, L-5.10-74
+func TestConformanceOfAServerThatRequires(t *testing.T) {
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, Telemetry: server.NewMemoryTelemetry(),
+		TelemetrySettings: server.TelemetrySettings{Uses: lantern.TelemetryUses, Required: []string{"system", "view"}, Proposed: []string{"play"}}},
+		true, LEVELS, slices.Concat(pairingChecks, telemetryChecks, []string{"handshake.asks", "pairing.agreement"}), []string{"--admin-writes"})
 }
 
 // A server that has rankings to give, of as many accounts as it asks for: L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49,

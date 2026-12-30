@@ -137,6 +137,9 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 	if features["telemetry"] > 0 {
 		s.announceTelemetry(&hello)
 	}
+	if s.telemetry != nil && s.desk != nil { // the same for every caller, before any token (L-4.2-19)
+		hello.Asks = s.telemetry.Asks()
+	}
 	if s.accounts != nil {
 		hello.Auth = &lantern.HandshakeAuth{BearerOnly: !s.boundOnly, Skew: int64(s.skew / time.Second)}
 	}
