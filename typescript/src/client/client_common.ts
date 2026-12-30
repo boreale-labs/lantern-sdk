@@ -164,6 +164,8 @@ export interface Call<T> {
   statuses?: readonly number[];
   emptyStatuses?: readonly number[];
   empty?: (status: number, headers: Headers) => T;
+  /** In place of `empty`, for a status of `emptyStatuses` whose answer has a body (a pairing's 202). */
+  emptyBody?: (body: Uint8Array) => T;
   anonymous?: boolean;
   signer?: RequestSigner;
   /** Told of the headers of each answer. */

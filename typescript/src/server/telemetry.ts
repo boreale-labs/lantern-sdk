@@ -48,7 +48,86 @@ const DAY_MS = 86_400_000;
 /** About two thousand years: a longer history is as good as one without a limit, and a date holds it. */
 const DAYS_MOST = 730_000;
 
-/** What the server's owner decides (L-5.10-3). */
+/** What a device has to send its first entry, once paired, before it may be held (L-5.10-77): a day. */
+export const GRACE_MS = DAY_MS;
+
+/**
+ * [`required`, `proposed`] as `asks` gives them, in the text's order; a RangeError when the owner's choices do not
+ * stand: one that the server does not offer, one in both, or a `required` without one of MAIN_USES (L-5.10-68).
+ */
+export function chosen(
+  required: readonly string[],
+  proposed: readonly string[],
+  sections: readonly string[],
+  uses: readonly string[],
+): [string[], string[]] {
+  if (!Array.isArray(required) || !Array.isArray(proposed))
+    throw new RangeError("telemetry required and proposed are lists of sections and uses");
+  const offered = [...SECTIONS, ...USES].filter((c) => sections.includes(c) || uses.includes(c));
+  if (![...required, ...proposed].every((c) => offered.includes(c)))
+    throw new RangeError("telemetry required and proposed are among the sections and uses that the server offers");
+  if (required.some((c) => proposed.includes(c)))
+    throw new RangeError("a telemetry choice is required or proposed, not both");
+  if (required.length > 0 && !hasMainUse(required))
+    throw new RangeError(`telemetry required holds one of ${MAIN_USES.join(", ")}: a document needs one`);
+  return [offered.filter((c) => required.includes(c)), offered.filter((c) => proposed.includes(c))];
+}
+
+/** The required uses that a pairing request's `agreed` lacks (L-5.10-73); a section never is (L-5.10-74). */
+export function lacking(required: readonly string[], agreed: unknown): string[] {
+  const said: unknown[] = Array.isArray(agreed) ? agreed : [];
+  return USES.filter((u) => required.includes(u) && !said.includes(u));
+}
+
+/**
+ * Whether a device meets what its server requires, by the entries that it sent last, as kept: one at least, each with
+ * every required use in effect and no required section refused or stopped (L-5.10-75).
+ */
+export function meets(
+  required: readonly string[],
+  entries: readonly Pick<StoredTelemetry, "uses" | "refused" | "stopped">[],
+): boolean {
+  const uses = required.filter((c) => (USES as readonly string[]).includes(c));
+  const sections = required.filter((c) => (SECTIONS as readonly string[]).includes(c));
+  return (
+    entries.length > 0 &&
+    entries.every(
+      (e) =>
+        uses.every((u) => e.uses.includes(u)) && !sections.some((x) => e.refused.includes(x) || e.stopped.includes(x)),
+    )
+  );
+}
+
+/**
+ * Whether a server may hold a device (L-5.10-77, L-5.10-82, L-5.10-83): never one that meets what is required, one
+ * whose token has not the scope `account`, which can send no entry, one paired by `heldFrom` before that time, nor
+ * one without an entry within a day of its pairing.
+ */
+export function held(
+  required: readonly string[],
+  entries: readonly Pick<StoredTelemetry, "uses" | "refused" | "stopped">[],
+  paired: Date,
+  now: Date,
+  options: { heldFrom?: Date | undefined; account?: boolean } = {},
+): boolean {
+  const { heldFrom, account = true } = options;
+  if (required.length === 0 || !account || meets(required, entries)) return false;
+  if (heldFrom !== undefined && paired.getTime() <= heldFrom.getTime() && now.getTime() < heldFrom.getTime())
+    return false;
+  return entries.length > 0 || now.getTime() - paired.getTime() >= GRACE_MS;
+}
+
+/**
+ * What the server's owner decides (L-5.10-3).
+ *
+ * What the server asks for (L-5.10-65 to L-5.10-83): `required`, the sections and uses without which no device uses
+ * the server, and `proposed`, those a client may show as already chosen, saying that the server proposes them. Both
+ * are empty by default, and stay so until the owner sets them (L-5.10-67): every choice is then optional, as before.
+ * Each names sections and uses that the server offers, none is in both, and `required` holds one of view, statistics,
+ * messages and rankings at least (L-5.10-68). An app that does not know `asks` cannot pair with a server that requires
+ * something: its owner chose so. In European law a box ticked in advance is no consent, nor is one that access
+ * depends on: these are the owner's to decide, and to answer for.
+ */
 export interface TelemetrySettings {
   /** The sections the server wants: all of them by default. */
   readonly sections: readonly string[];
@@ -75,12 +154,22 @@ export interface TelemetrySettings {
   readonly rankings: readonly string[];
   /** The games that no list shows. */
   readonly unranked: readonly Game[];
+  /** The sections and uses without which no device uses the server: none by default. */
+  readonly required: readonly string[];
+  /** The sections and uses that a client may show as already chosen: none by default. */
+  readonly proposed: readonly string[];
+  /**
+   * The devices paired by then are held to what is required only from then; give it where a choice becomes required
+   * on a server that already has devices (L-5.10-78).
+   */
+  readonly heldFrom: Date | undefined;
 }
 
 /** `settings` checked, with what they leave out: a RangeError outside § 5.10. */
 export function telemetrySettings(settings: Partial<TelemetrySettings> = {}): TelemetrySettings {
   const { sections = SECTIONS, uses = [], size = 1 << 20, days = 180, historyDays = 365, entries = 64 } = settings;
   const { rankingsAccounts = 5, rankings = RANKINGS, unranked = [] } = settings;
+  const { required = [], proposed = [], heldFrom } = settings;
   const some = (what: string, every: readonly string[], given: readonly string[]): string[] => {
     if (!Array.isArray(given) || given.some((x) => !every.includes(x)))
       throw new RangeError(`telemetry ${what} are of ${every.join(", ")}`);
@@ -96,11 +185,17 @@ export function telemetrySettings(settings: Partial<TelemetrySettings> = {}): Te
     rankingsAccounts,
     rankings: some("rankings", RANKINGS, rankings),
     unranked: unranked.map(({ platform, titleId }) => ({ platform, titleId })),
+    required: [] as string[],
+    proposed: [] as string[],
+    heldFrom: heldFrom !== undefined ? new Date(heldFrom) : undefined,
   };
   if (out.uses.length > 0 && !hasMainUse(out.uses))
     throw new RangeError(`telemetry uses hold one of ${MAIN_USES.join(", ")}: the others only add to them`);
   if (out.uses.includes("rankings") && !RANKED_SECTIONS.some((s) => out.sections.includes(s)))
     throw new RangeError("telemetry sections hold play or apps for the use rankings, which reads no other");
+  [out.required, out.proposed] = chosen(required, proposed, out.sections, out.uses);
+  if (heldFrom !== undefined && (!(heldFrom instanceof Date) || Number.isNaN(heldFrom.getTime())))
+    throw new RangeError("telemetry heldFrom is a time (a Date)");
   const within = (n: number, least: number, most = Number.MAX_SAFE_INTEGER): boolean =>
     Number.isSafeInteger(n) && n >= least && n <= most;
   if (
@@ -460,6 +555,42 @@ export class TelemetryRecords {
       ...(history ? { telemetry_history_days: historyDays } : {}),
       ...(uses.includes("rankings") ? { rankings_accounts: this.#settings.rankingsAccounts } : {}), // L-5.10-46
     };
+  }
+
+  // What the server asks for.
+
+  /**
+   * The handshake's `asks`, the same for every caller (L-4.2-19, L-5.10-65); undefined while its owner proposes and
+   * requires nothing.
+   */
+  asks(): { telemetry: Doc } | undefined {
+    const s = this.#settings;
+    if (s.required.length === 0 && s.proposed.length === 0) return undefined;
+    const said: Doc = { ...this.announce(), required: [...s.required], proposed: [...s.proposed] };
+    const limits = this.limits();
+    // Absent as they are in `limits` (L-5.10-66).
+    if (limits["telemetry_history_days"] !== undefined) said["history_days"] = limits["telemetry_history_days"];
+    if (limits["rankings_accounts"] !== undefined) said["rankings_accounts"] = limits["rankings_accounts"];
+    if (s.heldFrom !== undefined) said["held_from"] = s.heldFrom.toISOString().replace(/\.\d{3}Z$/, "Z");
+    return { telemetry: said };
+  }
+
+  /** The uses the server requires that a pairing request's `agreed` lacks: with any, no code (L-5.10-73). */
+  lacking(agreed: unknown): string[] {
+    return lacking(this.#settings.required, agreed);
+  }
+
+  /**
+   * Whether the device is held to what the server requires (L-5.10-75): `paired`, when it was; `account`, whether
+   * its token has that scope. A held device is answered `403` `agreement_required` everywhere but on the handshake,
+   * the account's routes and telemetry, until it meets what is required again (L-5.10-76); holding erases nothing
+   * and revokes nothing.
+   */
+  async holds(user: string, deviceId: string, paired: Date, account = true): Promise<boolean> {
+    const { required, heldFrom } = this.#settings;
+    if (required.length === 0) return false;
+    const entries = (await this.#alone(() => this.#of(user))).filter((e) => e.deviceId === deviceId);
+    return held(required, entries, paired, this.now(), { heldFrom, account });
   }
 
   // What goes by itself.

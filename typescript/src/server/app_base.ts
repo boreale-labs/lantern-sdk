@@ -11,7 +11,7 @@ import { short } from "../spki.ts";
 import { RANKINGS } from "../telemetry.ts";
 import { FAMILIES } from "../vocabulary.ts";
 import { inLanguage, type LocalText, languageOf, type ServerAbout } from "./about.ts";
-import { type Accounts, type Device, utc } from "./accounts.ts";
+import { type Accounts, type Device, parseTime, utc } from "./accounts.ts";
 import {
   ACTIVITY_DAYS,
   ACTIVITY_DAYS_LIMIT,
@@ -895,6 +895,7 @@ export abstract class AppBase {
     let { family } = chosen.route;
     if (family === "changes|events") family = request.query.has("wait") ? "events" : "changes";
     this.allow(account, family);
+    await this.hold(account, family, chosen.route.handler);
     // A file begun before the maintenance goes on: hFile() looks.
     if (chosen.route.handler !== "hFile") this.checkOpen(request, account, family);
     const handler = (this as unknown as Record<string, Handler | undefined>)[chosen.route.handler] as Handler;
@@ -942,6 +943,7 @@ export abstract class AppBase {
     const cap = ratings.stricter(device.ratingCap, user.ratingCap);
     if (cap !== undefined) account.ratingCap = cap;
     account.deviceName = device.device;
+    account.paired = device.created;
     return account;
   }
 
@@ -1125,6 +1127,57 @@ export abstract class AppBase {
     return this.library.families.has(family);
   }
 
+  /**
+   * The `403` of a pairing without what the server requires, and of a device that no longer meets it, with `asks` as
+   * the handshake gives it (L-5.10-73, L-5.10-75).
+   */
+  agreementRequired(detail: string): HttpProblem {
+    return new HttpProblem(
+      403,
+      "agreement_required",
+      `${detail} An app that does not ask for it is older than this server: update it.`,
+      { title: "Agreement required", members: { asks: this.telemetry?.asks() ?? {} } },
+    );
+  }
+
+  /**
+   * Whether the caller's device is held to what the server requires (L-5.10-75): it no longer meets it, and is past
+   * what L-5.10-77, L-5.10-82 and L-5.10-83 give it.
+   */
+  async held(account: Account): Promise<boolean> {
+    const { telemetry } = this;
+    if (telemetry === undefined || account.device === undefined || account.name === undefined) return false;
+    const paired = parseTime(account.paired);
+    if (paired === undefined || telemetry.settings.required.length === 0) return false;
+    return telemetry.holds(account.name, account.device, new Date(paired), account.scopes.has("account"));
+  }
+
+  /**
+   * Throws the `403` of a held device, for every route but the handshake's, the account's (SPEC.md § 5.8) and
+   * telemetry's: there its user sees what the server has, agrees again, erases it or signs out.
+   */
+  async hold(account: Account, family: string, handler: string): Promise<void> {
+    if (["pairing", "telemetry", "account", "account.read", "sign_out"].includes(family)) return;
+    if (handler.startsWith("hAccount")) return;
+    if (await this.held(account))
+      throw this.agreementRequired("This device no longer shares what this server requires.");
+  }
+
+  /** The devices, of an account or of every one, that the server holds now: for its own pages. */
+  async heldDevices(user?: string): Promise<Device[]> {
+    const { accounts, telemetry } = this;
+    if (accounts === undefined || telemetry === undefined || telemetry.settings.required.length === 0) return [];
+    const found: Device[] = [];
+    for (const device of await accounts.devices(user)) {
+      const paired = parseTime(device.created);
+      const owner = await accounts.user(device.user);
+      const account = owner !== undefined && device.scopes.includes("account") && owner.scopes.includes("account");
+      if (paired !== undefined && (await telemetry.holds(device.user, device.id, new Date(paired), account)))
+        found.push(device);
+    }
+    return found;
+  }
+
   allow(account: Account, family: string): void {
     if (family === "changes|events") {
       try {
@@ -1265,6 +1318,9 @@ export abstract class AppBase {
       Object.assign(limits, this.telemetry.limits());
       doc["telemetry"] = this.telemetry.announce();
     }
+    // The same for every caller, before any token (L-4.2-19).
+    const asks = this.desk !== undefined ? this.telemetry?.asks() : undefined;
+    if (asks !== undefined) doc["asks"] = asks;
     doc["limits"] = limits;
     return doc;
   }

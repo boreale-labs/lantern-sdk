@@ -689,7 +689,13 @@ export abstract class ClientBase {
       }
       return result;
     }
-    if (call.emptyStatuses?.includes(status) && call.empty !== undefined) return call.empty(status, headers);
+    if (call.emptyStatuses?.includes(status) && call.empty !== undefined) {
+      if (call.emptyBody !== undefined) {
+        const bytes = await body(false); // bounded, and none when it is larger
+        if (bytes.length > 0) return call.emptyBody(bytes);
+      }
+      return call.empty(status, headers);
+    }
     throw this.refusal(call.what, status, headers, await body(false));
   }
 

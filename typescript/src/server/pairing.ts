@@ -124,6 +124,10 @@ export interface Pending {
   user: string | undefined;
   /** The client's name and version, as it says them (SPEC.md § 5.2): shown to who approves, trusted for nothing. */
   app: ClientApp | undefined;
+  /** The choices the server requires that the device's user agreed to (SPEC.md § 5.10): shown to who approves. */
+  agreed: readonly string[];
+  /** Whether someone gave its code on the server's side, and decides: the state `seen` of its polls (L-5.2-19). */
+  seen: boolean;
 }
 
 /** The pairings waiting, and their approval. `accounts` issues the tokens. */
@@ -132,10 +136,13 @@ export class PairingDesk {
   interval: number;
   readonly expires: number;
   readonly lifetime: number | undefined;
-  readonly clock: () => number;
+  /** The clock, in seconds, that the codes live by. */
+  clock: () => number;
   /** Told of each device paired (the activity `signed_in`, SPEC.md § 5.8). */
   readonly paired: ((device: Device) => unknown) | undefined;
   #pending = new Map<string, Pending>();
+  /** Poll address: how the pairing ended, and until when that is remembered, for its 410 (L-5.2-20). */
+  #ended = new Map<string, { how: "refused" | "expired"; until: number }>();
 
   constructor(
     accounts: Accounts,
@@ -159,10 +166,30 @@ export class PairingDesk {
 
   #purge(): void {
     const now = this.clock();
-    for (const [poll, e] of this.#pending) if (e.until <= now) this.#pending.delete(poll);
+    for (const [poll, e] of this.#pending) {
+      if (e.until > now) continue;
+      this.#pending.delete(poll);
+      if (e.state !== "approved") this.#end(poll, e.state === "refused" ? "refused" : "expired"); // a token never collected says nothing
+    }
+    for (const [poll, e] of this.#ended) if (e.until <= now) this.#ended.delete(poll);
   }
 
-  start(device: string, scopes: readonly string[], key: Uint8Array | undefined, app?: ClientApp): Pending {
+  /** Remembers for a code's life how a pairing ended; never one that was collected. */
+  #end(poll: string, how: "refused" | "expired"): void {
+    if (this.#ended.size < PENDING_LIMIT) this.#ended.set(poll, { how, until: this.clock() + this.expires });
+  }
+
+  /**
+   * A pairing waiting for its user. `agreed`: what the device's user agreed to of what the server requires
+   * (SPEC.md § 5.10).
+   */
+  start(
+    device: string,
+    scopes: readonly string[],
+    key: Uint8Array | undefined,
+    app?: ClientApp,
+    agreed: readonly string[] = [],
+  ): Pending {
     this.#purge();
     if (this.#pending.size >= PENDING_LIMIT)
       throw slowDown(this.interval, "Too many pairings are waiting; try again later.");
@@ -188,9 +215,24 @@ export class PairingDesk {
       lifetime: undefined,
       user: undefined,
       app,
+      agreed: [...agreed],
+      seen: false,
     };
     this.#pending.set(entry.poll, entry);
     return entry;
+  }
+
+  /**
+   * Someone gave this pairing's code on the server's side, and decides: its polls say `seen` from now, and nothing of
+   * who they are nor from where (L-5.2-19). Call it where the approval page shows the pairing to a signed-in user.
+   */
+  saw(entry: Pending): void {
+    entry.seen = true;
+  }
+
+  /** The seconds left to the pairing's code, for a server's page to show the same time as the device. */
+  left(entry: Pending): number {
+    return Math.max(0, Math.min(Math.trunc(this.expires), Math.ceil(entry.until - this.clock())));
   }
 
   /** The pairing waiting with this code, as the user typed it. */
@@ -261,13 +303,29 @@ export class PairingDesk {
   /**
    * The token's document once approved (given once), undefined while waiting; an
    * HttpProblem 410 when refused, expired, collected or unknown, 429 when polled
-   * faster than `interval`.
+   * faster than `interval`. `answer()` also says where a waiting one stands.
    */
   poll(poll: string): Record<string, unknown> | undefined {
+    const doc = this.answer(poll);
+    return "token" in doc ? doc : undefined;
+  }
+
+  /**
+   * One poll's answer: the token's document once approved (given once, `200`), and while it waits (`202`) where the
+   * pairing stands, `{schema, state, expires}`: `waiting`, then `seen` once someone gave the code (`saw()`), and the
+   * seconds left to the code (L-5.2-19). The same errors as `poll()`; the 410 of a pairing that was refused or that
+   * expired says which in `pairing`, for as long as a code lives (L-5.2-20).
+   */
+  answer(poll: string): Record<string, unknown> {
     this.#purge();
     const entry = this.#pending.get(poll);
-    if (entry === undefined)
-      throw new HttpProblem(410, "gone", "Refused, expired, already collected or unknown.", { title: "Gone" });
+    if (entry === undefined) {
+      const ended = this.#ended.get(poll);
+      throw new HttpProblem(410, "gone", "Refused, expired, already collected or unknown.", {
+        title: "Gone",
+        ...(ended !== undefined ? { members: { pairing: ended.how } } : {}),
+      });
+    }
     const now = this.clock();
     // `interval` counts from the last poll answered, never from one refused, and Retry-After is the time left
     // until then: a client that waits it is answered (SPEC.md § 5.2, L-5.2-15).
@@ -278,9 +336,14 @@ export class PairingDesk {
     entry.polled = now;
     if (entry.state === "refused") {
       this.#pending.delete(poll);
-      throw new HttpProblem(410, "gone", "The user refused this device.", { title: "Gone" });
+      this.#end(poll, "refused");
+      throw new HttpProblem(410, "gone", "The user refused this device.", {
+        title: "Gone",
+        members: { pairing: "refused" },
+      });
     }
-    if (entry.state !== "approved" || entry.token === undefined) return undefined;
+    if (entry.state !== "approved" || entry.token === undefined)
+      return { schema: 1, state: entry.seen ? "seen" : "waiting", expires: this.left(entry) };
     this.#pending.delete(poll);
     const doc: Record<string, unknown> = {
       schema: 1,

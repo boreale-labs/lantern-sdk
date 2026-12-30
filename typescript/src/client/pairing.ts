@@ -4,6 +4,7 @@
  * invitation's link carries.
  */
 
+import { PairingProgress, type PairingStateName, pairingState } from "../asks.ts";
 import { DocumentError } from "../base.ts";
 import type { PairingCode } from "../generated/models.ts";
 import { origin, plainHttpAllowed, sameOrigin } from "../http.ts";
@@ -15,6 +16,10 @@ import { SHA256_HEX, short } from "../spki.ts";
  * (the short fingerprint of the key of the server the client talks to: the user
  * compares it with the one the server's page shows), and `verifyComplete` as a
  * QR code the client draws, the code and the fingerprint kept next to it. Then poll.
+ *
+ * While it waits, `progress` is what to show under the code (L-5.2-21): the state in words, and the seconds left,
+ * counted by a clock that does not jump from the last `expires` the server gave, never from a date. At the end, stop
+ * polling, say which end it was, and offer a new code: ask for none without that press (Annex B.27).
  */
 export class Pairing {
   readonly document: PairingCode;
@@ -24,6 +29,10 @@ export class Pairing {
   readonly pollUrl: string;
   readonly started: number;
   interval: number;
+  /** Where it stands, as the last poll said: one of `asks.PAIRING_STATES`. */
+  state: PairingStateName = "waiting";
+  /** When the server last said the seconds left, and how many; undefined before, and with an older server. */
+  #said: { at: number; left: number } | undefined;
 
   constructor(document: PairingCode, key: DeviceKey | undefined, spki: string | undefined, pollUrl: string) {
     this.document = document;
@@ -52,12 +61,38 @@ export class Pairing {
     return this.spki !== undefined ? short(this.spki) : undefined;
   }
 
+  /** When the code ends, by this device's clock: from the server's last `expires`, or from the code's own. */
   get deadline(): number {
+    if (this.#said !== undefined) return this.#said.at + this.#said.left;
     return this.started + this.document.expires;
+  }
+
+  /** The seconds left to the code, by this device's own count; 0 once there is none. */
+  get left(): number {
+    return Math.max(0, this.deadline - performance.now() / 1000);
   }
 
   get expired(): boolean {
     return performance.now() / 1000 >= this.deadline;
+  }
+
+  /** What to show now: the state and the whole seconds left; `expired` once the count is over, whatever the server last said. */
+  get progress(): PairingProgress {
+    if (this.state !== "waiting" && this.state !== "seen") return new PairingProgress(this.state);
+    return pairingState(202, { state: this.state }, Math.ceil(this.left));
+  }
+
+  /**
+   * Takes a poll's answer, its status and its body (undefined without one): the state, and the server's `expires`
+   * when it gave one that can be (L-5.2-19, L-5.2-20). Gives what to show.
+   */
+  read(status: number, doc?: unknown): PairingProgress {
+    const now = performance.now() / 1000;
+    const counted = Math.ceil(Math.max(0, this.deadline - now));
+    const found = pairingState(status, doc, counted);
+    if (found.left !== undefined && found.left !== counted) this.#said = { at: now, left: found.left };
+    this.state = found.state;
+    return found;
   }
 }
 

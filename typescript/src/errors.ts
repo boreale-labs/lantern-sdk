@@ -9,7 +9,14 @@
  */
 
 import { DocumentError, LanternError, Unsupported } from "./base.ts";
-import { ERROR_CODES, type Maintenance, type Problem, type QueuePlace, readProblem } from "./generated/models.ts";
+import {
+  type Asks,
+  ERROR_CODES,
+  type Maintenance,
+  type Problem,
+  type QueuePlace,
+  readProblem,
+} from "./generated/models.ts";
 import { loadJson, printable } from "./limits.ts";
 import { RETRY as QUEUE_RETRY, readQueued } from "./line.ts";
 import { RETRY, RETRY_LIMIT, understood } from "./maintenance.ts";
@@ -98,6 +105,38 @@ export class Forbidden extends ProblemError {
 /** 403 `account_frozen`: the account may do nothing for now. */
 export class AccountFrozen extends Forbidden {
   override name = "AccountFrozen";
+}
+/**
+ * 403 `agreement_required` (SPEC.md § 5.10): a pairing without what the server requires, or a device that no longer
+ * meets it. `asks` is what the server asks for, as its handshake gives it (`asks.readAsks()` reads it), undefined when
+ * the answer had none. An app that gets it calls nothing of that server but the handshake, the account's routes
+ * (§ 5.8) and telemetry, says which choice the server requires and where to agree again, and does not ask by itself
+ * (L-5.10-80).
+ */
+export class AgreementRequired extends Forbidden {
+  override name = "AgreementRequired";
+
+  get asks(): Asks | undefined {
+    return this.problem?.asks;
+  }
+}
+/**
+ * No code was asked for, and nothing was sent (L-5.10-70, L-5.10-71): the server requires choices that its user did
+ * not agree to (`why` is `refused`: ask them first, `asks.pairingPlan()`), or one that this version does not know
+ * (`older`: say that the app is older than what this server asks).
+ */
+export class NotAgreed extends LanternError {
+  override name = "NotAgreed";
+  readonly why: "older" | "refused";
+
+  constructor(why: "older" | "refused") {
+    super(
+      why === "older"
+        ? "this server requires a choice that this version does not know: update the app"
+        : "this server requires choices that its user has not agreed to: ask before pairing",
+    );
+    this.why = why;
+  }
 }
 /** 404. */
 export class NotFound extends ProblemError {
@@ -315,6 +354,7 @@ export function problemError(status: number, body: Uint8Array, headers?: Headers
   }
   let cls: ProblemClass = BY_STATUS[status] ?? (status >= 500 ? ServerError : ProblemError);
   if (cls === Forbidden && problem?.code === "account_frozen") cls = AccountFrozen;
+  if (cls === Forbidden && problem?.code === "agreement_required") cls = AgreementRequired;
   if (cls === Unauthorized && problem?.code !== undefined) cls = SIGNATURE_ERRORS[problem.code] ?? cls;
   if (cls === Unavailable && problem?.code === "maintenance") cls = InMaintenance;
   if (cls === Unavailable && problem?.code === "queued") cls = Queued;
