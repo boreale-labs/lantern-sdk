@@ -3,6 +3,7 @@
 //
 //     lantern_demo_server [port] [--private] [--no-encrypted-saves]
 //                         [--app-backups open|closed|off] [--telemetry USES]
+//                         [--telemetry-required CHOICES] [--telemetry-proposed CHOICES]
 //                         [--rankings-accounts N] [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
 //                         [--source URL] [--fixed-chunks] [--pace HEADER]
@@ -31,7 +32,9 @@
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
 // no save encrypted on the device (a 400, § 9.4); `--app-backups closed` takes no new backup of an app, `off`
 // does not offer them. `--telemetry USES` says what telemetry is asked for, as `view,history`, and
-// `off` that none is; `--rankings-accounts N` how many accounts a game needs to be in a ranking (5).
+// `off` that none is; `--telemetry-required CHOICES` and `--telemetry-proposed CHOICES` name the sections and
+// uses, as `system,view`, without which no device uses the server and those an app may show as already chosen
+// (§ 5.10: none by default); `--rankings-accounts N` how many accounts a game needs to be in a ranking (5).
 // `--state DIR` keeps the accounts, their activity,
 // their telemetry, their messages and their apps' backups, the requests, the sync data, what it signed for
 // when it is away, the journal of events and the secret of the cursors in files of DIR, so that a restart
@@ -140,6 +143,9 @@ int main(int argc, char** argv)
     lantern::TelemetryUses telemetry_uses { lantern::TelemetryUse::view, lantern::TelemetryUse::statistics,
         lantern::TelemetryUse::messages, lantern::TelemetryUse::rankings, lantern::TelemetryUse::downloads,
         lantern::TelemetryUse::history };
+    // What it requires of every device and what it proposes (§ 5.10): nothing until asked
+    lantern::TelemetryChoices telemetry_required;
+    lantern::TelemetryChoices telemetry_proposed;
     std::uint32_t rankings_accounts = 5;
     for (int i = 1; i < argc; ++i)
     {
@@ -224,6 +230,31 @@ int main(int argc, char** argv)
             }
             continue;
         }
+        if ((std::string_view(argv[i]) == "--telemetry-required"
+                || std::string_view(argv[i]) == "--telemetry-proposed")
+            && i + 1 < argc)
+        {
+            lantern::TelemetryChoices& chosen
+                = std::string_view(argv[i]) == "--telemetry-required" ? telemetry_required : telemetry_proposed;
+            const std::string_view choices(argv[++i]);
+            chosen = {};
+            for (std::size_t at = 0; at <= choices.size();)
+            {
+                const std::size_t end       = std::min(choices.find(',', at), choices.size());
+                const std::string_view word = choices.substr(at, end - at);
+                if (const auto use = lantern::find_telemetry_use(word))
+                    chosen.uses.insert(*use);
+                else if (const auto section = lantern::find_telemetry_section(word))
+                    chosen.sections.insert(*section);
+                else
+                {
+                    std::fprintf(stderr, "%s names sections and uses, as system,view\n", argv[i - 1]);
+                    return 2;
+                }
+                at = end + 1;
+            }
+            continue;
+        }
         if (std::string_view(argv[i]) == "--rankings-accounts" && i + 1 < argc)
         {
             char* number = nullptr;
@@ -252,7 +283,8 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr,
                 "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
-                "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR] "
+                "[--app-backups open|closed|off] [--telemetry USES] [--telemetry-required CHOICES] "
+                "[--telemetry-proposed CHOICES] [--rankings-accounts N] [--state DIR] "
                 "[--discovery-port N] [--dnssd-port N] [--mdns] [--source URL] [--fixed-chunks] "
                 "[--pace HEADER] [--maintenance]\n");
             return 2;
@@ -401,6 +433,8 @@ int main(int argc, char** argv)
     options.telemetry                            = telemetry;
     options.telemetry_settings.uses              = telemetry_uses;
     options.telemetry_settings.rankings_accounts = rankings_accounts;
+    options.telemetry_settings.required          = telemetry_required;
+    options.telemetry_settings.proposed          = telemetry_proposed;
     options.requests                             = request_store;
     options.sync                                 = sync_store;
     options.activity                             = activity_store;

@@ -558,6 +558,15 @@ Answer route(const ServerState& state, const ServerRequest& request)
         {
             return std::unexpected(std::move(*refused));
         }
+        // A device held to what the server requires reaches its account and telemetry alone, where its user
+        // sees what the server has, agrees again, erases it or signs out (L-5.10-75)
+        if (!is_telemetry_route(chosen.kind) && chosen.kind != Route::Kind::account
+            && chosen.kind != Route::Kind::account_part && chosen.kind != Route::Kind::account_current
+            && !request.resumed)
+        {
+            if (auto held = detail::check_held(state, *caller))
+                return std::unexpected(std::move(*held));
+        }
         // A permit is for a device and its key, even where the library is public (L-27-1, L-27.1-2)
         if (is_offline_route(chosen.kind))
         {

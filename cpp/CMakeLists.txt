@@ -121,6 +121,7 @@ add_library(lantern
     src/server_admin.cpp
     src/server_app_backups.cpp
     src/server_apps.cpp
+    src/server_asks.cpp
     src/server_auth.cpp
     src/server_caps.cpp
     src/server_catalog.cpp

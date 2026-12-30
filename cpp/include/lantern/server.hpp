@@ -1358,6 +1358,21 @@ class Server
         const Allocator& allocator = {}) const;
     // Refuses it: the device's next poll is a 410. False when no pairing waits under that code.
     [[nodiscard]] Result<bool> refuse_pairing(std::string_view code) const;
+    // Someone gave this pairing's code on the server's side, and decides: the device's polls say `seen`
+    // from now, and nothing of who they are nor from where (L-5.2-19). Call it where the approval page
+    // shows the pairing to a signed-in user; PendingPairing::agreed is what the device's user agreed to of
+    // what the server requires, to show there (§ 5.10). False when no pairing waits under that code.
+    [[nodiscard]] Result<bool> saw_pairing(std::string_view code) const;
+    // The seconds left to the code, for the page to show the same time as the device; nothing when no
+    // pairing waits under that code.
+    [[nodiscard]] Result<std::optional<std::uint32_t>> pairing_left(std::string_view code) const;
+    // The devices, of an account or of every one when `user` is empty, that the server holds now to what
+    // it requires (TelemetrySettings::required, L-5.10-75): for its own pages. Each is answered 403
+    // `agreement_required` everywhere but on the handshake, the account's routes and telemetry, until it
+    // meets what is required again; holding erases nothing and revokes nothing. Every one needs a store
+    // that lists them (AccountStore::administers()).
+    [[nodiscard]] Result<Vector<PairedDevice>> held_devices(
+        std::string_view user = {}, const Allocator& allocator = {}) const;
 
     // Revokes a device's token, at once (§ 5.8): its next request is a 401 and its streams end. Its account's
     // activity says it signed out. For the app's own pages; false when there is no such device.

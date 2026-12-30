@@ -956,7 +956,7 @@ TEST_CASE("pairing: the flow from the code to a token that works, signed")
         401, "signature_required");
     ServerResponse waiting = poll_signed(f, pairing, 1);
     CHECK(waiting.status == 202);
-    CHECK(header(waiting, "Content-Length") == "0");
+    CHECK(waiting.body == R"({"schema":1,"state":"waiting","expires":600})"); // L-5.2-19
     CHECK(header(waiting, "Cache-Control") == "no-store");
     // Someone else's key learns nothing from the address
     Call other;

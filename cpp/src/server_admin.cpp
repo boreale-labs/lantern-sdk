@@ -399,6 +399,23 @@ Answer pairings_route(const ServerState& state, const ServerRequest& request)
             w.string(detail::utc_text(entry.created, state.allocator));
             w.key("expires");
             w.string(detail::utc_text(entry.expires, state.allocator));
+            // What the device's user agreed to of what the server requires (§ 5.10)
+            if (!entry.agreed.empty())
+            {
+                w.key("agreed");
+                w.begin_array();
+                for (const TelemetrySection section : telemetry_sections)
+                {
+                    if (entry.agreed.sections.contains(section))
+                        w.string(telemetry_word(section));
+                }
+                for (const TelemetryUse use : telemetry_uses)
+                {
+                    if (entry.agreed.uses.contains(use))
+                        w.string(telemetry_word(use));
+                }
+                w.end_array();
+            }
         });
 }
 
@@ -424,8 +441,11 @@ Answer pairing_route(
     if (doc.decision == "refuse")
     {
         // The device's poll then gives 410
-        if (const auto refused = state.accounts->refuse_pairing((*entry)->poll, now); !refused)
+        const auto refused = state.accounts->refuse_pairing((*entry)->poll, now);
+        if (!refused)
             return std::unexpected(detail::internal_error(state));
+        if (*refused)
+            detail::pairing_decided(state, (*entry)->poll, true);
         return detail::no_content(state, request);
     }
     if (doc.decision != "approve")

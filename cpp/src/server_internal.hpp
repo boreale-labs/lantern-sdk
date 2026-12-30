@@ -76,6 +76,17 @@ struct AuthRuntime
     // When each table was last swept of the addresses whose events are over
     std::int64_t pairing_swept    = 0;
     std::int64_t invitation_swept = 0;
+    // What the server remembers of a pairing beside its store, by its poll address: whether someone gave
+    // its code, and how it ended, for its 410 to say so as long as a code lives (L-5.2-19, L-5.2-20). One
+    // that was approved has none.
+    struct PairingMark
+    {
+        std::int64_t expires = 0; // Unix seconds: the code's end
+        bool seen            = false;
+        bool refused         = false;
+        std::int64_t forget  = 0; // Unix seconds
+    };
+    std::pmr::unordered_map<String, PairingMark> pairing_marks;
     std::mutex mutex;
 
     explicit AuthRuntime(const Allocator& memory)
@@ -85,6 +96,7 @@ struct AuthRuntime
         , nonce_ends(memory)
         , pairing_hits(memory)
         , invitation_hits(memory)
+        , pairing_marks(memory)
     {
     }
 };
@@ -618,11 +630,14 @@ struct ProblemError
     ResponseHeaders headers;
     std::optional<SaidMaintenance> maintenance; // with Code::maintenance (L-4.4-3)
     std::optional<QueuePlace> queue; // with Code::queued (L-25.1-2)
+    String asks; // with Code::agreement_required: the handshake's `asks`, in JSON (L-5.10-73)
+    std::string_view pairing; // with a 410 at a poll address: `refused` or `expired` (L-5.2-20); empty: unsaid
 
     explicit ProblemError(const Allocator& allocator)
         : detail(allocator)
         , language(allocator)
         , headers(allocator)
+        , asks(allocator)
     {
     }
 };
@@ -1063,6 +1078,30 @@ struct ChosenConsoles
 // What a device signed out or revoked sent last, and all of an account deleted.
 [[nodiscard]] Result<void> telemetry_device_gone(const ServerState& state, std::string_view device_id);
 [[nodiscard]] Result<void> forget_telemetry(const ServerState& state, std::string_view user);
+// What the server asks for (§ 5.10). The handshake's `asks` in JSON, the same for every caller (L-4.2-19);
+// empty while its owner proposes and requires nothing, or without accounts or telemetry.
+[[nodiscard]] String asks_text(const ServerState& state);
+// The 403 of a pairing without what the server requires, and of a device that no longer meets it, with
+// `asks` (L-5.10-73, L-5.10-75).
+[[nodiscard]] ProblemError agreement_required(const ServerState& state, std::string_view detail);
+// Whether the device is held to what the server requires (L-5.10-75 to L-5.10-83): `paired`, when it was;
+// `account`, whether its token has that scope.
+[[nodiscard]] Result<bool> device_held(const ServerState& state, std::string_view user,
+    std::string_view device_id, std::int64_t paired, bool account);
+// The 403 of a caller whose device is held, for every route but the handshake's, the account's and
+// telemetry's; nothing for anyone else.
+[[nodiscard]] std::optional<ProblemError> check_held(const ServerState& state, const Caller& caller);
+// A pairing's marks (AuthRuntime::PairingMark): a code was given, someone gave it on the server's side,
+// it was approved (forgotten) or refused; and what a poll says of them.
+void pairing_began(const ServerState& state, std::string_view poll, std::int64_t expires);
+bool pairing_seen(const ServerState& state, std::string_view poll);
+void pairing_decided(const ServerState& state, std::string_view poll, bool refused);
+struct PairingSaid
+{
+    bool seen = false;
+    std::string_view ended; // `refused` or `expired`; empty while it lives, or when it is not remembered
+};
+[[nodiscard]] PairingSaid pairing_said(const ServerState& state, std::string_view poll);
 [[nodiscard]] Answer telemetry_route(
     const ServerState& state, const ServerRequest& request, const Caller& caller);
 [[nodiscard]] Answer telemetry_one_route(const ServerState& state, const ServerRequest& request,
@@ -1089,6 +1128,7 @@ struct Caller
     Vector<String> scopes; // in the order of known_scopes
     std::optional<PublicKey> key; // the token is bound to it
     std::optional<RatingCap> rating_cap; // what its device may see (§ 5.6)
+    std::int64_t paired = 0; // Unix seconds: when its device paired, by which it is held (§ 5.10)
 
     explicit Caller(const Allocator& allocator)
         : name(allocator)

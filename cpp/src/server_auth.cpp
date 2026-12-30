@@ -18,6 +18,7 @@
 #include <lantern/http_signature.hpp>
 #include <lantern/json.hpp>
 #include <lantern/server.hpp>
+#include <lantern/telemetry_store.hpp>
 #include <lantern/types.hpp>
 
 #include "server_internal.hpp"
@@ -441,7 +442,8 @@ std::expected<Caller, ProblemError> identify(const ServerState& state, const Ser
         if (std::ranges::any_of((*device)->scopes, holds) && std::ranges::any_of((*account)->scopes, holds))
             caller.scopes.emplace_back(known);
     }
-    caller.key = (*device)->key;
+    caller.key    = (*device)->key;
+    caller.paired = (*device)->created;
     if ((*device)->rating_cap)
         caller.rating_cap.emplace(*(*device)->rating_cap, state.allocator);
     return caller;
@@ -516,7 +518,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
         [](BindContext& c, PairingRequest& value) { return bind(c, value); });
     if (!bound || !*bound)
         return std::unexpected(
-            bad_request(state, "A pairing request is {schema, device, scopes, key?, invitation?, app?}."));
+            bad_request(state, "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}."));
     const PairingRequest& doc = **bound;
 
     const auto device = device_name_of(state, doc.device);
@@ -549,6 +551,9 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     }
 
     const std::int64_t now = state.clock->unix_seconds();
+    // What the server requires, read before the limits' lock (the telemetry's is its own)
+    const TelemetryChoices required
+        = state.telemetry != nullptr ? telemetry_now(state).required : TelemetryChoices {};
     std::optional<StoredInvitation> invitation;
     std::optional<StoredAccount> account;
     {
@@ -558,6 +563,13 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
             true, state.allocator);
         if (wait != 0)
             return std::unexpected(slow_down(state, wait, "Too many pairing requests from this address."));
+    }
+    // Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74)
+    if (!telemetry_lacking(required, doc.agreed).empty())
+        return std::unexpected(agreement_required(
+            state, "This server only pairs a device whose user agreed to what it requires."));
+    {
+        const std::scoped_lock lock(state.runtime.mutex);
         // An invitation (§ 5.5) is counted when it is redeemed, even when devices redeem it at once; the
         // attempts that fail are limited per address, as pairing codes are
         if (!doc.invitation.empty())
@@ -601,6 +613,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     entry.created  = now;
     entry.expires  = now + static_cast<std::int64_t>(state.pairing_expires);
     entry.interval = state.pairing_interval;
+    entry.agreed   = telemetry_agreed(required, doc.agreed);
     for (int attempt = 0; attempt < code_attempts; ++attempt)
     {
         std::array<std::uint8_t, code_symbols + poll_bytes + id_bytes> raw {};
@@ -627,6 +640,7 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
                 slow_down(state, state.pairing_interval, "Too many pairings are waiting; try again later."));
         if (*added == PairingAdded::added)
         {
+            pairing_began(state, entry.poll, entry.expires);
             if (!invitation)
                 record_pairing_event(state, entry); // § 18.2: an admin app learns of a pairing waiting
             if (invitation && account)
@@ -694,9 +708,19 @@ Answer pairing_poll(const ServerState& state, const ServerRequest& request, std:
     switch (outcome->kind)
     {
         case PairingPoll::Kind::unknown:
-            return std::unexpected(gone(state, "Refused, expired, already collected or unknown."));
+        {
+            // Which end it was, for as long as a code lives (L-5.2-20); a token collected says nothing
+            ProblemError error = gone(state, "Refused, expired, already collected or unknown.");
+            error.pairing      = pairing_said(state, poll).ended;
+            return std::unexpected(std::move(error));
+        }
         case PairingPoll::Kind::refused:
-            return std::unexpected(gone(state, "The user refused this device."));
+        {
+            pairing_decided(state, poll, true);
+            ProblemError error = gone(state, "The user refused this device.");
+            error.pairing      = "refused";
+            return std::unexpected(std::move(error));
+        }
         case PairingPoll::Kind::too_soon:
         {
             String why("Poll every ", state.allocator);
@@ -706,14 +730,35 @@ Answer pairing_poll(const ServerState& state, const ServerRequest& request, std:
         }
         case PairingPoll::Kind::waiting:
         {
-            ServerResponse response(state.allocator);
-            response.status = 202;
-            caching_headers(response.headers, request);
+            if (!*entry)
+            {
+                // Decided between the two readings: nothing to say of it
+                ServerResponse response(state.allocator);
+                response.status = 202;
+                caching_headers(response.headers, request);
+                response.headers.set("Cache-Control", "no-store");
+                response.headers.set("Content-Length", "0");
+                return response;
+            }
+            // Where it stands and the seconds left to the code, and nothing of who gave it (L-5.2-19)
+            const std::int64_t left = std::clamp<std::int64_t>(
+                (*entry)->expires - now, 0, static_cast<std::int64_t>(state.pairing_expires));
+            String body(state.allocator);
+            json::Writer w(body);
+            w.begin_object();
+            w.key("schema");
+            w.number(known_schema);
+            w.key("state");
+            w.string(pairing_said(state, poll).seen ? "seen" : "waiting");
+            w.key("expires");
+            w.number(static_cast<std::uint64_t>(left));
+            w.end_object();
+            ServerResponse response = json_response(state, request, std::move(body), 202, false);
             response.headers.set("Cache-Control", "no-store");
-            response.headers.set("Content-Length", "0");
             return response;
         }
         case PairingPoll::Kind::approved:
+            pairing_decided(state, poll, false);
             break;
     }
     String out(state.allocator);
@@ -805,6 +850,7 @@ Result<std::optional<Vector<String>>> approve_entry(const ServerState& state, co
             return std::unexpected(revoked.error());
         return std::optional<Vector<String>> {};
     }
+    pairing_decided(state, entry.poll, false);
     StoredActivity paired(allocator);
     paired.user      = device.user;
     paired.kind      = "signed_in";
@@ -918,7 +964,10 @@ Result<bool> Server::refuse_pairing(std::string_view code) const
         return std::unexpected(entry.error());
     if (!*entry)
         return false;
-    return state.accounts->refuse_pairing((*entry)->poll, now);
+    const auto refused = state.accounts->refuse_pairing((*entry)->poll, now);
+    if (refused && *refused)
+        detail::pairing_decided(state, (*entry)->poll, true);
+    return refused;
 }
 
 } // namespace lantern

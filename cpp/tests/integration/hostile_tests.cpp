@@ -565,6 +565,42 @@ TEST_CASE("hostile: the scenario run_server.py serves, refused as the Python cli
         for (const Logged& entry : server_log())
             CHECK(entry.path.find("/pairing/p_hostile") == std::string::npos);
     }
+    else if (s.name == "pairing-state")
+    {
+        // L-5.2-19, L-5.2-20: a time beyond a code's life, a negative one, a text, a state of 64 KiB, what is
+        // not JSON, an array, a megabyte: each read as waiting, on the device's own count; then an end that
+        // the server names wrongly
+        Device device(s, false);
+        REQUIRE(device->handshake());
+        const std::array<std::string_view, 1> scopes { "library" };
+        PairingOptions options;
+        options.device   = "Ines's Switch";
+        options.scopes   = scopes;
+        options.bind_key = false;
+        auto pairing     = device->start_pairing(options);
+        REQUIRE(pairing);
+        for (int i = 0; i < 7; ++i)
+        {
+            CAPTURE(i);
+            const auto polled = device->poll_pairing(*pairing);
+            REQUIRE(polled);
+            CHECK(*polled == PollState::waiting);
+            CHECK(pairing->standing.state == PairingStage::waiting);
+            const auto left = pairing->left();
+            REQUIRE(left);
+            CHECK(*left >= 590U);
+            CHECK(*left <= 600U);
+        }
+        const auto ended = device->poll_pairing(*pairing);
+        REQUIRE_FALSE(ended);
+        CHECK(ended.error().code() == Code::gone);
+        CHECK(pairing->standing.state == PairingStage::ended);
+        CHECK_FALSE(pairing->left());
+        std::size_t polls = 0;
+        for (const Logged& entry : server_log())
+            polls += entry.path.find("/pairing/p_hostile") != std::string::npos ? 1U : 0U;
+        CHECK(polls == 8);
+    }
     else if (s.name == "redirect")
     {
         // Never followed: an error, and the token nowhere else

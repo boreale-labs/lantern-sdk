@@ -12,9 +12,11 @@
 #include <cstdint>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 
+#include <lantern/asks.hpp>
 #include <lantern/error.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/rankings.hpp>
@@ -53,6 +55,22 @@ struct TelemetrySettings
     // Its initializer, so that settings which name some members alone bring no warning.
     // NOLINTNEXTLINE(readability-redundant-member-init)
     Vector<RankedGame> unranked = {};
+    // What the server asks for (L-5.10-65 to L-5.10-83): `required`, the sections and uses without which no
+    // device uses the server, and `proposed`, those an app may show as already chosen, saying that the server
+    // proposes them. Both are empty until the owner sets them (L-5.10-67): every choice is then optional, as
+    // before. Each names sections and uses that the server offers, none is in both, and `required` holds one
+    // of view, statistics, messages and rankings at least (L-5.10-68). An app that does not know the
+    // handshake's `asks` cannot pair with a server that requires something: its owner chose so. In European
+    // law a box ticked in advance is no consent, nor is one that access depends on: these are the owner's to
+    // decide, and to answer for.
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    TelemetryChoices required = {};
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    TelemetryChoices proposed = {};
+    // Unix seconds: the devices paired by then are held to what is required only from then. Give it where a
+    // choice becomes required on a server that already has devices (L-5.10-78).
+    // NOLINTNEXTLINE(readability-redundant-member-init)
+    std::optional<std::int64_t> held_from = std::nullopt;
 
     friend bool operator==(const TelemetrySettings&, const TelemetrySettings&) = default;
 };
@@ -166,6 +184,29 @@ struct StoredTelemetry
 
     friend bool operator==(const StoredTelemetry&, const StoredTelemetry&) = default;
 };
+
+// What a server requires (TelemetrySettings::required), by the rules alone (vectors/asks.json).
+//
+// The uses it requires that a pairing request's `agreed` lacks: with any, no code (L-5.10-73). A section never
+// is one: an app may not read it (L-5.10-74). A word this library does not know is skipped.
+[[nodiscard]] TelemetryUses telemetry_lacking(
+    const TelemetryChoices& required, std::span<const String> agreed) noexcept;
+// The required choices among those `agreed` names: what a server shows to whoever approves the pairing.
+[[nodiscard]] TelemetryChoices telemetry_agreed(
+    const TelemetryChoices& required, std::span<const String> agreed) noexcept;
+// Whether a device meets what its server requires, by the entries that it sent last, as kept: one at least,
+// each with every required use in effect and no required section refused or stopped (L-5.10-75).
+[[nodiscard]] bool telemetry_meets(
+    const TelemetryChoices& required, std::span<const StoredTelemetry> entries) noexcept;
+// What a device has to send its first entry, once paired, before it may be held (L-5.10-77), in seconds.
+inline constexpr std::int64_t telemetry_grace = 86400;
+// Whether a server may hold a device (L-5.10-77, L-5.10-82, L-5.10-83): never one that meets what is
+// required, one whose token has not the scope `account`, which can send no entry, one paired by `held_from`
+// before that time, nor one without an entry within a day of its pairing. `paired`, `now` and `held_from`
+// are Unix seconds.
+[[nodiscard]] bool telemetry_held(const TelemetryChoices& required, std::span<const StoredTelemetry> entries,
+    std::int64_t paired, std::int64_t now, std::optional<std::int64_t> held_from = std::nullopt,
+    bool account = true) noexcept;
 
 // What changed on a console, by the day the server learned of it (L-5.10-38).
 struct TelemetryChange

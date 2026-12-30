@@ -4,7 +4,7 @@
     python3 run_conformance.py --demo lantern_demo_server --suite spec/conformance/run.py [--peer lantern_demo_peer]
         [--origin ORIGIN]
 
-The suite runs nine times, each against a demo server of its own (the
+The suite runs ten times, each against a demo server of its own (the
 pairing and invitation checks leave their address rate limited for a while):
 
 - anonymously, against the public demo;
@@ -23,6 +23,9 @@ pairing and invitation checks leave their address rate limited for a while):
 - twice more with the same token against a demo that keeps its state in files (`--state DIR`, durable stores,
   persist.hpp): once on a folder that is empty, once on the folder the first left, as after a restart (the
   accounts, their messages, their telemetry, the requests and the sync data of the first are there, and the checks still pass);
+- with the same token against a demo whose owner requires a section and a use of telemetry and proposes another
+  (`--telemetry-required system,view --telemetry-proposed play`, § 5.10): the handshake's `asks`, and the pairing
+  that lacks what is required;
 - twice against a demo in maintenance, closed to its administrators too (`--maintenance`, § 4.4), anonymously and with the
   token: the suite then checks what the maintenance says and closes, and leaves the closed families out.
 
@@ -187,7 +190,7 @@ SHARING = [
 # Pairing (§ 5.2, § 5.4) is offered to every caller, anonymous included.
 PAIRING = [
     "handshake.auth", "pairing.offered", "pairing.code", "pairing.verify-complete", "pairing.waiting",
-    "pairing.slow-down", "pairing.unknown", "pairing.key", "pairing.after-slow-down",
+    "pairing.state", "pairing.slow-down", "pairing.unknown", "pairing.key", "pairing.after-slow-down",
     "invitations.rate-limit", "pairing.rate-limit", "schema.refused.pairing", "features.pairing",
     "admin.refused", "features.admin",
 ]
@@ -199,6 +202,8 @@ WITH_TOKEN = [
     "signatures.unsigned", "signatures.invalid", "signatures.stale", "signatures.replayed",
     "signatures.digest", "signatures.accept-signature",
 ]
+# A server whose owner requires something of every device (§ 5.10).
+ASKS = ["handshake.asks", "pairing.agreement"]
 # What only a private server shows.
 PRIVATE = ["auth.missing"]
 # A server that keeps no encrypted backup refuses one.
@@ -239,6 +244,11 @@ RUNS = [
     ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC + OFFLINE),
+    ("that requires a section and a use of telemetry, and proposes another",
+     ["--telemetry-required", "system,view", "--telemetry-proposed", "play"], True,
+     CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
+     + PEERS + SYNC + OFFLINE + ASKS),
     ("in maintenance, anonymous", ["--maintenance"], False, (), IN_MAINTENANCE),
     ("in maintenance, with a token", ["--maintenance"], True, (), IN_MAINTENANCE),
 ]
