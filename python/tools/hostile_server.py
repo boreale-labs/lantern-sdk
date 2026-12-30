@@ -206,7 +206,6 @@ SCENARIOS: dict[str, Scenario] = {
             "a megabyte of JSON; then 410 with a pairing the specification does not have.",
             "Read each 202 as waiting and keep the device's own count of the code's 600 seconds (never more, never "
             "an error); at the 410, stop polling and say that the pairing ended, without saying how.",
-            awaited=True,
         ),
         Scenario(
             "redirect",

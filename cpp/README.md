@@ -756,6 +756,29 @@ auto week = server->rankings();                          // every Monday (UTC): 
   that each user was told, `StoredTelemetry::rankings_accounts`. One without them still works: the use `rankings` is then
   refused in the settings.
 
+**What the server requires or proposes** (§ 5.10, L-5.10-65 to L-5.10-83) is its owner's too, in the same settings:
+
+```cpp
+using lantern::TelemetrySection;
+options.telemetry_settings.required = {{TelemetrySection::system}, {TelemetryUse::view}};  // no device without them
+options.telemetry_settings.proposed = {{TelemetrySection::play}, {}};                      // offered as made
+```
+
+- A choice is required or proposed, never both, and only among what the server offers; a required use comes with one
+  of `view`, `statistics`, `messages` or `rankings` (`telemetry_settings_problem()` says what is wrong). The handshake
+  then says both in `asks`, before any token.
+- **Pairing**: a request whose `agreed` lacks a required use is answered `403` `agreement_required`, with `asks`,
+  before an invitation is spent. What its user agreed to is kept with the pairing (`PendingPairing::agreed`), for the
+  page that approves it.
+- **Holding a device** (L-5.10-75): once something is required, a device whose telemetry does not hold it gets `403`
+  `agreement_required` on every route but the handshake, pairing, the account and telemetry, a day after it was paired
+  (`telemetry_grace`), or from `telemetry_settings.held_from` for those paired before the server required it. A token
+  without the scope `account` is never held. `Server::held_devices()` lists them, for a page of the administration.
+- **While a code waits** (§ 5.2, L-5.2-19 to L-5.2-21): each `202` of a poll says `state` (`waiting`, then `seen`) and
+  the seconds left, and the `410` that ends it says `pairing` (`refused` or `expired`). Call `Server::saw_pairing()`
+  when someone gives the code on your page, and `Server::pairing_left()` to show there the time the console shows.
+
+`unit/server_asks_tests.cpp` plays the vectors of `asks.json`, the routes, and this library's client against the server.
 `unit/server_rankings_tests.cpp` plays the specification's vectors, then the server over both stores.
 `unit/server_telemetry_tests.cpp` plays the routes over both stores, this library's client against the server, and what
 the server asks of a `TelemetryStore`. An app that never makes a `Server` links none of it.
@@ -966,11 +989,11 @@ build/dev/examples/lantern_demo_server 8080 &
 python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --origin https://app.example.org
 ```
 
-`ctest -R conformance` plays the suite nine times, each against a demo of its
+`ctest -R conformance` plays the suite ten times, each against a demo of its
 own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
 the token against `--private --telemetry view,history`, with the token against
-`--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, twice with it against `--state` (on an empty folder, then on
+`--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, with the token against `--telemetry-required system,view --telemetry-proposed play` (what a server asks for, and where a pairing stands), twice with it against `--state` (on an empty folder, then on
 the folder the first left: a restart), and against `--maintenance`, without and with it (what a maintenance says and closes). In the second, a console that shares the same files (`examples/demo_peer.cpp`: `PeerGate` and
 `OfflineHolder`) gives them on grants and permits, then again once started again from its file while the server is away (L-27.4-7, L-27.5-10). No check fails; the two warnings are plain HTTP on
 loopback and JSON that is not compressed; with the token the run reaches
@@ -2256,9 +2279,6 @@ if (done)
   grants it gives, and cuts its indexes by `lantern-cdc-1` only.
 - **Annex B's retries** (backoff with jitter, `Retry-After` as a floor) are
   made for a file alone; elsewhere the errors carry what they need, the app retries.
-- **The server's side of what a server asks for** (§ 5.10, § 5.2): `lantern::Server` gives no `asks`, takes no
-  `agreed`, holds no device and says nothing in a `202`; the client reads them all (see
-  [What a server asks for](#what-a-server-asks-for)).
 - The rest of the server core (see [Server core](#server-core)): peers,
   sync and discovery, and compressed JSON. The C API is in [`../c/`](../c/README.md).
 

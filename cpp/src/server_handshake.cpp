@@ -257,6 +257,12 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.end_array();
         w.end_object();
     }
+    // What it proposes and requires, the same for every caller, before any token (L-4.2-19)
+    if (const String asks = detail::asks_text(state); !asks.empty())
+    {
+        w.key("asks");
+        w.raw(asks);
+    }
     w.key("limits");
     w.begin_object();
     w.key("page_size");

@@ -420,6 +420,16 @@ String problem_document(const ServerState& state, const ProblemError& error)
         write_place(w, *error.queue);
         w.end_object();
     }
+    if (!error.asks.empty())
+    {
+        w.key("asks");
+        w.raw(error.asks);
+    }
+    if (!error.pairing.empty())
+    {
+        w.key("pairing");
+        w.string(error.pairing);
+    }
     w.end_object();
     return out;
 }

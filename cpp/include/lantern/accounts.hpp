@@ -20,6 +20,7 @@
 #include <string_view>
 #include <utility>
 
+#include <lantern/asks.hpp>
 #include <lantern/ed25519.hpp>
 #include <lantern/error.hpp>
 #include <lantern/memory.hpp>
@@ -182,6 +183,8 @@ struct PendingPairing
     // Unix seconds of the last poll answered 202 or 200 (L-5.2-15).
     std::optional<std::int64_t> polled;
     std::optional<ClientApp> app; // what the device runs, when it says so (§ 5.8)
+    // The choices the server requires that the device's user agreed to (§ 5.10): shown to who approves.
+    TelemetryChoices agreed;
 
     PendingPairing()
         : PendingPairing(allocator_type {})
@@ -215,6 +218,7 @@ struct PendingPairing
         , token_lifetime(other.token_lifetime)
         , polled(other.polled)
         , app(with_allocator(other.app, allocator))
+        , agreed(other.agreed)
     {
     }
     PendingPairing(PendingPairing&& other, const allocator_type& allocator)
@@ -234,6 +238,7 @@ struct PendingPairing
         , token_lifetime(other.token_lifetime)
         , polled(other.polled)
         , app(with_allocator(std::move(other.app), allocator))
+        , agreed(other.agreed)
     {
     }
     PendingPairing(const PendingPairing&)            = default;

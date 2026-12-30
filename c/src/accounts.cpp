@@ -218,6 +218,7 @@ struct PairingView
                 info.state = LANTERN_PAIRING_REFUSED;
                 break;
         }
+        info.agreed        = { bits_of(pairing.agreed.sections), bits_of(pairing.agreed.uses) };
         info.user          = pairing.user.c_str();
         info.granted       = granted.data();
         info.granted_count = granted.size();
@@ -758,7 +759,12 @@ LANTERN_API lantern_status lantern_pairing_sink_add(
         out.token_lifetime = given.token_lifetime;
     if (given.has_polled)
         out.polled = given.polled;
-    out.app = client_app_of(given.app, allocator);
+    out.app                    = client_app_of(given.app, allocator);
+    const auto agreed_sections = sections_of(given.agreed.sections);
+    const auto agreed_uses     = uses_of(given.agreed.uses);
+    if (!agreed_sections || !agreed_uses)
+        return LANTERN_ERROR_USAGE;
+    out.agreed = { *agreed_sections, *agreed_uses };
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }

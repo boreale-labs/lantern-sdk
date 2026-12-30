@@ -94,7 +94,59 @@ std::string_view telemetry_settings_problem(const TelemetrySettings& settings) n
     if (settings.uses.contains(TelemetryUse::rankings)
         && !settings.sections.meets({ TelemetrySection::apps, TelemetrySection::play }))
         return "telemetry sections: the use rankings reads apps and play, and needs one of them";
+    // What it asks for (L-5.10-65, L-5.10-68)
+    const TelemetryChoices offered { settings.sections, settings.uses };
+    if (!settings.uses.empty() || !settings.required.empty() || !settings.proposed.empty())
+    {
+        if (settings.uses.empty() || !offered.includes(settings.required)
+            || !offered.includes(settings.proposed))
+            return "telemetry required and proposed are among the sections and uses that the server offers";
+    }
+    if (!settings.required.common(settings.proposed).empty())
+        return "a telemetry choice is required or proposed, not both";
+    if (!settings.required.empty() && !settings.required.uses.meets(telemetry_main_uses))
+        return "telemetry required holds view, statistics, messages or rankings: a document needs one";
     return {};
+}
+
+TelemetryUses telemetry_lacking(const TelemetryChoices& required, std::span<const String> agreed) noexcept
+{
+    return required.uses.without(telemetry_agreed(required, agreed).uses);
+}
+
+TelemetryChoices telemetry_agreed(const TelemetryChoices& required, std::span<const String> agreed) noexcept
+{
+    TelemetryChoices said;
+    for (const String& word : agreed)
+    {
+        if (const auto use = find_telemetry_use(word))
+            said.uses.insert(*use);
+        else if (const auto section = find_telemetry_section(word))
+            said.sections.insert(*section);
+    }
+    return required.common(said);
+}
+
+bool telemetry_meets(const TelemetryChoices& required, std::span<const StoredTelemetry> entries) noexcept
+{
+    return !entries.empty()
+        && std::ranges::all_of(entries,
+            [&](const StoredTelemetry& entry)
+            {
+                TelemetrySections out = entry.refused;
+                out.insert(entry.stopped_sections);
+                return entry.uses.includes(required.uses) && !required.sections.meets(out);
+            });
+}
+
+bool telemetry_held(const TelemetryChoices& required, std::span<const StoredTelemetry> entries,
+    std::int64_t paired, std::int64_t now, std::optional<std::int64_t> held_from, bool account) noexcept
+{
+    if (required.empty() || !account || telemetry_meets(required, entries))
+        return false;
+    if (held_from && paired <= *held_from && now < *held_from)
+        return false;
+    return !entries.empty() || now - paired >= telemetry_grace;
 }
 
 void write_telemetry_history(const TelemetryHistory& history, String& out)

@@ -772,6 +772,9 @@ struct MessageJson
 // The settings an app gave, each 0 the default; Category::usage for a bit that is none, or a missing array.
 [[nodiscard]] lantern::Result<lantern::TelemetrySettings> telemetry_settings_of(
     const lantern_telemetry_settings& settings);
+// Puts in `settings` what the server asks for (NULL: nothing); false for a bit that is none.
+[[nodiscard]] bool take_asks(
+    lantern::TelemetrySettings& settings, const lantern_telemetry_asks* asks) noexcept;
 // A kept entry as the app reads it, its texts borrowed.
 [[nodiscard]] lantern_telemetry_info telemetry_info_of(const lantern::StoredTelemetry& entry) noexcept;
 [[nodiscard]] lantern_icon_problem icon_problem_of(lantern::IconProblem problem) noexcept;
