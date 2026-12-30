@@ -8,6 +8,8 @@
  * `lantern-protocol/server`, the server toolkit.
  */
 
+export * as asks from "./asks.ts";
+export { type AsksRead, type AsksScreen, type PairingPlan, PairingProgress, type PairingStateName } from "./asks.ts";
 export * from "./base.ts";
 export * as bytes from "./bytes.ts";
 export { canonicalBytes, canonicalJson } from "./canonical.ts";

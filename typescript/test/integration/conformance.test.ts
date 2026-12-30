@@ -32,6 +32,7 @@ import {
   type LanternApp,
   listen,
   type MemoryLibrary,
+  MemoryTelemetryStore,
   OfflineLink,
   PeerServer,
   periodOf,
@@ -39,7 +40,7 @@ import {
 } from "../../src/server/index.ts";
 import { DeviceKey } from "../../src/signatures.ts";
 import { spkiSha256 } from "../../src/spki.ts";
-import { read as readTelemetry } from "../../src/telemetry.ts";
+import { read as readTelemetry, USES } from "../../src/telemetry.ts";
 import { DEMO_ORIGIN, DEMO_SEED, DEMO_TOKEN, demoAccounts, GRANT_SEED, makeLantern, UID } from "../demo.ts";
 import { PACKAGE, PYTHON, SPEC } from "../helpers.ts";
 
@@ -136,6 +137,7 @@ const REQUIRED = [
   "documents.date",
   "pairing.offered",
   "pairing.code",
+  "pairing.state",
   "pairing.verify-complete",
   "pairing.waiting",
   "pairing.slow-down",
@@ -548,6 +550,31 @@ describe("the conformance suite against the demo, with other settings of telemet
       assert.equal(mine.get("telemetry.list"), "PASS", report);
       assert.equal(report.includes("1 entries, 1 without a use in effect"), !uses.includes("view"), report);
     });
+});
+
+describe("the conformance suite against a server that requires a choice of telemetry", () => {
+  test("the suite says agreed in its own pairings, and nothing fails (L-4.2-19, L-5.2-19, L-5.10-73)", async () => {
+    const telemetrySettings = { uses: USES, required: ["system", "view"], proposed: ["play"] };
+    const app = await makeLantern({
+      accounts: await demoAccounts(),
+      telemetry: new MemoryTelemetryStore(),
+      telemetrySettings,
+    });
+    const served = await listen(app);
+    let code: number;
+    let report: string;
+    try {
+      ({ code, report } = await suite(served.url, true));
+    } finally {
+      app.shutdown(1);
+      await served.close();
+    }
+    const status = new Map([...report.matchAll(/^(PASS|FAIL|WARN|SKIP)\s+§ \S+\s+(\S+)/gm)].map((m) => [m[2], m[1]]));
+    assert.equal(code, 0, report);
+    assert.equal([...status.values()].includes("FAIL"), false, report);
+    for (const check of ["handshake.asks", "pairing.agreement", "pairing.state", "pairing.code"])
+      assert.equal(status.get(check), "PASS", `${check}\n${report}`);
+  });
 });
 
 describe("the conformance suite against the demo, the apps' own backups closed or off", () => {

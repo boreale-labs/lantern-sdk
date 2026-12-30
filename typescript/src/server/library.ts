@@ -65,7 +65,8 @@ function* piecesOf(path: string): Generator<Uint8Array> {
  * the device key its token is bound to (LanternApp then checks the request's
  * signature, § 5.4); `ratingCap`, the cap its token carries (§ 5.6); `device`,
  * its device's id (§ 5.7), and `deviceName` the name it paired with (a save
- * backup's `device`, § 9.1).
+ * backup's `device`, § 9.1); `paired`, when that was (a time, § 2.3): a device
+ * is held to what its server requires by it (§ 5.10).
  */
 export interface Account {
   scopes: ReadonlySet<string>;
@@ -75,6 +76,7 @@ export interface Account {
   ratingCap?: RatingCap;
   device?: string;
   deviceName?: string;
+  paired?: string;
 }
 
 /** A cheat set to write (SPEC.md § 10), as LanternApp checked it. */

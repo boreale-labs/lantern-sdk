@@ -21,6 +21,7 @@ import {
   DeviceKey,
   DocumentError,
   FetchTransport,
+  Gone,
   homebrew as hb,
   InMaintenance,
   IntegrityError as Integrity,
@@ -29,6 +30,7 @@ import {
   MemorySink,
   NewerSchema as Newer,
   NewerSchema,
+  type PairingProgress,
   PinMismatch,
   Queued,
   type QueuePlace,
@@ -357,6 +359,37 @@ describe("the malicious test server", () => {
       assert.ok(requestsOf(server.log).every((r) => !r.path.includes("/pairing/p_hostile")));
     });
   });
+
+  when(
+    "pairing-state",
+    "a pairing whose polls say a state and a time that cannot be: read as waiting, on the device's own count (L-5.2-19, L-5.2-20)",
+    async () => {
+      await scenario("pairing-state", async (server) => {
+        const c = new NodeLanternClient(server.info.url, { userAgent: AGENT, platform: "switch" });
+        // A time beyond a code's life, a negative one, a text, a state of 64 KiB, what is not JSON, an array, a
+        // megabyte: each read as waiting; then an end the server names wrongly.
+        const shown: PairingProgress[] = [];
+        const pairing = await c.pair("Lea's console", ["library"], { key: false });
+        await assert.rejects(
+          c.waitForPairing(pairing, { sleep: async () => undefined, onProgress: (p) => shown.push(p) }),
+          Gone,
+        );
+        await c.close();
+        assert.deepEqual(
+          shown.map((p) => p.state),
+          [...Array<string>(7).fill("waiting"), "ended"],
+        );
+        assert.ok(
+          shown.slice(0, -1).every((p) => p.left !== undefined && p.left >= 590 && p.left <= 600),
+          JSON.stringify(shown),
+        );
+        assert.equal(shown.at(-1)?.left, undefined);
+        await until(() => requestsOf(server.log).length >= 10);
+        const polls = requestsOf(server.log).filter((r) => r.path === "/api/lantern/v1/pairing/p_hostile");
+        assert.equal(polls.length, 8);
+      });
+    },
+  );
 
   covers("upload-chunk-size");
   test("a chunk_size of 1 TiB is refused where it is read, and no chunk is sent", async () => {

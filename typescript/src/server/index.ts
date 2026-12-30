@@ -182,8 +182,13 @@ export {
 export { type SourceNamer, type SourceQuery, spread } from "./sources.ts";
 export { MemorySyncStore, publicItem, type SentItem, type StoredItem, type SyncStore } from "./sync.ts";
 export {
+  chosen as telemetryChosen,
+  GRACE_MS as TELEMETRY_GRACE_MS,
+  held as telemetryHeld,
   historyOf,
+  lacking as telemetryLacking,
   MemoryTelemetryStore,
+  meets as telemetryMeets,
   type StoredTelemetry,
   TELEMETRY_MOST,
   type TelemetryAccounts,

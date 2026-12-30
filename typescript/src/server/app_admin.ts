@@ -49,7 +49,7 @@ export abstract class AppAdmin extends AppTelemetry {
     const doc = parse(
       models.readPairingRequest,
       readDocument(request),
-      "A pairing request is {schema, device, scopes, key?, invitation?, app?}",
+      "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}",
     );
     const device = deviceName(doc.device);
     const app = clientApp(doc.app);
@@ -69,6 +69,11 @@ export abstract class AppAdmin extends AppTelemetry {
     }
     const wait = this.pairLimiter.hit(request.remote);
     if (wait > 0) throw slowDown(wait, "Too many pairing requests from this address.");
+    const required = this.telemetry?.settings.required ?? [];
+    // Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
+    if (this.telemetry !== undefined && this.telemetry.lacking(doc.agreed).length > 0)
+      throw this.agreementRequired("This server only pairs a device whose user agreed to what it requires.");
+    const agreed = required.filter((c) => doc.agreed?.includes(c));
     let invitation: Invitation | undefined;
     if (doc.invitation !== undefined) {
       const attempts = this.attempts.wait(request.remote);
@@ -81,7 +86,7 @@ export abstract class AppAdmin extends AppTelemetry {
         });
       }
     }
-    const entry = desk.start(device, known, key, app);
+    const entry = desk.start(device, known, key, app, agreed);
     if (invitation !== undefined) {
       // Approved at once, as the invitation says (SPEC.md § 5.5).
       await desk.approve(entry, invitation.user, invitation.scopes, invitation.ratingCap, invitation.id);
@@ -111,13 +116,9 @@ export abstract class AppAdmin extends AppTelemetry {
     const poll = args[0] ?? "";
     const entry = desk.peek(poll);
     if (entry?.key !== undefined) await this.verifySignature(request, entry.key, false); // a pairing with a key polls signed by it
-    const doc = desk.poll(poll);
-    if (doc === undefined) {
-      const waiting = emptyResponse(request, 202);
-      waiting.headers.set("Cache-Control", "no-store");
-      return waiting;
-    }
-    const response = jsonResponse(request, doc);
+    const doc = desk.answer(poll);
+    // While it waits, 202: where it stands, and the seconds left (L-5.2-19).
+    const response = jsonResponse(request, doc, "token" in doc ? 200 : 202);
     response.headers.set("Cache-Control", "no-store");
     return response;
   }
@@ -295,6 +296,7 @@ export abstract class AppAdmin extends AppTelemetry {
       };
       if (e.key !== undefined) doc["key"] = sig.shortFingerprint(e.key);
       if (e.app !== undefined) doc["app"] = e.app;
+      if (e.agreed.length > 0) doc["agreed"] = [...e.agreed];
       return doc;
     });
     return this.adminPage(request, docs, this.cursors.scope("admin-pairings"), (d) => [
