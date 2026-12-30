@@ -5,8 +5,9 @@
 # brings the files made from those along on that pull request
 # (typescript/package-lock.json, rust/Cargo.lock, c/abi/lantern.abi, sdk.json and the site's
 # playground, which bundles the TypeScript library), so its checks pass.
-# Merging it creates the vX.Y.Z tag and the GitHub release, which starts
-# release.yml: the packages built, attested and published.
+# Merging it creates the vX.Y.Z tag and the GitHub release, as a draft; this
+# workflow then starts release.yml from that tag: the packages built, attested,
+# attached, the release published, then the registries.
 #
 # By hand on another branch, or with "dry-run", it only writes in the run's
 # summary what it would do with that branch's configuration.
@@ -35,10 +36,13 @@ jobs:
   release-please:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
       # Shared by the repositories of the organisation: the release app's token
-      # (the release it creates starts release.yml, and its pushes to the release
-      # pull request start the checks, which GITHUB_TOKEN's would not), a second
+      # (it may create the v* tag, and its pushes to the release pull request
+      # start the checks, which GITHUB_TOKEN's would not), a second
       # try after a failure, an error when the app is missing.
       - uses: boreale-labs/.github/.github/actions/release-please@4d54434b6147c3b9073f744654766576316976db
         id: release
@@ -112,3 +116,24 @@ jobs:
           .github/scripts/release_commit.sh "$GITHUB_REPOSITORY" "$BRANCH" "$(git rev-parse HEAD)" "${changed[@]}" \
             | gh api graphql --input - --jq .data.createCommitOnBranch.commit.oid
           echo "Brought along: ${changed[*]}" >> "$GITHUB_STEP_SUMMARY"
+
+  # A draft release triggers no workflow: release.yml is started here, from the
+  # tag, so that PyPI, npm, pub.dev and NuGet see the same workflow file and tag
+  # as trusted publishing expects. GITHUB_TOKEN may start a workflow_dispatch.
+  # A job of its own: the right to start workflows stays away from the steps
+  # that run the release branch's scripts.
+  start-release:
+    name: start release.yml
+    needs: release-please
+    if: ${{ !cancelled() && needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Build, attach and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh workflow run release.yml --ref "$TAG" -f tag="$TAG" -f publish=true
