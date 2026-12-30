@@ -71,6 +71,8 @@ pub use sources::{PeerTransport, Source, SourceTransport, Sources};
 pub use sync::{PushOptions, SyncPull, Syncer};
 
 const ERROR_BODY: usize = 1 << 16;
+/// The most a body that may come with an empty answer holds (a pairing's 202).
+const SMALL_BODY: usize = 1 << 12;
 const MISSING_WANTS: [&str; 3] = ["base", "update", "dlc"];
 
 /// The source of random bytes, which the caller provides: the library draws
@@ -176,6 +178,10 @@ struct Call<'a> {
     signer: Option<&'a DeviceKey>,
     statuses: &'a [u16],
     empty_statuses: &'a [u16],
+    /// Whether an answer of `empty_statuses` may have a small body, read
+    /// without trust: one that is too large or does not come is none (a
+    /// pairing's 202, L-5.2-19).
+    empty_body: bool,
     /// Whether `url` is a file's, which a document gave: of the family
     /// `library`, wherever it is on the server (SPEC.md § 4.4).
     file: bool,
@@ -199,6 +205,7 @@ impl<'a> Call<'a> {
             signer: None,
             statuses: &[200],
             empty_statuses: &[],
+            empty_body: false,
             file: false,
             timeout: None,
         }
@@ -614,10 +621,15 @@ impl<T: Transport> Client<T> {
             });
         }
         if call.empty_statuses.contains(&status) {
+            let body = if call.empty_body {
+                read_body(&mut response.body, SMALL_BODY, call.what).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             return Ok(Reply {
                 status,
                 headers,
-                body: Vec::new(),
+                body,
             });
         }
         let body = read_body(&mut response.body, ERROR_BODY, call.what).unwrap_or_default();

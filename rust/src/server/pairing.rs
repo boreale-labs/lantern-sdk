@@ -10,17 +10,20 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
 
+use super::asks::lacking;
 use super::auth::{AccountInfo, Auth, TokenRecord, known_scope, token_hash};
 use super::respond::{json_reply, problem_reply, query};
-use super::{Body, Problem, Reply, Request, Server, document};
+use super::{Body, PairingEnd, Problem, Reply, Request, Server, document};
 use crate::bytes::{from_base64, to_hex};
 use crate::client::Entropy;
 use crate::documents::SCHEMA;
-use crate::generated::models::{ClientApp, PairingCode, PairingToken, RatingCap, SCOPES};
+use crate::generated::models::{
+    ClientApp, PairingCode, PairingState, PairingToken, RatingCap, SCOPES,
+};
 use crate::limits::NAME;
 use crate::signatures::{short_fingerprint, to_base64url};
 use crate::transport::Headers;
-use crate::vocabulary::CODE_ALPHABET;
+use crate::vocabulary::{CODE_ALPHABET, WORD};
 
 /// How many pairings wait at once.
 const PENDING_LIMIT: usize = 1000;
@@ -48,6 +51,15 @@ pub struct PendingPairing {
     pub expires: i64,
     /// The client's name and version, as it says them (SPEC.md § 5.2): trusted for nothing.
     pub app: Option<ClientApp>,
+    /// The choices the server requires that the device's user agreed to
+    /// (SPEC.md § 5.10): shown to who approves.
+    pub agreed: Vec<String>,
+    /// Whether someone gave its code on the server's side, and decides
+    /// ([`Server::pairing_seen`]): the state `seen` of its polls (L-5.2-19).
+    pub seen: bool,
+    /// The seconds left to its code, for a server's page to show the same time
+    /// as the device.
+    pub left: i64,
 }
 
 enum Phase {
@@ -73,10 +85,16 @@ struct Entry {
     until: i64,
     polled: Option<i64>,
     app: Option<ClientApp>,
+    agreed: Vec<String>,
+    seen: bool,
 }
 
 impl Entry {
-    fn view(&self) -> PendingPairing {
+    fn left(&self, now: i64, life: i64) -> i64 {
+        (self.until - now).clamp(0, life)
+    }
+
+    fn view(&self, now: i64) -> PendingPairing {
         PendingPairing {
             id: self.id.clone(),
             code: shown(&self.code),
@@ -86,6 +104,9 @@ impl Entry {
             created: self.created,
             expires: self.until,
             app: self.app.clone(),
+            agreed: self.agreed.clone(),
+            seen: self.seen,
+            left: self.left(now, self.until - self.created),
         }
     }
 }
@@ -140,6 +161,9 @@ impl<K: Eq + Hash> Limiter<K> {
 
 struct Table {
     entries: HashMap<String, Entry>,
+    /// Poll address: how the pairing ended, and until when that is remembered,
+    /// for its 410 (L-5.2-20). Never one that was collected.
+    ended: HashMap<String, (PairingEnd, i64)>,
     rate: Limiter<Option<IpAddr>>,
     attempts: Limiter<Option<IpAddr>>,
 }
@@ -156,6 +180,7 @@ impl Pairings {
         Self {
             table: Mutex::new(Table {
                 entries: HashMap::new(),
+                ended: HashMap::new(),
                 rate: Limiter::new(auth.pair_rate.0, auth.pair_rate.1),
                 attempts: Limiter::new(auth.pair_attempts.0, auth.pair_attempts.1),
             }),
@@ -171,7 +196,31 @@ impl Pairings {
 
 impl Table {
     fn purge(&mut self, now: i64) {
-        self.entries.retain(|_, entry| entry.until > now);
+        let over: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.until <= now)
+            .map(|(poll, _)| poll.clone())
+            .collect();
+        for poll in over {
+            let Some(entry) = self.entries.remove(&poll) else {
+                continue;
+            };
+            let life = entry.until - entry.created;
+            match entry.phase {
+                Phase::Approved { .. } => {} // a token never collected says nothing
+                Phase::Refused => self.end(poll, PairingEnd::Refused, entry.until + life),
+                Phase::Waiting => self.end(poll, PairingEnd::Expired, entry.until + life),
+            }
+        }
+        self.ended.retain(|_, (_, until)| *until > now);
+    }
+
+    /// Remembers until `until`, a code's life, how a pairing ended.
+    fn end(&mut self, poll: String, how: PairingEnd, until: i64) {
+        if self.ended.len() < PENDING_LIMIT {
+            self.ended.insert(poll, (how, until));
+        }
     }
 }
 
@@ -218,6 +267,22 @@ pub(super) fn random(entropy: &dyn Entropy, bytes: usize) -> Vec<u8> {
 /// A device's public key from a pairing request (SPEC.md § 5.4): its 32
 /// bytes; `None` when it is not a canonical Ed25519 key, or is one of small
 /// order (a forgery would verify for it).
+/// A pairing request's `agreed` (SPEC.md § 5.10): a list of words, each once.
+fn agreed_of(raw: &Map<String, Value>) -> Result<Option<Vec<&str>>, Problem> {
+    let Some(value) = raw.get("agreed") else {
+        return Ok(None);
+    };
+    let words: Option<Vec<&str>> = value
+        .as_array()
+        .filter(|list| list.len() <= 64)
+        .and_then(|list| list.iter().map(Value::as_str).collect());
+    let mut seen = std::collections::HashSet::new();
+    words
+        .filter(|words| words.iter().all(|w| WORD.is_match(w) && seen.insert(*w)))
+        .map(Some)
+        .ok_or_else(|| Problem::bad_request("agreed is a list of sections and uses, each once."))
+}
+
 fn device_key(value: &Value) -> Option<Vec<u8>> {
     let object = value.as_object()?;
     if object.get("alg").and_then(Value::as_str) != Some("ed25519") {
@@ -274,6 +339,41 @@ fn html_escape(text: &str) -> String {
     out
 }
 
+/// What the page says of the device that waits: its code, its name, what it
+/// asks for, the time left and what its user agreed to (L-5.2-19, L-5.10-73).
+#[allow(clippy::format_push_string)]
+fn pair_device(pairing: &PendingPairing) -> String {
+    let mut body = String::new();
+    body.push_str(&format!(
+        "<dl><dt>Code</dt><dd>{}</dd><dt>Device</dt><dd>{}</dd>\
+    <dt>Asks for</dt><dd>{}</dd>",
+        html_escape(&pairing.code),
+        html_escape(&pairing.device),
+        html_escape(&pairing.scopes.join(", ")),
+    ));
+    if let Some(app) = &pairing.app {
+        body.push_str(&format!(
+            "<dt>App</dt><dd>{} {}</dd>",
+            html_escape(&app.name),
+            html_escape(&app.version)
+        ));
+    }
+    if let Some(key) = &pairing.key_fingerprint {
+        body.push_str(&format!("<dt>Device key</dt><dd>{}</dd>", html_escape(key)));
+    }
+    body.push_str(&format!(
+        "<dt>Time left</dt><dd>{} seconds</dd></dl>",
+        pairing.left
+    ));
+    if !pairing.agreed.is_empty() {
+        body.push_str(&format!(
+            "<p>Its user agreed to share what this server requires: {}.</p>",
+            html_escape(&pairing.agreed.join(", "))
+        ));
+    }
+    body
+}
+
 impl Server {
     pub(super) fn pairing_gate(&self) -> Result<&super::auth::Gate, Problem> {
         self.gate
@@ -287,13 +387,14 @@ impl Server {
         let Ok(gate) = self.pairing_gate() else {
             return Vec::new();
         };
+        let now = self.now();
         let mut table = gate.pairings.lock();
-        table.purge(self.now());
+        table.purge(now);
         let mut found: Vec<PendingPairing> = table
             .entries
             .values()
             .filter(|e| matches!(e.phase, Phase::Waiting))
-            .map(Entry::view)
+            .map(|e| e.view(now))
             .collect();
         found.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
         found
@@ -330,7 +431,7 @@ impl Server {
             .values()
             .filter(|e| matches!(e.phase, Phase::Waiting))
             .find(|e| same(&e.code, &wanted))
-            .map(Entry::view);
+            .map(|e| e.view(now));
         if found.is_none() {
             table.attempts.record(from, now);
         }
@@ -455,6 +556,25 @@ impl Server {
         Ok(token)
     }
 
+    /// Says that someone gave the code of the waiting pairing `id` on the
+    /// server's side, and decides: its polls say `seen` from now, and nothing
+    /// of who they are nor from where (L-5.2-19). Call it where a page of the
+    /// application shows the pairing to a signed-in user; the server's own page
+    /// does. False when no such pairing waits.
+    pub fn pairing_seen(&self, id: &str) -> bool {
+        let Ok(gate) = self.pairing_gate() else {
+            return false;
+        };
+        let mut table = gate.pairings.lock();
+        table.purge(self.now());
+        table
+            .entries
+            .values_mut()
+            .find(|e| e.id == id && matches!(e.phase, Phase::Waiting))
+            .map(|e| e.seen = true)
+            .is_some()
+    }
+
     /// Refuses the waiting pairing `id`: the device's next poll is a 410.
     /// False when no such pairing waits.
     pub fn refuse_pairing(&self, id: &str) -> bool {
@@ -549,6 +669,7 @@ impl Server {
                 "This server binds every token to a device key: send one (key: {alg: ed25519, public_key}, SPEC.md § 5.4).",
             ));
         }
+        let agreed = agreed_of(&raw)?;
         let from = self.address_of(request).remote.map(limiter_key);
         let now = self.now();
         let mut table = gate.pairings.lock();
@@ -560,6 +681,21 @@ impl Server {
                 "Too many pairing requests from this address.",
             ));
         }
+        // Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
+        let required = self
+            .telemetry()
+            .map(|records| records.settings().required)
+            .unwrap_or_default();
+        if !lacking(&required, agreed.as_deref()).is_empty() {
+            return Err(self.agreement_required(
+                "This server only pairs a device whose user agreed to what it requires.",
+            ));
+        }
+        let said = agreed.unwrap_or_default();
+        let agreed: Vec<String> = required
+            .into_iter()
+            .filter(|c| said.contains(&c.as_str()))
+            .collect();
         let mut invited: Option<super::admin::Redeemed> = None;
         if let Some(code) = raw.get("invitation").filter(|v| !v.is_null()) {
             let code = typed(code.as_str().ok_or_else(|| {
@@ -645,8 +781,10 @@ impl Server {
             until: now + gate.pairings.expires,
             polled: None,
             app,
+            agreed,
+            seen: false,
         };
-        let waiting = matches!(entry.phase, Phase::Waiting).then(|| entry.view());
+        let waiting = matches!(entry.phase, Phase::Waiting).then(|| entry.view(now));
         table.entries.insert(poll.clone(), entry);
         drop(table);
         if let Some(waiting) = waiting {
@@ -688,7 +826,13 @@ impl Server {
         let mut table = gate.pairings.lock();
         table.purge(now);
         let gone = || Problem::gone("Refused, expired, already collected or unknown.");
-        let entry = table.entries.get_mut(poll).ok_or_else(gone)?;
+        // How it ended, for as long as a code lives (L-5.2-20).
+        let ended = table.ended.get(poll).map(|(how, _)| *how);
+        let entry = table.entries.get_mut(poll).ok_or_else(|| {
+            let mut problem = gone();
+            problem.pairing = ended;
+            problem
+        })?;
         // `interval` counts from the last poll answered, never from one refused
         // (L-5.2-15): a client that waits Retry-After, the time left, is answered.
         let gap = (gate.pairings.interval * 4 + 4) / 5;
@@ -703,19 +847,29 @@ impl Server {
         entry.polled = Some(now);
         match &entry.phase {
             Phase::Waiting => {
-                let mut headers = Headers::new();
-                headers.set("Cache-Control", "no-store");
-                headers.set("Content-Length", "0");
-                Ok(Reply {
-                    status: 202,
-                    headers,
-                    body: Body::Empty,
-                })
+                // Where it stands, and the seconds left (L-5.2-19).
+                let document = PairingState {
+                    schema: SCHEMA,
+                    state: if entry.seen { "seen" } else { "waiting" }.to_owned(),
+                    expires: entry.left(now, gate.pairings.expires),
+                    extra: Map::new(),
+                };
+                drop(table);
+                let mut reply = json_reply(request, 202, &document)?;
+                reply.headers.set("Cache-Control", "no-store");
+                Ok(reply)
             }
             Phase::Refused => {
-                table.entries.remove(poll);
+                if let Some(entry) = table.entries.remove(poll) {
+                    table.end(
+                        poll.to_owned(),
+                        PairingEnd::Refused,
+                        now + (entry.until - entry.created),
+                    );
+                }
                 let mut problem = Problem::gone("The user refused this device.");
-                problem.title = Some("Pairing refused".to_owned());
+                problem.title = Some("Pairing refused".into());
+                problem.pairing = Some(PairingEnd::Refused);
                 Err(problem)
             }
             Phase::Approved { .. } => {
@@ -856,24 +1010,7 @@ fieldset{{margin:1rem 0}}button{{font:inherit;margin-right:.5rem}}</style>\
         let mut body = String::new();
         match &found {
             Some(Some(pairing)) => {
-                body.push_str(&format!(
-                    "<dl><dt>Code</dt><dd>{}</dd><dt>Device</dt><dd>{}</dd>\
-<dt>Asks for</dt><dd>{}</dd>",
-                    html_escape(&pairing.code),
-                    html_escape(&pairing.device),
-                    html_escape(&pairing.scopes.join(", ")),
-                ));
-                if let Some(app) = &pairing.app {
-                    body.push_str(&format!(
-                        "<dt>App</dt><dd>{} {}</dd>",
-                        html_escape(&app.name),
-                        html_escape(&app.version)
-                    ));
-                }
-                if let Some(key) = &pairing.key_fingerprint {
-                    body.push_str(&format!("<dt>Device key</dt><dd>{}</dd>", html_escape(key)));
-                }
-                body.push_str("</dl>");
+                body.push_str(&pair_device(pairing));
             }
             Some(None) => body.push_str(
                 "<p>No device waits with this code: it may have expired. \
@@ -893,6 +1030,8 @@ Start again on the device.</p>",
         }
         match (&account, &found) {
             (Some(account), Some(Some(pairing))) => {
+                // Someone signed in gave the code, and decides (L-5.2-19).
+                self.pairing_seen(&pairing.id);
                 let held = &account.scopes;
                 let account = &account.name;
                 let token = self.since.give_form(&pairing.id, account, self.now());

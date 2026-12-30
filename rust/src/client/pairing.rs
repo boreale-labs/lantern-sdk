@@ -4,7 +4,10 @@ use super::{
     Call, Client, DeviceKey, Error, Pairing, PairingCode, PairingToken, Result, SCHEMA, Transport,
     Value, check_pairing_code, document, json, set,
 };
+use super::{Reply, load_json};
+use crate::asks::{PairingStage, Why, read_asks_of};
 use crate::generated::models::ClientApp;
+use crate::telemetry::USES;
 
 impl<T: Transport> Client<T> {
     /// Starts a pairing: the device asks `scopes`, with a key that binds the
@@ -14,7 +17,9 @@ impl<T: Transport> Client<T> {
     /// # Errors
     ///
     /// When the request is not one the specification allows, or the server's
-    /// code fails the checks of § 5.2, or any error of the exchange.
+    /// code fails the checks of § 5.2, or any error of the exchange;
+    /// [`Error::NotAgreed`], and nothing sent, to a server that requires
+    /// something (SPEC.md § 5.10): ask first, then [`pair_agreed`](Self::pair_agreed).
     pub fn pair(
         &mut self,
         device: &str,
@@ -22,6 +27,65 @@ impl<T: Transport> Client<T> {
         key: Option<DeviceKey>,
         invitation: Option<&str>,
         app: Option<&ClientApp>,
+    ) -> Result<Pairing> {
+        self.pair_with(device, scopes, key, invitation, app, None)
+    }
+
+    /// [`pair`](Self::pair) with a server that requires something (the
+    /// handshake's `asks`, SPEC.md § 5.10): `agreed` is the required choices
+    /// that its user accepted on the screen shown first, the `agreed` of
+    /// [`pairing_plan`](crate::asks::pairing_plan). It is sent only to such a
+    /// server (L-5.10-72).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`pair`](Self::pair); [`Error::NotAgreed`], and nothing sent,
+    /// when a required use is not in `agreed` (L-5.10-70), or when the server
+    /// requires a choice that this version does not know (L-5.10-71).
+    pub fn pair_agreed<A: AsRef<str>>(
+        &mut self,
+        device: &str,
+        scopes: &[&str],
+        key: Option<DeviceKey>,
+        invitation: Option<&str>,
+        app: Option<&ClientApp>,
+        agreed: &[A],
+    ) -> Result<Pairing> {
+        let agreed: Vec<&str> = agreed.iter().map(AsRef::as_ref).collect();
+        self.pair_with(device, scopes, key, invitation, app, Some(&agreed))
+    }
+
+    /// What a pairing request says in `agreed`, by the handshake's `asks`:
+    /// nothing to a server that requires nothing, the required choices its user
+    /// agreed to otherwise. A section may lack, which the app may not read.
+    fn agreed_for(&self, agreed: Option<&[&str]>) -> Result<Option<Vec<String>>> {
+        let said = read_asks_of(self.hello.as_ref().and_then(|h| h.asks.as_ref()));
+        if said.older {
+            return Err(Error::NotAgreed { why: Why::Older });
+        }
+        if said.required.is_empty() {
+            return Ok(None);
+        }
+        let accepted = agreed.ok_or(Error::NotAgreed { why: Why::Refused })?;
+        let has = |c: &String| accepted.contains(&c.as_str());
+        if said
+            .required
+            .iter()
+            .any(|c| USES.contains(&c.as_str()) && !has(c))
+        {
+            return Err(Error::NotAgreed { why: Why::Refused });
+        }
+        Ok(Some(said.required.into_iter().filter(has).collect()))
+    }
+
+    fn pair_with(
+        &mut self,
+        device: &str,
+        scopes: &[&str],
+        key: Option<DeviceKey>,
+        invitation: Option<&str>,
+        app: Option<&ClientApp>,
+        agreed: Option<&[&str]>,
     ) -> Result<Pairing> {
         self.known()?;
         if device.trim().is_empty() || device.len() > 512 {
@@ -50,6 +114,9 @@ impl<T: Transport> Client<T> {
             super::account::check_app(app)?;
             set(&mut body, "app", json!(app));
         }
+        if let Some(agreed) = self.agreed_for(agreed)? {
+            set(&mut body, "agreed", json!(agreed));
+        }
         let mut call = Call::get("pairing", "/pairing");
         call.method = "POST";
         call.anonymous = true;
@@ -70,6 +137,8 @@ impl<T: Transport> Client<T> {
             spki,
             poll_url,
             started: (self.options.clock)(),
+            state: PairingStage::Waiting,
+            said: None,
         })
     }
 
@@ -80,13 +149,55 @@ impl<T: Transport> Client<T> {
     ///
     /// Any error of the exchange.
     pub fn poll_pairing(&mut self, pairing: &Pairing) -> Result<Option<PairingToken>> {
+        let reply = self.poll_reply(pairing)?;
+        self.collect(pairing, &reply)
+    }
+
+    /// [`poll_pairing`](Self::poll_pairing), which also keeps in `pairing`
+    /// where it stands and the seconds left (L-5.2-19 to L-5.2-21):
+    /// [`Pairing::progress`] is then what to show. At a 410, `pairing.state`
+    /// says which end it was: `Refused` or `Expired` when the server told,
+    /// `Ended` otherwise.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the exchange.
+    pub fn follow_pairing(&mut self, pairing: &mut Pairing) -> Result<Option<PairingToken>> {
+        let answer = self.poll_reply(pairing);
+        let now = (self.options.clock)();
+        match answer {
+            Ok(reply) if reply.status == 202 => {
+                // Read without trust: what is not a small JSON object is none.
+                let doc = load_json(&reply.body, reply.body.len().max(1), "pairing state").ok();
+                pairing.read(202, doc.as_ref(), now);
+                Ok(None)
+            }
+            Ok(reply) => {
+                let token = self.collect(pairing, &reply)?;
+                pairing.read(200, None, now);
+                Ok(token)
+            }
+            Err(Error::Problem(problem)) if problem.status == 410 => {
+                let how = problem.problem.as_ref().and_then(|p| p.pairing.as_deref());
+                pairing.read(410, Some(&json!({ "pairing": how })), now);
+                Err(Error::Problem(problem))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn poll_reply(&mut self, pairing: &Pairing) -> Result<Reply> {
         let mut call = Call::get("pairing poll", "");
         call.url = Some(self.on_origin_url(&pairing.poll_url, "pairing poll")?);
         call.anonymous = true;
         call.signer = pairing.key.as_ref();
         call.statuses = &[200];
         call.empty_statuses = &[202];
-        let reply = self.send(&call)?;
+        call.empty_body = true;
+        self.send(&call)
+    }
+
+    fn collect(&mut self, pairing: &Pairing, reply: &Reply) -> Result<Option<PairingToken>> {
         if reply.status == 202 {
             return Ok(None);
         }

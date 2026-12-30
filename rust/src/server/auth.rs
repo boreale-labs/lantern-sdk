@@ -539,6 +539,9 @@ pub(crate) struct Caller {
     pub(crate) device: Option<String>,
     /// The device's id (`d_…`, SPEC.md § 5.7).
     pub(crate) device_id: Option<String>,
+    /// When the device was paired, Unix seconds: it is held to what its server
+    /// requires by it (SPEC.md § 5.10).
+    pub(crate) paired: Option<i64>,
 }
 
 impl Caller {
@@ -557,6 +560,7 @@ impl Caller {
             rating_cap: None,
             device: None,
             device_id: None,
+            paired: None,
         }
     }
 }
@@ -678,6 +682,7 @@ impl Server {
             rating_cap: stricter_cap(record.rating_cap, account.rating_cap),
             device_id: Some(record.id),
             device: Some(record.device),
+            paired: Some(record.created),
         })
     }
 
@@ -698,7 +703,7 @@ impl Server {
                 "signature_replayed" => "Signature replayed",
                 _ => "Signature invalid",
             }
-            .to_owned(),
+            .into(),
         );
         let challenge = if with_token {
             r#"Bearer realm="lantern", error="invalid_token""#

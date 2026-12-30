@@ -22,7 +22,7 @@ mod common;
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -175,6 +175,7 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "auth.tokens",
     "pairing.offered",
     "pairing.code",
+    "pairing.state",
     "pairing.verify-complete",
     "pairing.waiting",
     "pairing.slow-down",
@@ -701,50 +702,24 @@ fn http(
     (status, raw[split + 4..].to_vec())
 }
 
-#[test]
-fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
-    if !python_available() {
-        return;
-    }
-    let accounts = Arc::new(MemoryAccounts::new());
-    accounts.insert(AccountInfo::new("lea", &demo::SCOPES));
-    let mut auth = Auth::new(
-        Arc::clone(&accounts) as _,
-        Arc::new(MemoryTokens::new()),
-        Arc::new(Counter),
-    )
-    .with_admin(accounts);
-    auth.public = false;
-    let mut options = options();
-    options.auth = Some(auth);
-    options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
-    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
-    options.app_backups_mode = AppBackupsMode::Open;
-    options.requests = Some(Arc::new(MemoryRequests::new()));
-    options.events = Some(EventOptions::new(&Counter));
-    options.sync = Some(Arc::new(MemorySync::new()));
-    let mut offline = OfflineOptions::new(Arc::new(MemoryOffline::new()));
-    offline.settings.peers = true;
-    options.offline = Some(offline);
-    let kept = Kept::new();
-    kept.others(&mut options);
-    options.activity = Some(kept.activity());
-    options.messages = Some(kept.messages());
-    options.message_parts = MessageParts::default();
-    options.telemetry = Some(kept.telemetry());
-    options.telemetry_settings = TelemetrySettings::new(&USES);
-    let server = demo_server(options);
-    let port = serve(&server);
-    let udp = discover(&server, port);
-
-    // A device pairs with a key; the server's side approves; the device collects its token.
+/// A device pairs with a key, saying `agreed` when the server requires something; the
+/// server's side approves for `lea`; the device collects its token. Gives the token, the
+/// key, and the file that holds its seed.
+fn paired(
+    server: &Arc<Server>,
+    port: u16,
+    agreed: Option<&[&str]>,
+) -> (String, DeviceKey, PathBuf) {
     let mut seed = [0u8; 32];
     Counter.fill(&mut seed);
     let key = DeviceKey::from_seed(seed);
-    let body = serde_json::to_vec(&serde_json::json!({
+    let mut request = serde_json::json!({
         "schema": 1, "device": "Conformance", "scopes": demo::SCOPES, "key": key.document()
-    }))
-    .unwrap();
+    });
+    if let Some(agreed) = agreed {
+        request["agreed"] = serde_json::json!(agreed);
+    }
+    let body = serde_json::to_vec(&request).unwrap();
     let (status, answer) = http(
         port,
         "POST",
@@ -752,7 +727,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
         &[("Content-Type".to_owned(), "application/json".to_owned())],
         &body,
     );
-    assert_eq!(status, 200);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&answer));
     let code: serde_json::Value = serde_json::from_slice(&answer).unwrap();
     let waiting = server.pairings();
     assert_eq!(waiting.len(), 1);
@@ -791,6 +766,92 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     let token = token["token"].as_str().unwrap().to_owned();
     let seed_file = std::env::temp_dir().join(format!("lantern-rust-seed-{port}"));
     std::fs::write(&seed_file, key.seed_base64()).unwrap();
+    (token, key, seed_file)
+}
+
+/// The suite says `agreed` in its own pairings where the server requires something.
+#[test]
+fn the_suite_passes_on_a_server_that_requires() {
+    // L-4.2-19, L-5.2-19, L-5.10-65, L-5.10-73
+    if !python_available() {
+        return;
+    }
+    let accounts = Arc::new(MemoryAccounts::new());
+    accounts.insert(AccountInfo::new("lea", &demo::SCOPES));
+    let mut auth = Auth::new(
+        Arc::clone(&accounts) as _,
+        Arc::new(MemoryTokens::new()),
+        Arc::new(Counter),
+    )
+    .with_admin(accounts);
+    auth.public = false;
+    let mut options = options();
+    options.auth = Some(auth);
+    options.telemetry = Some(Arc::new(MemoryTelemetry::new()));
+    let mut settings = TelemetrySettings::new(&USES);
+    settings.required = vec!["system".to_owned(), "view".to_owned()];
+    settings.proposed = vec!["play".to_owned()];
+    options.telemetry_settings = settings;
+    let server = demo_server(options);
+    let port = serve(&server);
+    let (token, _, seed_file) = paired(&server, port, Some(&["system", "view"]));
+    let args = [
+        "--admin-writes",
+        "--token",
+        &token,
+        "--key",
+        seed_file.to_str().unwrap(),
+    ];
+    let report = report_of(&args.map(str::to_owned), port);
+    std::fs::remove_file(seed_file).unwrap();
+    for check in [
+        "handshake.asks",
+        "pairing.agreement",
+        "pairing.state",
+        "pairing.code",
+    ] {
+        let passed = Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(check)));
+        assert!(passed.unwrap().is_match(&report), "{check}:\n{report}");
+    }
+}
+
+#[test]
+fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
+    if !python_available() {
+        return;
+    }
+    let accounts = Arc::new(MemoryAccounts::new());
+    accounts.insert(AccountInfo::new("lea", &demo::SCOPES));
+    let mut auth = Auth::new(
+        Arc::clone(&accounts) as _,
+        Arc::new(MemoryTokens::new()),
+        Arc::new(Counter),
+    )
+    .with_admin(accounts);
+    auth.public = false;
+    let mut options = options();
+    options.auth = Some(auth);
+    options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+    options.app_backups_mode = AppBackupsMode::Open;
+    options.requests = Some(Arc::new(MemoryRequests::new()));
+    options.events = Some(EventOptions::new(&Counter));
+    options.sync = Some(Arc::new(MemorySync::new()));
+    let mut offline = OfflineOptions::new(Arc::new(MemoryOffline::new()));
+    offline.settings.peers = true;
+    options.offline = Some(offline);
+    let kept = Kept::new();
+    kept.others(&mut options);
+    options.activity = Some(kept.activity());
+    options.messages = Some(kept.messages());
+    options.message_parts = MessageParts::default();
+    options.telemetry = Some(kept.telemetry());
+    options.telemetry_settings = TelemetrySettings::new(&USES);
+    let server = demo_server(options);
+    let port = serve(&server);
+    let udp = discover(&server, port);
+
+    let (token, key, seed_file) = paired(&server, port, None);
 
     let responder = Responder::for_server(&server, port);
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();

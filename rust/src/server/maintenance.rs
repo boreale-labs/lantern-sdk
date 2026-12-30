@@ -475,7 +475,7 @@ fn problem_of(said: Document, language: Option<String>) -> Problem {
             .as_deref()
             .unwrap_or("This server is in maintenance; try again later."),
     );
-    problem.title = Some("Maintenance".to_owned());
+    problem.title = Some("Maintenance".into());
     problem.headers.push((
         "Retry-After".to_owned(),
         said.retry.unwrap_or(RETRY).to_string(),
