@@ -36,6 +36,14 @@ final class PendingPairing {
   /// What the device says of its client (SPEC.md § 5.2), or `null`.
   final ClientApp? app;
 
+  /// The choices the server requires that the device's user agreed to
+  /// (SPEC.md § 5.10): an approval page shows them to whoever approves.
+  final List<String> agreed;
+
+  /// Whether someone gave its code on the server's side, and decides: the
+  /// state `seen` of its polls (L-5.2-19).
+  final bool seen;
+
   /// A pending pairing.
   const PendingPairing({
     required this.id,
@@ -46,6 +54,8 @@ final class PendingPairing {
     required this.created,
     required this.expires,
     this.app,
+    this.agreed = const <String>[],
+    this.seen = false,
   });
 }
 
@@ -85,6 +95,8 @@ final class _Entry {
   final List<String> scopes;
   final Uint8List? key;
   final ClientApp? app;
+  final List<String> agreed;
+  bool seen = false;
   _Phase phase;
   final int created;
   final int until;
@@ -97,6 +109,7 @@ final class _Entry {
     required this.scopes,
     required this.key,
     required this.app,
+    required this.agreed,
     required this.phase,
     required this.created,
     required this.until,
@@ -111,6 +124,8 @@ final class _Entry {
     created: created,
     expires: until,
     app: app,
+    agreed: agreed,
+    seen: seen,
   );
 }
 
@@ -156,6 +171,10 @@ final class _Limiter {
 
 final class _Pairings {
   final Map<String, _Entry> entries = <String, _Entry>{};
+
+  /// Poll address: how the pairing ended, and until when that is remembered,
+  /// for its 410 (L-5.2-20).
+  final Map<String, (String, int)> ended = <String, (String, int)>{};
   final _Limiter rate;
   final _Limiter attempts;
   final int interval;
@@ -167,7 +186,30 @@ final class _Pairings {
       interval = auth.pairInterval,
       expires = auth.pairExpires;
 
-  void purge(int now) => entries.removeWhere((_, e) => e.until <= now);
+  void purge(int now) {
+    entries.removeWhere((poll, e) {
+      if (e.until > now) {
+        return false;
+      }
+      if (e.phase is! _Approved) {
+        // a token never collected says nothing
+        end(poll, e.phase is _Refused ? 'refused' : 'expired', now);
+      }
+      return true;
+    });
+    ended.removeWhere((_, how) => how.$2 <= now);
+  }
+
+  /// Remembers for a code's life how a pairing ended; never one that was
+  /// collected.
+  void end(String poll, String how, int now) {
+    if (ended.length < _pendingLimit) {
+      ended[poll] = (how, now + expires);
+    }
+  }
+
+  /// The seconds left to the code of [entry] at [now].
+  int left(_Entry entry, int now) => (entry.until - now).clamp(0, expires);
 }
 
 final class _Gate {
@@ -469,6 +511,7 @@ mixin _AuthPart on _Core {
       ratingCap: stricterCap(record.ratingCap, account.ratingCap),
       deviceId: record.id,
       device: record.device,
+      paired: record.created,
     );
   }
 
@@ -646,6 +689,14 @@ void _checkDigest(ServerRequest request, int limit) {
 /// shows, a poll address that gives its token once, and the calls an approval
 /// makes. The approval itself is the application's: no password goes through
 /// the server's routes.
+bool _agreedOk(Object? value) =>
+    value is List<Object?> &&
+    value.length <= 64 &&
+    value.toSet().length == value.length &&
+    value.every((c) => c is String && _choiceWord.hasMatch(c));
+
+final RegExp _choiceWord = RegExp(r'^[a-z][a-z0-9_]{0,31}$');
+
 mixin _PairingPart on _AuthPart {
   _Gate _pairingGate() =>
       _gate ?? (throw ServerProblem.notFound('This server does not pair.'));
@@ -695,6 +746,43 @@ mixin _PairingPart on _AuthPart {
       gate.pairings.attempts.record(key, now);
     }
     return found;
+  }
+
+  /// Says that someone gave the code of the pairing [id] on the server's side,
+  /// and decides: its polls say `seen` from now, and nothing of who they are
+  /// nor from where (L-5.2-19). Call it where an approval page shows the
+  /// pairing to a signed-in user; the server's own page does. Whether one was
+  /// waiting.
+  bool sawPairing(String id) {
+    final gate = _gate;
+    if (gate == null) {
+      return false;
+    }
+    gate.pairings.purge(_now());
+    for (final e in gate.pairings.entries.values) {
+      if (e.id == id && e.phase is _Waiting) {
+        e.seen = true;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The seconds left to the code of the pairing [id], for a server's page to
+  /// show the same time as the device; `null` when none waits.
+  int? pairingLeft(String id) {
+    final gate = _gate;
+    if (gate == null) {
+      return null;
+    }
+    final now = _now();
+    gate.pairings.purge(now);
+    for (final e in gate.pairings.entries.values) {
+      if (e.id == id && e.phase is _Waiting) {
+        return gate.pairings.left(e, now);
+      }
+    }
+    return null;
   }
 
   /// Approves the pairing [id] for the account [account] (SPEC.md § 5.2): the
@@ -858,6 +946,13 @@ mixin _PairingPart on _AuthPart {
               () => ClientApp.fromJson(raw['app']),
             ),
           );
+    final said = raw['agreed'];
+    if (raw.containsKey('agreed') && !_agreedOk(said)) {
+      throw ServerProblem.badRequest(
+        'agreed is the list of the choices that the server requires and that '
+        "the device's user agreed to (SPEC.md § 5.10).",
+      );
+    }
     if (key == null && !gate.auth.bearerOnly) {
       throw ServerProblem(
         400,
@@ -883,6 +978,21 @@ mixin _PairingPart on _AuthPart {
         'Too many pairings are waiting; try again later.',
       );
     }
+    // Before an invitation is spent, and without a code (L-5.10-73); never for
+    // a section (L-5.10-74).
+    final wants = _asks;
+    final required = wants?.telemetry?.required ?? const <String>[];
+    if (wants != null && lackingUses(required, said).isNotEmpty) {
+      throw ServerProblem.agreementRequired(
+        'This server only pairs a device whose user agreed to what it '
+        'requires.',
+        wants,
+      );
+    }
+    final agreed = [
+      for (final c in required)
+        if (said is List<Object?> && said.contains(c)) c,
+    ];
     _Redeemed? invited;
     final invitation = raw['invitation'];
     if (invitation != null) {
@@ -954,6 +1064,7 @@ mixin _PairingPart on _AuthPart {
       scopes: wanted,
       key: key,
       app: app,
+      agreed: agreed,
       phase: phase,
       created: now,
       until: now + table.expires,
@@ -1001,12 +1112,14 @@ mixin _PairingPart on _AuthPart {
     }
     final now2 = _now();
     table.purge(now2);
-    final gone = ServerProblem.gone(
-      'Refused, expired, already collected or unknown.',
-    );
     final entry = table.entries[poll];
     if (entry == null) {
-      throw gone;
+      throw ServerProblem(
+        410,
+        'gone',
+        'Refused, expired, already collected or unknown.',
+        pairing: table.ended[poll]?.$1,
+      );
     }
     // `interval` counts from the last poll answered, never from one refused
     // (L-5.2-15): a client that waits Retry-After, the time left, is answered.
@@ -1021,19 +1134,27 @@ mixin _PairingPart on _AuthPart {
     entry.polled = now2;
     switch (entry.phase) {
       case _Waiting():
-        return ServerReply(
+        // While it waits: where it stands, and the seconds left (L-5.2-19)
+        final reply = await _jsonReply(
+          request,
           202,
-          Headers()
-            ..set('Cache-Control', 'no-store')
-            ..set('Content-Length', '0'),
+          PairingState(
+            schema: docs.schema,
+            state: entry.seen ? 'seen' : 'waiting',
+            expires: table.left(entry, now2),
+          ).toJson(),
         );
+        reply.headers.set('Cache-Control', 'no-store');
+        return reply;
       case _Refused():
         table.entries.remove(poll);
+        table.end(poll, 'refused', now2);
         throw ServerProblem(
           410,
           'gone',
           'The user refused this device.',
           title: 'Pairing refused',
+          pairing: 'refused',
         );
       case _Approved(
         :final token,
@@ -1151,6 +1272,20 @@ mixin _PairingPart on _AuthPart {
       if (fingerprint != null) {
         body.write('<dt>Device key</dt><dd>${_htmlEscape(fingerprint)}</dd>');
       }
+      if (found.agreed.isNotEmpty) {
+        // What its user agreed to of what this server requires (L-5.10-74)
+        body.write(
+          '<dt>Agreed to share</dt>'
+          '<dd>${_htmlEscape(found.agreed.join(', '))}</dd>',
+        );
+      }
+      final left = pairingLeft(found.id);
+      if (left != null) {
+        body.write(
+          '<dt>The code lasts</dt><dd>${left ~/ 60} min '
+          '${(left % 60).toString().padLeft(2, '0')} s more</dd>',
+        );
+      }
       body.write('</dl>');
     } else if (looked) {
       body.write(
@@ -1172,6 +1307,8 @@ mixin _PairingPart on _AuthPart {
       );
     }
     if (account != null && found != null) {
+      // Someone who may decide sees it: the device says so (L-5.2-19)
+      sawPairing(found.id);
       final held =
           (await gate.auth.accounts.account(account))?.scopes ??
           const <String>[];

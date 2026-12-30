@@ -409,6 +409,50 @@ void main() {
     });
   }, skip: skipWithoutPython);
 
+  group('a pairing state that cannot be', () {
+    // L-5.2-19, L-5.2-20: a time beyond a code's life, a negative one, a text,
+    // a state of 64 KiB, what is not JSON, an array, a megabyte: each read as
+    // waiting, on the device's own count; then an end the server names wrongly
+    test('pairing-state: each read as waiting, then ended', () async {
+      final h = await scenario('pairing-state');
+      final (client, _) = await clientOf(h);
+      final pairing = await client.pair('Lea\'s console', ['library']);
+      double now() => DateTime.now().millisecondsSinceEpoch / 1000;
+      final shown = <PairingProgress>[];
+      for (var i = 0; i < 7; i++) {
+        expect(await client.pollPairing(pairing), isNull, reason: h.expect);
+        shown.add(pairing.progress(now()));
+      }
+      await expectLater(
+        client.pollPairing(pairing),
+        throwsA(
+          isA<ProblemException>().having(
+            (e) => e.kind,
+            'kind',
+            ProblemKind.gone,
+          ),
+        ),
+        reason: h.expect,
+      );
+      shown.add(pairing.progress(now()));
+      expect(
+        [for (final p in shown) p.state],
+        [...List.filled(7, 'waiting'), 'ended'],
+        reason: h.expect,
+      );
+      for (final p in shown.take(7)) {
+        expect(p.left, inInclusiveRange(590, 600), reason: h.expect);
+      }
+      expect(shown.last.left, isNull);
+      expect(shown.last.over, isTrue);
+      final seen = await h.waitFor(10); // the handshake, the code, eight polls
+      expect(
+        seen.where((r) => r.path == '/api/lantern/v1/pairing/p_hostile'),
+        hasLength(8),
+      );
+    });
+  }, skip: skipWithoutPython);
+
   group('a chunk_size beyond the bound', () {
     test('upload-chunk-size: refused where read, no chunk sent', () async {
       final h = await scenario('upload-chunk-size');

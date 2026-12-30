@@ -60,6 +60,14 @@ final class ServerProblem implements Exception {
   /// Where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
   final models.QueuePlace? queue;
 
+  /// What the server asks for, as its handshake gives it, for the code
+  /// `agreement_required` (SPEC.md § 5.10).
+  final models.Asks? asks;
+
+  /// How a pairing ended, `refused` or `expired`, for the `gone` of a poll
+  /// address that the server still remembers (L-5.2-20).
+  final String? pairing;
+
   /// The headers the answer carries (`Retry-After`, `Allow`…).
   final List<(String, String)> headers;
 
@@ -72,6 +80,8 @@ final class ServerProblem implements Exception {
     this.language = problemLanguage,
     this.maintenance,
     this.queue,
+    this.asks,
+    this.pairing,
   }) : headers = <(String, String)>[];
 
   /// 404 `not_found`.
@@ -127,6 +137,19 @@ final class ServerProblem implements Exception {
     return problem;
   }
 
+  /// 403 `agreement_required` (SPEC.md § 5.10): a pairing without what the
+  /// server requires, or a device that no longer meets it, with [asks] as the
+  /// handshake gives it (L-5.10-73, L-5.10-75).
+  factory ServerProblem.agreementRequired(String detail, models.Asks asks) =>
+      ServerProblem(
+        403,
+        'agreement_required',
+        '$detail An app that does not ask for it is older than this server: '
+            'update it.',
+        title: 'Agreement required',
+        asks: asks,
+      );
+
   /// 400 `bad_request`.
   factory ServerProblem.badRequest(String detail) =>
       ServerProblem(400, 'bad_request', detail);
@@ -179,6 +202,8 @@ final class ServerProblem implements Exception {
     language: language,
     maintenance: maintenance,
     queue: queue,
+    asks: asks,
+    pairing: pairing,
   );
 
   @override

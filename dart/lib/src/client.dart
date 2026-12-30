@@ -13,6 +13,7 @@ import 'dart:convert';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'asks.dart';
 import 'bytes.dart' show toHex;
 import 'chunks.dart';
 import 'digest.dart';
@@ -295,6 +296,11 @@ final class _Call {
 
   /// The statuses that carry no document (`204`): the body is dropped.
   List<int> emptyStatuses = const <int>[];
+
+  /// The most bytes kept of the body of one of [emptyStatuses], which is read
+  /// without trust (a pairing's `202`); `null` to drop it. A longer one is
+  /// dropped whole.
+  int? emptyBody;
 
   /// The wait for the answer's headers and between two reads, when it is not
   /// the client's (a long poll waits longer).
@@ -669,8 +675,18 @@ final class Client {
       return _Reply(status, headers, body);
     }
     if (call.emptyStatuses.contains(status)) {
-      await _discard(response);
-      return _Reply(status, headers, Uint8List(0));
+      final most = call.emptyBody;
+      if (most == null) {
+        await _discard(response);
+        return _Reply(status, headers, Uint8List(0));
+      }
+      Uint8List body;
+      try {
+        body = await readBody(response.body, most, call.what);
+      } on DocumentException {
+        body = Uint8List(0);
+      }
+      return _Reply(status, headers, body);
     }
     Uint8List body;
     try {

@@ -10,6 +10,17 @@ extension ClientPairing on Client {
   /// invited. [app] is the client's own name and version, which the user sees
   /// among their devices. Show the code, then poll ([pollPairing]).
   ///
+  /// [agreed]: where the server requires something (the handshake's `asks`,
+  /// SPEC.md § 5.10), the required choices that its user accepted on the
+  /// screen shown first, `pairingPlan().agreed`. It is sent only to such a
+  /// server (L-5.10-72).
+  ///
+  /// Throws a [NotAgreedException], and sends nothing, when a required use is
+  /// not in [agreed] (L-5.10-70), or when the server requires a choice that
+  /// this version does not know (L-5.10-71); a [ProblemException] of the kind
+  /// [ProblemKind.agreementRequired] when the server refuses the pairing for
+  /// what it requires.
+  ///
   /// Throws a [DocumentException] when the request is not one the
   /// specification allows, or the server's code fails the checks of § 5.2
   /// (an address on another origin, a code that expires at once); any error
@@ -20,10 +31,12 @@ extension ClientPairing on Client {
     SigningKey? key,
     String? invitation,
     ClientApp? app,
+    List<String>? agreed,
   }) async {
     if (_hello == null) {
       await handshake();
     }
+    final said = _agreedFor(agreed);
     if (device.trim().isEmpty || utf8Length(device) > 512) {
       throw const DocumentException(
         'device is the device\'s name, 512 bytes at most',
@@ -46,6 +59,7 @@ extension ClientPairing on Client {
         'key': ?key?.document,
         'invitation': ?invitation,
         'app': ?app?.toJson(),
+        'agreed': ?said,
       })
       ..jsonBody = true;
     final reply = await _send(call);
@@ -65,23 +79,79 @@ extension ClientPairing on Client {
     );
   }
 
+  /// What a pairing request says in `agreed`, by the handshake's `asks`:
+  /// nothing to a server that requires nothing (L-5.10-72), the required
+  /// choices its user agreed to otherwise. A section may lack, which the app
+  /// may not read.
+  List<String>? _agreedFor(List<String>? agreed) {
+    final said = readAsks(_hello?.asks);
+    if (said.older) {
+      throw const NotAgreedException('older');
+    }
+    if (said.required.isEmpty) {
+      return null;
+    }
+    if (agreed == null ||
+        said.required.any(
+          (c) => telemetryUses.contains(c) && !agreed.contains(c),
+        )) {
+      throw const NotAgreedException('refused');
+    }
+    return said.required.where(agreed.contains).toList();
+  }
+
   /// One poll: the token once approved (the client then uses it), `null`
   /// while waiting; a `gone` problem when refused, expired or collected. A
   /// maintenance ([ProblemKind.inMaintenance]) refuses nothing: poll again after
   /// its `retryAfter`, the code lives on until it expires.
+  ///
+  /// After each poll, [Pairing.progress] says where the pairing stands and the
+  /// seconds left (L-5.2-21), and after a `gone` which end it was: `refused`,
+  /// `expired`, or `ended` when the server did not say.
   Future<PairingToken?> pollPairing(Pairing pairing) async {
     final call = _Call('pairing poll', '')
       ..url = _onOriginUrl(pairing.pollUrl, 'pairing poll')
       ..anonymous = true
       ..signer = pairing.key
       ..statuses = const [200]
-      ..emptyStatuses = const [202];
-    final reply = await _send(call);
+      ..emptyStatuses = const [202]
+      ..emptyBody = _pairingStateLimit;
+    final _Reply reply;
+    try {
+      reply = await _send(call);
+    } on ProblemException catch (error) {
+      if (error.kind == ProblemKind.gone) {
+        // refused or expired when the server says which, ended otherwise
+        pairing.read(_options.clock(), 410, error.problem?.toJson());
+      }
+      rethrow;
+    }
     if (reply.status == 202) {
+      pairing.read(_options.clock(), 202, _pairingStateOf(reply.body));
       return null;
     }
+    pairing.read(_options.clock(), 200);
     final token = _document(reply.body, 'pairing poll', PairingToken.fromJson);
     setToken(token.token, token.bound == false ? null : pairing.key);
     return token;
+  }
+}
+
+/// The most a `202`'s body is read of: where a pairing stands is a few bytes.
+const int _pairingStateLimit = 1 << 12;
+
+/// A `202`'s body, read without trust: one that is not a small JSON object is
+/// none (L-5.2-19).
+Object? _pairingStateOf(Uint8List body) {
+  if (body.isEmpty) {
+    return null;
+  }
+  try {
+    final doc = loadJson(body, _pairingStateLimit, 'pairing state');
+    return doc is Map<String, Object?> ? doc : null;
+  } on LanternException {
+    return null;
+  } on FormatException {
+    return null;
   }
 }

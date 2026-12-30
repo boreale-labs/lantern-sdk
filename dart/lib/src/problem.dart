@@ -13,7 +13,7 @@ import 'dart:typed_data';
 
 import 'error.dart';
 import 'generated/models.dart'
-    show Maintenance, Problem, QueuePlace, errorCodes;
+    show Asks, Maintenance, Problem, QueuePlace, errorCodes;
 import 'http.dart' show parseHttpDate;
 import 'limits.dart';
 import 'maintenance.dart';
@@ -48,6 +48,14 @@ enum ProblemKind {
 
   /// 403 `account_frozen`: the account may do nothing for now.
   accountFrozen,
+
+  /// 403 `agreement_required` (SPEC.md § 5.10): a pairing without what the
+  /// server requires, or a device that no longer meets it;
+  /// [ProblemException.asks] is what the server asks for. An app that gets it
+  /// calls nothing of that server but the handshake, the account's routes
+  /// (§ 5.8) and telemetry, says which choice the server requires and where to
+  /// agree again, and does not ask by itself (L-5.10-80).
+  agreementRequired,
 
   /// 404.
   notFound,
@@ -145,6 +153,11 @@ final class ProblemException extends LanternException {
     this.queue,
   });
 
+  /// What the server asks for, as its handshake gives it, with
+  /// [ProblemKind.agreementRequired] (`readAsks` reads it); `null` when the
+  /// answer had none.
+  Asks? get asks => problem?.asks;
+
   @override
   String get message {
     final head = '$status ${code ?? 'error'}';
@@ -170,6 +183,7 @@ ProblemKind _kindOf(int status, String? code) => switch ((status, code)) {
   (401, 'signature_replayed') => ProblemKind.signatureReplayed,
   (401, _) => ProblemKind.unauthorized,
   (403, 'account_frozen') => ProblemKind.accountFrozen,
+  (403, 'agreement_required') => ProblemKind.agreementRequired,
   (403, _) => ProblemKind.forbidden,
   (400 || 405 || 416, _) => ProblemKind.badRequest,
   (404, _) => ProblemKind.notFound,

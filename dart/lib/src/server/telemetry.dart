@@ -19,7 +19,13 @@ import 'dart:convert';
 import '../canonical.dart' show canonicalJson;
 import '../error.dart' show DocumentException;
 import '../generated/models.dart'
-    show HandshakeTelemetry, Telemetry, TelemetryEntry, TelemetryEntryHistory;
+    show
+        Asks,
+        HandshakeTelemetry,
+        Telemetry,
+        TelemetryAsks,
+        TelemetryEntry,
+        TelemetryEntryHistory;
 import '../json.dart' show JsonObject;
 import '../limits.dart' show ijsonInteger, utf8Length;
 import '../telemetry.dart';
@@ -40,7 +46,132 @@ const int _daySeconds = 86400;
 /// limit, and a date holds it.
 const int _daysMost = 730000;
 
+/// The last second of the year 9999, the last a time (SPEC.md § 2.3) says.
+const int _timeMost = 253402300799;
+
+/// What a device has to send its first entry, once paired, before it may be
+/// held, in seconds (L-5.10-77): a day.
+const int telemetryGrace = _daySeconds;
+
+/// `required` and `proposed` as `asks` gives them, in the specification's
+/// order, from the owner's choices and the [sections] and [uses] that the
+/// server offers.
+///
+/// Throws a [DocumentException] when they do not stand: one that the server
+/// does not offer, one in both, or a `required` without one of
+/// [telemetryMainUses] (L-5.10-68).
+(List<String> required, List<String> proposed) telemetryAsked(
+  Iterable<String> required,
+  Iterable<String> proposed,
+  Iterable<String> sections,
+  Iterable<String> uses,
+) {
+  final problem = _askedProblem(required, proposed, sections, uses);
+  if (problem != null) {
+    throw DocumentException(problem.$2, problem.$1);
+  }
+  final offered = _offered(sections, uses);
+  return (
+    offered.where(required.contains).toList(),
+    offered.where(proposed.contains).toList(),
+  );
+}
+
+List<String> _offered(Iterable<String> sections, Iterable<String> uses) => [
+  for (final c in telemetrySections)
+    if (sections.contains(c)) c,
+  for (final c in telemetryUses)
+    if (uses.contains(c)) c,
+];
+
+(String, String)? _askedProblem(
+  Iterable<String> required,
+  Iterable<String> proposed,
+  Iterable<String> sections,
+  Iterable<String> uses,
+) {
+  final offered = _offered(sections, uses);
+  for (final (name, some) in [('required', required), ('proposed', proposed)]) {
+    if (!some.every(offered.contains)) {
+      return (
+        'telemetry_settings.$name',
+        'among the sections and uses that the server offers',
+      );
+    }
+  }
+  if (required.any(proposed.contains)) {
+    return (
+      'telemetry_settings.proposed',
+      'a choice is required or proposed, not both',
+    );
+  }
+  if (required.isNotEmpty && !hasMainUse(required)) {
+    return (
+      'telemetry_settings.required',
+      'one of ${telemetryMainUses.join(', ')}: a document needs one',
+    );
+  }
+  return null;
+}
+
+/// The required uses that a pairing request's [agreed] lacks (L-5.10-73); a
+/// section never is (L-5.10-74). [agreed] is the request's member as it came:
+/// what is not a list lacks them all.
+List<String> lackingUses(Iterable<String> required, Object? agreed) {
+  final said = agreed is List<Object?> ? agreed : const <Object?>[];
+  return [
+    for (final u in telemetryUses)
+      if (required.contains(u) && !said.contains(u)) u,
+  ];
+}
+
+/// Whether a device meets what its server requires, by the [entries] that it
+/// sent last, as kept: one at least, each with every required use in effect
+/// and no required section refused or stopped (L-5.10-75).
+bool meetsRequired(Iterable<String> required, List<StoredTelemetry> entries) {
+  final uses = required.where(telemetryUses.contains).toList();
+  final sections = required.where(telemetrySections.contains).toList();
+  return entries.isNotEmpty &&
+      entries.every(
+        (e) =>
+            uses.every(e.uses.contains) &&
+            !sections.any((c) => e.refused.contains(c)) &&
+            !sections.any((c) => e.stopped.contains(c)),
+      );
+}
+
+/// Whether a server may hold a device (L-5.10-77, L-5.10-82, L-5.10-83), at
+/// [now], paired at [paired] (Unix seconds both): never one that meets what is
+/// required, one whose token has not the scope `account` ([account]), which
+/// can send no entry, one paired by [heldFrom] before that time, nor one
+/// without an entry within a day of its pairing.
+bool heldToRequired(
+  Iterable<String> required,
+  List<StoredTelemetry> entries,
+  int paired,
+  int now, {
+  int? heldFrom,
+  bool account = true,
+}) {
+  if (required.isEmpty || !account || meetsRequired(required, entries)) {
+    return false;
+  }
+  if (heldFrom != null && paired <= heldFrom && now < heldFrom) {
+    return false;
+  }
+  return entries.isNotEmpty || now - paired >= telemetryGrace;
+}
+
 /// What the server's owner decides of telemetry (L-5.10-3).
+///
+/// What the server asks for (L-5.10-65 to L-5.10-83): [required], the
+/// sections and uses without which no device uses the server, and [proposed],
+/// those a client may show as already chosen, saying that the server proposes
+/// them. Both are empty by default, and stay so until the owner sets them
+/// (L-5.10-67): every choice is then optional, as before. An app that does not
+/// know `asks` cannot pair with a server that requires something: its owner
+/// chose so. In European law a box ticked in advance is no consent, nor is one
+/// that access depends on: these are the owner's to decide, and to answer for.
 final class TelemetrySettings {
   /// The sections the server wants: all of them by default.
   final List<String> sections;
@@ -76,6 +207,21 @@ final class TelemetrySettings {
   /// The games that no ranking shows.
   final List<RankedGame> unranked;
 
+  /// The sections and uses without which no device uses the server: among
+  /// those the server offers, none of [proposed], and one of
+  /// [telemetryMainUses] at least (L-5.10-68). None by default.
+  final List<String> required;
+
+  /// The sections and uses that a client may show as already chosen, saying
+  /// that the server proposes them: among those the server offers. None by
+  /// default.
+  final List<String> proposed;
+
+  /// Unix seconds: the devices paired by then are held to what is required
+  /// only from then. Give it where a choice becomes required on a server that
+  /// already has devices (L-5.10-78).
+  final int? heldFrom;
+
   /// Settings; without a use, telemetry is off.
   const TelemetrySettings({
     this.sections = telemetrySections,
@@ -87,6 +233,9 @@ final class TelemetrySettings {
     this.rankingsAccounts = 5,
     this.rankings = rankingKinds,
     this.unranked = const <RankedGame>[],
+    this.required = const <String>[],
+    this.proposed = const <String>[],
+    this.heldFrom,
   });
 
   /// What is wrong with them: the field, and why; `null` when nothing is.
@@ -134,7 +283,11 @@ final class TelemetrySettings {
     if (!rankings.every(rankingKinds.contains)) {
       return ('telemetry_settings.rankings', 'of ${rankingKinds.join(', ')}');
     }
-    return null;
+    final held = heldFrom;
+    if (held != null && (held < 0 || held > _timeMost)) {
+      return ('telemetry_settings.held_from', 'a time, in Unix seconds');
+    }
+    return _askedProblem(required, proposed, sections, uses);
   }
 
   /// The same, each section, use and ranking once and in the specification's
@@ -149,6 +302,9 @@ final class TelemetrySettings {
     rankingsAccounts: rankingsAccounts,
     rankings: _of(rankingKinds, rankings),
     unranked: List<RankedGame>.unmodifiable(unranked),
+    required: _offered(sections, uses).where(required.contains).toList(),
+    proposed: _offered(sections, uses).where(proposed.contains).toList(),
+    heldFrom: heldFrom,
   );
 }
 
@@ -693,6 +849,67 @@ final class TelemetryRecords {
   /// The handshake's `telemetry` (L-5.10-1).
   HandshakeTelemetry get announced =>
       HandshakeTelemetry(sections: _settings.sections, uses: _settings.uses);
+
+  // What the server asks for.
+
+  /// The handshake's `asks`, the same for every caller (L-4.2-19, L-5.10-65);
+  /// `null` while its owner proposes and requires nothing.
+  Asks? get asks {
+    final s = _settings;
+    if (s.required.isEmpty && s.proposed.isEmpty) {
+      return null;
+    }
+    final held = s.heldFrom;
+    return Asks(
+      telemetry: TelemetryAsks(
+        sections: s.sections,
+        uses: s.uses,
+        required: s.required,
+        proposed: s.proposed,
+        // Absent as they are in `limits` (L-5.10-66)
+        historyDays: s.uses.contains('history') ? s.historyDays : null,
+        rankingsAccounts: s.uses.contains('rankings')
+            ? s.rankingsAccounts
+            : null,
+        heldFrom: held == null ? null : formatRfc3339(held),
+      ),
+    );
+  }
+
+  /// The uses the server requires that a pairing request's [agreed] lacks:
+  /// with any, no code (L-5.10-73).
+  List<String> lacking(Object? agreed) =>
+      lackingUses(_settings.required, agreed);
+
+  /// Whether the device [deviceId] of [user] is held to what the server
+  /// requires (L-5.10-75): [paired], when it was, Unix seconds; [account],
+  /// whether its token has that scope. A held device is answered `403`
+  /// `agreement_required` everywhere but on the handshake, the account's
+  /// routes and telemetry, until it meets what is required again (L-5.10-76);
+  /// holding erases nothing and revokes nothing.
+  Future<bool> holds(
+    String user,
+    String deviceId,
+    int paired, {
+    bool account = true,
+  }) async {
+    if (_settings.required.isEmpty || !account) {
+      return false;
+    }
+    return _alone(() async {
+      final s = _settings;
+      return heldToRequired(
+        s.required,
+        [
+          for (final e in await _ofUser(user))
+            if (e.deviceId == deviceId) e,
+        ],
+        paired,
+        _clock(),
+        heldFrom: s.heldFrom,
+      );
+    });
+  }
 
   // What goes by itself.
 
