@@ -1441,6 +1441,8 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
             return fail(error, settings.error());
         made.telemetry_settings = std::move(*settings);
     }
+    if (!take_asks(made.telemetry_settings, given.telemetry_asks))
+        return usage(error, "telemetry_asks: a section or a use that is not one of LANTERN_*");
     if (given.ranking_titles == nullptr && given.ranking_title_count != 0)
         return usage(error, "ranking_titles is NULL");
     lantern::Vector<lantern::RankingTitle> titles { lantern::Allocator(resource.get()) };

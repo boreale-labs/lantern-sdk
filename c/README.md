@@ -789,11 +789,12 @@ Version 59 of the API added to version 58 the client's and the server's own call
 § 5.10) and for where a pairing stands (§ 5.2), [below](#what-a-server-asks-for): `LANTERN_CODE_AGREEMENT_REQUIRED`,
 `lantern_telemetry_choices`, `lantern_pairing_options.agreed`, `lantern_client_plan_pairing()`,
 `lantern_client_get_asks()`, `lantern_client_get_held()`, `lantern_pairing_get_stage()`, `lantern_pairing_get_left()`
-and `lantern_read_pairing_state()`; on a server, the members `required`, `proposed`, `has_held_from` and `held_from` of
-`lantern_telemetry_settings`, `lantern_pairing_info.agreed`, `lantern_waiting_pairing_get_agreed()`,
+and `lantern_read_pairing_state()`; on a server, `lantern_telemetry_asks` (`required`, `proposed`, `held_from`) with
+`lantern_server_options.telemetry_asks`, `lantern_telemetry_asks_problem()`, `lantern_server_get_telemetry_asks()` and
+`lantern_server_set_telemetry_asks()`, `lantern_pairing_info.agreed`, `lantern_waiting_pairing_get_agreed()`,
 `lantern_server_saw_pairing()`, `lantern_server_pairing_left()` and `lantern_server_held_devices()`. A program built for
 version 58 sends no `agreed`: a server that requires something refuses its pairing, and it reads the code as
-`LANTERN_CODE_UNKNOWN`, with its status 403. Its account store's pairings carry nothing agreed, and its settings require
+`LANTERN_CODE_UNKNOWN`, with its status 403. Its account store's pairings carry nothing agreed, and its server asks for
 nothing.
 
 Version 55 of the API only added to version 54, for a link between two devices (SPEC.md § 19.8,
@@ -1560,16 +1561,20 @@ lantern_client_start_pairing(client, &options, &pairing, &error);
   handshake, the account and telemetry. `lantern_client_get_held()` says so, and `lantern_client_get_asks()` what the
   server requires now: say which choice it is and where to agree again, and do not ask by itself (L-5.10-80).
 
-On a server, the same settings say it (`lantern_telemetry_settings`, [below](#telemetry-on-a-server)):
+On a server, the owner says it beside the settings of telemetry ([below](#telemetry-on-a-server)):
 
 ```c
-settings.required.sections = LANTERN_TELEMETRY_SECTION_SYSTEM; /* no device without them */
-settings.required.uses     = LANTERN_TELEMETRY_USE_VIEW;
-settings.proposed.sections = LANTERN_TELEMETRY_SECTION_PLAY; /* offered as made */
+lantern_telemetry_asks asks = LANTERN_INIT(lantern_telemetry_asks);
+asks.required.sections = LANTERN_TELEMETRY_SECTION_SYSTEM; /* no device without them */
+asks.required.uses     = LANTERN_TELEMETRY_USE_VIEW;
+asks.proposed.sections = LANTERN_TELEMETRY_SECTION_PLAY; /* offered as made */
+options.telemetry_asks = &asks; /* copied */
 ```
 
-A choice is required or proposed, never both, among what the server offers (`lantern_telemetry_settings_problem()`). A
-pairing whose `agreed` lacks a required use is refused (`403`), and a device whose telemetry does not hold what is
+A choice is required or proposed, never both, among what the settings offer (`lantern_telemetry_asks_problem()`).
+`lantern_server_set_telemetry_asks()` changes it while the server runs, and `lantern_server_set_telemetry_settings()`
+keeps it: settings that no longer offer a required or proposed choice are refused, so change what is asked for first.
+A pairing whose `agreed` lacks a required use is refused (`403`), and a device whose telemetry does not hold what is
 required is held a day after it was paired, or from `held_from` for those paired before; `lantern_server_held_devices()`
 lists them. Your page calls `lantern_server_saw_pairing()` when someone gives a code, shows what the device's user
 agreed to (`lantern_waiting_pairing_get_agreed()`) and the time the console shows (`lantern_server_pairing_left()`). A

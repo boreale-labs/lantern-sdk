@@ -5775,17 +5775,23 @@ typedef struct lantern_telemetry_settings
     uint32_t rankings; /* the lists given, bits of LANTERN_RANKING_* (0: all of them) */
     const lantern_ranked_game* unranked; /* the games left out of them */
     size_t unranked_count;
-    /* Since API 59. What the server asks for (L-5.10-65 to L-5.10-83): `required`,
-     * the sections and uses without which no device uses the server, and
-     * `proposed`, those an app may show as already chosen, saying that the server
-     * proposes them. Both are empty until the owner sets them: every choice is
-     * then optional, as before. Each names sections and uses that the server
-     * offers, none is in both, and `required` holds one of VIEW, STATISTICS,
-     * MESSAGES and RANKINGS at least (L-5.10-68). An app that does not know the
-     * handshake's `asks` cannot pair with a server that requires something: its
-     * owner chose so. In European law a box ticked in advance is no consent, nor
-     * is one that access depends on: these are the owner's to decide, and to
-     * answer for. */
+} lantern_telemetry_settings;
+/* Why a server takes no such settings; "" when it does. */
+LANTERN_API const char* lantern_telemetry_settings_problem(const lantern_telemetry_settings* settings);
+/* Since API 59. What the server asks for (L-5.10-65 to L-5.10-83): `required`,
+ * the sections and uses without which no device uses the server, and
+ * `proposed`, those an app may show as already chosen, saying that the server
+ * proposes them. Both are empty until the owner sets them: every choice is
+ * then optional, as before. Each names sections and uses that the settings
+ * offer, none is in both, and `required` holds one of VIEW, STATISTICS,
+ * MESSAGES and RANKINGS at least (L-5.10-68). An app that does not know the
+ * handshake's `asks` cannot pair with a server that requires something: its
+ * owner chose so. In European law a box ticked in advance is no consent, nor
+ * is one that access depends on: these are the owner's to decide, and to
+ * answer for. */
+typedef struct lantern_telemetry_asks
+{
+    size_t struct_size;
     lantern_telemetry_choices required;
     lantern_telemetry_choices proposed;
     /* Unix seconds: the devices paired by then are held to what is required only
@@ -5793,9 +5799,10 @@ typedef struct lantern_telemetry_settings
      * has devices (L-5.10-78). */
     bool has_held_from;
     int64_t held_from;
-} lantern_telemetry_settings;
-/* Why a server takes no such settings; "" when it does. */
-LANTERN_API const char* lantern_telemetry_settings_problem(const lantern_telemetry_settings* settings);
+} lantern_telemetry_asks;
+/* Why a server with these settings does not ask for this; "" when it does. */
+LANTERN_API const char* lantern_telemetry_asks_problem(
+    const lantern_telemetry_settings* settings, const lantern_telemetry_asks* asks);
 /* What a list is called, one line of 512 bytes at most: `title` in the options'
  * `language`, or, when `texts` holds some, one per language. Frozen. */
 typedef struct lantern_ranking_title
@@ -6237,6 +6244,10 @@ typedef struct lantern_server_options
     lantern_offline_store* offline;
     const lantern_offline_settings* offline_settings;
     lantern_offline_app* offline_app;
+    /* Since API 59. What the server requires or proposes of telemetry (NULL:
+     * nothing; copied), among what `telemetry_settings` offers.
+     * lantern_server_set_telemetry_asks() changes it while the server runs. */
+    const lantern_telemetry_asks* telemetry_asks;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -6581,6 +6592,15 @@ LANTERN_API lantern_status lantern_server_telemetry_settings(const lantern_serve
 LANTERN_API const lantern_telemetry_settings* lantern_kept_telemetry_settings_get(
     const lantern_kept_telemetry_settings* settings);
 LANTERN_API void lantern_kept_telemetry_settings_free(lantern_kept_telemetry_settings* settings);
+/* Since API 59. What the server asks for now, and a change of it while it runs
+ * (NULL: it asks for nothing). USAGE for what has a problem
+ * (lantern_telemetry_asks_problem()). lantern_server_set_telemetry_settings()
+ * keeps what is asked for: settings that no longer offer a choice the server
+ * requires or proposes are refused, so change this first. */
+LANTERN_API lantern_status lantern_server_get_telemetry_asks(
+    const lantern_server* server, lantern_telemetry_asks* asks, lantern_error* error);
+LANTERN_API lantern_status lantern_server_set_telemetry_asks(
+    const lantern_server* server, const lantern_telemetry_asks* asks, lantern_error* error);
 LANTERN_API lantern_status lantern_server_set_telemetry_settings(
     const lantern_server* server, const lantern_telemetry_settings* settings, lantern_error* error);
 /* Erases what is too old, and what a device that is gone sent. Reading and

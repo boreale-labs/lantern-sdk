@@ -59,6 +59,21 @@ std::optional<lantern::Rankings> lantern_c::rankings_of(std::uint32_t bits) noex
     return out;
 }
 
+bool lantern_c::take_asks(lantern::TelemetrySettings& settings, const lantern_telemetry_asks* asks) noexcept
+{
+    const lantern_telemetry_asks given = copy_struct(asks);
+    const auto required_sections       = sections_of(given.required.sections);
+    const auto required_uses           = uses_of(given.required.uses);
+    const auto proposed_sections       = sections_of(given.proposed.sections);
+    const auto proposed_uses           = uses_of(given.proposed.uses);
+    if (!required_sections || !required_uses || !proposed_sections || !proposed_uses)
+        return false;
+    settings.required  = { *required_sections, *required_uses };
+    settings.proposed  = { *proposed_sections, *proposed_uses };
+    settings.held_from = given.has_held_from ? std::optional<std::int64_t>(given.held_from) : std::nullopt;
+    return true;
+}
+
 lantern::Result<lantern::TelemetrySettings> lantern_c::telemetry_settings_of(
     const lantern_telemetry_settings& settings)
 {
@@ -91,17 +106,6 @@ lantern::Result<lantern::TelemetrySettings> lantern_c::telemetry_settings_of(
         out.rankings = *rankings;
     for (const lantern_ranked_game& game : std::span(given.unranked, given.unranked_count))
         out.unranked.emplace_back(text(game.platform), text(game.title_id));
-    const auto required_sections = sections_of(given.required.sections);
-    const auto required_uses     = uses_of(given.required.uses);
-    const auto proposed_sections = sections_of(given.proposed.sections);
-    const auto proposed_uses     = uses_of(given.proposed.uses);
-    if (!required_sections || !required_uses || !proposed_sections || !proposed_uses)
-        return lantern::fail(lantern::Category::usage,
-            "required or proposed: a section or a use that is not one of LANTERN_*");
-    out.required = { *required_sections, *required_uses };
-    out.proposed = { *proposed_sections, *proposed_uses };
-    if (given.has_held_from)
-        out.held_from = given.held_from;
     return out;
 }
 
@@ -130,10 +134,6 @@ struct lantern_kept_telemetry_settings
         given.rankings              = bits_of(settings.rankings);
         given.unranked              = unranked.data();
         given.unranked_count        = unranked.size();
-        given.required      = { bits_of(settings.required.sections), bits_of(settings.required.uses) };
-        given.proposed      = { bits_of(settings.proposed.sections), bits_of(settings.proposed.uses) };
-        given.has_held_from = settings.held_from.has_value();
-        given.held_from     = settings.held_from.value_or(0);
     }
 };
 
@@ -182,6 +182,18 @@ LANTERN_API const char* lantern_telemetry_settings_problem(const lantern_telemet
     return problem.empty() ? "" : problem.data(); // its texts are literals
 }
 
+LANTERN_API const char* lantern_telemetry_asks_problem(
+    const lantern_telemetry_settings* settings, const lantern_telemetry_asks* asks)
+{
+    if (settings == nullptr)
+        return "no settings";
+    auto given = telemetry_settings_of(*settings);
+    if (!given || !take_asks(*given, asks))
+        return "a bit that is not one of LANTERN_*, or a NULL array";
+    const std::string_view problem = lantern::telemetry_settings_problem(*given);
+    return problem.empty() ? "" : problem.data(); // its texts are literals
+}
+
 LANTERN_API lantern_status lantern_server_telemetry_settings(const lantern_server* server,
     const lantern_allocator* allocator, lantern_kept_telemetry_settings** out, lantern_error* error)
 {
@@ -214,10 +226,43 @@ LANTERN_API lantern_status lantern_server_set_telemetry_settings(
 {
     if (server == nullptr || settings == nullptr)
         return usage(error, "server and settings are required");
-    const auto chosen = telemetry_settings_of(*settings);
+    auto chosen = telemetry_settings_of(*settings);
     if (!chosen)
         return fail(error, chosen.error());
+    // What the server asks for is not these settings': it stays
+    const lantern::TelemetrySettings now = server->server.telemetry_settings();
+    chosen->required                     = now.required;
+    chosen->proposed                     = now.proposed;
+    chosen->held_from                    = now.held_from;
     if (auto set = server->server.set_telemetry_settings(*chosen); !set)
+        return fail(error, set.error());
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_get_telemetry_asks(
+    const lantern_server* server, lantern_telemetry_asks* asks, lantern_error* error)
+{
+    if (server == nullptr || asks == nullptr)
+        return usage(error, "server and asks are required");
+    const lantern::TelemetrySettings now = server->server.telemetry_settings();
+    lantern_telemetry_asks out {};
+    out.required      = { bits_of(now.required.sections), bits_of(now.required.uses) };
+    out.proposed      = { bits_of(now.proposed.sections), bits_of(now.proposed.uses) };
+    out.has_held_from = now.held_from.has_value();
+    out.held_from     = now.held_from.value_or(0);
+    give_struct(out, asks);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_set_telemetry_asks(
+    const lantern_server* server, const lantern_telemetry_asks* asks, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    lantern::TelemetrySettings chosen = server->server.telemetry_settings();
+    if (!take_asks(chosen, asks))
+        return usage(error, "asks: a section or a use that is not one of LANTERN_*");
+    if (auto set = server->server.set_telemetry_settings(chosen); !set)
         return fail(error, set.error());
     return ok(error);
 }

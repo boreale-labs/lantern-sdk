@@ -1143,40 +1143,55 @@ static void what_each_refuses(void)
 /* § 5.10 "What a server asks for", § 5.2 "While it waits" (API 59) */
 static void what_the_server_requires(void)
 {
-    const uint32_t system_bit       = LANTERN_TELEMETRY_SECTION_SYSTEM;
-    const uint32_t play             = LANTERN_TELEMETRY_SECTION_PLAY;
-    lantern_telemetry_settings asks = settings_of(VIEW);
-    asks.required.sections          = system_bit;
-    asks.required.uses              = VIEW;
-    asks.proposed.sections          = play;
-    CHECK(lantern_telemetry_settings_problem(&asks)[0] == '\0');
-    lantern_telemetry_settings bad = asks;
-    bad.proposed.sections          = system_bit; /* required or proposed, not both */
-    CHECK(lantern_telemetry_settings_problem(&bad)[0] != '\0');
+    const uint32_t system_bit                 = LANTERN_TELEMETRY_SECTION_SYSTEM;
+    const uint32_t play                       = LANTERN_TELEMETRY_SECTION_PLAY;
+    const lantern_telemetry_settings settings = settings_of(VIEW);
+    lantern_telemetry_asks asks               = LANTERN_INIT(lantern_telemetry_asks);
+    asks.required.sections                    = system_bit;
+    asks.required.uses                        = VIEW;
+    asks.proposed.sections                    = play;
+    CHECK(lantern_telemetry_asks_problem(&settings, &asks)[0] == '\0');
+    CHECK(lantern_telemetry_asks_problem(&settings, NULL)[0] == '\0');
+    CHECK(lantern_telemetry_asks_problem(NULL, &asks)[0] != '\0');
+    lantern_telemetry_asks bad = asks;
+    bad.proposed.sections      = system_bit; /* required or proposed, not both */
+    CHECK(lantern_telemetry_asks_problem(&settings, &bad)[0] != '\0');
     bad               = asks;
     bad.required.uses = HISTORY; /* a use the server does not make */
-    CHECK(lantern_telemetry_settings_problem(&bad)[0] != '\0');
-    bad                   = asks;
-    bad.required.sections = 1U << 20; /* no section */
-    CHECK(lantern_telemetry_settings_problem(&bad)[0] != '\0');
+    CHECK(lantern_telemetry_asks_problem(&settings, &bad)[0] != '\0');
+    lantern_telemetry_asks none = asks;
+    none.required.sections      = 1U << 20; /* no section */
+    CHECK(lantern_telemetry_asks_problem(&settings, &none)[0] != '\0');
 
     rig r;
     lantern_client* fresh = NULL;
-    if (rig_open(&r, STORE_MEMORY, &asks) && open_client(&r, NULL, &fresh))
+    if (rig_prepare(&r, STORE_MEMORY) && open_client(&r, NULL, &fresh))
     {
-        lantern_error error = LANTERN_INIT(lantern_error);
-        CHECK_STATUS(rig_serve(&r, &bad, NULL), LANTERN_ERROR_USAGE);
-        CHECK_CALL(rig_serve(&r, &asks, &error), LANTERN_OK, &error);
+        lantern_error error      = LANTERN_INIT(lantern_error);
+        r.options.telemetry_asks = &bad;
+        CHECK_STATUS(rig_serve(&r, &settings, NULL), LANTERN_ERROR_USAGE);
+        r.options.telemetry_asks = &none;
+        CHECK_STATUS(rig_serve(&r, &settings, NULL), LANTERN_ERROR_USAGE);
+        r.options.telemetry_asks = &asks;
+        CHECK_CALL(rig_serve(&r, &settings, &error), LANTERN_OK, &error);
+        greet(r.lea);
+        greet(r.noa);
 
-        /* The settings come back as they were given */
-        lantern_kept_telemetry_settings* kept = NULL;
-        CHECK_CALL(
-            lantern_server_telemetry_settings(r.server, &r.allocator, &kept, &error), LANTERN_OK, &error);
-        const lantern_telemetry_settings* read = lantern_kept_telemetry_settings_get(kept);
-        CHECK(read != NULL && read->required.sections == system_bit && read->required.uses == VIEW);
-        CHECK(read != NULL && read->proposed.sections == play && read->proposed.uses == 0);
-        CHECK(read != NULL && !read->has_held_from);
-        lantern_kept_telemetry_settings_free(kept);
+        /* What is asked for comes back as it was given, and a change of the settings keeps it */
+        lantern_telemetry_asks read = LANTERN_INIT(lantern_telemetry_asks);
+        CHECK_CALL(lantern_server_get_telemetry_asks(r.server, &read, &error), LANTERN_OK, &error);
+        CHECK(read.required.sections == system_bit && read.required.uses == VIEW);
+        CHECK(read.proposed.sections == play && read.proposed.uses == 0 && !read.has_held_from);
+        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &settings, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_server_get_telemetry_asks(r.server, &read, &error), LANTERN_OK, &error);
+        CHECK(read.required.sections == system_bit && read.required.uses == VIEW);
+        const lantern_telemetry_settings other = settings_of(LANTERN_TELEMETRY_USE_STATISTICS);
+        CHECK_STATUS(lantern_server_set_telemetry_settings(r.server, &other, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_set_telemetry_asks(r.server, &bad, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_set_telemetry_asks(r.server, &none, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_set_telemetry_asks(NULL, &asks, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_get_telemetry_asks(r.server, NULL, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_get_telemetry_asks(NULL, &read, NULL), LANTERN_ERROR_USAGE);
 
         /* Before a code: the handshake says it, and the plan is a screen first */
         CHECK(lantern_client_get_asks(fresh) == NULL);
@@ -1217,10 +1232,15 @@ static void what_the_server_requires(void)
         options.agreed = &unknown;
         CHECK_STATUS(lantern_client_start_pairing(fresh, &options, &pairing, NULL), LANTERN_ERROR_USAGE);
         /* The server requires more since the handshake: it refuses, and says what it asks now */
-        lantern_telemetry_settings more = settings_of(VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS);
-        more.required.sections          = system_bit;
-        more.required.uses              = VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS;
-        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &more, &error), LANTERN_OK, &error);
+        const lantern_telemetry_settings wider = settings_of(VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS);
+        lantern_telemetry_asks more            = asks;
+        more.required.uses                     = VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS;
+        more.has_held_from                     = true;
+        more.held_from                         = MONDAY;
+        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &wider, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_server_set_telemetry_asks(r.server, &more, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_server_get_telemetry_asks(r.server, &read, &error), LANTERN_OK, &error);
+        CHECK(read.has_held_from && read.held_from == MONDAY);
         options.agreed = &plan.agreed;
         CHECK(lantern_client_start_pairing(fresh, &options, &pairing, &error) != LANTERN_OK);
         CHECK(error.code == LANTERN_CODE_AGREEMENT_REQUIRED && error.http_status == 403);
@@ -1229,7 +1249,8 @@ static void what_the_server_requires(void)
         const lantern_telemetry_choices both = { system_bit, VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS };
         CHECK_CALL(lantern_client_plan_pairing(fresh, reads, &both, &plan, &error), LANTERN_OK, &error);
         CHECK(plan.pair && plan.agreed.uses == (VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS));
-        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &asks, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_server_set_telemetry_asks(r.server, &asks, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &settings, &error), LANTERN_OK, &error);
         greet(fresh);
         CHECK_CALL(lantern_client_plan_pairing(fresh, reads, &yes, &plan, &error), LANTERN_OK, &error);
         CHECK_CALL(lantern_client_start_pairing(fresh, &options, &pairing, &error), LANTERN_OK, &error);
