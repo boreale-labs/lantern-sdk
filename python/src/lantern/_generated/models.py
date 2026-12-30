@@ -1451,10 +1451,11 @@ class AdminUser:
     state: str
     scopes: list[str]
     devices: int | None = None
+    suspension: Suspension | None = None
     created: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "name", "state", "scopes", "devices", "created"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "name", "state", "scopes", "devices", "suspension", "created"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminUser") -> AdminUser:
@@ -1465,6 +1466,7 @@ class AdminUser:
             state=_m.req(o, "state", where, _m.as_str),
             scopes=_m.req(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             devices=_m.opt(o, "devices", where, _m.as_int),
+            suspension=_m.opt(o, "suspension", where, Suspension.from_json),
             created=_m.opt(o, "created", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
@@ -1478,8 +1480,49 @@ class AdminUser:
         out["scopes"] = _m.json_list(self.scopes)
         if self.devices is not None:
             out["devices"] = self.devices
+        if self.suspension is not None:
+            out["suspension"] = self.suspension.to_json()
         if self.created is not None:
             out["created"] = self.created
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class Suspension:
+    """Why an access is suspended and until when (SPEC.md § 5.11).
+
+    From common.json#/$defs/suspension.
+    """
+
+    of: str
+    reason: str | None = None
+    language: str | None = None
+    until: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"of", "reason", "language", "until"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "Suspension") -> Suspension:
+        o = _m.obj(data, where)
+        return cls(
+            of=_m.req(o, "of", where, _m.as_str),
+            reason=_m.opt(o, "reason", where, _m.as_str),
+            language=_m.opt(o, "language", where, _m.as_str),
+            until=_m.opt(o, "until", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["of"] = self.of
+        if self.reason is not None:
+            out["reason"] = self.reason
+        if self.language is not None:
+            out["language"] = self.language
+        if self.until is not None:
+            out["until"] = self.until
         out.update(self.extra)
         return out
 
@@ -1524,7 +1567,7 @@ class AdminUserCreate:
 
 @dataclass(kw_only=True, slots=True)
 class AdminUserUpdate:
-    """PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.
+    """PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.
 
     From admin-user-update.
     """
@@ -1532,9 +1575,10 @@ class AdminUserUpdate:
     schema: int | None = None
     state: str | None = None
     scopes: list[str] | None = None
+    suspension: AdminUserUpdateSuspension | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "state", "scopes"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "state", "scopes", "suspension"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminUserUpdate") -> AdminUserUpdate:
@@ -1543,6 +1587,7 @@ class AdminUserUpdate:
             schema=_m.opt(o, "schema", where, _m.as_int),
             state=_m.opt(o, "state", where, _m.as_str),
             scopes=_m.opt(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            suspension=_m.opt(o, "suspension", where, AdminUserUpdateSuspension.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1554,6 +1599,48 @@ class AdminUserUpdate:
             out["state"] = self.state
         if self.scopes is not None:
             out["scopes"] = _m.json_list(self.scopes)
+        if self.suspension is not None:
+            out["suspension"] = self.suspension.to_json()
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class AdminUserUpdateSuspension:
+    """With state frozen (SPEC.md § 5.11).
+
+    From admin-user-update/suspension.
+    """
+
+    reason: str | None = None
+    language: str | None = None
+    until: str | None = None
+    messages: bool | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"reason", "language", "until", "messages"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "AdminUserUpdateSuspension") -> AdminUserUpdateSuspension:
+        o = _m.obj(data, where)
+        return cls(
+            reason=_m.opt(o, "reason", where, _m.as_str),
+            language=_m.opt(o, "language", where, _m.as_str),
+            until=_m.opt(o, "until", where, _m.as_str),
+            messages=_m.opt(o, "messages", where, _m.as_bool),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        if self.reason is not None:
+            out["reason"] = self.reason
+        if self.language is not None:
+            out["language"] = self.language
+        if self.until is not None:
+            out["until"] = self.until
+        if self.messages is not None:
+            out["messages"] = self.messages
         out.update(self.extra)
         return out
 
@@ -2745,9 +2832,10 @@ class Account:
     scopes: list[str]
     bound: bool | None = None
     rating_cap: RatingCap | None = None
+    suspension: Suspension | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"name", "state", "scopes", "bound", "rating_cap"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"name", "state", "scopes", "bound", "rating_cap", "suspension"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Account") -> Account:
@@ -2758,6 +2846,7 @@ class Account:
             scopes=_m.req(o, "scopes", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             bound=_m.opt(o, "bound", where, _m.as_bool),
             rating_cap=_m.opt(o, "rating_cap", where, RatingCap.from_json),
+            suspension=_m.opt(o, "suspension", where, Suspension.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -2771,6 +2860,8 @@ class Account:
             out["bound"] = self.bound
         if self.rating_cap is not None:
             out["rating_cap"] = self.rating_cap.to_json()
+        if self.suspension is not None:
+            out["suspension"] = self.suspension.to_json()
         out.update(self.extra)
         return out
 
@@ -7171,6 +7262,7 @@ __all__ = [
     "AdminUser",
     "AdminUserCreate",
     "AdminUserUpdate",
+    "AdminUserUpdateSuspension",
     "AdminUsers",
     "App",
     "AppBackup",
@@ -7286,6 +7378,7 @@ __all__ = [
     "SharedTitles",
     "Signature",
     "Software",
+    "Suspension",
     "Sync",
     "SyncCollection",
     "SyncItem",

@@ -956,7 +956,7 @@ const Map<String, String> schemas = <String, String>{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/admin-user-update.json",
   "title": "An account's change",
-  "description": "PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.",
+  "description": "PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.",
   "allOf": [
     {
       "type": "object",
@@ -969,6 +969,26 @@ const Map<String, String> schemas = <String, String>{
         },
         "scopes": {
           "$ref": "common.json#/$defs/scopes"
+        },
+        "suspension": {
+          "type": "object",
+          "description": "With state frozen (SPEC.md § 5.11).",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "language": {
+              "$ref": "common.json#/$defs/language"
+            },
+            "until": {
+              "$ref": "common.json#/$defs/time"
+            },
+            "messages": {
+              "type": "boolean"
+            }
+          }
         }
       },
       "not": {
@@ -4091,6 +4111,31 @@ const Map<String, String> schemas = <String, String>{
       },
       "uniqueItems": true
     },
+    "suspension": {
+      "description": "Why an access is suspended and until when (SPEC.md § 5.11).",
+      "type": "object",
+      "properties": {
+        "of": {
+          "type": "string",
+          "description": "account or device; a reader reads another value as account."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F]*$"
+        },
+        "language": {
+          "$ref": "common.json#/$defs/language"
+        },
+        "until": {
+          "$ref": "common.json#/$defs/time"
+        }
+      },
+      "required": [
+        "of"
+      ]
+    },
     "admin_user": {
       "description": "An account, as the administration API shows it (SPEC.md § 5.7). No password, nor its hash.",
       "type": "object",
@@ -4109,6 +4154,20 @@ const Map<String, String> schemas = <String, String>{
         },
         "devices": {
           "$ref": "common.json#/$defs/uint32"
+        },
+        "suspension": {
+          "allOf": [
+            {
+              "$ref": "common.json#/$defs/suspension"
+            },
+            {
+              "properties": {
+                "messages": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
         },
         "created": {
           "$ref": "common.json#/$defs/time"
@@ -7631,6 +7690,9 @@ const Map<String, String> schemas = <String, String>{
         },
         "rating_cap": {
           "$ref": "common.json#/$defs/rating_cap"
+        },
+        "suspension": {
+          "$ref": "common.json#/$defs/suspension"
         }
       },
       "required": [

@@ -74,6 +74,9 @@
         },
         "rating_cap": {
           "$ref": "common.json#/$defs/rating_cap"
+        },
+        "suspension": {
+          "$ref": "common.json#/$defs/suspension"
         }
       },
       "required": [

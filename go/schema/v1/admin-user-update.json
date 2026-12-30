@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://lantern.boreale.dev/schemas/v1/admin-user-update.json",
   "title": "An account's change",
-  "description": "PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.",
+  "description": "PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.",
   "allOf": [
     {
       "type": "object",
@@ -15,6 +15,26 @@
         },
         "scopes": {
           "$ref": "common.json#/$defs/scopes"
+        },
+        "suspension": {
+          "type": "object",
+          "description": "With state frozen (SPEC.md § 5.11).",
+          "properties": {
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "language": {
+              "$ref": "common.json#/$defs/language"
+            },
+            "until": {
+              "$ref": "common.json#/$defs/time"
+            },
+            "messages": {
+              "type": "boolean"
+            }
+          }
         }
       },
       "not": {

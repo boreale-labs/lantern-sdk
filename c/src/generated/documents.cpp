@@ -53,6 +53,30 @@ LANTERN_API lantern_str lantern_rating_cap_get_unrated(const lantern_rating_cap*
     return v ? view(v->unrated) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_of(const lantern_handshake_account_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->of) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_reason(const lantern_handshake_account_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->reason) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_language(const lantern_handshake_account_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->language) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_until(const lantern_handshake_account_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->until) : empty_str();
+}
+
 LANTERN_API lantern_str lantern_handshake_account_get_name(const lantern_handshake_account* value)
 {
     const auto* v = as(value);
@@ -92,6 +116,12 @@ LANTERN_API const lantern_rating_cap* lantern_handshake_account_get_rating_cap(c
 {
     const auto* v = as(value);
     return v && v->rating_cap ? wrap(&*v->rating_cap) : nullptr;
+}
+
+LANTERN_API const lantern_handshake_account_suspension* lantern_handshake_account_get_suspension(const lantern_handshake_account* value)
+{
+    const auto* v = as(value);
+    return v && v->suspension ? wrap(&*v->suspension) : nullptr;
 }
 
 LANTERN_API bool lantern_handshake_features_get_library(const lantern_handshake_features* value, uint64_t* out)
@@ -3339,6 +3369,39 @@ LANTERN_API const lantern_title_request* lantern_title_requests_get_requests_at(
     return wrap(&v->requests[index]);
 }
 
+LANTERN_API lantern_str lantern_admin_user_suspension_get_of(const lantern_admin_user_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->of) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_admin_user_suspension_get_reason(const lantern_admin_user_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->reason) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_admin_user_suspension_get_language(const lantern_admin_user_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->language) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_admin_user_suspension_get_until(const lantern_admin_user_suspension* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->until) : empty_str();
+}
+
+LANTERN_API bool lantern_admin_user_suspension_get_messages(const lantern_admin_user_suspension* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->messages)
+        return false;
+    *out = *v->messages;
+    return true;
+}
+
 LANTERN_API lantern_str lantern_admin_user_get_name(const lantern_admin_user* value)
 {
     const auto* v = as(value);
@@ -3372,6 +3435,12 @@ LANTERN_API bool lantern_admin_user_get_devices(const lantern_admin_user* value,
         return false;
     *out = *v->devices;
     return true;
+}
+
+LANTERN_API const lantern_admin_user_suspension* lantern_admin_user_get_suspension(const lantern_admin_user* value)
+{
+    const auto* v = as(value);
+    return v && v->suspension ? wrap(&*v->suspension) : nullptr;
 }
 
 LANTERN_API lantern_str lantern_admin_user_get_created(const lantern_admin_user* value)

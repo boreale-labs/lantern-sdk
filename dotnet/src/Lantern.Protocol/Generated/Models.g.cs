@@ -2035,12 +2035,14 @@ public sealed class AdminUser
 
     public long? Devices { get; init; }
 
+    public Suspension? Suspension { get; init; }
+
     public string? Created { get; init; }
 
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "name", "state", "scopes", "devices", "created"];
+    private static readonly HashSet<string> Keys = ["schema", "name", "state", "scopes", "devices", "suspension", "created"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static AdminUser FromJson(JsonElement data, string where = "AdminUser")
@@ -2053,6 +2055,7 @@ public sealed class AdminUser
             State = Read.Required(data, "state", where, Read.String),
             Scopes = Read.Required(data, "scopes", where, Read.List(Read.String)),
             Devices = Read.OptionalValue(data, "devices", where, Read.Long),
+            Suspension = Read.Optional(data, "suspension", where, Suspension.FromJson),
             Created = Read.Optional(data, "created", where, Read.String),
             Extra = Read.Extras(data, Keys),
         };
@@ -2075,9 +2078,73 @@ public sealed class AdminUser
             o["devices"] = JsonValue.Create(f4);
         }
 
-        if (Created is { } f5)
+        if (Suspension is { } f5)
         {
-            o["created"] = JsonValue.Create(f5);
+            o["suspension"] = f5.ToJson();
+        }
+
+        if (Created is { } f6)
+        {
+            o["created"] = JsonValue.Create(f6);
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>Why an access is suspended and until when (SPEC.md § 5.11). From `common.json#/$defs/suspension`.</summary>
+public sealed class Suspension
+{
+    public required string Of { get; init; }
+
+    public string? Reason { get; init; }
+
+    public string? Language { get; init; }
+
+    public string? Until { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["of", "reason", "language", "until"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static Suspension FromJson(JsonElement data, string where = "Suspension")
+    {
+        Read.Object(data, where);
+        return new Suspension
+        {
+            Of = Read.Required(data, "of", where, Read.String),
+            Reason = Read.Optional(data, "reason", where, Read.String),
+            Language = Read.Optional(data, "language", where, Read.String),
+            Until = Read.Optional(data, "until", where, Read.String),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        o["of"] = JsonValue.Create(Of);
+        if (Reason is { } f1)
+        {
+            o["reason"] = JsonValue.Create(f1);
+        }
+
+        if (Language is { } f2)
+        {
+            o["language"] = JsonValue.Create(f2);
+        }
+
+        if (Until is { } f3)
+        {
+            o["until"] = JsonValue.Create(f3);
         }
 
         foreach (var (key, value) in Extra)
@@ -2144,7 +2211,7 @@ public sealed class AdminUserCreate
     }
 }
 
-/// <summary>PATCH &lt;base&gt;/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes. From `admin-user-update`.</summary>
+/// <summary>PATCH &lt;base&gt;/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes. From `admin-user-update`.</summary>
 public sealed class AdminUserUpdate
 {
     public long? Schema { get; init; }
@@ -2153,10 +2220,12 @@ public sealed class AdminUserUpdate
 
     public IReadOnlyList<string>? Scopes { get; init; }
 
+    public AdminUserUpdateSuspension? Suspension { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "state", "scopes"];
+    private static readonly HashSet<string> Keys = ["schema", "state", "scopes", "suspension"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static AdminUserUpdate FromJson(JsonElement data, string where = "AdminUserUpdate")
@@ -2167,6 +2236,7 @@ public sealed class AdminUserUpdate
             Schema = Read.OptionalValue(data, "schema", where, Read.Long),
             State = Read.Optional(data, "state", where, Read.String),
             Scopes = Read.Optional(data, "scopes", where, Read.List(Read.String)),
+            Suspension = Read.Optional(data, "suspension", where, AdminUserUpdateSuspension.FromJson),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -2188,6 +2258,74 @@ public sealed class AdminUserUpdate
         if (Scopes is { } f2)
         {
             o["scopes"] = Write.List(f2, e28 => JsonValue.Create(e28));
+        }
+
+        if (Suspension is { } f3)
+        {
+            o["suspension"] = f3.ToJson();
+        }
+
+        foreach (var (key, value) in Extra)
+        {
+            o[key] = value?.DeepClone();
+        }
+
+        return o;
+    }
+}
+
+/// <summary>With state frozen (SPEC.md § 5.11). From `admin-user-update/suspension`.</summary>
+public sealed class AdminUserUpdateSuspension
+{
+    public string? Reason { get; init; }
+
+    public string? Language { get; init; }
+
+    public string? Until { get; init; }
+
+    public bool? Messages { get; init; }
+
+    /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
+    public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
+
+    private static readonly HashSet<string> Keys = ["reason", "language", "until", "messages"];
+
+    /// <summary>Reads the document, keeping the fields it does not know.</summary>
+    public static AdminUserUpdateSuspension FromJson(JsonElement data, string where = "AdminUserUpdateSuspension")
+    {
+        Read.Object(data, where);
+        return new AdminUserUpdateSuspension
+        {
+            Reason = Read.Optional(data, "reason", where, Read.String),
+            Language = Read.Optional(data, "language", where, Read.String),
+            Until = Read.Optional(data, "until", where, Read.String),
+            Messages = Read.OptionalValue(data, "messages", where, Read.Bool),
+            Extra = Read.Extras(data, Keys),
+        };
+    }
+
+    /// <summary>The document as JSON, with the fields it did not know.</summary>
+    public JsonObject ToJson()
+    {
+        var o = new JsonObject();
+        if (Reason is { } f0)
+        {
+            o["reason"] = JsonValue.Create(f0);
+        }
+
+        if (Language is { } f1)
+        {
+            o["language"] = JsonValue.Create(f1);
+        }
+
+        if (Until is { } f2)
+        {
+            o["until"] = JsonValue.Create(f2);
+        }
+
+        if (Messages is { } f3)
+        {
+            o["messages"] = JsonValue.Create(f3);
         }
 
         foreach (var (key, value) in Extra)
@@ -3876,10 +4014,12 @@ public sealed class Account
 
     public RatingCap? RatingCap { get; init; }
 
+    public Suspension? Suspension { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["name", "state", "scopes", "bound", "rating_cap"];
+    private static readonly HashSet<string> Keys = ["name", "state", "scopes", "bound", "rating_cap", "suspension"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Account FromJson(JsonElement data, string where = "Account")
@@ -3892,6 +4032,7 @@ public sealed class Account
             Scopes = Read.Required(data, "scopes", where, Read.List(Read.String)),
             Bound = Read.OptionalValue(data, "bound", where, Read.Bool),
             RatingCap = Read.Optional(data, "rating_cap", where, RatingCap.FromJson),
+            Suspension = Read.Optional(data, "suspension", where, Suspension.FromJson),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -3915,6 +4056,11 @@ public sealed class Account
         if (RatingCap is { } f4)
         {
             o["rating_cap"] = f4.ToJson();
+        }
+
+        if (Suspension is { } f5)
+        {
+            o["suspension"] = f5.ToJson();
         }
 
         foreach (var (key, value) in Extra)

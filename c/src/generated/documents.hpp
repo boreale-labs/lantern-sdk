@@ -45,6 +45,23 @@ inline lantern_rating_cap* wrap_mutable(lantern::RatingCap* value) noexcept
     return reinterpret_cast<lantern_rating_cap*>(value);
 }
 
+inline const lantern::HandshakeAccountSuspension* as(const lantern_handshake_account_suspension* value) noexcept
+{
+    return reinterpret_cast<const lantern::HandshakeAccountSuspension*>(value);
+}
+inline lantern::HandshakeAccountSuspension* as_mutable(lantern_handshake_account_suspension* value) noexcept
+{
+    return reinterpret_cast<lantern::HandshakeAccountSuspension*>(value);
+}
+inline const lantern_handshake_account_suspension* wrap(const lantern::HandshakeAccountSuspension* value) noexcept
+{
+    return reinterpret_cast<const lantern_handshake_account_suspension*>(value);
+}
+inline lantern_handshake_account_suspension* wrap_mutable(lantern::HandshakeAccountSuspension* value) noexcept
+{
+    return reinterpret_cast<lantern_handshake_account_suspension*>(value);
+}
+
 inline const lantern::HandshakeAccount* as(const lantern_handshake_account* value) noexcept
 {
     return reinterpret_cast<const lantern::HandshakeAccount*>(value);
@@ -1199,6 +1216,23 @@ inline const lantern_title_requests* wrap(const lantern::TitleRequests* value) n
 inline lantern_title_requests* wrap_mutable(lantern::TitleRequests* value) noexcept
 {
     return reinterpret_cast<lantern_title_requests*>(value);
+}
+
+inline const lantern::AdminUserSuspension* as(const lantern_admin_user_suspension* value) noexcept
+{
+    return reinterpret_cast<const lantern::AdminUserSuspension*>(value);
+}
+inline lantern::AdminUserSuspension* as_mutable(lantern_admin_user_suspension* value) noexcept
+{
+    return reinterpret_cast<lantern::AdminUserSuspension*>(value);
+}
+inline const lantern_admin_user_suspension* wrap(const lantern::AdminUserSuspension* value) noexcept
+{
+    return reinterpret_cast<const lantern_admin_user_suspension*>(value);
+}
+inline lantern_admin_user_suspension* wrap_mutable(lantern::AdminUserSuspension* value) noexcept
+{
+    return reinterpret_cast<lantern_admin_user_suspension*>(value);
 }
 
 inline const lantern::AdminUser* as(const lantern_admin_user* value) noexcept

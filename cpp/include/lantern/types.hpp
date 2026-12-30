@@ -102,6 +102,45 @@ struct RatingCap
     ~RatingCap()                          = default;
 };
 
+// Why an access is suspended and until when.
+struct HandshakeAccountSuspension
+{
+    using allocator_type = Allocator;
+
+    String of;
+    String reason;
+    String language;
+    String until;
+
+    HandshakeAccountSuspension() : HandshakeAccountSuspension(allocator_type{}) {}
+    explicit HandshakeAccountSuspension(const allocator_type& allocator)
+        : of(allocator),
+          reason(allocator),
+          language(allocator),
+          until(allocator)
+    {
+    }
+    HandshakeAccountSuspension(const HandshakeAccountSuspension& other, const allocator_type& allocator)
+        : of(other.of, allocator),
+          reason(other.reason, allocator),
+          language(other.language, allocator),
+          until(other.until, allocator)
+    {
+    }
+    HandshakeAccountSuspension(HandshakeAccountSuspension&& other, const allocator_type& allocator)
+        : of(std::move(other.of), allocator),
+          reason(std::move(other.reason), allocator),
+          language(std::move(other.language), allocator),
+          until(std::move(other.until), allocator)
+    {
+    }
+    HandshakeAccountSuspension(const HandshakeAccountSuspension&)            = default;
+    HandshakeAccountSuspension(HandshakeAccountSuspension&&) noexcept        = default;
+    HandshakeAccountSuspension& operator=(const HandshakeAccountSuspension&) = default;
+    HandshakeAccountSuspension& operator=(HandshakeAccountSuspension&&)      = default;
+    ~HandshakeAccountSuspension()                          = default;
+};
+
 struct HandshakeAccount
 {
     using allocator_type = Allocator;
@@ -111,6 +150,7 @@ struct HandshakeAccount
     Vector<String> scopes;
     std::optional<bool> bound;
     std::optional<RatingCap> rating_cap;
+    std::optional<HandshakeAccountSuspension> suspension;
 
     HandshakeAccount() : HandshakeAccount(allocator_type{}) {}
     explicit HandshakeAccount(const allocator_type& allocator)
@@ -124,7 +164,8 @@ struct HandshakeAccount
           state(other.state, allocator),
           scopes(other.scopes, allocator),
           bound(other.bound),
-          rating_cap(with_allocator(other.rating_cap, allocator))
+          rating_cap(with_allocator(other.rating_cap, allocator)),
+          suspension(with_allocator(other.suspension, allocator))
     {
     }
     HandshakeAccount(HandshakeAccount&& other, const allocator_type& allocator)
@@ -132,7 +173,8 @@ struct HandshakeAccount
           state(std::move(other.state), allocator),
           scopes(std::move(other.scopes), allocator),
           bound(other.bound),
-          rating_cap(with_allocator(std::move(other.rating_cap), allocator))
+          rating_cap(with_allocator(std::move(other.rating_cap), allocator)),
+          suspension(with_allocator(std::move(other.suspension), allocator))
     {
     }
     HandshakeAccount(const HandshakeAccount&)            = default;
@@ -3029,6 +3071,48 @@ struct TitleRequests
     ~TitleRequests()                          = default;
 };
 
+// Why an access is suspended and until when.
+struct AdminUserSuspension
+{
+    using allocator_type = Allocator;
+
+    String of;
+    String reason;
+    String language;
+    String until;
+    std::optional<bool> messages;
+
+    AdminUserSuspension() : AdminUserSuspension(allocator_type{}) {}
+    explicit AdminUserSuspension(const allocator_type& allocator)
+        : of(allocator),
+          reason(allocator),
+          language(allocator),
+          until(allocator)
+    {
+    }
+    AdminUserSuspension(const AdminUserSuspension& other, const allocator_type& allocator)
+        : of(other.of, allocator),
+          reason(other.reason, allocator),
+          language(other.language, allocator),
+          until(other.until, allocator),
+          messages(other.messages)
+    {
+    }
+    AdminUserSuspension(AdminUserSuspension&& other, const allocator_type& allocator)
+        : of(std::move(other.of), allocator),
+          reason(std::move(other.reason), allocator),
+          language(std::move(other.language), allocator),
+          until(std::move(other.until), allocator),
+          messages(other.messages)
+    {
+    }
+    AdminUserSuspension(const AdminUserSuspension&)            = default;
+    AdminUserSuspension(AdminUserSuspension&&) noexcept        = default;
+    AdminUserSuspension& operator=(const AdminUserSuspension&) = default;
+    AdminUserSuspension& operator=(AdminUserSuspension&&)      = default;
+    ~AdminUserSuspension()                          = default;
+};
+
 // An account, as the administration API shows it.
 struct AdminUser
 {
@@ -3038,6 +3122,7 @@ struct AdminUser
     String state;
     Vector<String> scopes;
     std::optional<std::uint64_t> devices;
+    std::optional<AdminUserSuspension> suspension;
     String created;
 
     AdminUser() : AdminUser(allocator_type{}) {}
@@ -3053,6 +3138,7 @@ struct AdminUser
           state(other.state, allocator),
           scopes(other.scopes, allocator),
           devices(other.devices),
+          suspension(with_allocator(other.suspension, allocator)),
           created(other.created, allocator)
     {
     }
@@ -3061,6 +3147,7 @@ struct AdminUser
           state(std::move(other.state), allocator),
           scopes(std::move(other.scopes), allocator),
           devices(other.devices),
+          suspension(with_allocator(std::move(other.suspension), allocator)),
           created(std::move(other.created), allocator)
     {
     }
@@ -5746,6 +5833,44 @@ struct AdminUserCreate
     ~AdminUserCreate()                          = default;
 };
 
+// With state frozen.
+struct AdminUserUpdateSuspension
+{
+    using allocator_type = Allocator;
+
+    String reason;
+    String language;
+    String until;
+    std::optional<bool> messages;
+
+    AdminUserUpdateSuspension() : AdminUserUpdateSuspension(allocator_type{}) {}
+    explicit AdminUserUpdateSuspension(const allocator_type& allocator)
+        : reason(allocator),
+          language(allocator),
+          until(allocator)
+    {
+    }
+    AdminUserUpdateSuspension(const AdminUserUpdateSuspension& other, const allocator_type& allocator)
+        : reason(other.reason, allocator),
+          language(other.language, allocator),
+          until(other.until, allocator),
+          messages(other.messages)
+    {
+    }
+    AdminUserUpdateSuspension(AdminUserUpdateSuspension&& other, const allocator_type& allocator)
+        : reason(std::move(other.reason), allocator),
+          language(std::move(other.language), allocator),
+          until(std::move(other.until), allocator),
+          messages(other.messages)
+    {
+    }
+    AdminUserUpdateSuspension(const AdminUserUpdateSuspension&)            = default;
+    AdminUserUpdateSuspension(AdminUserUpdateSuspension&&) noexcept        = default;
+    AdminUserUpdateSuspension& operator=(const AdminUserUpdateSuspension&) = default;
+    AdminUserUpdateSuspension& operator=(AdminUserUpdateSuspension&&)      = default;
+    ~AdminUserUpdateSuspension()                          = default;
+};
+
 // PATCH <base>/v1/admin/users/{name}.
 struct AdminUserUpdate
 {
@@ -5753,6 +5878,7 @@ struct AdminUserUpdate
 
     String state;
     std::optional<Vector<String>> scopes;
+    std::optional<AdminUserUpdateSuspension> suspension;
 
     AdminUserUpdate() : AdminUserUpdate(allocator_type{}) {}
     explicit AdminUserUpdate(const allocator_type& allocator)
@@ -5761,12 +5887,14 @@ struct AdminUserUpdate
     }
     AdminUserUpdate(const AdminUserUpdate& other, const allocator_type& allocator)
         : state(other.state, allocator),
-          scopes(with_allocator(other.scopes, allocator))
+          scopes(with_allocator(other.scopes, allocator)),
+          suspension(with_allocator(other.suspension, allocator))
     {
     }
     AdminUserUpdate(AdminUserUpdate&& other, const allocator_type& allocator)
         : state(std::move(other.state), allocator),
-          scopes(with_allocator(std::move(other.scopes), allocator))
+          scopes(with_allocator(std::move(other.scopes), allocator)),
+          suspension(with_allocator(std::move(other.suspension), allocator))
     {
     }
     AdminUserUpdate(const AdminUserUpdate&)            = default;
@@ -6621,6 +6749,7 @@ struct Installed
 // Binding, member by member (BindContext, document.hpp).
 [[nodiscard]] bool bind(BindContext& c, HandshakeSoftware& out);
 [[nodiscard]] bool bind(BindContext& c, RatingCap& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeAccountSuspension& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeAccount& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeFeatures& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeLimits& out);
@@ -6689,6 +6818,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, UploadSession& out);
 [[nodiscard]] bool bind(BindContext& c, TitleRequest& out);
 [[nodiscard]] bool bind(BindContext& c, TitleRequests& out);
+[[nodiscard]] bool bind(BindContext& c, AdminUserSuspension& out);
 [[nodiscard]] bool bind(BindContext& c, AdminUser& out);
 [[nodiscard]] bool bind(BindContext& c, AdminUsers& out);
 [[nodiscard]] bool bind(BindContext& c, ClientApp& out);
@@ -6756,6 +6886,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, CheatWrite& out);
 [[nodiscard]] bool bind(BindContext& c, RequestCreate& out);
 [[nodiscard]] bool bind(BindContext& c, AdminUserCreate& out);
+[[nodiscard]] bool bind(BindContext& c, AdminUserUpdateSuspension& out);
 [[nodiscard]] bool bind(BindContext& c, AdminUserUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, AdminPairingDecision& out);
 [[nodiscard]] bool bind(BindContext& c, AdminRequestDecision& out);
@@ -6909,6 +7040,7 @@ void write(json::Writer& w, const UploadRequest& value);
 void write(json::Writer& w, const CheatWrite& value);
 void write(json::Writer& w, const RequestCreate& value);
 void write(json::Writer& w, const AdminUserCreate& value);
+void write(json::Writer& w, const AdminUserUpdateSuspension& value);
 void write(json::Writer& w, const AdminUserUpdate& value);
 void write(json::Writer& w, const RatingCap& value);
 void write(json::Writer& w, const AdminPairingDecision& value);
