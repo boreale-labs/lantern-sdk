@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use crate::generated::models::{ERROR_CODES, Maintenance, Problem, QueuePlace};
+use crate::generated::models::{Asks, ERROR_CODES, Maintenance, Problem, QueuePlace};
 use crate::limits::{load_json, printable};
 use crate::line::{read_queued, retry_of as retry_of_place};
 use crate::maintenance::{RETRY_LIMIT, read_maintenance, retry_of};
@@ -36,6 +36,13 @@ pub enum ProblemKind {
     Forbidden,
     /// 403 `account_frozen`: the account may do nothing for now.
     AccountFrozen,
+    /// 403 `agreement_required` (SPEC.md § 5.10): a pairing without what the
+    /// server requires, or a device that no longer meets it.
+    /// [`ProblemError::asks`] is what the server asks for. An app that gets it
+    /// calls nothing of that server but the handshake, the account's routes
+    /// (§ 5.8) and telemetry, says which choice the server requires and where to
+    /// agree again, and does not ask by itself (L-5.10-80).
+    AgreementRequired,
     /// 404.
     NotFound,
     /// 409.
@@ -108,6 +115,19 @@ pub struct ProblemError {
     pub queue: Option<QueuePlace>,
 }
 
+impl ProblemError {
+    /// What the server asks for, of a [`ProblemKind::AgreementRequired`], as
+    /// its handshake gives it ([`read_asks_of`](crate::asks::read_asks_of)
+    /// reads it); `None` when the answer had none.
+    #[must_use]
+    pub fn asks(&self) -> Option<&Asks> {
+        self.problem
+            .as_ref()
+            .filter(|_| self.kind == ProblemKind::AgreementRequired)
+            .and_then(|p| p.asks.as_ref())
+    }
+}
+
 impl fmt::Display for ProblemError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -140,6 +160,7 @@ fn kind_of(status: u16, code: Option<&str>) -> ProblemKind {
         (401, Some("signature_replayed")) => ProblemKind::SignatureReplayed,
         (401, _) => ProblemKind::Unauthorized,
         (403, Some("account_frozen")) => ProblemKind::AccountFrozen,
+        (403, Some("agreement_required")) => ProblemKind::AgreementRequired,
         (403, _) => ProblemKind::Forbidden,
         (400 | 405 | 416, _) => ProblemKind::BadRequest,
         (404, _) => ProblemKind::NotFound,

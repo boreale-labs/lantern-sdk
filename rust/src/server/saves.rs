@@ -448,7 +448,7 @@ pub(super) fn named_encryption(request: &Request) -> Option<(&str, &str)> {
 
 pub(super) fn digest_mismatch(detail: &str) -> Problem {
     let mut problem = Problem::new(422, "digest_mismatch", detail);
-    problem.title = Some("Digest mismatch".to_owned());
+    problem.title = Some("Digest mismatch".into());
     problem
 }
 

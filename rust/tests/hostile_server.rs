@@ -27,6 +27,7 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use lantern_protocol::asks::PairingStage;
 use lantern_protocol::client::{
     AdminList, AppsOptions, Client, ClientOptions, Entropy, EventsOptions, Heard, PaceWatch,
     Source, Sources,
@@ -251,6 +252,7 @@ fn case(name: &str) -> Option<fn(&str)> {
         "expired-challenge" | "replayed-challenge" => challenges,
         "pairing-elsewhere" => pairing_elsewhere,
         "pairing-interval" => pairing_interval,
+        "pairing-state" => pairing_state,
         "redirect" => redirect,
         "forged-grant" | "expired-grant" => grants,
         "oversized-event" => oversized_event,
@@ -607,6 +609,58 @@ fn pairing_interval(name: &str) {
         got.iter().all(|r| !r.path.contains("/pairing/p_hostile")),
         "a refused code was polled: {got:?}"
     );
+}
+
+fn pairing_state(name: &str) {
+    // L-5.2-19, L-5.2-20: a time beyond a code's life, a negative one, a text, a state of 64 KiB, what is
+    // not JSON, an array, a megabyte: each read as waiting, on the device's own count; then an end that
+    // the server names wrongly
+    let h = Hostile::start(name);
+    let mut c = h.client_with(None, false, false);
+    let mut pairing = c
+        .pair("Lea's console", &["library"], None, None, None)
+        .unwrap_or_else(|e| panic!("{e}: {}", h.expect()));
+    let now = || {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        since.unwrap().as_secs_f64()
+    };
+    for poll in 0..7 {
+        let token = c
+            .follow_pairing(&mut pairing)
+            .unwrap_or_else(|e| panic!("poll {poll}: {e}: {}", h.expect()));
+        assert!(token.is_none(), "poll {poll}: {}", h.expect());
+        let shown = pairing.progress(now());
+        assert_eq!(
+            shown.state,
+            PairingStage::Waiting,
+            "poll {poll}: {}",
+            h.expect()
+        );
+        assert!(
+            shown.left.is_some_and(|left| (590..=600).contains(&left)),
+            "poll {poll}: {shown:?}: {}",
+            h.expect()
+        );
+    }
+    let end = c.follow_pairing(&mut pairing).unwrap_err();
+    assert!(
+        matches!(&end, Error::Problem(p) if p.kind == ProblemKind::Gone),
+        "{end:?}: {}",
+        h.expect()
+    );
+    let shown = pairing.progress(now());
+    assert_eq!(
+        (shown.state, shown.left),
+        (PairingStage::Ended, None),
+        "{}",
+        h.expect()
+    );
+    assert!(shown.over());
+    let got = h.wait_for(10);
+    let polls = got
+        .iter()
+        .filter(|r| r.path.ends_with("/pairing/p_hostile"));
+    assert_eq!(polls.count(), 8, "{got:?}");
 }
 
 fn upload_chunk_size(name: &str) {

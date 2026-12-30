@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::documents::SCHEMA;
-use crate::generated::models::{Maintenance, Problem as ProblemDocument, QueuePlace};
+use crate::generated::models::{Asks, Maintenance, Problem as ProblemDocument, QueuePlace};
 
 /// The language of the server's own texts, the titles and details of errors
 /// (SPEC.md § 2.2): English.
@@ -42,7 +42,7 @@ pub struct Problem {
     /// The `code`.
     pub code: String,
     /// The `title`; the status's by default.
-    pub title: Option<String>,
+    pub title: Option<Box<str>>,
     /// What went wrong, for people (empty: none).
     pub detail: String,
     /// Headers added to the answer (`Retry-After`, `Allow`, `WWW-Authenticate`, `Content-Range`).
@@ -52,6 +52,34 @@ pub struct Problem {
     pub maintenance: Option<Box<SaidMaintenance>>,
     /// Where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
     pub queue: Option<Box<QueuePlace>>,
+    /// What the server asks for, for the code `agreement_required` (SPEC.md
+    /// § 5.10), as its handshake gives it.
+    pub asks: Option<Box<Asks>>,
+    /// How a pairing ended, for a `410` at its poll address (SPEC.md § 5.2):
+    /// `refused` or `expired`.
+    pub pairing: Option<PairingEnd>,
+}
+
+/// How a pairing ended, as a `410` at its poll address says it (SPEC.md
+/// § 5.2, L-5.2-20).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PairingEnd {
+    /// Its request was refused.
+    Refused,
+    /// Its code expired before anyone approved it.
+    Expired,
+}
+
+impl PairingEnd {
+    /// The word of the specification.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refused => "refused",
+            Self::Expired => "expired",
+        }
+    }
 }
 
 /// A server's maintenance, as the [`Problem`] of a route it closes says it.
@@ -71,11 +99,13 @@ impl Problem {
         Self {
             status,
             code: code.to_owned(),
-            title: title_of(status).map(str::to_owned),
+            title: title_of(status).map(Box::from),
             detail: detail.to_owned(),
             headers: Vec::new(),
             maintenance: None,
             queue: None,
+            asks: None,
+            pairing: None,
         }
     }
 
@@ -144,8 +174,9 @@ impl Problem {
     pub fn document(&self) -> ProblemDocument {
         let title = self
             .title
-            .clone()
-            .or_else(|| title_of(self.status).map(str::to_owned));
+            .as_deref()
+            .or_else(|| title_of(self.status))
+            .map(str::to_owned);
         ProblemDocument {
             schema: SCHEMA,
             r#type: Some(format!("{PROBLEM_TYPE}{}", self.code.replace('_', "-"))),
@@ -156,8 +187,8 @@ impl Problem {
             language: Some(self.language().to_owned()),
             maintenance: self.maintenance.as_ref().map(|said| said.document.clone()),
             queue: self.queue.as_deref().cloned(),
-            asks: None,
-            pairing: None,
+            asks: self.asks.as_deref().cloned(),
+            pairing: self.pairing.map(|end| end.as_str().to_owned()),
             extra: serde_json::Map::new(),
         }
     }

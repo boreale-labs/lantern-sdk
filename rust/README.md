@@ -162,6 +162,69 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   Checked byte for byte against `vectors/app-backups.json`, and with the Python
   library both ways (`tests/app_backups_cross.rs`).
 
+- **What a server asks for, and where a pairing stands** (SPEC.md § 5.2,
+  § 5.10; module `asks`): a server's owner may **propose** a choice of
+  telemetry, or **require** it, and its handshake says so to every caller in
+  `asks`, before any token. The module does no input or output:
+
+  ```rust
+  use lantern_protocol::asks::{self, PairingStage, Why};
+
+  let reads = ["system", "play"]; // the sections this app can read on its console
+  let hello = client.handshake()?;
+  let mut plan = asks::pairing_plan_of(&hello, &reads, None::<&[&str]>);
+  if plan.why == Some(Why::Older) {
+      say("This app is older than what this server asks: update it."); // no pairing
+  } else if let Some(screen) = &plan.screen {
+      let accepted = show(screen); // the choices accepted; empty when its user refused
+      plan = asks::pairing_plan_of(&hello, &reads, Some(&accepted[..]));
+  }
+  if plan.pair {
+      let agreed = plan.agreed.unwrap_or_default();
+      let mut pairing = client.pair_agreed("Lea's console", &["library", "account"], key, None, None, &agreed)?;
+      while client.follow_pairing(&mut pairing)?.is_none() {
+          draw(pairing.progress(now())); // the state and the seconds left
+          wait(pairing.document.interval);
+      }
+  }
+  ```
+
+  - `plan.screen` names the lines: `required`, marked and locked, under words
+    that say that to refuse one is not to use this server and that refusing
+    sends nothing; `unread`, the required sections that this app does not
+    read, which are not asked and are no refusal; `proposed`, which may start
+    at "Yes" and say that the server proposes them; `optional`, which start at
+    "No" as before; `history_days` (`None`: without a limit) and
+    `rankings_accounts`, to say on the lines of `history` and `rankings`.
+    Nothing is agreed to before the act that closes the screen.
+  - Where the server requires nothing, `plan.screen` is `None` and the app
+    asks once paired, as before; what the server only proposes is then read
+    with `asks::read_asks_of(hello.asks.as_ref()).proposed`.
+  - `pair_agreed` sends `agreed` only to a server that requires something
+    (`pair` sends none). Both give `Error::NotAgreed`, and send nothing, when
+    a required use is not agreed to (`why` is `Why::Refused`) or when the
+    server requires a choice that this version does not know (`Why::Older`):
+    no code is asked for.
+  - `ProblemKind::AgreementRequired` (403 `agreement_required`) is a server's
+    own refusal, at the pairing or later on any route when the device no
+    longer shares what is required; `ProblemError::asks()` is what it asks
+    for. The app then calls nothing of that server but the handshake, the
+    account's routes and telemetry, says which choice is required and where
+    to agree again, and does not ask by itself. Before a required choice is
+    stopped, say that the server requires it and that the app will no longer
+    use that server.
+  - `follow_pairing` is `poll_pairing` that also keeps in the `Pairing` where
+    it stands; `Pairing::progress(now)` is then what to show under the code:
+    `state` (`Waiting`; `Seen` once someone gave the code on the server's
+    page; then `Paired`, `Refused`, `Expired`, or `Ended` when the server did
+    not say which) and `left`, the seconds left to the code, counted by the
+    client's own clock (`ClientOptions::clock`, one that does not jump) from
+    the last time the server said. An older server says neither: the state
+    stays `Waiting`, and the count starts from the code's own `expires`. At
+    the end, stop, say which end it was and offer a new code: ask for none
+    without that press. Checked against `vectors/asks.json`
+    (`tests/asks.rs`).
+
 - **Administration** (SPEC.md § 5.7, scope `admin`): accounts (list, make,
   freeze or change scopes, delete with `confirm`), devices (list, revoke),
   waiting pairings (list, approve with its grant, refuse), invitations (list,
@@ -702,7 +765,15 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     application would rather draw its own page, its sign-in calls `Server::pairings`,
     `pairing_by_code` (a typed code read as L-5.2-14 says, its misses
     counted), `approve_pairing` (the scopes are those asked, approved and the
-    account's) and `refuse_pairing`. Tokens are kept as SHA-256 hashes
+    account's) and `refuse_pairing`. A poll that waits answers `202` with
+    `{state, expires}` (L-5.2-19): the page turns the state to `seen` once a
+    signed-in account has given the code, shows the time left and what the
+    device's user agreed to of what the server requires; your own page calls
+    `Server::pairing_seen(id)` and reads `PendingPairing::agreed`, `seen` and
+    `left`, the seconds left to the code, to count down the same time as the
+    device. A pairing that was refused or that expired answers `410` with
+    `pairing: refused` or `expired` for ten minutes; one that was collected
+    says nothing. Tokens are kept as SHA-256 hashes
     (L-5.1-3), bound to the device key at pairing, which is refused when it is
     not a canonical key or is of small order; a request that carries a bound
     token is checked as § 5.4 orders it (`signature_required`,
@@ -811,6 +882,37 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     is too old. Nothing of a document is said in an error. An expired token, or
     one your `Tokens` no longer lists, is a device gone: what it sent is erased,
     so `Tokens::list` must not answer an empty list when it only failed.
+
+    **What the server asks for**: `required` names the sections and uses
+    without which no device uses the server, and `proposed` those an app may
+    show as already chosen, saying that the server proposes them. Both are
+    empty by default, so every choice is optional and nothing is ticked, until
+    the owner sets them:
+
+    ```rust
+    let mut settings = TelemetrySettings::new(&["view", "statistics", "history"]);
+    settings.required = vec!["system".into(), "view".into()]; // with one of view, statistics, messages and rankings at least
+    settings.proposed = vec!["play".into(), "statistics".into()];
+    settings.held_from = Some(1_799_712_000); // the devices paired by then keep their access until then
+    options.telemetry_settings = settings;
+
+    let held = server.held_devices(None)?; // the devices that no longer share what is required, for your own pages
+    ```
+
+    The handshake then gives `asks` to every caller (`Server::asks`). A
+    pairing request whose `agreed` lacks a required use gets `403`
+    `agreement_required` and no code, before an invitation is spent, and never
+    for a section, which an app may not read. A device that sent an entry
+    without what is required, or none within a day of its pairing (`GRACE`),
+    is **held**: the same `403` on every route but the handshake, the
+    account's and telemetry's, until it sends a document that meets it;
+    nothing is erased nor revoked, a token without the scope `account` is
+    never held, and what is only proposed holds no one. An app that does not
+    know `asks` cannot pair with a server that requires something: say so
+    next to the setting. A box ticked in advance is no consent in European
+    law, nor is access that depends on one: these two settings are the
+    owner's to decide. Checked against `vectors/asks.json`
+    (`tests/server_asks.rs`).
 
     The section `transfers` (what slows a console's downloads) is asked for
     with the others unless `sections` leaves it out, and no history holds it

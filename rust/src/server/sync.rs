@@ -540,7 +540,7 @@ impl Server {
                     "precondition_failed",
                     "The collection changed since it was read: read it again.",
                 );
-                problem.title = Some("Precondition failed".to_owned());
+                problem.title = Some("Precondition failed".into());
                 problem
             }
             SyncError::TooLarge => Problem::new(

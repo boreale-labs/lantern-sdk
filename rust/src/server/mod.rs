@@ -77,6 +77,7 @@ mod account;
 mod activity;
 mod admin;
 mod app_backups;
+mod asks;
 mod auth;
 #[cfg(feature = "axum")]
 pub mod axum_adapter;
@@ -138,6 +139,7 @@ pub use admin::{AccountAdmin, AdminError, Invitation};
 pub use app_backups::{
     AppBackupLimits, AppBackupStore, AppBackupsMode, MemoryAppBackups, StoredAppBackup,
 };
+pub use asks::{GRACE, chosen, held, lacking, meets};
 pub use auth::{
     AccountInfo, Accounts, Approver, Auth, MemoryAccounts, MemoryTokens, StoreError, TokenRecord,
     Tokens, token_hash,
@@ -166,7 +168,7 @@ pub use offline::{
 pub use pace::{PaceQuery, Pacer};
 pub use pairing::PendingPairing;
 pub use peers::{GRANT_LIFETIME, PeersOptions};
-pub use problem::{LibraryError, PROBLEM_LANGUAGE, Problem, SaidMaintenance};
+pub use problem::{LibraryError, PROBLEM_LANGUAGE, PairingEnd, Problem, SaidMaintenance};
 pub use proxies::{CallerAddress, TrustedProxies};
 pub use rankings::Rankings;
 pub use requests::{MemoryRequests, RequestStore, StoredRequest};
@@ -1028,6 +1030,7 @@ impl Server {
             return Err(Problem::method_not_allowed(&allowed));
         };
         self.admit(&caller, family)?;
+        self.hold(request, &caller, family, &segments)?;
         if segments.first() != Some(&"files") {
             // A file begun before the maintenance goes on: `handle_file` looks.
             self.go_on(request, &caller, family, None)?;
@@ -1280,6 +1283,8 @@ impl Server {
                 ..Limits::default()
             }),
             offline,
+            // The same for every caller, before any token (L-4.2-19).
+            asks: self.asks(),
             peers: self.peers_document(),
             telemetry,
             language: language.clone(),
@@ -1579,7 +1584,7 @@ fn document_but(
             "unsupported_schema",
             &format!("This server reads schema {SCHEMA} here, not {schema}."),
         );
-        problem.title = Some("Unsupported schema".to_owned());
+        problem.title = Some("Unsupported schema".into());
         return Err(problem);
     }
     match value {

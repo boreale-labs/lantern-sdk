@@ -148,7 +148,7 @@ fn queued(place: QueuePlace) -> Problem {
         "queued",
         "Others are served first. It begins by itself when its turn comes.",
     );
-    problem.title = Some("Waiting for its turn".to_owned());
+    problem.title = Some("Waiting for its turn".into());
     let retry = place.retry.unwrap_or(RETRY).to_string();
     for (name, value) in [
         ("Retry-After", retry.as_str()),

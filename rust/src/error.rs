@@ -73,6 +73,16 @@ pub enum Error {
     /// or written, and the application asks first. Agreeing to one collection
     /// does not cover another (L-20.1-2).
     ConsentRequired(String),
+    /// No code was asked for, and nothing was sent (L-5.10-70, L-5.10-71): the
+    /// server requires choices that its user did not agree to
+    /// ([`Why::Refused`](crate::asks::Why::Refused): ask them first,
+    /// [`pairing_plan`](crate::asks::pairing_plan)), or one that this version
+    /// does not know ([`Why::Older`](crate::asks::Why::Older): say that the app
+    /// is older than what this server asks).
+    NotAgreed {
+        /// Which of the two.
+        why: crate::asks::Why,
+    },
     /// The generation a client kept is no longer the server's (SPEC.md § 20.3,
     /// L-20.3-2): the user's sync data was deleted. The client dropped its copy
     /// of the state and turned sync off: ask the user again before it syncs.
@@ -135,6 +145,14 @@ impl fmt::Display for Error {
             Self::ConsentRequired(message) => {
                 write!(f, "sync without the user's consent: {message}")
             }
+            Self::NotAgreed {
+                why: crate::asks::Why::Older,
+            } => f.write_str(
+                "this server requires a choice that this version does not know: update the app",
+            ),
+            Self::NotAgreed { .. } => f.write_str(
+                "this server requires choices that its user has not agreed to: ask before pairing",
+            ),
             Self::GenerationChanged { kept, now } => write!(
                 f,
                 "the sync data was deleted on the server (generation {kept} is now {now}): \

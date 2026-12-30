@@ -6,6 +6,7 @@
 //! Schemas ([`generated`]); each keeps the fields it does not know and writes
 //! them back (SPEC.md § 3.2).
 
+pub mod asks;
 pub mod bytes;
 pub mod canonical;
 pub mod chunks;

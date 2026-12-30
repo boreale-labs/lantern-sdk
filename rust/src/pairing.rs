@@ -4,6 +4,9 @@
 
 use url::Url;
 
+use serde_json::{Value, json};
+
+use crate::asks::{PairingProgress, PairingStage, pairing_state};
 use crate::error::{Error, Result};
 use crate::generated::models::PairingCode;
 use crate::http::{origin, plain_http_allowed};
@@ -15,6 +18,12 @@ use crate::spki::{is_sha256_hex, short};
 /// fingerprint (the short one of the key of the server the client talks to:
 /// the user compares it with the one the server's page shows), `verify` as a
 /// QR code the client draws. Then poll.
+///
+/// While it waits, [`progress`](Self::progress) is what to show under the code
+/// (L-5.2-21): the state in words, and the seconds left, counted on the
+/// caller's clock from the last `expires` the server gave, never from a date.
+/// At the end, stop polling, say which end it was, and offer a new code: ask
+/// for none without that press (Annex B.27).
 #[derive(Debug, Clone)]
 pub struct Pairing {
     /// The server's document.
@@ -28,6 +37,12 @@ pub struct Pairing {
     pub poll_url: String,
     /// When it started, on the caller's clock (seconds).
     pub started: f64,
+    /// Where it stands, as the last poll that
+    /// [`Client::follow_pairing`](crate::client::Client::follow_pairing) made said.
+    pub state: PairingStage,
+    /// When the server last said the seconds left, on the caller's clock, and
+    /// how many they were; `None` before, and with an older server.
+    pub said: Option<(f64, f64)>,
 }
 
 impl Pairing {
@@ -59,11 +74,56 @@ impl Pairing {
         self.spki.as_deref().and_then(short)
     }
 
-    /// When the code expires, on the caller's clock (seconds).
+    /// When the code expires, on the caller's clock (seconds): from the
+    /// server's last `expires`, or from the code's own.
     #[must_use]
     #[allow(clippy::cast_precision_loss)]
     pub fn deadline(&self) -> f64 {
-        self.started + self.document.expires as f64
+        match self.said {
+            Some((at, left)) => at + left,
+            None => self.started + self.document.expires as f64,
+        }
+    }
+
+    /// The seconds left to the code at `now` (seconds on the caller's clock),
+    /// by this device's own count; 0 once there is none.
+    #[must_use]
+    pub fn left(&self, now: f64) -> f64 {
+        (self.deadline() - now).max(0.0)
+    }
+
+    /// The whole seconds left at `now`, rounded up.
+    #[allow(clippy::cast_possible_truncation)]
+    fn counted(&self, now: f64) -> i64 {
+        self.left(now).ceil() as i64
+    }
+
+    /// What to show at `now`: the state and the whole seconds left; `expired`
+    /// once the count is over, whatever the server last said.
+    #[must_use]
+    pub fn progress(&self, now: f64) -> PairingProgress {
+        if self.state.over() {
+            return PairingProgress {
+                state: self.state,
+                left: None,
+            };
+        }
+        let said = json!({ "state": self.state.as_str() });
+        pairing_state(202, Some(&said), Some(self.counted(now)))
+    }
+
+    /// Takes a poll's answer at `now`, its status and its body (`None` without
+    /// one): the state, and the server's `expires` when it gave one that can
+    /// be (L-5.2-19, L-5.2-20). Gives what to show.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn read(&mut self, status: u16, doc: Option<&Value>, now: f64) -> PairingProgress {
+        let counted = self.counted(now);
+        let found = pairing_state(status, doc, Some(counted));
+        if let Some(left) = found.left.filter(|left| *left != counted) {
+            self.said = Some((now, left as f64));
+        }
+        self.state = found.state;
+        found
     }
 
     /// Whether the code expired at `now` (seconds on the caller's clock).

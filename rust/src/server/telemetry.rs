@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 
 use super::activity::due;
 use super::admin::no_content;
+use super::asks::chosen;
 use super::auth::{Auth, Caller, StoreError};
 use super::messages::Mailbox;
 use super::paging::{Key, scope};
@@ -68,6 +69,21 @@ pub struct TelemetrySettings {
     pub rankings: Vec<String>,
     /// The games that no list shows.
     pub unranked: Vec<Game>,
+    /// What the server asks for (L-5.10-65 to L-5.10-83): the sections and uses
+    /// without which no device uses the server. Empty by default, and until the
+    /// owner sets it (L-5.10-67): every choice is then optional, as before. It
+    /// names sections and uses that the server offers, none that `proposed`
+    /// has, and one of view, statistics, messages and rankings at least
+    /// (L-5.10-68). An app that does not know `asks` cannot pair with a server
+    /// that requires something.
+    pub required: Vec<String>,
+    /// The sections and uses that a client may show as already chosen, saying
+    /// that the server proposes them. Empty by default.
+    pub proposed: Vec<String>,
+    /// A time, in Unix seconds: the devices paired by then are held to what is
+    /// required only from then. Give it where a choice becomes required on a
+    /// server that already has devices (L-5.10-78).
+    pub held_from: Option<i64>,
 }
 
 impl Default for TelemetrySettings {
@@ -83,6 +99,9 @@ impl Default for TelemetrySettings {
             rankings_accounts: 5,
             rankings: RANKINGS.map(str::to_owned).to_vec(),
             unranked: Vec::new(),
+            required: Vec::new(),
+            proposed: Vec::new(),
+            held_from: None,
         }
     }
 }
@@ -157,6 +176,11 @@ impl TelemetrySettings {
                 "play or apps for the use rankings, which reads no other",
             ));
         }
+        let (required, proposed) =
+            chosen(&self.required, &self.proposed, &self.sections, &self.uses)
+                .map_err(|expected| ("telemetry_settings.required and proposed", expected))?;
+        self.required = required;
+        self.proposed = proposed;
         Ok(self)
     }
 
@@ -655,6 +679,11 @@ impl TelemetryRecords<'_> {
             mail: self.server.messages.as_ref(),
             now: self.server.now(),
         }
+    }
+
+    /// The server's time, in Unix seconds.
+    pub(super) fn now(&self) -> i64 {
+        self.server.now()
     }
 
     /// What the server's owner decided.
