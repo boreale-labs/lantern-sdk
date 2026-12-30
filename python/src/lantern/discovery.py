@@ -17,7 +17,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
-import select
+import selectors
 import socket
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -26,7 +26,7 @@ from typing import Any, Literal
 from urllib.parse import quote
 
 from lantern._base import SCHEMA, JSONValue
-from lantern._net import LAN_PREFIX, LIMITED_BROADCAST, lan_address
+from lantern._net import LAN_PREFIX, LIMITED_BROADCAST, Selector, lan_address
 from lantern.limits import DATAGRAM, NAME, printable
 from lantern.spki import SHA256_HEX
 
@@ -283,19 +283,20 @@ def _gather(
         for address in addresses:
             sock.sendto(request, (address, port))
         deadline = time.monotonic() + timeout
-        while (left := deadline - time.monotonic()) > 0:
-            ready, _, _ = select.select([sock], [], [], left)
-            if not ready:
-                break
-            try:
-                data, source = sock.recvfrom(DATAGRAM + 1)
-            except OSError:
-                break
-            reply = read(data, source[0])
-            if reply is not None:
-                found.append(reply)
-                if len(found) >= MAX_REPLIES:
+        with Selector() as selector:
+            selector.register(sock, selectors.EVENT_READ)
+            while (left := deadline - time.monotonic()) > 0:
+                if not selector.select(left):
                     break
+                try:
+                    data, source = sock.recvfrom(DATAGRAM + 1)
+                except OSError:
+                    break
+                reply = read(data, source[0])
+                if reply is not None:
+                    found.append(reply)
+                    if len(found) >= MAX_REPLIES:
+                        break
     finally:
         sock.close()
     return found
