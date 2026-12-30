@@ -74,6 +74,14 @@ public enum ProblemKind
     /// by itself, and throws it only when that says to stop.
     /// </summary>
     Queued,
+
+    /// <summary>
+    /// 403 <c>agreement_required</c> (SPEC.md § 5.10): a pairing without what the server requires, or a device that no longer
+    /// meets it. <see cref="ProblemException.Asks"/> is what the server asks for. An app that gets it calls nothing of that
+    /// server but the handshake, the account's routes (§ 5.8) and telemetry, says which choice the server requires and where to
+    /// agree again, and does not ask by itself (L-5.10-80).
+    /// </summary>
+    AgreementRequired,
 }
 
 /// <summary>
@@ -126,6 +134,12 @@ public sealed class ProblemException : LanternException
 
     /// <summary>Where this device stands in the line for files, always there for <see cref="ProblemKind.Queued"/>: it waits.</summary>
     public QueuePlace? Queue { get; private init; }
+
+    /// <summary>
+    /// What the server asks for, for <see cref="ProblemKind.AgreementRequired"/>, as its handshake gives it
+    /// (<see cref="AsksRules.Read(Lantern.Asks?)"/> reads it); <c>null</c> when the answer had none.
+    /// </summary>
+    public Asks? Asks => Kind == ProblemKind.AgreementRequired ? Problem?.Asks : null;
 
     /// <summary>Whether the application chose not to wait for its turn, rather than the server having said it.</summary>
     internal bool Left { get; private init; }
@@ -239,6 +253,7 @@ public sealed class ProblemException : LanternException
         (401, "signature_replayed") => ProblemKind.SignatureReplayed,
         (401, _) => ProblemKind.Unauthorized,
         (403, "account_frozen") => ProblemKind.AccountFrozen,
+        (403, "agreement_required") => ProblemKind.AgreementRequired,
         (403, _) => ProblemKind.Forbidden,
         (400 or 405 or 416, _) => ProblemKind.BadRequest,
         (404, _) => ProblemKind.NotFound,

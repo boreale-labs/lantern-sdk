@@ -41,6 +41,9 @@ public sealed record Caller(CallerState State, IReadOnlyList<string> Scopes)
     /// <summary>The device's id, when there is a token.</summary>
     public string? DeviceId { get; init; }
 
+    /// <summary>When the device was paired, Unix seconds, when there is a token: it is held to what its server requires by it (SPEC.md § 5.10).</summary>
+    public long? Paired { get; init; }
+
     /// <summary>The word the handshake says for <see cref="State"/>.</summary>
     public string Word => State switch
     {
@@ -591,6 +594,7 @@ public sealed partial class LanternServer
         var route = routes.Find(r => r.Methods.Contains(request.Method))
             ?? throw ServerProblemException.MethodNotAllowed(routes.SelectMany(r => r.Methods).Distinct());
         Allow(who, ScopeOfFamily(route.Family));
+        await HoldAsync(who, route.Family, ct).ConfigureAwait(false);
         if (route.Family == "sections" && !SectionsFor(who))
         {
             throw ServerProblemException.Unauthorized("The rankings are for the accounts."); // even of a public library (L-5.10-55)
@@ -769,6 +773,7 @@ public sealed partial class LanternServer
                 RankingsAccounts = telemetry?.Uses.Contains("rankings") == true ? telemetry.RankingsAccounts : null, // L-5.10-46
             },
             Telemetry = telemetry is null ? null : new HandshakeTelemetry { Sections = telemetry.Sections, Uses = telemetry.Uses },
+            Asks = _gate is null ? null : _telemetry?.Asks(), // the same for every caller, before any token (L-4.2-19)
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
                 : null,

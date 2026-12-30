@@ -9,6 +9,14 @@ namespace Lantern.Server;
 /// <summary>
 /// What the server's owner decides of telemetry (SPEC.md § 5.10, L-5.10-3): the sections it wants, the uses it makes of
 /// them, none by default, and how long it keeps them.
+/// <para>
+/// What the server asks for (L-5.10-65 to L-5.10-83): <see cref="Required"/>, the sections and uses without which no device
+/// uses the server, and <see cref="Proposed"/>, those a client may show as already chosen, saying that the server proposes
+/// them. Both are empty by default, and stay so until the owner sets them (L-5.10-67): every choice is then optional, as
+/// before. An app that does not know <c>asks</c> cannot pair with a server that requires something: its owner chose so. In
+/// European law a box ticked in advance is no consent, nor is one that access depends on: these are the owner's to decide,
+/// and to answer for.
+/// </para>
 /// </summary>
 public sealed record TelemetrySettings
 {
@@ -46,6 +54,22 @@ public sealed record TelemetrySettings
     /// <summary>The games that no list shows.</summary>
     public IReadOnlyCollection<RankedGame> Unranked { get; init; } = [];
 
+    /// <summary>
+    /// The sections and uses without which no device uses the server: none by default. Each is one that the server offers,
+    /// none is in <see cref="Proposed"/> too, and with any, one of view, statistics, messages and rankings at least
+    /// (L-5.10-68).
+    /// </summary>
+    public IReadOnlyList<string> Required { get; init; } = [];
+
+    /// <summary>The sections and uses, among those the server offers, that a client may show as made, saying that the server proposes them: none by default.</summary>
+    public IReadOnlyList<string> Proposed { get; init; } = [];
+
+    /// <summary>
+    /// The devices paired by then are held to what is required only from then: give it where a choice becomes required on a
+    /// server that already has devices (L-5.10-78). <c>null</c>, none.
+    /// </summary>
+    public DateTimeOffset? HeldFrom { get; init; }
+
     /// <summary>The settings, their words in the specification's order.</summary>
     /// <exception cref="DocumentException">One is not what SPEC.md § 5.10 allows.</exception>
     internal TelemetrySettings Checked()
@@ -68,13 +92,112 @@ public sealed record TelemetrySettings
         Rule(HistoryDays is null or >= 1, "history_days", "1 day or more, or null without a limit");
         Rule(Entries >= 1, "entries", "1 entry or more");
         Rule(RankingsAccounts is >= 1 and <= Limits.MaxIJsonInteger, "rankings_accounts", "1 account or more");
+        var (required, proposed) = RequiredTelemetry.Chosen(Required, Proposed, Sections, Uses);
         return this with
         {
+            Required = required,
+            Proposed = proposed,
             Sections = TelemetryRules.Common(TelemetryRules.Sections, Sections),
             Uses = TelemetryRules.Common(TelemetryRules.Uses, Uses),
             Rankings = TelemetryRules.Common(TelemetryRules.Rankings, Rankings),
             Unranked = Unranked.ToHashSet(),
         };
+    }
+}
+
+/// <summary>
+/// What a server requires of telemetry (SPEC.md § 5.10, "What a server asks for"), with no input or output: what its owner
+/// may set, what a pairing request lacks, whether a device meets it, and whether the server may hold it.
+/// </summary>
+public static class RequiredTelemetry
+{
+    /// <summary>What a device has to send its first entry, once paired, before it may be held (L-5.10-77).</summary>
+    public static TimeSpan Grace { get; } = TimeSpan.FromDays(1);
+
+    /// <summary><c>required</c> and <c>proposed</c> as <c>asks</c> gives them, in the specification's order.</summary>
+    /// <exception cref="DocumentException">The owner's choices do not stand: one that the server does not offer, one in both, or a <c>required</c> without one of view, statistics, messages and rankings (L-5.10-68).</exception>
+    public static (IReadOnlyList<string> Required, IReadOnlyList<string> Proposed) Chosen(
+        IReadOnlyCollection<string> required,
+        IReadOnlyCollection<string> proposed,
+        IReadOnlyCollection<string> sections,
+        IReadOnlyCollection<string> uses)
+    {
+        ArgumentNullException.ThrowIfNull(required);
+        ArgumentNullException.ThrowIfNull(proposed);
+        ArgumentNullException.ThrowIfNull(sections);
+        ArgumentNullException.ThrowIfNull(uses);
+        List<string> offered = [.. TelemetryRules.Sections.Where(sections.Contains), .. TelemetryRules.Uses.Where(uses.Contains)];
+        if (required.Concat(proposed).Any(c => !offered.Contains(c)))
+        {
+            throw new DocumentException("telemetry.required", "required and proposed are among the sections and uses that the server offers (SPEC.md § 5.10)");
+        }
+
+        if (required.Intersect(proposed).Any())
+        {
+            throw new DocumentException("telemetry.required", "a choice is required or proposed, not both (SPEC.md § 5.10)");
+        }
+
+        if (required.Count > 0 && !required.Intersect(TelemetryRules.MainUses).Any())
+        {
+            throw new DocumentException("telemetry.required", "view, statistics, messages or rankings: a document needs one (SPEC.md § 5.10)");
+        }
+
+        return ([.. offered.Where(required.Contains)], [.. offered.Where(proposed.Contains)]);
+    }
+
+    /// <summary>The required uses that a pairing request's <c>agreed</c> lacks (L-5.10-73); a section never is (L-5.10-74).</summary>
+    public static IReadOnlyList<string> Lacking(IReadOnlyCollection<string> required, IReadOnlyCollection<string>? agreed)
+    {
+        ArgumentNullException.ThrowIfNull(required);
+        return [.. TelemetryRules.Uses.Where(u => required.Contains(u) && agreed?.Contains(u) != true)];
+    }
+
+    /// <summary>
+    /// Whether a device meets what its server requires, by the entries that it sent last, as kept: one at least, each with
+    /// every required use in effect and no required section refused or stopped (L-5.10-75).
+    /// </summary>
+    public static bool Meets(IReadOnlyCollection<string> required, IReadOnlyCollection<StoredTelemetry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(required);
+        ArgumentNullException.ThrowIfNull(entries);
+        List<string> uses = [.. required.Where(TelemetryRules.Uses.Contains)];
+        List<string> sections = [.. required.Where(TelemetryRules.Sections.Contains)];
+        return entries.Count > 0 && entries.All(e =>
+            uses.TrueForAll(e.Uses.Contains) && !sections.Exists(c => e.Refused.Contains(c) || e.Stopped.Contains(c)));
+    }
+
+    /// <summary>
+    /// Whether a server may hold a device (L-5.10-77, L-5.10-82, L-5.10-83): never one that meets what is required, one whose
+    /// token has not the scope <c>account</c>, which can send no entry, one paired by <paramref name="heldFrom"/> before that
+    /// time, nor one without an entry within a day of its pairing.
+    /// </summary>
+    /// <param name="required">What the server requires.</param>
+    /// <param name="entries">The entries the device sent last, as kept.</param>
+    /// <param name="paired">When the device was paired.</param>
+    /// <param name="now">The time.</param>
+    /// <param name="heldFrom">The handshake's <c>held_from</c>; <c>null</c>, none.</param>
+    /// <param name="account">Whether the device's token has the scope <c>account</c>.</param>
+    public static bool Held(
+        IReadOnlyCollection<string> required,
+        IReadOnlyCollection<StoredTelemetry> entries,
+        DateTimeOffset paired,
+        DateTimeOffset now,
+        DateTimeOffset? heldFrom = null,
+        bool account = true)
+    {
+        ArgumentNullException.ThrowIfNull(required);
+        ArgumentNullException.ThrowIfNull(entries);
+        if (required.Count == 0 || !account || Meets(required, entries))
+        {
+            return false;
+        }
+
+        if (heldFrom is { } from && paired <= from && now < from)
+        {
+            return false;
+        }
+
+        return entries.Count > 0 || now - paired >= Grace;
     }
 }
 

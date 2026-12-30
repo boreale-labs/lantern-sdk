@@ -49,6 +49,12 @@ public sealed class ServerProblemException : Exception
     /// <summary>Where the caller's device stands, for the code <c>queued</c> (SPEC.md § 25.1).</summary>
     public QueuePlace? Queue { get; init; }
 
+    /// <summary>What the server asks for, for the code <c>agreement_required</c> (SPEC.md § 5.10), as its handshake gives it.</summary>
+    public Asks? Asks { get; init; }
+
+    /// <summary>How a pairing ended, for the <c>410</c> of a poll address that the server still remembers (L-5.2-20): <c>refused</c> or <c>expired</c>.</summary>
+    public string? Pairing { get; init; }
+
     /// <summary>The headers the answer carries (<c>Retry-After</c>, <c>Allow</c>…).</summary>
     public IReadOnlyList<(string Name, string Value)> Headers => _headers;
 
@@ -90,6 +96,16 @@ public sealed class ServerProblemException : Exception
             .WithHeader("Retry-After", Text.Format($"{place.Retry}"))
             .WithHeader(Transfers.PaceHeader, "busy")
             .WithHeader("Cache-Control", "no-store");
+
+    /// <summary>
+    /// 403 <c>agreement_required</c> (L-5.10-73, L-5.10-75): a pairing without what the server requires, or a device that no
+    /// longer meets it, with <c>asks</c> as the handshake gives it.
+    /// </summary>
+    internal static ServerProblemException AgreementRequired(string detail, Asks? asks) =>
+        new(403, "agreement_required", detail + " An app that does not ask for it is older than this server: update it.", "Agreement required")
+        {
+            Asks = asks ?? new Asks(),
+        };
 
     /// <summary>401 <c>unauthorized</c>, with the <c>Bearer</c> challenge of RFC 6750.</summary>
     public static ServerProblemException Unauthorized(string detail, bool invalidToken = false)
@@ -136,6 +152,8 @@ public sealed class ServerProblemException : Exception
         Language = DetailLanguage,
         Maintenance = Maintenance,
         Queue = Queue,
+        Asks = Asks,
+        Pairing = Pairing,
     };
 
     /// <summary>The document as JSON.</summary>

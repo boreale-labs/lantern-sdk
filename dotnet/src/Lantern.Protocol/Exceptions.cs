@@ -150,6 +150,26 @@ public sealed class ConsentRequiredException : LanternException
 }
 
 /// <summary>
+/// No code was asked for, and nothing was sent (SPEC.md § 5.10, L-5.10-70, L-5.10-71): the server requires choices that its
+/// user did not agree to (ask them first, <see cref="AsksRules.Plan(Asks?, IEnumerable{string}, IEnumerable{string}?)"/>),
+/// or one that this version does not know (say that the app is older than what this server asks).
+/// </summary>
+public sealed class NotAgreedException : LanternException
+{
+    /// <summary>Makes the error: <paramref name="why"/> is <c>older</c> or <c>refused</c>.</summary>
+    public NotAgreedException(string why)
+        : base(why == "older"
+            ? "this server requires a choice that this version does not know: update the app"
+            : "this server requires choices that its user has not agreed to: ask before pairing")
+    {
+        Why = why;
+    }
+
+    /// <summary><c>older</c>, or <c>refused</c>.</summary>
+    public string Why { get; }
+}
+
+/// <summary>
 /// The generation a client kept is no longer the server's (SPEC.md § 20.3, L-20.3-2): the user's sync data was
 /// deleted. The client dropped its copy of the state and turned sync off: ask the user again before it syncs.
 /// </summary>

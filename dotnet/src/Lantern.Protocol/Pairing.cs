@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -12,6 +13,11 @@ namespace Lantern;
 /// server's page shows), and <see cref="VerifyComplete"/> as a QR code the client draws, the code and the
 /// fingerprint kept next to it. Then <see cref="LanternClient.WaitForPairingAsync"/>, or
 /// <see cref="LanternClient.PollPairingAsync"/> every <see cref="Interval"/>.
+/// <para>
+/// While it waits, <see cref="Progress"/> is what to show under the code (L-5.2-21): the state in words, and the seconds
+/// left, counted by a clock that does not jump from the last <c>expires</c> the server gave, never from a date. At the end,
+/// stop polling, say which end it was, and offer a new code: ask for none without that press (Annex B.27).
+/// </para>
 /// </summary>
 public sealed class Pairing
 {
@@ -23,7 +29,19 @@ public sealed class Pairing
         PollUrl = pollUrl;
         Interval = TimeSpan.FromSeconds(document.Interval);
         Started = started;
+        _began = Clock();
     }
+
+    private TimeSpan _began;
+
+    // The seconds left when the server last said, and when that was read; null before, and with an older server.
+    private (TimeSpan At, int Left)? _said;
+
+    /// <summary>A clock that does not jump, which the code's life is counted by (a test brings its own, with <see cref="Restart"/>).</summary>
+    internal Func<TimeSpan> Clock { get; private set; } = () => Stopwatch.GetElapsedTime(0);
+
+    /// <summary>Counts the code's life again from now, by <paramref name="clock"/>.</summary>
+    internal void Restart(Func<TimeSpan> clock) => (Clock, _began, _said) = (clock, clock(), null);
 
     /// <summary>The server's pairing code document.</summary>
     public PairingCode Document { get; }
@@ -55,8 +73,54 @@ public sealed class Pairing
     /// <summary>The short fingerprint of the server's key as this client sees it; <c>null</c> over plain HTTP.</summary>
     public string? Fingerprint => Spki is null ? null : Lantern.Spki.ShortFingerprint(Spki);
 
-    /// <summary>Whether the code has run out.</summary>
+    /// <summary>Whether the code has run out, by the date it was given at: <see cref="Expired"/> counts without a date.</summary>
     public bool IsExpired(DateTimeOffset now) => now - Started >= TimeSpan.FromSeconds(Document.Expires);
+
+    /// <summary>Where it stands, as the last poll said: one of <see cref="AsksRules.PairingStates"/>.</summary>
+    public string State { get; private set; } = "waiting";
+
+    /// <summary>Told after each poll where the pairing stands (<see cref="Progress"/>), and at the end which one it was.</summary>
+    public Action<PairingProgress>? OnProgress { get; set; }
+
+    /// <summary>When the code ends, by <see cref="Clock"/>: from the server's last <c>expires</c>, or from the code's own.</summary>
+    private TimeSpan Deadline => _said is { } said ? said.At + TimeSpan.FromSeconds(said.Left) : _began + TimeSpan.FromSeconds(Document.Expires);
+
+    /// <summary>The time left to the code, by this device's own count; zero once there is none.</summary>
+    public TimeSpan Left => Deadline - Clock() is var left && left > TimeSpan.Zero ? left : TimeSpan.Zero;
+
+    /// <summary>Whether the code has run out, by this device's own count since the last <c>expires</c> it read (L-5.2-21).</summary>
+    public bool Expired => Clock() >= Deadline;
+
+    /// <summary>
+    /// What to show now: the state and the whole seconds left; <c>expired</c> once the count is over, whatever the server
+    /// last said.
+    /// </summary>
+    public PairingProgress Progress => State is "waiting" or "seen"
+        ? AsksRules.State(202, new JsonObject { ["state"] = State }, (int)Math.Ceiling(Left.TotalSeconds))
+        : new PairingProgress(State);
+
+    /// <summary>
+    /// Takes a poll's answer, its status and its body (<c>null</c> without one): the state, and the server's <c>expires</c>
+    /// when it gave one that can be (L-5.2-19, L-5.2-20). Gives what to show.
+    /// </summary>
+    internal PairingProgress Read(int status, JsonNode? doc = null)
+    {
+        var now = Clock();
+        var counted = (int)Math.Ceiling(Math.Max(0.0, (Deadline - now).TotalSeconds));
+        var found = AsksRules.State(status, doc, counted);
+        if (found.Left is { } left && left != counted)
+        {
+            _said = (now, left);
+        }
+
+        State = found.State;
+        return found;
+    }
+
+    /// <summary>The count is over: no poll leaves any more.</summary>
+    internal void Ended() => State = "expired";
+
+    internal void Tell() => OnProgress?.Invoke(Progress);
 }
 
 /// <summary>Options of <see cref="LanternClient.PairAsync"/>.</summary>
@@ -74,6 +138,12 @@ public sealed record PairOptions
     /// <summary>The application, its name and version, which whoever approves and the account's user see (SPEC.md § 5.2).</summary>
     public ClientApp? App { get; init; }
 
+    /// <summary>
+    /// Where the server requires something (the handshake's <c>asks</c>, SPEC.md § 5.10), the required choices that its user
+    /// accepted on the screen shown first: <see cref="PairingPlan.Agreed"/>. It is sent only to such a server.
+    /// </summary>
+    public IReadOnlyList<string>? Agreed { get; init; }
+
     // The invitation's code is a secret: it is kept out of logs and debugger output.
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -90,8 +160,9 @@ public sealed partial class LanternClient
     /// </summary>
     /// <param name="device">The device's name, 512 bytes at most, without control characters.</param>
     /// <param name="scopes">The scopes asked for.</param>
-    /// <param name="options">The device key, a bearer-only token, an invitation, the application.</param>
+    /// <param name="options">The device key, a bearer-only token, an invitation, the application, what its user agreed to.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
+    /// <exception cref="NotAgreedException">Nothing was sent: the server requires a use that <see cref="PairOptions.Agreed"/> lacks, or a choice that this version does not know.</exception>
     public async Task<Pairing> PairAsync(string device, IEnumerable<string> scopes, PairOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(device);
@@ -110,6 +181,7 @@ public sealed partial class LanternClient
             await HandshakeAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        var agreed = AgreedFor(options.Agreed);
         var key = options.Key ?? (options.Bearer ? null : SigningKey.Generate(_options.Entropy));
         var request = new PairingRequest
         {
@@ -119,6 +191,7 @@ public sealed partial class LanternClient
             Key = key?.Document,
             Invitation = options.Invitation,
             App = options.App,
+            Agreed = agreed,
         };
         var call = new Call("pairing", "/pairing")
         {
@@ -141,8 +214,36 @@ public sealed partial class LanternClient
     }
 
     /// <summary>
+    /// What a pairing request says in <c>agreed</c>, by the handshake's <c>asks</c>: nothing to a server that requires
+    /// nothing (L-5.10-72), the required choices its user agreed to otherwise. A section may lack, which the app may not
+    /// read.
+    /// </summary>
+    /// <exception cref="NotAgreedException">Before anything is sent: the server requires a choice that this version does not know (L-5.10-71), or a use that <paramref name="agreed"/> lacks (L-5.10-70).</exception>
+    private List<string>? AgreedFor(IReadOnlyList<string>? agreed)
+    {
+        var said = AsksRules.Read(Hello?.Asks);
+        if (said.Older)
+        {
+            throw new NotAgreedException("older");
+        }
+
+        if (said.Required.Count == 0)
+        {
+            return null;
+        }
+
+        var accepted = (agreed ?? []).ToHashSet(StringComparer.Ordinal);
+        if (agreed is null || said.Required.Any(c => TelemetryRules.Uses.Contains(c) && !accepted.Contains(c)))
+        {
+            throw new NotAgreedException("refused");
+        }
+
+        return [.. said.Required.Where(accepted.Contains)];
+    }
+
+    /// <summary>
     /// Polls once: the token once the user approved (the client then uses it), <c>null</c> while the server waits
-    /// (<c>202</c>).
+    /// (<c>202</c>). <see cref="Pairing.Progress"/> then says where the pairing stands, and the seconds left.
     /// </summary>
     /// <exception cref="ProblemException"><c>410</c> when the code is refused, expired, collected or unknown; <c>429</c> (<c>slow_down</c>) when polled too often.</exception>
     public async Task<PairingToken?> PollPairingAsync(Pairing pairing, CancellationToken cancellationToken = default)
@@ -155,21 +256,55 @@ public sealed partial class LanternClient
             Signer = pairing.Key,
             Statuses = [200, 202],
         };
-        var reply = await SendAsync(call, cancellationToken).ConfigureAwait(false);
+        Reply reply;
+        try
+        {
+            reply = await SendAsync(call, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProblemException gone) when (gone.Kind == ProblemKind.Gone)
+        {
+            // refused or expired when the server says which, ended otherwise (L-5.2-20)
+            pairing.Read(410, gone.Problem?.ToJson());
+            throw;
+        }
+
         if (reply.Status == 202)
         {
+            pairing.Read(202, WaitingState(reply.Body));
             return null;
         }
 
         var token = Document(reply.Body, "pairing poll", PairingToken.FromJson);
+        pairing.Read(200);
         SetToken(token.Token, token.Bound is null or true ? pairing.Key : null);
         return token;
+    }
+
+    /// <summary>A 202's body, read without trust: one that is not a small JSON object is none (L-5.2-19).</summary>
+    private static JsonObject? WaitingState(byte[] body)
+    {
+        if (body.Length == 0)
+        {
+            return null;
+        }
+
+        try
+        {
+            var doc = LanternJson.Load(body, new LoadOptions { Limit = WaitingBody, Where = "pairing state" });
+            return doc.ValueKind == JsonValueKind.Object ? JsonObject.Create(doc) : null;
+        }
+        catch (DocumentException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
     /// Polls until the user approves, the code expires (<see cref="ProblemException"/> of kind
     /// <see cref="ProblemKind.Gone"/>) or the call is cancelled, then reads the handshake again (the account is the
     /// paired one now) and gives the record to keep; it is saved to <paramref name="store"/> when one is given.
+    /// <see cref="Pairing.OnProgress"/> is told after each poll where the pairing stands and the seconds left (L-5.2-21), and
+    /// at the end which one it was: <c>refused</c>, <c>expired</c>, or <c>ended</c> when the server did not say.
     /// </summary>
     /// <param name="pairing">The pairing.</param>
     /// <param name="store">Where to keep the record, if anywhere.</param>
@@ -186,8 +321,10 @@ public sealed partial class LanternClient
         var interval = pairing.Interval;
         while (true)
         {
-            if (pairing.IsExpired(DateTimeOffset.UtcNow))
+            if (pairing.Expired)
             {
+                pairing.Ended();
+                pairing.Tell();
                 throw new ProblemException(410, ProblemKind.Gone, detail: "the pairing code expired");
             }
 
@@ -201,6 +338,11 @@ public sealed partial class LanternClient
                 var retry = TimeSpan.FromSeconds(slow.RetryAfter ?? 0);
                 interval = TimeSpan.FromTicks(Math.Max((interval + TimeSpan.FromSeconds(5)).Ticks, retry.Ticks));
                 token = null;
+            }
+            catch (ProblemException gone) when (gone.Kind == ProblemKind.Gone)
+            {
+                pairing.Tell();
+                throw;
             }
             catch (ProblemException closed) when (closed.Kind == ProblemKind.InMaintenance)
             {
@@ -222,6 +364,7 @@ public sealed partial class LanternClient
                 return record;
             }
 
+            pairing.Tell();
             await wait(interval, cancellationToken).ConfigureAwait(false);
         }
     }

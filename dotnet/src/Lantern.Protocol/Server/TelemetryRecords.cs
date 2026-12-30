@@ -74,6 +74,62 @@ public sealed class TelemetryRecords
             return (await _store.EntriesAsync(null, ct).ConfigureAwait(false)).Count > 0;
         }).ConfigureAwait(false);
 
+    // What the server asks for.
+
+    /// <summary>
+    /// The handshake's <c>asks</c>, the same for every caller (L-4.2-19, L-5.10-65), with what an account reads in
+    /// <c>telemetry</c> and in <c>limits</c> (L-5.10-66); <c>null</c> while its owner proposes and requires nothing.
+    /// </summary>
+    public Asks? Asks()
+    {
+        var s = _settings;
+        if (s.Required.Count == 0 && s.Proposed.Count == 0)
+        {
+            return null;
+        }
+
+        return new Asks
+        {
+            Telemetry = new TelemetryAsks
+            {
+                Sections = s.Sections,
+                Uses = s.Uses,
+                Required = s.Required,
+                Proposed = s.Proposed,
+                HistoryDays = s.Uses.Contains("history") ? s.HistoryDays : null, // absent as they are in `limits`
+                RankingsAccounts = s.Uses.Contains("rankings") ? s.RankingsAccounts : null,
+                HeldFrom = s.HeldFrom is { } from ? ServerTime.FormatRfc3339(from.ToUnixTimeSeconds()) : null,
+            },
+        };
+    }
+
+    /// <summary>The uses the server requires that a pairing request's <c>agreed</c> lacks: with any, no code (L-5.10-73).</summary>
+    public IReadOnlyList<string> Lacking(IReadOnlyCollection<string>? agreed) => RequiredTelemetry.Lacking(_settings.Required, agreed);
+
+    /// <summary>
+    /// Whether the device is held to what the server requires (L-5.10-75): <paramref name="paired"/>, when it was, Unix
+    /// seconds; <paramref name="account"/>, whether its token has that scope. A held device is answered <c>403</c>
+    /// <c>agreement_required</c> everywhere but on the handshake, the account's routes and telemetry, until it meets what is
+    /// required again (L-5.10-76); holding erases nothing and revokes nothing.
+    /// </summary>
+    public async Task<bool> HoldsAsync(string user, string deviceId, long paired, bool account = true, CancellationToken cancellationToken = default)
+    {
+        var settings = _settings;
+        if (settings.Required.Count == 0 || !account)
+        {
+            return false;
+        }
+
+        var entries = await EntriesAsync(user, null, cancellationToken).ConfigureAwait(false);
+        return RequiredTelemetry.Held(
+            settings.Required,
+            [.. entries.Where(e => e.DeviceId == deviceId)],
+            DateTimeOffset.FromUnixTimeSeconds(paired),
+            DateTimeOffset.FromUnixTimeSeconds(_now()),
+            settings.HeldFrom,
+            account);
+    }
+
     // What goes by itself.
 
     /// <summary>Erases what is too old, what a device that is gone sent, and what the owner no longer offers.</summary>

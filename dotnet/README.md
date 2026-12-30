@@ -77,6 +77,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `LanternClient.Maintenance`, `HandshakeDue`, `MaintenanceRules`, `Lantern.Server.ServerMaintenance`, `PlannedMaintenance` | A maintenance of the server, on both sides (SPEC.md § 4.4, [below](#a-maintenance)): what is closed is not asked for, a file waits and goes on where it stopped, and a server plans, says and ends it |
 | `LanternClient.Place`, `QueuePlaceAsync`, `UseQueuePassAsync`, `LeaveQueueAsync`, `QueueRules`, `Lantern.Server.IFileLine` | A line for the files of a server whose bytes are too few for all, on both sides (SPEC.md § 25, [below](#waiting-ones-turn)): a file waits for its turn and begins by itself |
 | `LanternClient.PermitAsync`, `DownloadWithoutServerAsync`, `ReadWithoutServerAsync`, `KeptPermit`, `OfflineRules`, `Lantern.Server.Holder`, `OfflineOptions` | Files that go on while the server is away, on a permit it signed in advance, on both sides (SPEC.md § 27, [below](#while-the-server-is-away)) |
+| `Lantern.AsksRules`, `PairingPlan`, `AsksScreen`, `PairingProgress` | What a server proposes and requires before a device pairs (SPEC.md § 5.10), and where a pairing stands (§ 5.2, [below](#what-a-server-asks-for-and-where-a-pairing-stands)): `Read`, `Plan` and `PlanOf` say what to ask before the code and what to send in `PairOptions.Agreed`; `State` reads a poll, and `Pairing.Progress` is what to show under the code |
 | `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
@@ -95,7 +96,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `Lantern.ServerDiscovery` | Finding servers on the LAN (SPEC.md § 4.1): the datagram (`DiscoverAsync`), a reply (`ReadReply`), a DNS-SD record (`FromTxt`, the program's own mDNS library browses `_lantern._tcp`), `DirectedBroadcast`. A hint only: trust comes from TLS and pairing |
 | `Lantern.Server.LanternServer` | A server of one library, with no web framework: `HandleAsync(ServerRequest)` gives a `ServerReply` (handshake, `apps`, `apps/missing`, `files/{id}` with `Range`), with ETag and `304`, gzip, CORS, HSTS, cursors sealed by HMAC and errors as `application/problem+json`. `ServerOptions` carries its identity, limits, clock and random bytes; `LanternLibrary` is what it serves (`MemoryLibrary` keeps apps in memory) |
 | `Lantern.Server.ServerAuth` | How the server knows who calls (`ServerOptions.Auth`, none by default: the library is then served to everyone and a token is a `401`): `IAccounts` and `ITokens` (`MemoryAccounts` and `MemoryTokens`, or `SqliteAccounts` for both; a token is kept by its SHA-256, `TokenStore.Hash`; `TokenRecord.Suspended` holds a device back as if its account were frozen), `Public`, `BearerOnly` (`false` asks every token to be bound to a device key), `Skew`, `TokenLifetime`, the limits on pairing (`PairRate`, `PairAttempts`, `PairInterval`, `PairExpires`), `Admin` (`IAccountAdmin`: the invitations a device pairs with, SPEC.md § 5.5) and `Approver` (`IApprover`: who is signed in on the pairing page, `PairPath`) |
-| `LanternServer` (pairing) | `PendingPairings`, `PairingByCode` (a wrong code counts against the address), `ApprovePairingAsync` (narrowed by what the device asked, what the approver gives and what the account holds) and `RefusePairing`: no password goes through the server's routes, the application approves, or its `IApprover` lets the page do it |
+| `LanternServer` (pairing) | `PendingPairings`, `PairingByCode` (a wrong code counts against the address), `ApprovePairingAsync` (narrowed by what the device asked, what the approver gives and what the account holds), `RefusePairing`, and `SawPairing` and `PairingLeft` for what a device shows [while it waits](#what-a-server-asks-for-and-where-a-pairing-stands): no password goes through the server's routes, the application approves, or its `IApprover` lets the page do it |
 | `LanternServer` (account and messages) | With `ServerOptions.Auth`, any device reads its own account; `Activity` (`IActivityStore`, `MemoryActivity`) and `ActivityDays` keep what its devices did, `Messages` (`IMessageStore`, `MemoryMessages`) and `MessageLimits` carry messages with the administrators, and `MessageParts` what these may put beyond a text. `WriteMessageAsync`, `EveryMessageAsync`, `MessageCountsAsync`, `SetMessagePartsAsync`, `KeepMessageImageAsync`, `MessageRecipientsAsync`, `WriteToConsolesAsync` (to those chosen by telemetry, below), `NoteActivityAsync`, `ActivityOfAsync` and `RevokeDeviceAsync` are for the application's own pages |
 | `LanternServer` (saves, requests and sync) | `ServerOptions.Saves` (`SaveOptions`: an `ISaveStore`, `MemorySaves` or `FileSaves`, and `SaveLimits`), `ServerOptions.Requests` (`IRequestStore`, `MemoryRequests` or `SqliteRequests`) and `ServerOptions.Sync` (`ISyncStore`, `MemorySyncStore` or `SqliteSync`) each open their family to the accounts that hold its scope |
 | `LanternServer` (the apps' own backups) | `ServerOptions.AppBackups` (`AppBackupOptions`: an `IAppBackupStore`, `MemoryAppBackups` or `FileAppBackups`, a mode and `AppBackupLimits`) keeps what the server cannot read; `LanternServer.AppBackupsMode` changes the mode while it runs (below) |
@@ -117,6 +118,37 @@ Console.WriteLine($"{pairing.Code}  {pairing.Verify}  {pairing.Fingerprint}");  
 ServerRecord record = await client.WaitForPairingAsync(pairing, new FileServerStore("servers.json"));
 Console.WriteLine($"{record.Name}: paired, key pinned {record.Spki}");
 ```
+
+### What a server asks for, and where a pairing stands
+
+A server's owner may **propose** a choice of telemetry, or **require** it (SPEC.md § 5.10): its handshake says so to every caller in `asks`, before any token. `AsksRules` holds what a client does with it, and does no input or output:
+
+```csharp
+string[] reads = ["system", "play"];   // the sections this app can read on its console
+var plan = AsksRules.PlanOf(await client.HandshakeAsync(), reads);
+if (plan.Why == "older")   // the server requires a choice that this version does not know: no pairing
+{
+    Say("This app is older than what this server asks: update it.");
+}
+else if (plan.Screen is { } screen)   // the server requires something: ask before the code
+{
+    IReadOnlyList<string> accepted = Show(screen);   // the choices accepted; none when its user refused
+    plan = AsksRules.PlanOf(client.Hello!, reads, accepted);
+}
+
+if (plan.Pair)
+{
+    var pairing = await client.PairAsync("Lea's console", ["library", "account"], new PairOptions { Agreed = plan.Agreed });
+    pairing.OnProgress = Draw;   // Draw(progress): the state and the seconds left, after each poll
+    var record = await client.WaitForPairingAsync(pairing, store);
+}
+```
+
+- `plan.Screen` names the lines: `Required`, marked and locked, under words that say that to refuse one is not to use this server and that refusing sends nothing; `Unread`, the required sections that this app does not read, which are not asked and are no refusal; `Proposed`, which may start at "Yes" and say that the server proposes them; `Optional`, which start at "No" as before; with `History`, `HistoryDays` (`null`: without a limit), and `RankingsAccounts`, to say on the lines of `history` and `rankings`. Nothing is agreed to before the act that closes the screen.
+- Where the server requires nothing, `plan.Screen` is `null` and the app asks once paired, as before ([Telemetry](#telemetry)); what the server only proposes is then read with `AsksRules.Read(hello.Asks).Proposed`.
+- `PairOptions.Agreed` is sent only to a server that requires something. `PairAsync` throws `NotAgreedException`, and sends nothing, when a required use is not in it (`Why` is `refused`) or when the server requires a choice that this version does not know (`older`): no code is asked for.
+- A `ProblemException` of kind `AgreementRequired` (403 `agreement_required`) is a server's own refusal, at the pairing or later on any route when the device no longer shares what is required; its `Asks` is what the server asks for. The app then calls nothing of that server but the handshake, the account's routes and telemetry, says which choice is required and where to agree again, and does not ask by itself. Before a required choice is stopped, say that the server requires it and that the app will no longer use that server.
+- `pairing.Progress` is what to show under the code: `State` (`waiting`; `seen` once someone gave the code on the server's page; then `paired`, `refused`, `expired`, or `ended` when the server did not say which) and `Left`, the seconds left to the code, counted by a clock that does not jump from the last time the server said. An older server says neither: the state stays `waiting`, and the count starts from the code's own `expires`. At the end, stop, say which end it was and offer a new code: ask for none without that press.
 
 ### The account, its devices and its messages
 
@@ -323,6 +355,21 @@ await server.Telemetry.SweepAsync();   // once a day
 - Stopping erases, at once: one use, one section, one app of a console, or everything, from any device of the account. A document sent later under an agreement that ended gets `410`. So do a device's sign-out for what it sent last, an account's deletion, and the owner's withdrawing of a use or a section. `SqliteTelemetry` overwrites what it erases, in its file and in its journal.
 - What is older than `Days` goes when something is read or sent, and at `SweepAsync`. An entry past `Entries` for one account gets `413`, and none is dropped. Nothing of a document is logged, or said in an error.
 - Turned off, the family stays above 0 while something is kept, so that its owner can still read it and erase it.
+- **What the server asks for**: `Required` names the sections and uses without which no device uses the server, and `Proposed` those an app may show as already chosen, saying that the server proposes them. Both are empty by default, so every choice is optional and nothing is ticked, until the owner sets them:
+
+  ```csharp
+  await server.Telemetry.SetSettingsAsync(new TelemetrySettings
+  {
+      Uses = ["view", "statistics", "history"],
+      Required = ["system", "view"],   // with one of view, statistics, messages and rankings at least
+      Proposed = ["play", "statistics"],
+      HeldFrom = new DateTimeOffset(2027, 1, 12, 0, 0, 0, TimeSpan.Zero),   // the devices paired by then keep their access until then
+  });
+  var held = await server.HeldDevicesAsync();   // the devices that no longer share what is required, for the server's own pages
+  ```
+
+  The handshake then gives `asks` to every caller. A pairing request whose `agreed` lacks a required use gets `403` `agreement_required` and no code, before an invitation is spent, and never for a section, which an app may not read. A device that sent an entry without what is required, or none within a day of its pairing, is **held**: the same `403` on every route but the handshake, the account's and telemetry's, until it sends a document that meets it; nothing is erased nor revoked, a token without the scope `account` is never held, and what is only proposed holds no one. A setting that does not stand (a choice the server does not offer, one in both lists, a `Required` without a main use) is a `DocumentException`, and changes nothing. An app that does not know `asks` cannot pair with a server that requires something: say so next to the setting. A box ticked in advance is no consent in European law, nor is access that depends on one: these two settings are the owner's to decide. `RequiredTelemetry` holds the rules (`Chosen`, `Lacking`, `Meets`, `Held`), with no input or output.
+- **Where a pairing stands** (§ 5.2): a poll that waits answers `202` with `{state, expires}`. An application's own approval page calls `server.SawPairing(id)` once a signed-in user has given the code, which turns the state to `seen` (the page at `auth.pair_path` does it by itself), shows `PendingPairing.Agreed` (what the device's user agreed to of what the server requires) next to the device's name, and `server.PairingLeft(id)`, the seconds left to the code, to count down the same time as the device. A pairing that was refused or that expired answers `410` with `pairing: refused` or `expired` for as long as a code lives; one that was collected says nothing.
 - With the use `messages`, the server's own pages may choose by it whom to write to (§ 5.9), and by nothing else:
 
   ```csharp

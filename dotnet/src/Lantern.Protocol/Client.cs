@@ -233,6 +233,9 @@ public sealed partial class LanternClient
         return joined.AbsoluteUri;
     }
 
+    /// <summary>The most a 202 says while a pairing waits (SPEC.md § 5.2): a longer body is read as none.</summary>
+    internal const int WaitingBody = 1 << 12;
+
     /// <summary>One call to the server.</summary>
     internal sealed class Call(string what, string path)
     {
@@ -498,8 +501,19 @@ public sealed partial class LanternClient
         {
             if (status == 202)
             {
-                // accepted, still waiting: there is nothing to read (a pairing that is not approved yet)
-                return new Reply(status, [], headers);
+                // accepted, still waiting (a pairing that is not approved yet): a small body may say where it stands
+                // (L-5.2-19), and one that is too long, or that stops, is none
+                byte[] said;
+                try
+                {
+                    said = await Bodies.ReadAsync(response.Body, WaitingBody, call.What, cancellationToken).ConfigureAwait(false);
+                }
+                catch (LanternException)
+                {
+                    said = [];
+                }
+
+                return new Reply(status, said, headers);
             }
 
             if (Origins.MediaType(headers["Content-Type"]) != Origins.JsonType)

@@ -56,6 +56,7 @@ public sealed partial class ServerConformanceTests
         "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder",
         "offline.restart", "offline.restart-withdrawn", "offline.restart-card", "features.offline",
         "peer.refused", "peer.serves", "peer.rate", "peer.discovery",
+        "pairing.state",
     ];
 
     /// <summary>The checks of the telemetry of a server that makes every use of it.</summary>
@@ -404,6 +405,40 @@ public sealed partial class ServerConformanceTests
         Assert.True(Ran("telemetry.list"), output);
         Assert.Equal(made.Length > 0, Ran("telemetry.cycle"));
         Assert.Equal(!made.Contains("view"), output.Contains("1 entries, 1 without a use in effect", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A server that requires a section and a use of telemetry, and proposes another (SPEC.md § 5.10): the suite says
+    /// <c>agreed</c> in its own pairings. L-4.2-19, L-5.2-19, L-5.10-65, L-5.10-66, L-5.10-68, L-5.10-73, L-5.10-74
+    /// </summary>
+    [Fact]
+    public async Task TheSuitePassesAServerThatRequires()
+    {
+        if (Python is null)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        const string Token = "fictional-token-of-mila-0123456789abcdef";
+        string[] scopes = ["library", "account"];
+        var accounts = new MemoryAccounts();
+        accounts.Insert(new AccountInfo("mila", scopes));
+        var tokens = new MemoryTokens();
+        await tokens.InsertAsync(
+            TokenStore.Hash(Token), new TokenRecord { Id = "d_1", Account = "mila", Device = "console", Scopes = scopes, Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        await using var served = await Served.StartAsync(Served.Options() with
+        {
+            Auth = new ServerAuth(accounts, tokens) { BearerOnly = true },
+            Telemetry = new MemoryTelemetry(),
+            TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses, Required = ["system", "view"], Proposed = ["play"] },
+        });
+        var output = await RunAsync([served.Url, "--token", Token]);
+        Assert.Matches(Passed(), output);
+        Assert.DoesNotContain("FAIL", output, StringComparison.Ordinal);
+        foreach (var id in new[] { "handshake.asks", "pairing.agreement", "pairing.state", "pairing.code" })
+        {
+            Assert.True(Regex.IsMatch(output, @"(?m)^PASS\s+§ \S+\s+" + Regex.Escape(id) + @"\s"), id + ":\n" + output);
+        }
     }
 
     /// <summary>
