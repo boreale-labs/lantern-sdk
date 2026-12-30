@@ -3,6 +3,7 @@ read. LanternClient (sync) and AsyncLanternClient share it."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import math
@@ -145,7 +146,7 @@ from lantern.maintenance import RETRY, RETRY_LIMIT, event_wait, family_of, may_a
 from lantern.messages import IMAGE_LIMIT, SEEN_AT_ONCE, plain_rich
 from lantern.offline import KeptPermit, permit_problem, read_mirrors, read_permit, vouched_for
 from lantern.pickups import ACCEPTS, CONSOLES_LIMIT, STATES, TITLES_LIMIT, said_ok
-from lantern.pinning import ServerRecord
+from lantern.pinning import ServerRecord, ServerStore, kept_key
 from lantern.profiles import served, title_id_ok
 from lantern.signatures import SKEW, DeviceKey
 from lantern.uid import check_uid
@@ -1761,6 +1762,17 @@ def retry_signature(core: ClientCore, error: LanternError, request: Request, att
     if isinstance(error, SignatureExpired):
         return core.adjust_clock(Headers(error.headers))
     return isinstance(error, SignatureReplayed)
+
+
+def device_key_for(core: ClientCore, store: ServerStore | None) -> DeviceKey:
+    """The key to pair with: the one `store` keeps for this server when it was made for it (same `uid`, then the
+    same origin or pinned key: L-5.4-17, L-5.4-18), a new one otherwise."""
+    if store is not None and core.hello is not None:
+        kept = kept_key(store, core.hello.uid)
+        if kept is not None and kept.serves(core.root + "/", core.last_spki):
+            with contextlib.suppress(ValueError):
+                return DeviceKey.from_b64(kept.key)
+    return DeviceKey.generate()
 
 
 def token_record(core: ClientCore, pairing: Pairing, token: PairingToken) -> ServerRecord:

@@ -21,6 +21,7 @@ from lantern.server.accounts import (
     AccountError,
     Device,
     Invitation,
+    key_suspended,
     ordered_scopes,
     parse_time,
     utc,
@@ -45,7 +46,7 @@ from lantern.server.http import (
     read_document,
 )
 from lantern.server.library import Account
-from lantern.server.pairing import slow_down
+from lantern.server.pairing import SuspendedKey, slow_down
 
 
 class AdminRoutes(AppBase):
@@ -93,6 +94,9 @@ class AdminRoutes(AppBase):
             # Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
             raise self.agreement_required("This server only pairs a device whose user agreed to what it requires.")
         agreed = tuple(c for c in required if c in (doc.agreed or ()))
+        if doc.invitation is not None and key is not None and key_suspended(self.accounts, key):
+            # Before the invitation is spent (L-5.11-11)
+            raise ProblemError(403, "account_frozen", "This device is suspended.", title="Account frozen")
         invitation: Invitation | None = None
         if doc.invitation is not None:
             wait = self.attempts.wait(request.remote)
@@ -338,7 +342,10 @@ class AdminRoutes(AppBase):
         if name is None or self.accounts.user(name) is None:
             raise bad_request(f"No account named {str(name)[:64]}.")
         scopes = None if doc.scopes is None else self._scopes(doc.scopes)
-        self.desk.approve(entry, name, scopes, _cap(doc.rating_cap))
+        try:
+            self.desk.approve(entry, name, scopes, _cap(doc.rating_cap))
+        except SuspendedKey as e:
+            raise ProblemError(409, "conflict", str(e)) from None
         return _no_content(request)
 
     def invitation_doc(self, request: ServerRequest, inv: Invitation) -> JSONObject:

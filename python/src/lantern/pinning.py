@@ -28,6 +28,7 @@ from typing import Literal, Protocol
 from lantern._base import SCHEMA, JSONObject, JSONValue
 from lantern._generated.models import Homebrew
 from lantern.homebrew import key_change, key_fingerprint
+from lantern.http import origin
 from lantern.store import read_strict, save_document
 
 
@@ -215,7 +216,62 @@ class ServerStore(Protocol):
         """Keep `record` (a new pairing replaces the server's former one)."""
         ...
 
-    def forget(self, uid: str) -> None: ...
+    def forget(self, uid: str) -> None:
+        """Forget the server's token. A store keeps the device key it was bound to (`kept_key()`), for the next
+        pairing with that server (SPEC.md § 5.4, L-5.8-8): only erasing the app's data erases it."""
+        ...
+
+
+@dataclass(frozen=True)
+class KeptKey:
+    """The device key a client made for a server, kept after the token is gone (SPEC.md § 5.4): its secret seed
+    (`key`, base64), with the address (`url`) and the pinned key (`spki`) of the server it was made for."""
+
+    url: str
+    key: str
+    spki: str | None = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {"url": self.url, "key": self.key}
+        if self.spki is not None:
+            out["spki"] = self.spki
+        return out
+
+    @classmethod
+    def from_json(cls, data: JSONValue) -> KeptKey | None:
+        if not isinstance(data, dict):
+            return None
+        url, key, spki = data.get("url"), data.get("key"), data.get("spki")
+        if not (isinstance(url, str) and isinstance(key, str)):
+            return None
+        return cls(url, key, spki if isinstance(spki, str) else None)
+
+    @classmethod
+    def of(cls, record: ServerRecord | None) -> KeptKey | None:
+        return cls(record.url, record.key, record.spki) if record is not None and record.key is not None else None
+
+    def serves(self, url: str, spki: str | None) -> bool:
+        """Whether this is the server the key was made for, reached at the same origin or with the key pinned there
+        (L-5.4-18). The `uid` is what it was found by."""
+        if self.spki is not None and spki is not None and self.spki.lower() == spki.lower():
+            return True
+        try:
+            return origin(self.url) == origin(url)
+        except ValueError:
+            return False
+
+    def __repr__(self) -> str:
+        return f"KeptKey(url={self.url!r}, spki={self.spki!r})"
+
+
+def kept_key(store: ServerStore, uid: str) -> KeptKey | None:
+    """The key `store` keeps for the server of `uid`. A store of an app's own that has no `kept_key()` gives the
+    key of its record alone, so it is lost with `forget()`."""
+    keep = getattr(store, "kept_key", None)
+    if keep is not None:
+        found: KeptKey | None = keep(uid)
+        return found
+    return KeptKey.of(store.server(uid))
 
 
 class MemoryServerStore:
@@ -223,6 +279,7 @@ class MemoryServerStore:
 
     def __init__(self) -> None:
         self._servers: dict[str, ServerRecord] = {}
+        self._keys: dict[str, KeptKey] = {}
         self._lock = threading.Lock()
 
     def server(self, uid: str) -> ServerRecord | None:
@@ -235,16 +292,26 @@ class MemoryServerStore:
 
     def save(self, record: ServerRecord) -> None:
         with self._lock:
+            if record.key is not None:
+                self._keys.pop(record.uid, None)
+            elif (former := KeptKey.of(self._servers.get(record.uid))) is not None:
+                self._keys[record.uid] = former
             self._servers[record.uid] = record
 
     def forget(self, uid: str) -> None:
         with self._lock:
-            self._servers.pop(uid, None)
+            if (former := KeptKey.of(self._servers.pop(uid, None))) is not None:
+                self._keys[uid] = former
+
+    def kept_key(self, uid: str) -> KeptKey | None:
+        with self._lock:
+            return KeptKey.of(self._servers.get(uid)) or self._keys.get(uid)
 
 
 class FileServerStore:
     """Servers kept in a JSON file, readable by its owner alone:
-    {"schema": 1, "servers": {"<uid>": {…}}}. A file of a newer schema is
+    {"schema": 1, "servers": {"<uid>": {…}}, "keys": {"<uid>": {"url", "key", "spki"}}}, `keys` being the
+    device keys of the servers forgotten. A file of a newer schema is
     read as absent and never written over (save() raises store.NewerOnDisk);
     keys this library does not know, the file's and each record's, are kept."""
 
@@ -269,16 +336,32 @@ class FileServerStore:
             found = [ServerRecord.from_json(v) for v in self._records().values()]
         return [r for r in found if r is not None]
 
+    def kept_key(self, uid: str) -> KeptKey | None:
+        with self._lock:
+            doc = self._read()
+        servers, keys = doc.get("servers"), doc.get("keys")
+        record = ServerRecord.from_json(servers.get(uid)) if isinstance(servers, dict) else None
+        return KeptKey.of(record) or (KeptKey.from_json(keys.get(uid)) if isinstance(keys, dict) else None)
+
     def _update(self, uid: str, value: JSONObject | None) -> None:
         with self._lock:
             doc = self._read()
             servers = doc.get("servers")
             servers = dict(servers) if isinstance(servers, dict) else {}
+            keys = doc.get("keys")
+            keys = dict(keys) if isinstance(keys, dict) else {}
+            former = KeptKey.of(ServerRecord.from_json(servers.get(uid)))
+            if value is not None and value.get("key") is not None:
+                keys.pop(uid, None)
+            elif former is not None:
+                keys[uid] = former.to_json()
             if value is None:
                 servers.pop(uid, None)
             else:
                 servers[uid] = value
             doc["servers"] = servers
+            if keys or "keys" in doc:
+                doc["keys"] = keys
             save_document(self.path, doc, known=SCHEMA)
             with contextlib.suppress(OSError):
                 os.chmod(self.path, 0o600)

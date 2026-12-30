@@ -18,7 +18,7 @@ from lantern.http import Headers
 from lantern.models import Rating, RatingCap, Title
 from lantern.server import LanternApp, MemoryLibrary, ServerRequest, ServerResponse
 from lantern.server.accounts import AccountError, MemoryAccounts, User, token_hash, typed_code
-from lantern.server.pairing import Limiter, approval_page
+from lantern.server.pairing import Limiter, approval_page, utc_in
 from lantern.server.title_requests import StoredRequest
 
 HOST = "shelf.example.org"
@@ -452,3 +452,30 @@ def test_memory_accounts() -> None:
     assert accounts.revoke(device.id) and not accounts.revoke(device.id)
     inv = accounts.create_invitation("lea", ["library"], "2999-01-01T00:00:00Z", 1)
     assert accounts.redeem(inv.code.lower()) is not None and accounts.redeem(inv.code) is None
+
+
+def test_a_suspended_device_is_recognised_when_it_pairs_again() -> None:
+    """L-5.11-11: neither by approval nor by invitation, even after it signed out."""
+    accounts = demo_accounts()
+    app = lantern(accounts=accounts)
+    assert app.desk is not None
+    token, device = accounts.issue("noor", "Noor's console", ["library"], key=KEY.public)
+    accounts.update_device(device.id, suspended=True)
+    out = call(app, "DELETE", BASE + "/account/devices/current", token=token, key=KEY)
+    assert out.status == 204 and accounts.device_of(token) is None
+    assert [h.id for h in accounts.holds()] == [device.id]
+
+    code_doc = start(app)  # a code is still shown: whoever approves is told
+    entry = app.desk.by_code(code_doc["code"])
+    assert entry is not None
+    r = mira(app, "POST", f"{BASE}/admin/pairings/{entry.id}", body={"schema": 1, "decision": "approve", "user": "noor"})
+    assert r.status == 409 and code(r) == "conflict"
+
+    invitation = accounts.create_invitation("noor", ["library"], utc_in(3600), 1)
+    body = {"schema": 1, "device": "x", "scopes": ["library"], "key": KEY.document(), "invitation": invitation.code}
+    r = call(app, "POST", BASE + "/pairing", body=body)
+    assert r.status == 403 and code(r) == "account_frozen"
+    assert accounts.invitations()[0].used == 0
+
+    assert accounts.release_hold(device.id)
+    assert call(app, "POST", BASE + "/pairing", body=body).status == 200

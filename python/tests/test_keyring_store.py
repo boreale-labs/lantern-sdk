@@ -97,3 +97,17 @@ def test_the_package_missing_is_said(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "keyring", None)  # import raises ImportError
     with pytest.raises(StoreUnavailable, match="the keyring is not installed"):
         KeyringServerStore()
+
+
+def test_a_forgotten_server_keeps_its_device_key() -> None:
+    """L-5.4-17, L-5.8-8."""
+    ring = FakeKeyring()
+    store = KeyringServerStore(keyring=ring)
+    first = record(key="c2VlZA==", bound=True)
+    store.save(first)
+    store.forget(first.uid)
+    kept = KeyringServerStore(keyring=ring).kept_key(first.uid)
+    assert kept is not None and (kept.key, kept.url) == ("c2VlZA==", first.url)
+    assert store.server(first.uid) is None and store.servers() == []
+    store.save(record(key="b3RoZXI=", bound=True))  # a new key takes its place
+    assert (SERVICE, f"key:{first.uid}") not in ring.entries

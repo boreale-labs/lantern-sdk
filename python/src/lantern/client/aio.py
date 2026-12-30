@@ -100,6 +100,7 @@ from lantern.client.core import (
     PairingWaiting,
     UploadState,
     chunked,
+    device_key_for,
     events_of,
     item_of,
     known_activity,
@@ -801,11 +802,15 @@ class AsyncLanternClient:
         invitation: str | None = None,
         app: ClientApp | None = None,
         agreed: Sequence[str] | None = None,
+        store: ServerStore | None = None,
     ) -> Pairing:
         """LanternClient.pair(), awaited."""
         if self.core.hello is None:
             await self.handshake()
-        device_key = DeviceKey.generate() if key is True else key if isinstance(key, DeviceKey) else None
+        if key is True:
+            device_key: DeviceKey | None = device_key_for(self.core, store)
+        else:
+            device_key = key if isinstance(key, DeviceKey) else None
         doc = await self._send(self.core.pairing(device, scopes, device_key, invitation, app, agreed=agreed))
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki

@@ -99,6 +99,7 @@ from lantern.client.core import (
     PairingWaiting,
     UploadState,
     chunked,
+    device_key_for,
     events_of,
     item_of,
     known_activity,
@@ -1431,6 +1432,7 @@ class LanternClient:
         invitation: str | None = None,
         app: ClientApp | None = None,
         agreed: Sequence[str] | None = None,
+        store: ServerStore | None = None,
     ) -> Pairing:
         """Asks to pair: makes a device key (`key=True`, a new one; a DeviceKey
         given; or False for a bearer-only token), sends it with the device's
@@ -1439,13 +1441,20 @@ class LanternClient:
         and gives what the device shows. The key of the server's connection is
         pinned from then on when no CA vouched for it.
 
+        `store`: where the app keeps its servers. With `key=True`, the key it keeps for this server is sent again,
+        so that a suspension is not lifted by pairing again (SPEC.md § 5.4, § 5.11); a new one is made for a
+        server it has none for.
+
         `agreed`: where the server requires something (the handshake's `asks`, SPEC.md § 5.10), the required
         choices that its user accepted on the screen shown first, `lantern.asks.pairing_plan().agreed`. It is
         sent only to such a server; NotAgreed, and nothing sent, when a required use is not in it, or when the
         server requires a choice that this version does not know."""
         if self.core.hello is None:
             self.handshake()
-        device_key = DeviceKey.generate() if key is True else key if isinstance(key, DeviceKey) else None
+        if key is True:
+            device_key: DeviceKey | None = device_key_for(self.core, store)
+        else:
+            device_key = key if isinstance(key, DeviceKey) else None
         doc = self._send(self.core.pairing(device, scopes, device_key, invitation, app, agreed=agreed))
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
@@ -1534,7 +1543,7 @@ class LanternClient:
         if found.spki is not None and "transport" not in options:
             options["pin"] = found.spki
         client = cls(found.url, **options)  # type: ignore[arg-type]
-        pairing = client.pair(device, scopes, invitation=found.code, app=app, agreed=agreed)
+        pairing = client.pair(device, scopes, invitation=found.code, app=app, agreed=agreed, store=store)
         return client, client.wait_for_pairing(pairing, store=store, sleep=lambda s: time.sleep(min(s, 1.0)))
 
     # Saves (SPEC.md § 9).

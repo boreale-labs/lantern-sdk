@@ -20,7 +20,16 @@ from datetime import UTC, datetime, timedelta
 
 from lantern._base import JSONObject
 from lantern._generated.models import ClientApp, RatingCap
-from lantern.server.accounts import Accounts, Device, new_code, ordered_scopes, same_code, typed_code, utc
+from lantern.server.accounts import (
+    Accounts,
+    Device,
+    key_suspended,
+    new_code,
+    ordered_scopes,
+    same_code,
+    typed_code,
+    utc,
+)
 from lantern.server.http import ProblemError
 
 CODE_SYMBOLS = 8  # 40 bits (SPEC.md § 5.2)
@@ -112,6 +121,10 @@ class Pending:
     agreed: tuple[str, ...] = ()
     #: Whether someone gave its code on the server's side, and decides: the state `seen` of its polls (L-5.2-19).
     seen: bool = False
+
+
+class SuspendedKey(ValueError):
+    """An approval of a device whose key is suspended (SPEC.md § 5.11): nothing is issued."""
 
 
 class PairingDesk:
@@ -249,6 +262,8 @@ class PairingDesk:
         account = self.accounts.user(user)
         if account is None:
             raise ValueError(f"no account named {user}")
+        if entry.key is not None and key_suspended(self.accounts, entry.key):
+            raise SuspendedKey("This device is suspended.")
         wanted = entry.scopes if scopes is None else tuple(s for s in entry.scopes if s in scopes)
         granted = tuple(s for s in wanted if s in account.scopes)
         token, device = self.accounts.issue(
