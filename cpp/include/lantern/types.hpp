@@ -701,15 +701,21 @@ struct HandshakeAsks
     using allocator_type = Allocator;
 
     std::optional<HandshakeAsksTelemetry> telemetry;
+    Vector<std::pair<String, String>> extra;
 
     HandshakeAsks() : HandshakeAsks(allocator_type{}) {}
-    explicit HandshakeAsks(const allocator_type& /*allocator*/) {}
+    explicit HandshakeAsks(const allocator_type& allocator)
+        : extra(allocator)
+    {
+    }
     HandshakeAsks(const HandshakeAsks& other, const allocator_type& allocator)
-        : telemetry(with_allocator(other.telemetry, allocator))
+        : telemetry(with_allocator(other.telemetry, allocator)),
+          extra(other.extra, allocator)
     {
     }
     HandshakeAsks(HandshakeAsks&& other, const allocator_type& allocator)
-        : telemetry(with_allocator(std::move(other.telemetry), allocator))
+        : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          extra(std::move(other.extra), allocator)
     {
     }
     HandshakeAsks(const HandshakeAsks&)            = default;
@@ -2732,15 +2738,21 @@ struct ProblemAsks
     using allocator_type = Allocator;
 
     std::optional<HandshakeAsksTelemetry> telemetry;
+    Vector<std::pair<String, String>> extra;
 
     ProblemAsks() : ProblemAsks(allocator_type{}) {}
-    explicit ProblemAsks(const allocator_type& /*allocator*/) {}
+    explicit ProblemAsks(const allocator_type& allocator)
+        : extra(allocator)
+    {
+    }
     ProblemAsks(const ProblemAsks& other, const allocator_type& allocator)
-        : telemetry(with_allocator(other.telemetry, allocator))
+        : telemetry(with_allocator(other.telemetry, allocator)),
+          extra(other.extra, allocator)
     {
     }
     ProblemAsks(ProblemAsks&& other, const allocator_type& allocator)
-        : telemetry(with_allocator(std::move(other.telemetry), allocator))
+        : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          extra(std::move(other.extra), allocator)
     {
     }
     ProblemAsks(const ProblemAsks&)            = default;

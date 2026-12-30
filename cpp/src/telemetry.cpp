@@ -857,7 +857,12 @@ Read<TelemetryEntry> Client::send_telemetry(std::string_view console, std::strin
     const auto most = handshake_->limits ? handshake_->limits->telemetry_size : std::nullopt;
     if (most && body.size() > *most)
         return fail(Category::limit, "telemetry above the server's limits.telemetry_size (SPEC.md 5.10)");
-    return read<TelemetryEntry>(Method::put, *url, read_telemetry_entry, body);
+    auto entry = read<TelemetryEntry>(Method::put, *url, read_telemetry_entry, body);
+    // § 5.10: a server that held this device answers as before from the document that meets what it requires;
+    // one that still lacks it is said again at the next call
+    if (entry)
+        held_ = false;
+    return entry;
 }
 
 Result<void> Client::erase_telemetry(

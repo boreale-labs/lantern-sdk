@@ -807,7 +807,7 @@ bool bind(BindContext& c, HandshakeAsks& out)
             if (!c.once(seen, 0, "HandshakeAsks.telemetry") || !(out.telemetry.emplace(c.allocator()), bind(c, *out.telemetry)))
                 return false;
         }
-        else if (!c.skip())
+        else if (!c.keep_member(out.extra, key, "HandshakeAsks"))
             return false;
     }
     if (c.failed())
@@ -920,7 +920,7 @@ bool bind(BindContext& c, Handshake& out)
         }
         else if (key == "asks")
         {
-            if (!c.once(seen, 19, "Handshake.asks") || !(out.asks.emplace(c.allocator()), bind(c, *out.asks)))
+            if (!c.once(seen, 19, "Handshake.asks") || !bind_ignored(c, out.asks, "Handshake.asks", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
                 return false;
         }
         else if (!c.skip())
@@ -3106,7 +3106,7 @@ bool bind(BindContext& c, ProblemAsks& out)
             if (!c.once(seen, 0, "ProblemAsks.telemetry") || !(out.telemetry.emplace(c.allocator()), bind(c, *out.telemetry)))
                 return false;
         }
-        else if (!c.skip())
+        else if (!c.keep_member(out.extra, key, "ProblemAsks"))
             return false;
     }
     if (c.failed())
@@ -3164,12 +3164,12 @@ bool bind(BindContext& c, Problem& out)
         }
         else if (key == "asks")
         {
-            if (!c.once(seen, 8, "Problem.asks") || !(out.asks.emplace(c.allocator()), bind(c, *out.asks)))
+            if (!c.once(seen, 8, "Problem.asks") || !bind_ignored(c, out.asks, "Problem.asks", [](BindContext& inner, auto& value) { return (value.emplace(inner.allocator()), bind(inner, *value)); }))
                 return false;
         }
         else if (key == "pairing")
         {
-            if (!c.once(seen, 9, "Problem.pairing") || !c.string(out.pairing, 4096, "Problem.pairing"))
+            if (!c.once(seen, 9, "Problem.pairing") || !bind_ignored(c, out.pairing, "Problem.pairing", [](BindContext& inner, auto& value) { return inner.string(value, 4096, "Problem.pairing"); }))
                 return false;
         }
         else if (!c.skip())

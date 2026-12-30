@@ -234,7 +234,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 57
+define LANTERN_C_API_VERSION: 58
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -769,6 +769,8 @@ function lantern_handshake_account_get_rating_cap: const lantern_rating_cap*lant
 function lantern_handshake_account_get_scopes_at: lantern_str lantern_handshake_account_get_scopes_at(const lantern_handshake_account*value, size_t index)
 function lantern_handshake_account_get_scopes_count: size_t lantern_handshake_account_get_scopes_count(const lantern_handshake_account*value)
 function lantern_handshake_account_get_state: lantern_str lantern_handshake_account_get_state(const lantern_handshake_account*value)
+function lantern_handshake_asks_get_extra_at: bool lantern_handshake_asks_get_extra_at(const lantern_handshake_asks*value, size_t index, lantern_str*key, lantern_str*json)
+function lantern_handshake_asks_get_extra_count: size_t lantern_handshake_asks_get_extra_count(const lantern_handshake_asks*value)
 function lantern_handshake_asks_get_telemetry: const lantern_handshake_asks_telemetry*lantern_handshake_asks_get_telemetry(const lantern_handshake_asks*value)
 function lantern_handshake_asks_telemetry_get_held_from: lantern_str lantern_handshake_asks_telemetry_get_held_from(const lantern_handshake_asks_telemetry*value)
 function lantern_handshake_asks_telemetry_get_history_days: bool lantern_handshake_asks_telemetry_get_history_days(const lantern_handshake_asks_telemetry*value, uint64_t*out)
@@ -1343,6 +1345,8 @@ function lantern_port_original_title_get_platform: lantern_str lantern_port_orig
 function lantern_port_original_title_get_title_id: lantern_str lantern_port_original_title_get_title_id(const lantern_port_original_title*value)
 function lantern_prefer_variant: const lantern_app*lantern_prefer_variant(const lantern_app*const*variants, size_t count)
 function lantern_prefer_variant_for_console: const lantern_app*lantern_prefer_variant_for_console(const lantern_app*const*variants, size_t count, const char*console)
+function lantern_problem_asks_get_extra_at: bool lantern_problem_asks_get_extra_at(const lantern_problem_asks*value, size_t index, lantern_str*key, lantern_str*json)
+function lantern_problem_asks_get_extra_count: size_t lantern_problem_asks_get_extra_count(const lantern_problem_asks*value)
 function lantern_problem_asks_get_telemetry: const lantern_handshake_asks_telemetry*lantern_problem_asks_get_telemetry(const lantern_problem_asks*value)
 function lantern_problem_free: void lantern_problem_free(lantern_problem*value)
 function lantern_problem_get_asks: const lantern_problem_asks*lantern_problem_get_asks(const lantern_problem*value)

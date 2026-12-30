@@ -220,7 +220,7 @@ RAW_VALUES = {"EventData"}
 # (each read or skipped alone: § 19.7) have their own readers (src/lenient.cpp).
 IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Handshake.about", "Message.subject",
            "Handshake.maintenance", "Problem.maintenance", "Maintenance.start", "Maintenance.end", "Maintenance.text",
-           "Maintenance.open", "Maintenance.retry",
+           "Maintenance.open", "Maintenance.retry", "Handshake.asks", "Problem.asks", "Problem.pairing",
            "Problem.queue", "QueuePlace.position", "QueuePlace.wait", "QueuePlace.retry", "QueuePlace.keep",
            "QueuePlace.priority", "QueuePlace.passes",
            "Message.display", "Message.rich", "Message.image", "Message.actions", "Message.targets",
@@ -228,7 +228,7 @@ IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Han
            "MessageAction.app_id", "MessageAction.homebrew", "MessageAction.screen", "MessageAction.choices",
            "MessageAction.chosen", "MessageAction.url", "MessageAction.label"}
 
-KEEP_MEMBERS = {"Requires"}
+KEEP_MEMBERS = {"Requires", "HandshakeAsks", "ProblemAsks"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.
 PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies", "MessageRead.seen",
                   "Telemetry.apps", "Telemetry.homebrew", "TelemetrySystem.modules"}

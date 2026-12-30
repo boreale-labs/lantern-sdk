@@ -59,6 +59,9 @@ enum class Code : std::uint8_t
     precondition_failed, // 412: a sync write whose If-Match is not the collection's (§ 20.4)
     maintenance, // 503: the server is in maintenance (§ 4.4): keep everything, and see Client::maintenance()
     queued, // 503: the file waits for its turn (§ 25), which is no failure: see ClientConfig::line
+    // 403: a pairing without what the server requires, or a device that no longer meets it (§ 5.10): see
+    // Client::asks() and Client::held()
+    agreement_required,
 };
 
 // Why a local error came, where an app has something of its own to say of it: the detail is for a log.
@@ -68,6 +71,12 @@ enum class Reason : std::uint8_t
     // invalid_response: the page to approve a pairing on is plain http, off a loopback address (§ 2). Often a
     // proxy in front of the server that does not tell it that people come over https (X-Forwarded-Proto).
     insecure_verify,
+    // usage: the server requires choices of telemetry, and the pairing has no PairingOptions::agreed with
+    // them: ask its user first (asks.hpp, § 5.10). Nothing was sent.
+    agreement_needed,
+    // unsupported: the server requires a choice that this library does not know: the app is older than what
+    // this server asks (L-5.10-71). Nothing was sent.
+    asks_older,
 };
 
 // The code a status implies (§ 12's table), for a code the library does not

@@ -298,6 +298,8 @@ LANTERN_API lantern_str lantern_handshake_asks_telemetry_get_held_from(const lan
 
 /* HandshakeAsks: What a server proposes to every device, and requires of it before it pairs. */
 LANTERN_API const lantern_handshake_asks_telemetry* lantern_handshake_asks_get_telemetry(const lantern_handshake_asks* value);
+LANTERN_API size_t lantern_handshake_asks_get_extra_count(const lantern_handshake_asks* value);
+LANTERN_API bool lantern_handshake_asks_get_extra_at(const lantern_handshake_asks* value, size_t index, lantern_str* key, lantern_str* json);
 
 /* Handshake: GET /.well-known/lantern and GET <base>/v1/. */
 LANTERN_API lantern_str lantern_handshake_get_uid(const lantern_handshake* value);
@@ -704,6 +706,8 @@ LANTERN_API bool lantern_queue_place_get_passes(const lantern_queue_place* value
 
 /* ProblemAsks: With the code agreement_required: what the handshake gives. */
 LANTERN_API const lantern_handshake_asks_telemetry* lantern_problem_asks_get_telemetry(const lantern_problem_asks* value);
+LANTERN_API size_t lantern_problem_asks_get_extra_count(const lantern_problem_asks* value);
+LANTERN_API bool lantern_problem_asks_get_extra_at(const lantern_problem_asks* value, size_t index, lantern_str* key, lantern_str* json);
 
 /* Problem: Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`. */
 LANTERN_API lantern_str lantern_problem_get_type(const lantern_problem* value);
