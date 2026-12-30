@@ -192,6 +192,25 @@ final class ConsentRequiredException extends LanternException {
   String toString() => "without the user's consent: $message";
 }
 
+/// No code was asked for, and nothing was sent (L-5.10-70, L-5.10-71): the
+/// server requires choices that its user did not agree to ([why] is `refused`:
+/// ask them first, `pairingPlan`), or one that this version does not know
+/// (`older`: say that the app is older than what this server asks).
+final class NotAgreedException extends LanternException {
+  /// `refused` or `older`.
+  final String why;
+
+  /// A pairing that was not asked for.
+  const NotAgreedException(this.why);
+
+  @override
+  String get message => why == 'older'
+      ? 'this server requires a choice that this version does not know: '
+            'update the app'
+      : 'this server requires choices that its user has not agreed to: ask '
+            'before pairing';
+}
+
 /// The generation a client kept is no longer the server's (SPEC.md § 20.3,
 /// L-20.3-2): the user's sync data was deleted. The client dropped its copy of
 /// the state and turned sync off: ask the user again before it syncs.

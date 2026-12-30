@@ -610,6 +610,52 @@ void main() {
     );
   }
 
+  // L-4.2-19, L-5.2-19, L-5.10-65, L-5.10-66, L-5.10-68, L-5.10-73, L-5.10-74:
+  // the suite sends `agreed` by itself in its pairings when the server requires
+  test(
+    'the suite passes a server that requires',
+    () async {
+      final running = await start(
+        pairs: true,
+        backups: true,
+        telemetrySettings: const TelemetrySettings(
+          uses: ['view', 'statistics', 'history'],
+          required: ['system', 'view', 'history'],
+          proposed: ['play', 'statistics'],
+        ),
+      );
+      addTearDown(running.stop);
+      const token = 'fictional-token-of-mira-0123456789abcdef';
+      const scopes = ['library', 'account'];
+      running.accounts.insert(const AccountInfo('mira', scopes));
+      running.tokens.insert(
+        tokenHash(token),
+        TokenRecord(
+          id: 'd_1',
+          account: 'mira',
+          device: 'console',
+          scopes: scopes,
+          created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        ),
+      );
+      final out = await _suite([running.url, '--token', token]);
+      expect(out, matches(RegExp(r'\d+ passed, 0 failed')));
+      for (final id in [
+        'handshake.asks',
+        'pairing.state',
+        'pairing.agreement',
+      ]) {
+        expect(
+          RegExp('PASS\\s+§ \\S+\\s+${RegExp.escape(id)}\\s').hasMatch(out),
+          isTrue,
+          reason: '$id\n$out',
+        );
+      }
+    },
+    skip: _python == null ? 'LANTERN_PYTHON is not set' : null,
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
   // L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55, L-6.5-3
   for (final accounts in const [1, 2]) {
     test(

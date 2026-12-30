@@ -408,6 +408,7 @@ extension _Admin on LanternServer {
           app: p.app,
           created: formatRfc3339(p.created),
           expires: formatRfc3339(p.expires),
+          agreed: p.agreed.isEmpty ? null : p.agreed,
         ),
     ];
     final page = await _adminPage(

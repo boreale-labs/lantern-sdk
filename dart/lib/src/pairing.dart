@@ -6,6 +6,7 @@
 /// an invitation's link carries.
 library;
 
+import 'asks.dart';
 import 'error.dart';
 import 'generated/models.dart';
 import 'http.dart';
@@ -17,6 +18,12 @@ import 'spki.dart';
 /// [fingerprint] (the short one of the key of the server the client talks to:
 /// the user compares it with the one the server's page shows), [verify] as a QR
 /// code the client draws. Then poll ([Client.pollPairing]).
+///
+/// While it waits, [progress] is what to show under the code (L-5.2-21): the
+/// state in words, and the seconds left, counted on the caller's clock from
+/// the last `expires` the server gave, never from a date. At the end, stop
+/// polling, say which end it was, and offer a new code: ask for none without
+/// that press (Annex B.27).
 final class Pairing {
   /// The server's document.
   final PairingCode document;
@@ -34,8 +41,15 @@ final class Pairing {
   /// When it started, on the caller's clock (seconds).
   final double started;
 
+  /// Where it stands, as the last poll said: one of [pairingStates].
+  String state = 'waiting';
+
+  /// The seconds left when the server last said, and when that was read, on
+  /// the caller's clock; `null` before, and with an older server.
+  (double, int)? _said;
+
   /// A pairing.
-  const Pairing({
+  Pairing({
     required this.document,
     required this.key,
     required this.spki,
@@ -60,11 +74,41 @@ final class Pairing {
     return seen == null ? null : shortFingerprint(seen);
   }
 
-  /// When the code expires, on the caller's clock (seconds).
-  double get deadline => started + document.expires;
+  /// When the code expires, on the caller's clock (seconds): from the
+  /// server's last `expires`, or from the code's own.
+  double get deadline => switch (_said) {
+    (final at, final seconds) => at + seconds,
+    null => started + document.expires,
+  };
 
   /// Whether the code expired at [now] (seconds on the caller's clock).
   bool expired(double now) => now >= deadline;
+
+  /// The seconds left to the code at [now] (seconds on the caller's clock),
+  /// by this device's own count; 0 once there is none.
+  double left(double now) => now >= deadline ? 0 : deadline - now;
+
+  /// What to show at [now] (seconds on the caller's clock): the state and the
+  /// whole seconds left; `expired` once the count is over, whatever the server
+  /// last said.
+  PairingProgress progress(double now) => state != 'waiting' && state != 'seen'
+      ? PairingProgress(state)
+      : pairingState(202, {'state': state}, left(now).ceil());
+
+  /// Takes a poll's answer at [now] (seconds on the caller's clock), its
+  /// [status] and its body ([doc], `null` without one): the state, and the
+  /// server's `expires` when it gave one that can be (L-5.2-19, L-5.2-20).
+  /// Gives what to show. [Client.pollPairing] calls it.
+  PairingProgress read(double now, int status, [Object? doc]) {
+    final counted = left(now).ceil();
+    final found = pairingState(status, doc, counted);
+    final seconds = found.left;
+    if (seconds != null && seconds != counted) {
+      _said = (now, seconds);
+    }
+    state = found.state;
+    return found;
+  }
 }
 
 /// The checks a client makes on a pairing code before it shows anything

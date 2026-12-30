@@ -409,6 +409,10 @@ final class Caller {
   /// The device's id.
   final String? deviceId;
 
+  /// When the device paired, Unix seconds: a device is held to what its server
+  /// requires by it (SPEC.md § 5.10).
+  final int? paired;
+
   /// The 32 bytes of the key the token is bound to, when it is.
   final Uint8List? _key;
 
@@ -421,6 +425,7 @@ final class Caller {
     this.ratingCap,
     this.device,
     this.deviceId,
+    this.paired,
   }) : _key = null;
 
   const Caller._ofToken({
@@ -431,6 +436,7 @@ final class Caller {
     this.ratingCap,
     this.device,
     this.deviceId,
+    this.paired,
   }) : bound = key != null,
        _key = key;
 }
@@ -460,6 +466,9 @@ abstract class _Core {
   bool get _hsts;
   int get _hstsAge;
   _Gate? get _gate;
+
+  /// The handshake's `asks` (SPEC.md § 5.10), or `null`.
+  Asks? get _asks;
   ServerMaintenance get maintenance;
   int get _bodyMax;
   int _now();
@@ -1136,6 +1145,7 @@ final class LanternServer extends _Core
       throw ServerProblem.methodNotAllowed(allowed);
     }
     _allow(caller, _scopeHere(route.first.family));
+    await _hold(caller, segments.first);
     // A file begun before the maintenance goes on: _file looks
     if (segments.first != 'files') {
       final waits =
@@ -1149,6 +1159,73 @@ final class LanternServer extends _Core
       );
     }
     return route.first.handler(request, caller, segments);
+  }
+
+  @override
+  Asks? get _asks => _gate == null ? null : telemetry?.asks;
+
+  /// Whether the device of [caller] is held to what the server requires
+  /// (L-5.10-75): it no longer meets it, and is past what L-5.10-77,
+  /// L-5.10-82 and L-5.10-83 give it.
+  Future<bool> held(Caller caller) async {
+    final name = caller.name;
+    final device = caller.deviceId;
+    final paired = caller.paired;
+    final records = telemetry;
+    if (records == null || name == null || device == null || paired == null) {
+      return false;
+    }
+    return records.holds(
+      name,
+      device,
+      paired,
+      account: caller.scopes.contains('account'),
+    );
+  }
+
+  /// Throws the `403` of a held device, for every route but the handshake's,
+  /// the account's (SPEC.md § 5.8) and telemetry's, which are below [first]:
+  /// there its user sees what the server has, agrees again, erases it or signs
+  /// out.
+  Future<void> _hold(Caller caller, String first) async {
+    final asked = _asks;
+    if (asked == null ||
+        first == 'account' ||
+        first == 'telemetry' ||
+        !await held(caller)) {
+      return;
+    }
+    throw ServerProblem.agreementRequired(
+      'This device no longer shares what this server requires.',
+      asked,
+    );
+  }
+
+  /// The devices, of the account [user] or of every one, that the server holds
+  /// now: for its own pages.
+  Future<List<TokenRecord>> heldDevices({String? user}) async {
+    final gate = _gate;
+    final records = telemetry;
+    if (gate == null || records == null || records.settings.required.isEmpty) {
+      return const [];
+    }
+    final now = _now();
+    final found = <TokenRecord>[];
+    for (final (_, r) in await gate.auth.tokens.list()) {
+      if ((user != null && r.account != user) ||
+          (r.expires ?? now + 1) <= now) {
+        continue;
+      }
+      final owner = await gate.auth.accounts.account(r.account);
+      final account =
+          owner != null &&
+          r.scopes.contains('account') &&
+          owner.scopes.contains('account');
+      if (await records.holds(r.account, r.id, r.created, account: account)) {
+        found.add(r);
+      }
+    }
+    return found;
   }
 
   Future<List<String>> _platforms(List<App> apps) async {
@@ -1319,6 +1396,8 @@ final class LanternServer extends _Core
             )
           : null,
       telemetry: telemetered?.announced,
+      // The same for every caller, before any token (L-4.2-19)
+      asks: _asks,
       language: spoken ?? language,
       maintenance: said,
     );

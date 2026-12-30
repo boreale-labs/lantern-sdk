@@ -14,6 +14,7 @@
 /// `limits.dart` and `vocabulary.dart`.
 library;
 
+export 'src/asks.dart';
 export 'src/bytes.dart';
 export 'src/canonical.dart';
 export 'src/chunks.dart';

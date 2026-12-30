@@ -129,6 +129,67 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   key of the server it came over is pinned (`Pairing.fingerprint` is what the
   user compares). `pollPairing` signs with the device key, gives `null` while
   the user has not decided and sets the token on the client once approved.
+- **What a server asks for, and where a pairing stands** (SPEC.md § 5.10,
+  § 5.2): a server's owner may **propose** a choice of telemetry, or
+  **require** it; its handshake says so to every caller in `asks`, before any
+  token. `pairingPlan` is what a client does with it, and does no input or
+  output:
+
+  ```dart
+  const reads = ['system', 'play']; // the sections this app reads on its console
+  var plan = pairingPlanOf(await client.handshake(), reads);
+  if (plan.why == 'older') {
+    // The server requires a choice that this version does not know: no pairing
+    say('This app is older than what this server asks: update it.');
+  } else if (plan.screen case final screen?) {
+    // The server requires something: ask before the code
+    final accepted = await show(screen); // empty when its user refused
+    plan = pairingPlanOf(await client.handshake(), reads, accepted);
+  }
+  if (plan.pair) {
+    final pairing = await client.pair("Lea's console", [
+      'library',
+      'account',
+    ], agreed: plan.agreed);
+    while (await client.pollPairing(pairing) == null) {
+      draw(pairing.progress(now())); // the state in words, the seconds left
+      await Future<void>.delayed(Duration(seconds: pairing.document.interval));
+    }
+  }
+  ```
+
+  - `plan.screen` names the lines: `required`, marked and locked, under words
+    that say that to refuse one is not to use this server and that refusing
+    sends nothing; `unread`, the required sections that this app does not read,
+    which are not asked and are no refusal; `proposed`, which may start at
+    "Yes" and say that the server proposes them; `optional`, which start at
+    "No" as before; `historyDays` (`null`: without a limit) and
+    `rankingsAccounts`, to say on the lines of `history` and `rankings`.
+    Nothing is agreed to before the act that closes the screen.
+  - Where the server requires nothing, `plan.screen` is `null` and the app asks
+    once paired, as before (telemetry, below); what the server only proposes is
+    then read with `readAsks(hello.asks).proposed`.
+  - `pair(agreed: …)` sends `agreed` only to a server that requires something.
+    It throws a `NotAgreedException`, and sends nothing, when a required use is
+    not in it (`why` is `refused`) or when the server requires a choice that
+    this version does not know (`older`): no code is asked for.
+  - `ProblemKind.agreementRequired` (403 `agreement_required`) is a server's
+    own refusal, at the pairing or later on any route when the device no longer
+    shares what is required; `ProblemException.asks` is what it asks for. The
+    app then calls nothing of that server but the handshake, the account's
+    routes and telemetry, says which choice is required and where to agree
+    again, and does not ask by itself. Before a required choice is stopped, say
+    that the server requires it and that the app will no longer use that
+    server.
+  - `Pairing.progress(now)` is what to show under the code: `state` (`waiting`;
+    `seen` once someone gave the code on the server's page; then `paired`,
+    `refused`, `expired`, or `ended` when the server did not say which) and
+    `left`, the seconds left to the code, counted on the caller's clock from
+    the last time the server said (give it one that does not jump). An older
+    server says neither: the state stays `waiting`, and the count starts from
+    the code's own `expires`. At the end (`over`), stop, say which end it was
+    and offer a new code: ask for none without that press. `pairingState` is
+    the rule behind it, for a client that polls by itself.
 - **Homebrew** (SPEC.md § 8): `homebrewList`, `homebrewEntry`,
   `homebrewUpdates`, `downloadPackage`. Before it installs anything, a client
   asks `checkPackage` (the manifest follows § 8.2 and is the one
@@ -743,6 +804,51 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   Nothing of a document is said in an error. An expired token, or one your
   `Tokens` no longer lists, is a device gone: what it sent is erased, so its list
   must not come back empty when it only failed.
+
+  **What the server asks for** (L-5.10-65 to L-5.10-83):
+  `TelemetrySettings.required` names the sections and uses without which no
+  device uses the server, and `proposed` those an app may show as already
+  chosen, saying that the server proposes them. Both are empty by default, so
+  every choice is optional and nothing is ticked, until the owner sets them:
+
+  ```dart
+  await server.telemetry!.setSettings(
+    TelemetrySettings(
+      uses: const ['view', 'statistics', 'history'],
+      // With one of view, statistics, messages and rankings at least
+      required: const ['system', 'view'],
+      proposed: const ['play', 'statistics'],
+      // The devices paired by then keep their access until then (Unix seconds)
+      heldFrom: DateTime.utc(2027, 1, 12).millisecondsSinceEpoch ~/ 1000,
+    ),
+  );
+  await server.heldDevices(); // those that no longer share what is required
+  ```
+
+  The handshake then gives `asks` to every caller. A pairing request whose
+  `agreed` lacks a required use gets `403` `agreement_required` and no code,
+  before an invitation is spent, and never for a section, which an app may not
+  read. A device that sent an entry without what is required, or none within a
+  day of its pairing, is **held**: the same `403` on every route but the
+  handshake, the account's and telemetry's, until it sends a document that
+  meets it; nothing is erased nor revoked, a token without the scope `account`
+  is never held, and what is only proposed holds no one. `server.held(caller)`
+  and `server.heldDevices()` say who is, for the server's own pages;
+  `telemetryAsked`, `lackingUses`, `meetsRequired` and `heldToRequired` are the
+  rules, without a store. An app that does not know `asks` cannot pair with a
+  server that requires something: say so next to the setting. A box ticked in
+  advance is no consent in European law, nor is access that depends on one:
+  these two settings are the owner's to decide.
+
+  **Where a pairing stands** (L-5.2-19, L-5.2-20): a poll that waits answers
+  `202` with `{state, expires}`. The server's own page turns the state to
+  `seen` once a signed-in user has given the code, and shows what the device's
+  user agreed to and the time left; a page of the application's calls
+  `sawPairing(id)` for the first, reads `PendingPairing.agreed` for the second
+  and `pairingLeft(id)` for the third, to count down the same time as the
+  device. A pairing that was refused or that expired answers `410` with
+  `pairing: refused` or `expired` for as long as a code lives; one that was
+  collected says nothing.
 
   Give the scopes `account` and `messages` to the accounts
   that should have them; a device paired before asks for them by pairing again.
