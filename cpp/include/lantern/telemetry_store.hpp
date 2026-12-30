@@ -187,8 +187,8 @@ struct StoredTelemetry
 
 // What a server requires (TelemetrySettings::required), by the rules alone (vectors/asks.json).
 //
-// The uses it requires that a pairing request's `agreed` lacks: with any, no code (L-5.10-73). A section never
-// is one: an app may not read it (L-5.10-74). A word this library does not know is skipped.
+// The uses it requires that a pairing request's `agreed` lacks: with any, no code (L-5.10-73). A section
+// never is one: an app may not read it (L-5.10-74). A word this library does not know is skipped.
 [[nodiscard]] TelemetryUses telemetry_lacking(
     const TelemetryChoices& required, std::span<const String> agreed) noexcept;
 // The required choices among those `agreed` names: what a server shows to whoever approves the pairing.

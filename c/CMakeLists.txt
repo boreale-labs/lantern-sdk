@@ -111,6 +111,7 @@ set(LANTERN_C_SOURCES
     src/app_backup_store.cpp
     src/blob_store.cpp
     src/callbacks.cpp
+    src/asks.cpp
     src/client.cpp
     src/common.cpp
     src/consoles.cpp

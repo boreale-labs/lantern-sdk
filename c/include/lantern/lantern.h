@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 58
+#define LANTERN_C_API_VERSION 59
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -166,7 +166,10 @@ enum
     /* 503: the server is in maintenance (§ 4.4), ask again after retry_after seconds; since API 43 */
     LANTERN_CODE_MAINTENANCE = 21,
     /* 503: the file waits for its turn (§ 25), ask again after retry_after seconds; since API 46 */
-    LANTERN_CODE_QUEUED = 22
+    LANTERN_CODE_QUEUED = 22,
+    /* 403: the server requires a choice of telemetry that this device's user did not agree to, or no longer
+     * shares (§ 5.10): lantern_client_get_asks() says which; since API 59 */
+    LANTERN_CODE_AGREEMENT_REQUIRED = 23
 };
 /* The code's name as § 12 writes it ("account_frozen"); "" for none. */
 LANTERN_API const char* lantern_code_name(lantern_code code);
@@ -1142,6 +1145,14 @@ typedef struct lantern_client_app_input
     const char* version;
 } lantern_client_app_input;
 
+/* Since API 59. Some sections and some uses of telemetry (§ 5.10): bits of
+ * LANTERN_TELEMETRY_SECTION_* and of LANTERN_TELEMETRY_USE_*. Frozen. */
+typedef struct lantern_telemetry_choices
+{
+    uint32_t sections;
+    uint32_t uses;
+} lantern_telemetry_choices;
+
 typedef struct lantern_pairing_options
 {
     size_t struct_size;
@@ -1154,6 +1165,10 @@ typedef struct lantern_pairing_options
     bool bearer_only;
     /* Since API 27. The app that pairs; NULL: not said. */
     const lantern_client_app_input* app;
+    /* Since API 59. What its user agreed to of what the server requires (§ 5.10):
+     * lantern_pairing_plan.agreed, once they answered the screen. NULL: nothing. Needed
+     * for a server that requires something, and sent to such a server alone (L-5.10-72). */
+    const lantern_telemetry_choices* agreed;
 } lantern_pairing_options;
 
 typedef struct lantern_pairing lantern_pairing;
@@ -1181,6 +1196,99 @@ enum
  * collected. `store` may be NULL. */
 LANTERN_API lantern_status lantern_client_poll_pairing(lantern_client* client, lantern_pairing* pairing,
     lantern_credential_store* store, lantern_poll_state* state, lantern_error* error);
+
+/* Since API 59. Where a pairing stands while a device shows its code (§ 5.2,
+ * L-5.2-19 to L-5.2-21): say it in words under the code, with the time left. */
+typedef int32_t lantern_pairing_stage;
+enum
+{
+    LANTERN_PAIRING_STAGE_WAITING = 0, /* "Waiting for you to enter this code on the server's page" */
+    LANTERN_PAIRING_STAGE_SEEN    = 1, /* someone gave the code on the server's side, and decides */
+    LANTERN_PAIRING_STAGE_PAIRED  = 2,
+    LANTERN_PAIRING_STAGE_REFUSED = 3, /* on the server's side */
+    LANTERN_PAIRING_STAGE_EXPIRED = 4, /* by the server's word, or by the client's own count */
+    LANTERN_PAIRING_STAGE_ENDED
+    = 5 /* gone, and the server does not say how: an older one, or a code it forgot */
+};
+/* As the last lantern_client_poll_pairing() read it; a 410 is still an error
+ * there, and this says which end it was. Stop polling, and offer a new code
+ * where there is no token, once it is neither WAITING nor SEEN. A server of
+ * before says nothing: WAITING, then ENDED. */
+LANTERN_API lantern_pairing_stage lantern_pairing_get_stage(const lantern_pairing* pairing);
+/* The seconds left to the code now, counted by a clock that does not jump from
+ * the `expires` of the code, then of each 202 that has one: 0 once past. False,
+ * and nothing written, once the pairing is over. */
+LANTERN_API bool lantern_pairing_get_left(const lantern_pairing* pairing, uint32_t* seconds);
+/* The rule alone (vectors/asks.json, `polls`): from a poll's status, its body
+ * (`size` 0: none) and, with `has_counted`, the seconds left by the client's
+ * own count. A 202 without a body, or with a state this library does not know,
+ * is WAITING; an `expires` outside 0 to 600 is not taken. `*has_left` false:
+ * nobody counted, or it is over. `has_left` and `left` may be NULL. */
+LANTERN_API lantern_pairing_stage lantern_read_pairing_state(uint16_t status, const char* body, size_t size,
+    bool has_counted, uint32_t counted, bool* has_left, uint32_t* left);
+
+/* Since API 59. What a server asks for (§ 5.10): its owner may propose a choice
+ * of telemetry, a section or a use, or require it, and no device then uses the
+ * server without it. The handshake says so before any token.
+ *
+ * Why a client asks for no code. */
+typedef int32_t lantern_pairing_refusal;
+enum
+{
+    LANTERN_PAIRING_REFUSAL_NONE = 0,
+    /* The server requires a choice that this library does not know: "update the app" (L-5.10-71). */
+    LANTERN_PAIRING_REFUSAL_OLDER = 1,
+    /* Its user refused a required choice: nothing is sent, not even the refusal (L-5.10-70). */
+    LANTERN_PAIRING_REFUSAL_REFUSED = 2
+};
+/* What to do before asking for a code (L-5.10-69 to L-5.10-72). */
+typedef struct lantern_pairing_plan
+{
+    size_t struct_size;
+    /* Whether to ask first, on a screen with the lines below; false where the
+     * server requires nothing: the client asks once paired, as before. */
+    bool has_screen;
+    /* Locked, and marked "Required by this server": to refuse one is not to use this server. */
+    lantern_telemetry_choices required;
+    /* The required sections that this app does not read: not asked, and no refusal. Their line says so. */
+    uint32_t unread;
+    /* May start at "Yes", under the words "Proposed by this server". */
+    lantern_telemetry_choices proposed;
+    /* Start at "No", as all did before. */
+    lantern_telemetry_choices optional;
+    /* With LANTERN_TELEMETRY_USE_HISTORY among the lines: the days a history is kept, or that it has no
+     * limit. */
+    bool history_without_limit;
+    uint64_t history_days;
+    /* With LANTERN_TELEMETRY_USE_RANKINGS among the lines: from how many accounts a game is in a list. */
+    bool has_rankings_accounts;
+    uint64_t rankings_accounts;
+    /* Whether it asks for a code now. */
+    bool pair;
+    /* What goes in lantern_pairing_options.agreed: the required choices its user
+     * agreed to, without the sections the app does not read. */
+    bool has_agreed;
+    lantern_telemetry_choices agreed;
+    lantern_pairing_refusal why;
+} lantern_pairing_plan;
+/* From the handshake's `asks`: `reads`, the sections this app can read (bits
+ * of LANTERN_TELEMETRY_SECTION_*); `answer`, what its user accepted on the
+ * screen, zeroes when they refused, NULL while they have not answered. A line
+ * shown as made is no agreement: nothing is agreed to before the act that
+ * closes the screen, and nothing leaves before it (L-5.10-6). `plan` has its
+ * struct_size set. USAGE before any handshake, or for a bit that is not one. */
+LANTERN_API lantern_status lantern_client_plan_pairing(const lantern_client* client, uint32_t reads,
+    const lantern_telemetry_choices* answer, lantern_pairing_plan* plan, lantern_error* error);
+/* What the server proposes and requires, as its handshake said it, or the last
+ * 403 LANTERN_CODE_AGREEMENT_REQUIRED since; borrowed until the client's next
+ * call. NULL when it asks for nothing, or before any handshake. */
+LANTERN_API const lantern_handshake_asks* lantern_client_get_asks(const lantern_client* client);
+/* Whether the server holds this device to what it requires: its last answer to
+ * this token was 403 LANTERN_CODE_AGREEMENT_REQUIRED (L-5.10-75). The app then
+ * calls nothing of this server but the handshake, the account (§ 5.8) and
+ * telemetry (§ 5.10), says which choice the server requires and where to agree
+ * again, and does not ask by itself (L-5.10-80). */
+LANTERN_API bool lantern_client_get_held(const lantern_client* client);
 
 /* ------------------------------------------------------------- The library */
 
@@ -4581,6 +4689,9 @@ typedef struct lantern_pairing_info
     int64_t polled; /* Unix seconds of the last poll answered 202 or 200 (L-5.2-15) */
     /* Since API 27. What the device runs, when it says so; NULL: it did not. */
     const lantern_client_app_input* app;
+    /* Since API 59. The choices the server requires that the device's user agreed
+     * to (§ 5.10), shown to who approves: a store keeps them with the pairing. */
+    lantern_telemetry_choices agreed;
 } lantern_pairing_info;
 
 /* An invitation (§ 5.5), as kept: the code is a secret while it can be redeemed. */
@@ -5664,6 +5775,24 @@ typedef struct lantern_telemetry_settings
     uint32_t rankings; /* the lists given, bits of LANTERN_RANKING_* (0: all of them) */
     const lantern_ranked_game* unranked; /* the games left out of them */
     size_t unranked_count;
+    /* Since API 59. What the server asks for (L-5.10-65 to L-5.10-83): `required`,
+     * the sections and uses without which no device uses the server, and
+     * `proposed`, those an app may show as already chosen, saying that the server
+     * proposes them. Both are empty until the owner sets them: every choice is
+     * then optional, as before. Each names sections and uses that the server
+     * offers, none is in both, and `required` holds one of VIEW, STATISTICS,
+     * MESSAGES and RANKINGS at least (L-5.10-68). An app that does not know the
+     * handshake's `asks` cannot pair with a server that requires something: its
+     * owner chose so. In European law a box ticked in advance is no consent, nor
+     * is one that access depends on: these are the owner's to decide, and to
+     * answer for. */
+    lantern_telemetry_choices required;
+    lantern_telemetry_choices proposed;
+    /* Unix seconds: the devices paired by then are held to what is required only
+     * from then. Give it where a choice becomes required on a server that already
+     * has devices (L-5.10-78). */
+    bool has_held_from;
+    int64_t held_from;
 } lantern_telemetry_settings;
 /* Why a server takes no such settings; "" when it does. */
 LANTERN_API const char* lantern_telemetry_settings_problem(const lantern_telemetry_settings* settings);
@@ -6324,6 +6453,29 @@ LANTERN_API lantern_status lantern_server_approve_pairing(const lantern_server* 
 /* Refuses it: the device's next poll is a 410. LANTERN_ABSENT when nothing waits under that code. */
 LANTERN_API lantern_status lantern_server_refuse_pairing(
     const lantern_server* server, lantern_str code, lantern_error* error);
+/* Since API 59. The choices the server requires that the device's user agreed
+ * to (§ 5.10): show them to who approves. */
+LANTERN_API lantern_telemetry_choices lantern_waiting_pairing_get_agreed(
+    const lantern_waiting_pairing* pairing);
+/* Since API 59. Someone gave this pairing's code on the server's side, and
+ * decides: the device's polls say `seen` from now, and nothing of who they are
+ * nor from where (L-5.2-19). Call it where the approval page shows the pairing
+ * to a signed-in user. LANTERN_ABSENT when nothing waits under that code. */
+LANTERN_API lantern_status lantern_server_saw_pairing(
+    const lantern_server* server, lantern_str code, lantern_error* error);
+/* Since API 59. The seconds left to the code, for the page to show the same
+ * time as the device. LANTERN_ABSENT when nothing waits under that code. */
+LANTERN_API lantern_status lantern_server_pairing_left(
+    const lantern_server* server, lantern_str code, uint32_t* seconds, lantern_error* error);
+/* Since API 59. The ids of the devices, of the account `user` or of every one
+ * when it is empty, that the server holds now to what it requires
+ * (lantern_telemetry_settings.required, L-5.10-75), for its own pages. Each is
+ * answered 403 `agreement_required` everywhere but on the handshake, the
+ * account's routes and telemetry, until it meets what is required again;
+ * holding erases nothing and revokes nothing. Every one needs a store that
+ * lists them. */
+LANTERN_API lantern_status lantern_server_held_devices(const lantern_server* server, lantern_str user,
+    const lantern_allocator* allocator, lantern_strings** ids, lantern_error* error);
 
 /* Since API 27. Revokes a device's token at once (§ 5.8), for the app's own
  * pages: its next request is a 401, its streams end, and its account's activity

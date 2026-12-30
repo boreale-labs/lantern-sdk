@@ -358,7 +358,15 @@ LANTERN_API lantern_status lantern_client_start_pairing(lantern_client* client,
     settings.bind_key                           = !o.bearer_only;
     const std::optional<lantern::ClientApp> app = client_app_of(o.app, allocator);
     settings.app                                = app ? &*app : nullptr;
-    auto pairing                                = client->client.start_pairing(settings);
+    if (o.agreed != nullptr)
+    {
+        const auto sections = sections_of(o.agreed->sections);
+        const auto uses     = uses_of(o.agreed->uses);
+        if (!sections || !uses)
+            return usage(error, "agreed: a section or a use that is not one of LANTERN_TELEMETRY_*");
+        settings.agreed = lantern::TelemetryChoices { *sections, *uses };
+    }
+    auto pairing = client->client.start_pairing(settings);
     if (!pairing)
         return fail(error, pairing.error());
     *out = box_new<lantern_pairing>(resource_of(client), std::move(*pairing));

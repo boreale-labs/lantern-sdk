@@ -234,8 +234,9 @@ int main(int argc, char** argv)
                 || std::string_view(argv[i]) == "--telemetry-proposed")
             && i + 1 < argc)
         {
-            lantern::TelemetryChoices& chosen
-                = std::string_view(argv[i]) == "--telemetry-required" ? telemetry_required : telemetry_proposed;
+            lantern::TelemetryChoices& chosen = std::string_view(argv[i]) == "--telemetry-required"
+                ? telemetry_required
+                : telemetry_proposed;
             const std::string_view choices(argv[++i]);
             chosen = {};
             for (std::size_t at = 0; at <= choices.size();)

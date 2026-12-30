@@ -235,7 +235,7 @@ TEST_CASE("asks server: the vectors' requests and devices (L-5.10-73 to L-5.10-8
 TEST_CASE("asks server: the handshake says it to every caller alike (L-4.2-19, L-5.10-65, L-5.10-66)")
 {
     Desk desk;
-    const Reply anonymous = desk.get({}, "/");
+    const Reply anonymous   = desk.get({}, "/");
     const json::Value* asks = anonymous.find("asks");
     REQUIRE(asks != nullptr);
     const json::Value* telemetry = asks->find("telemetry");
@@ -416,7 +416,7 @@ TEST_CASE("asks server: a 410 says which end it was, for as long as a code lives
     CHECK(end.find("pairing") == nullptr); // forgotten
 
     // Refused by an administrator, and never polled before the code's end
-    const Reply admin = desk.ask();
+    const Reply admin  = desk.ask();
     const Reply listed = desk.get("ada", "/admin/pairings");
     REQUIRE(listed.items().size() == 1);
     const std::string id(listed.items()[0].find("id")->text());
@@ -506,7 +506,8 @@ TEST_CASE("asks server: a device is held once it no longer meets what is require
     refused(desk.get("new", "/apps"), 401, "unauthorized");
 }
 
-TEST_CASE("asks server: a choice required later holds the devices of before from its time (L-5.10-78, L-5.10-82)")
+TEST_CASE(
+    "asks server: a choice required later holds the devices of before from its time (L-5.10-78, L-5.10-82)")
 {
     Desk desk(TelemetrySettings { .uses = made });
     CHECK(desk.send("new", document(R"("view")")).status() == 201);

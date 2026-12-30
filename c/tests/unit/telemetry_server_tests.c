@@ -524,9 +524,12 @@ static bool open_client(rig* r, const char* token, lantern_client** out)
     config.transport             = r->transport;
     config.random                = r->random;
     config.allocator             = &r->allocator;
-    lantern_error error          = LANTERN_INIT(lantern_error);
+    if (token == NULL)
+        config.clock = r->clock; /* it pairs: its signatures are of the server's time */
+    lantern_error error = LANTERN_INIT(lantern_error);
     return CHECK_CALL(lantern_client_create(&config, out, &error), LANTERN_OK, &error)
-        && CHECK_CALL(lantern_client_set_bearer_token(*out, token, &error), LANTERN_OK, &error);
+        && (token == NULL
+            || CHECK_CALL(lantern_client_set_bearer_token(*out, token, &error), LANTERN_OK, &error));
 }
 
 static bool add_account(rig* r, const char* name, const char* token, lantern_error* error)
@@ -1137,6 +1140,186 @@ static void what_each_refuses(void)
     lantern_kept_rankings_free(NULL);
 }
 
+/* § 5.10 "What a server asks for", § 5.2 "While it waits" (API 59) */
+static void what_the_server_requires(void)
+{
+    const uint32_t system_bit       = LANTERN_TELEMETRY_SECTION_SYSTEM;
+    const uint32_t play             = LANTERN_TELEMETRY_SECTION_PLAY;
+    lantern_telemetry_settings asks = settings_of(VIEW);
+    asks.required.sections          = system_bit;
+    asks.required.uses              = VIEW;
+    asks.proposed.sections          = play;
+    CHECK(lantern_telemetry_settings_problem(&asks)[0] == '\0');
+    lantern_telemetry_settings bad = asks;
+    bad.proposed.sections          = system_bit; /* required or proposed, not both */
+    CHECK(lantern_telemetry_settings_problem(&bad)[0] != '\0');
+    bad               = asks;
+    bad.required.uses = HISTORY; /* a use the server does not make */
+    CHECK(lantern_telemetry_settings_problem(&bad)[0] != '\0');
+    bad                   = asks;
+    bad.required.sections = 1U << 20; /* no section */
+    CHECK(lantern_telemetry_settings_problem(&bad)[0] != '\0');
+
+    rig r;
+    lantern_client* fresh = NULL;
+    if (rig_open(&r, STORE_MEMORY, &asks) && open_client(&r, NULL, &fresh))
+    {
+        lantern_error error = LANTERN_INIT(lantern_error);
+        CHECK_STATUS(rig_serve(&r, &bad, NULL), LANTERN_ERROR_USAGE);
+        CHECK_CALL(rig_serve(&r, &asks, &error), LANTERN_OK, &error);
+
+        /* The settings come back as they were given */
+        lantern_kept_telemetry_settings* kept = NULL;
+        CHECK_CALL(
+            lantern_server_telemetry_settings(r.server, &r.allocator, &kept, &error), LANTERN_OK, &error);
+        const lantern_telemetry_settings* read = lantern_kept_telemetry_settings_get(kept);
+        CHECK(read != NULL && read->required.sections == system_bit && read->required.uses == VIEW);
+        CHECK(read != NULL && read->proposed.sections == play && read->proposed.uses == 0);
+        CHECK(read != NULL && !read->has_held_from);
+        lantern_kept_telemetry_settings_free(kept);
+
+        /* Before a code: the handshake says it, and the plan is a screen first */
+        CHECK(lantern_client_get_asks(fresh) == NULL);
+        greet(fresh);
+        const lantern_handshake_asks* said = lantern_client_get_asks(fresh);
+        CHECK(said != NULL && lantern_handshake_asks_get_telemetry(said) != NULL);
+        const uint32_t reads      = system_bit | play;
+        lantern_pairing_plan plan = LANTERN_INIT(lantern_pairing_plan);
+        CHECK_CALL(lantern_client_plan_pairing(fresh, reads, NULL, &plan, &error), LANTERN_OK, &error);
+        CHECK(plan.has_screen && !plan.pair && !plan.has_agreed);
+        CHECK(plan.required.sections == system_bit && plan.required.uses == VIEW);
+        CHECK(plan.proposed.sections == play && plan.unread == 0);
+        CHECK(plan.why == LANTERN_PAIRING_REFUSAL_NONE);
+        const lantern_telemetry_choices nothing = { 0, 0 };
+        CHECK_CALL(lantern_client_plan_pairing(fresh, reads, &nothing, &plan, &error), LANTERN_OK, &error);
+        CHECK(!plan.pair && plan.why == LANTERN_PAIRING_REFUSAL_REFUSED);
+        const lantern_telemetry_choices yes = { system_bit | play, VIEW };
+        CHECK_CALL(lantern_client_plan_pairing(fresh, reads, &yes, &plan, &error), LANTERN_OK, &error);
+        CHECK(plan.pair && plan.has_agreed && plan.why == LANTERN_PAIRING_REFUSAL_NONE);
+        CHECK(plan.agreed.sections == system_bit && plan.agreed.uses == VIEW);
+        const lantern_telemetry_choices unknown = { 1U << 20, 0 };
+        CHECK_STATUS(lantern_client_plan_pairing(fresh, reads, &unknown, &plan, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_client_plan_pairing(fresh, 1U << 20, NULL, &plan, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_client_plan_pairing(NULL, reads, NULL, &plan, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_client_plan_pairing(fresh, reads, NULL, NULL, NULL), LANTERN_ERROR_USAGE);
+
+        /* No code without the agreement, and nothing is sent; none with less than what is required */
+        static const char* const scopes[] = { "library", "account" };
+        lantern_pairing_options options   = LANTERN_INIT(lantern_pairing_options);
+        options.device                    = "Den console";
+        options.scopes                    = scopes;
+        options.scope_count               = COUNT(scopes);
+        lantern_pairing* pairing          = NULL;
+        CHECK_STATUS(lantern_client_start_pairing(fresh, &options, &pairing, &error), LANTERN_ERROR_USAGE);
+        const lantern_telemetry_choices less = { system_bit, 0 };
+        options.agreed                       = &less;
+        CHECK_STATUS(lantern_client_start_pairing(fresh, &options, &pairing, NULL), LANTERN_ERROR_USAGE);
+        options.agreed = &unknown;
+        CHECK_STATUS(lantern_client_start_pairing(fresh, &options, &pairing, NULL), LANTERN_ERROR_USAGE);
+        /* The server requires more since the handshake: it refuses, and says what it asks now */
+        lantern_telemetry_settings more = settings_of(VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS);
+        more.required.sections          = system_bit;
+        more.required.uses              = VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS;
+        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &more, &error), LANTERN_OK, &error);
+        options.agreed = &plan.agreed;
+        CHECK(lantern_client_start_pairing(fresh, &options, &pairing, &error) != LANTERN_OK);
+        CHECK(error.code == LANTERN_CODE_AGREEMENT_REQUIRED && error.http_status == 403);
+        CHECK(strcmp(lantern_code_name(error.code), "agreement_required") == 0);
+        CHECK(!lantern_client_get_held(fresh)); /* it has no token to hold */
+        const lantern_telemetry_choices both = { system_bit, VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS };
+        CHECK_CALL(lantern_client_plan_pairing(fresh, reads, &both, &plan, &error), LANTERN_OK, &error);
+        CHECK(plan.pair && plan.agreed.uses == (VIEW | LANTERN_TELEMETRY_USE_DOWNLOADS));
+        CHECK_CALL(lantern_server_set_telemetry_settings(r.server, &asks, &error), LANTERN_OK, &error);
+        greet(fresh);
+        CHECK_CALL(lantern_client_plan_pairing(fresh, reads, &yes, &plan, &error), LANTERN_OK, &error);
+        CHECK_CALL(lantern_client_start_pairing(fresh, &options, &pairing, &error), LANTERN_OK, &error);
+
+        /* While the device shows its code */
+        const lantern_str code = lantern_pairing_code_get_code(lantern_pairing_get_code(pairing));
+        uint32_t left          = 0;
+        CHECK(lantern_pairing_get_stage(pairing) == LANTERN_PAIRING_STAGE_WAITING);
+        CHECK(lantern_pairing_get_left(pairing, &left) && left > 0 && left <= 600);
+        CHECK(lantern_pairing_get_left(pairing, NULL));
+        lantern_poll_state state = LANTERN_POLL_PAIRED;
+        r.app.now += 10;
+        CHECK_CALL(lantern_client_poll_pairing(fresh, pairing, NULL, &state, &error), LANTERN_OK, &error);
+        CHECK(state == LANTERN_POLL_WAITING);
+        CHECK(lantern_pairing_get_stage(pairing) == LANTERN_PAIRING_STAGE_WAITING);
+
+        lantern_waiting_pairing* waiting = NULL;
+        CHECK_CALL(lantern_server_waiting_pairing(r.server, code, &waiting, &error), LANTERN_OK, &error);
+        const lantern_telemetry_choices agreed = lantern_waiting_pairing_get_agreed(waiting);
+        CHECK(agreed.sections == system_bit && agreed.uses == VIEW);
+        lantern_waiting_pairing_free(waiting);
+        uint32_t server_left = 0;
+        CHECK_CALL(lantern_server_pairing_left(r.server, code, &server_left, &error), LANTERN_OK, &error);
+        CHECK(server_left == 590);
+        CHECK_CALL(lantern_server_saw_pairing(r.server, code, &error), LANTERN_OK, &error);
+        r.app.now += 10;
+        CHECK_CALL(lantern_client_poll_pairing(fresh, pairing, NULL, &state, &error), LANTERN_OK, &error);
+        CHECK(state == LANTERN_POLL_WAITING);
+        CHECK(lantern_pairing_get_stage(pairing) == LANTERN_PAIRING_STAGE_SEEN);
+
+        /* Refused on the server's side: the poll says which end it was */
+        CHECK_CALL(lantern_server_refuse_pairing(r.server, code, &error), LANTERN_OK, &error);
+        r.app.now += 10;
+        CHECK(lantern_client_poll_pairing(fresh, pairing, NULL, &state, &error) != LANTERN_OK);
+        CHECK(error.http_status == 410);
+        CHECK(lantern_pairing_get_stage(pairing) == LANTERN_PAIRING_STAGE_REFUSED);
+        CHECK(!lantern_pairing_get_left(pairing, &left));
+        CHECK_STATUS(lantern_server_saw_pairing(r.server, code, &error), LANTERN_ABSENT);
+        CHECK_STATUS(lantern_server_pairing_left(r.server, code, &server_left, &error), LANTERN_ABSENT);
+        lantern_pairing_free(pairing);
+
+        /* A device that sent nothing of what is required is held, a day after it was paired */
+        lantern_strings* held = NULL;
+        CHECK_CALL(lantern_server_held_devices(r.server, str_of(""), &r.allocator, &held, &error), LANTERN_OK,
+            &error);
+        CHECK(lantern_strings_count(held) == 0);
+        lantern_strings_free(held);
+        r.app.now += 2 * 86400;
+        CHECK_CALL(lantern_server_held_devices(r.server, str_of(""), &r.allocator, &held, &error), LANTERN_OK,
+            &error);
+        CHECK(lantern_strings_count(held) == 2);
+        lantern_strings_free(held);
+        CHECK_CALL(lantern_server_held_devices(r.server, str_of("lea"), &r.allocator, &held, &error),
+            LANTERN_OK, &error);
+        CHECK(lantern_strings_count(held) == 1);
+        lantern_strings_free(held);
+        lantern_apps_page* apps = NULL;
+        CHECK(lantern_client_apps(r.lea, NULL, &apps, &error) != LANTERN_OK);
+        CHECK(error.code == LANTERN_CODE_AGREEMENT_REQUIRED && error.http_status == 403);
+        CHECK(lantern_client_get_held(r.lea));
+        CHECK(!lantern_client_get_held(r.noa));
+        lantern_apps_page_free(apps);
+    }
+    lantern_client_free(fresh);
+    rig_close(&r);
+
+    /* A poll's answer, read alone */
+    static const char seen[] = "{\"schema\":1,\"state\":\"seen\",\"expires\":30}";
+    bool has_left            = false;
+    uint32_t left            = 0;
+    CHECK(lantern_read_pairing_state(202, seen, sizeof(seen) - 1, true, 400, &has_left, &left)
+        == LANTERN_PAIRING_STAGE_SEEN);
+    CHECK(has_left && left == 30);
+    CHECK(lantern_read_pairing_state(202, NULL, 0, true, 400, &has_left, &left)
+        == LANTERN_PAIRING_STAGE_WAITING);
+    CHECK(has_left && left == 400);
+    CHECK(lantern_read_pairing_state(410, NULL, 0, false, 0, &has_left, NULL) == LANTERN_PAIRING_STAGE_ENDED);
+    CHECK(!has_left);
+    CHECK(lantern_read_pairing_state(200, NULL, 0, false, 0, NULL, NULL) == LANTERN_PAIRING_STAGE_PAIRED);
+
+    /* Nothing given */
+    CHECK(lantern_pairing_get_stage(NULL) == LANTERN_PAIRING_STAGE_ENDED);
+    CHECK(!lantern_pairing_get_left(NULL, &left));
+    CHECK(lantern_client_get_asks(NULL) == NULL && !lantern_client_get_held(NULL));
+    CHECK(lantern_waiting_pairing_get_agreed(NULL).sections == 0);
+    CHECK_STATUS(lantern_server_saw_pairing(NULL, str_of("KQ4M-7TXD"), NULL), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(lantern_server_pairing_left(NULL, str_of("KQ4M-7TXD"), &left, NULL), LANTERN_ERROR_USAGE);
+    CHECK_STATUS(lantern_server_held_devices(NULL, str_of(""), NULL, NULL, NULL), LANTERN_ERROR_USAGE);
+}
+
 const test_case telemetry_server_tests[] = {
     { "telemetry server: agreed, sent, read and stopped, over the app's callbacks", over_callbacks },
     { "telemetry server: agreed, sent, read and stopped, in memory", in_memory },
@@ -1147,5 +1330,6 @@ const test_case telemetry_server_tests[] = {
     { "telemetry server: the lists of the week, over blobs", the_lists_over_blobs },
     { "telemetry server: a failing store", a_failing_store },
     { "telemetry server: what each refuses", what_each_refuses },
+    { "telemetry server: what it requires, and where a pairing stands", what_the_server_requires },
 };
 const size_t telemetry_server_test_count = COUNT(telemetry_server_tests);

@@ -631,7 +631,8 @@ struct ProblemError
     std::optional<SaidMaintenance> maintenance; // with Code::maintenance (L-4.4-3)
     std::optional<QueuePlace> queue; // with Code::queued (L-25.1-2)
     String asks; // with Code::agreement_required: the handshake's `asks`, in JSON (L-5.10-73)
-    std::string_view pairing; // with a 410 at a poll address: `refused` or `expired` (L-5.2-20); empty: unsaid
+    std::string_view
+        pairing; // with a 410 at a poll address: `refused` or `expired` (L-5.2-20); empty: unsaid
 
     explicit ProblemError(const Allocator& allocator)
         : detail(allocator)

@@ -129,11 +129,14 @@ TelemetryChoices telemetry_agreed(const TelemetryChoices& required, std::span<co
 
 bool telemetry_meets(const TelemetryChoices& required, std::span<const StoredTelemetry> entries) noexcept
 {
-    return !entries.empty() && std::ranges::all_of(entries, [&](const StoredTelemetry& entry) {
-        TelemetrySections out = entry.refused;
-        out.insert(entry.stopped_sections);
-        return entry.uses.includes(required.uses) && !required.sections.meets(out);
-    });
+    return !entries.empty()
+        && std::ranges::all_of(entries,
+            [&](const StoredTelemetry& entry)
+            {
+                TelemetrySections out = entry.refused;
+                out.insert(entry.stopped_sections);
+                return entry.uses.includes(required.uses) && !required.sections.meets(out);
+            });
 }
 
 bool telemetry_held(const TelemetryChoices& required, std::span<const StoredTelemetry> entries,

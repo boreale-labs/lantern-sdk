@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 58).
+specification's **draft 0.11** (C API version 59).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -783,8 +783,18 @@ client's and the server's own calls for them come later.
 Version 58 of the API only added to version 57 the members of `asks` that came with a later version of the
 specification, kept as they were written: `lantern_handshake_asks_get_extra_count()` and `_get_extra_at()`, and the same
 of a `lantern_problem_asks`. A client that reads there a `required` that is not empty cannot agree to it for its user,
-and does not pair (L-5.10-71). Until the C client has its own calls, the code `agreement_required` is read as
-`LANTERN_CODE_UNKNOWN`, with its status 403.
+and does not pair (L-5.10-71).
+
+Version 59 of the API added to version 58 the client's and the server's own calls for what a server asks for (SPEC.md
+§ 5.10) and for where a pairing stands (§ 5.2), [below](#what-a-server-asks-for): `LANTERN_CODE_AGREEMENT_REQUIRED`,
+`lantern_telemetry_choices`, `lantern_pairing_options.agreed`, `lantern_client_plan_pairing()`,
+`lantern_client_get_asks()`, `lantern_client_get_held()`, `lantern_pairing_get_stage()`, `lantern_pairing_get_left()`
+and `lantern_read_pairing_state()`; on a server, the members `required`, `proposed`, `has_held_from` and `held_from` of
+`lantern_telemetry_settings`, `lantern_pairing_info.agreed`, `lantern_waiting_pairing_get_agreed()`,
+`lantern_server_saw_pairing()`, `lantern_server_pairing_left()` and `lantern_server_held_devices()`. A program built for
+version 58 sends no `agreed`: a server that requires something refuses its pairing, and it reads the code as
+`LANTERN_CODE_UNKNOWN`, with its status 403. Its account store's pairings carry nothing agreed, and its settings require
+nothing.
 
 Version 55 of the API only added to version 54, for a link between two devices (SPEC.md § 19.8,
 [below](#peers-and-the-devices-system)): `lantern_peer_address_of()`, `lantern_is_link_host()`,
@@ -1515,6 +1525,55 @@ if (may_send && lantern_client_send_telemetry(client, console, "org.example.shel
   hardware. `lantern_iso_week()` gives the week of a day, and `lantern_minutes_played()` what a document says of a game,
   which may be that it is not known.
 - **The lists of games** come among the sections: `lantern_section_ranking()` says which one a section is.
+
+### What a server asks for
+
+Since version 59. A server's owner may propose some choices of telemetry, or require them: no device pairs with it or
+uses it without them (§ 5.10). The handshake says so before any token, and the client asks its user before it asks for
+a code:
+
+```c
+lantern_pairing_plan plan = LANTERN_INIT(lantern_pairing_plan);
+lantern_client_plan_pairing(client, reads, NULL, &plan, &error); /* `reads`: the sections this app can read */
+if (plan.why == LANTERN_PAIRING_REFUSAL_OLDER)
+    return say("This app is older than what this server asks. Update it.");
+if (plan.has_screen)
+{
+    /* Show plan.required locked and marked, plan.proposed as made and marked, plan.optional not made; say that
+     * refusing sends nothing. Then, with what they accepted: */
+    lantern_client_plan_pairing(client, reads, &answer, &plan, &error);
+    if (!plan.pair)
+        return; /* LANTERN_PAIRING_REFUSAL_REFUSED: ask for no code */
+}
+lantern_pairing_options options = LANTERN_INIT(lantern_pairing_options);
+options.agreed = plan.has_agreed ? &plan.agreed : NULL;
+lantern_client_start_pairing(client, &options, &pairing, &error);
+```
+
+- `lantern_client_start_pairing()` asks a server that requires something for a code only with `agreed`
+  (`LANTERN_ERROR_USAGE` without it, and nothing is sent), and not at all one that requires what this library does not
+  know. A line shown as made is no agreement: nothing is agreed to before the act that closes the screen.
+- **While the code is shown**, each poll moves `lantern_pairing_get_stage()` (`WAITING`, then `SEEN` once someone gave
+  the code on the server's page; then how it ended) and `lantern_pairing_get_left()`, the seconds left, counted by a
+  clock that does not jump. `lantern_read_pairing_state()` reads one answer alone, for an app that polls by itself.
+- **A device held** to what the server requires gets `403` `LANTERN_CODE_AGREEMENT_REQUIRED` everywhere but the
+  handshake, the account and telemetry. `lantern_client_get_held()` says so, and `lantern_client_get_asks()` what the
+  server requires now: say which choice it is and where to agree again, and do not ask by itself (L-5.10-80).
+
+On a server, the same settings say it (`lantern_telemetry_settings`, [below](#telemetry-on-a-server)):
+
+```c
+settings.required.sections = LANTERN_TELEMETRY_SECTION_SYSTEM; /* no device without them */
+settings.required.uses     = LANTERN_TELEMETRY_USE_VIEW;
+settings.proposed.sections = LANTERN_TELEMETRY_SECTION_PLAY; /* offered as made */
+```
+
+A choice is required or proposed, never both, among what the server offers (`lantern_telemetry_settings_problem()`). A
+pairing whose `agreed` lacks a required use is refused (`403`), and a device whose telemetry does not hold what is
+required is held a day after it was paired, or from `held_from` for those paired before; `lantern_server_held_devices()`
+lists them. Your page calls `lantern_server_saw_pairing()` when someone gives a code, shows what the device's user
+agreed to (`lantern_waiting_pairing_get_agreed()`) and the time the console shows (`lantern_server_pairing_left()`). A
+store of yours keeps `lantern_pairing_info.agreed` with each pairing.
 
 ### On the server
 

@@ -2005,6 +2005,67 @@ LANTERN_API lantern_status lantern_server_refuse_pairing(
     return *done ? LANTERN_OK : LANTERN_ABSENT;
 }
 
+LANTERN_API lantern_telemetry_choices lantern_waiting_pairing_get_agreed(
+    const lantern_waiting_pairing* pairing)
+{
+    if (pairing == nullptr)
+        return {};
+    return { bits_of(pairing->pairing.agreed.sections), bits_of(pairing->pairing.agreed.uses) };
+}
+
+LANTERN_API lantern_status lantern_server_saw_pairing(
+    const lantern_server* server, lantern_str code, lantern_error* error)
+{
+    if (server == nullptr || (code.size > 0 && code.data == nullptr))
+        return usage(error, "server and code are required");
+    auto done
+        = server->server.saw_pairing(std::string_view(code.data == nullptr ? "" : code.data, code.size));
+    if (!done)
+        return fail(error, done.error());
+    ok(error);
+    return *done ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API lantern_status lantern_server_pairing_left(
+    const lantern_server* server, lantern_str code, uint32_t* seconds, lantern_error* error)
+{
+    if (server == nullptr || seconds == nullptr || (code.size > 0 && code.data == nullptr))
+        return usage(error, "server, code and seconds are required");
+    auto left
+        = server->server.pairing_left(std::string_view(code.data == nullptr ? "" : code.data, code.size));
+    if (!left)
+        return fail(error, left.error());
+    ok(error);
+    if (!*left)
+        return LANTERN_ABSENT;
+    *seconds = **left;
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_server_held_devices(const lantern_server* server, lantern_str user,
+    const lantern_allocator* allocator, lantern_strings** ids, lantern_error* error)
+{
+    if (ids == nullptr)
+        return usage(error, "ids is NULL");
+    *ids = nullptr;
+    if (server == nullptr || (user.size > 0 && user.data == nullptr))
+        return usage(error, "server is required");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const lantern::Allocator memory(resource.get());
+    auto held = server->server.held_devices(
+        std::string_view(user.data == nullptr ? "" : user.data, user.size), memory);
+    if (!held)
+        return fail(error, held.error());
+    lantern::Vector<lantern::String> found { memory };
+    for (const lantern::PairedDevice& device : *held)
+        found.emplace_back(device.id);
+    *ids = reinterpret_cast<lantern_strings*>(
+        box_new<lantern::Vector<lantern::String>>(resource.get(), std::move(found)));
+    return ok(error);
+}
+
 LANTERN_API lantern_status lantern_server_revoke_device(
     const lantern_server* server, const char* id, lantern_error* error)
 {

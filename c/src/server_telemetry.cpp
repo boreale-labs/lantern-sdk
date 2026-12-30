@@ -91,6 +91,17 @@ lantern::Result<lantern::TelemetrySettings> lantern_c::telemetry_settings_of(
         out.rankings = *rankings;
     for (const lantern_ranked_game& game : std::span(given.unranked, given.unranked_count))
         out.unranked.emplace_back(text(game.platform), text(game.title_id));
+    const auto required_sections = sections_of(given.required.sections);
+    const auto required_uses     = uses_of(given.required.uses);
+    const auto proposed_sections = sections_of(given.proposed.sections);
+    const auto proposed_uses     = uses_of(given.proposed.uses);
+    if (!required_sections || !required_uses || !proposed_sections || !proposed_uses)
+        return lantern::fail(lantern::Category::usage,
+            "required or proposed: a section or a use that is not one of LANTERN_*");
+    out.required = { *required_sections, *required_uses };
+    out.proposed = { *proposed_sections, *proposed_uses };
+    if (given.has_held_from)
+        out.held_from = given.held_from;
     return out;
 }
 
@@ -119,6 +130,10 @@ struct lantern_kept_telemetry_settings
         given.rankings              = bits_of(settings.rankings);
         given.unranked              = unranked.data();
         given.unranked_count        = unranked.size();
+        given.required      = { bits_of(settings.required.sections), bits_of(settings.required.uses) };
+        given.proposed      = { bits_of(settings.proposed.sections), bits_of(settings.proposed.uses) };
+        given.has_held_from = settings.held_from.has_value();
+        given.held_from     = settings.held_from.value_or(0);
     }
 };
 

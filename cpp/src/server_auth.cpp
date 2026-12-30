@@ -517,8 +517,8 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     auto bound = read_document<PairingRequest>(prepared->text, known_schema, prepared->options,
         [](BindContext& c, PairingRequest& value) { return bind(c, value); });
     if (!bound || !*bound)
-        return std::unexpected(
-            bad_request(state, "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}."));
+        return std::unexpected(bad_request(
+            state, "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}."));
     const PairingRequest& doc = **bound;
 
     const auto device = device_name_of(state, doc.device);

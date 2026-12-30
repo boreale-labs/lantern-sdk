@@ -239,8 +239,8 @@ Result<std::optional<std::uint32_t>> Server::pairing_left(std::string_view code)
         return std::unexpected(entry.error());
     if (!*entry)
         return std::optional<std::uint32_t> {};
-    const std::int64_t left
-        = std::clamp<std::int64_t>((*entry)->expires - now, 0, static_cast<std::int64_t>(state.pairing_expires));
+    const std::int64_t left = std::clamp<std::int64_t>(
+        (*entry)->expires - now, 0, static_cast<std::int64_t>(state.pairing_expires));
     return std::optional<std::uint32_t>(static_cast<std::uint32_t>(left));
 }
 
