@@ -239,6 +239,26 @@ public sealed class HostileTests : IDisposable
     }
 
     [Fact]
+    public async Task APairingStateThatCannotBeIsReadAsWaitingOnTheDevicesOwnCount()
+    {
+        // L-5.2-19, L-5.2-20: a time beyond a code's life, a negative one, a text, a state of 64 KiB, what is not JSON, an
+        // array, a megabyte: each read as waiting, on the device's own count; then an end the server names wrongly
+        var h = await Scenario("pairing-state");
+        var client = ClientOf(h);
+        var pairing = await client.PairAsync("Lea's console", Scopes, new PairOptions { Bearer = true });
+        var shown = new List<PairingProgress>();
+        pairing.OnProgress = shown.Add;
+        var gone = await Assert.ThrowsAsync<ProblemException>(() => client.WaitForPairingAsync(pairing, wait: (_, _) => Task.CompletedTask));
+        Assert.Equal(ProblemKind.Gone, gone.Kind);
+        Assert.Equal([.. Enumerable.Repeat("waiting", 7), "ended"], shown.Select(p => p.State));
+        Assert.All(shown.Take(7), p => Assert.InRange(p.Left ?? -1, 590, 600));
+        Assert.Null(shown[^1].Left);
+        Assert.Equal("ended", pairing.State);
+        var seen = await h.WaitForAsync(10);
+        Assert.Equal(8, seen.Count(r => r.Path == "/api/lantern/v1/pairing/p_hostile"));
+    }
+
+    [Fact]
     public async Task AChunkSizeBeyondTheBoundIsRefusedWhereItIsReadAndNoChunkIsSent()
     {
         // SPEC.md § 13: 16 MiB at most; the server announces 1 TiB, in the start and in the HEAD.
@@ -524,7 +544,7 @@ public sealed class HostileTests : IDisposable
         Assert.NotEmpty(listed);
 
         // Those that some languages do not have yet, and that have their test here, are listed with --all
-        string[] awaited = ["later-for-ever", "maintenance-hostile", "message-image", "queue-hostile", "sources-hostile"];
+        string[] awaited = ["later-for-ever", "maintenance-hostile", "message-image", "pairing-state", "queue-hostile", "sources-hostile"];
         var all = await ListedAsync("--all");
         Assert.All(awaited, n => Assert.Contains(n, all));
 

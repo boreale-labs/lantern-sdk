@@ -25,10 +25,10 @@ public sealed class ServerTelemetryTests
 
     private static TelemetryKey KeyOf(string console, string user = "lea") => new(user, console, Shelf);
 
-    private static JsonArray List(params string[] words) => new([.. words.Select(w => (JsonNode?)w)]);
+    internal static JsonArray List(params string[] words) => new([.. words.Select(w => (JsonNode?)w)]);
 
     /// <summary>The usual document, changed.</summary>
-    private static JsonObject Doc(Action<JsonObject>? change = null)
+    internal static JsonObject Doc(Action<JsonObject>? change = null)
     {
         var doc = new JsonObject
         {

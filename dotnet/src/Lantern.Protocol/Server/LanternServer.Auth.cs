@@ -148,6 +148,7 @@ public sealed partial class LanternServer
             RatingCap = Ratings.StricterCap(record.RatingCap, account.RatingCap),
             DeviceId = record.Id,
             Device = record.Device,
+            Paired = record.Created,
         };
     }
 

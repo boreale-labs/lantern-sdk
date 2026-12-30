@@ -29,6 +29,12 @@ public sealed record PendingPairing(
     /// <summary>The client's name and version, as it says them (SPEC.md § 5.2): to show, trusted for nothing.</summary>
     public ClientApp? App { get; init; }
 
+    /// <summary>The choices the server requires that the device's user agreed to (SPEC.md § 5.10): shown to who approves.</summary>
+    public IReadOnlyList<string> Agreed { get; init; } = [];
+
+    /// <summary>Whether someone gave its code on the server's side, and decides: the state <c>seen</c> of its polls (L-5.2-19).</summary>
+    public bool Seen { get; init; }
+
     // The code is what a person approves a device by: it is kept out of logs and debugger output.
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -112,6 +118,55 @@ public sealed partial class LanternServer
             }
 
             return found;
+        }
+    }
+
+    /// <summary>
+    /// Someone gave the code of the pairing <paramref name="id"/> on the server's side, and decides: its polls say
+    /// <c>seen</c> from now, and nothing of who they are nor from where (L-5.2-19). Call it where the application's own
+    /// approval page shows the pairing to a signed-in user; the page at <c>auth.pair_path</c> does. Whether one was waiting.
+    /// </summary>
+    public bool SawPairing(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        if (_gate is not { } gate)
+        {
+            return false;
+        }
+
+        lock (gate.Table)
+        {
+            gate.Table.Purge(Now());
+            var entry = gate.Table.Entries.Values.FirstOrDefault(e => e.Id == id && e.Phase is Waiting);
+            if (entry is null)
+            {
+                return false;
+            }
+
+            entry.Seen = true;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// The seconds left to the code of the pairing <paramref name="id"/>, for a server's page to show the same time as the
+    /// device; <c>null</c> when none waits.
+    /// </summary>
+    public int? PairingLeft(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        if (_gate is not { } gate)
+        {
+            return null;
+        }
+
+        lock (gate.Table)
+        {
+            var now = Now();
+            gate.Table.Purge(now);
+            return gate.Table.Entries.Values.FirstOrDefault(e => e.Id == id && e.Phase is Waiting) is { } entry
+                ? gate.Table.Left(entry, now)
+                : null;
         }
     }
 
@@ -349,6 +404,17 @@ public sealed partial class LanternServer
                 "This server binds every token to a device key: send one (key: {alg: ed25519, public_key}, SPEC.md § 5.4).");
         }
 
+        List<string>? said = null;
+        if (raw.TryGetProperty("agreed", out var agreed) && agreed.ValueKind != JsonValueKind.Null)
+        {
+            if (agreed.ValueKind != JsonValueKind.Array || agreed.EnumerateArray().Any(c => c.ValueKind != JsonValueKind.String))
+            {
+                throw ServerProblemException.BadRequest("agreed is the list of the choices this server requires that the device's user agreed to (SPEC.md § 5.10).");
+            }
+
+            said = [.. agreed.EnumerateArray().Select(c => c.GetString()!)];
+        }
+
         var from = Unmap(request.Remote);
         var now = Now();
         var table = gate.Table;
@@ -361,6 +427,15 @@ public sealed partial class LanternServer
                 throw ServerProblemException.SlowDown(wait, "Too many pairing requests from this address.");
             }
         }
+
+        // Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
+        var required = _telemetry?.Settings.Required ?? [];
+        if (_telemetry?.Lacking(said).Count > 0)
+        {
+            throw AgreementRequired("This server only pairs a device whose user agreed to what it requires.");
+        }
+
+        List<string> accepted = [.. required.Where(c => said?.Contains(c) == true)];
 
         Redeemed? invited = null;
         if (raw.TryGetProperty("invitation", out var invitation) && invitation.ValueKind != JsonValueKind.Null)
@@ -432,7 +507,7 @@ public sealed partial class LanternServer
 
             poll = "p_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 24));
             id = "pr_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 9));
-            table.Entries[poll] = new Entry(id, code, device, wanted, key, phase, now, now + table.Expires, app);
+            table.Entries[poll] = new Entry(id, code, device, wanted, key, phase, now, now + table.Expires, app) { Agreed = accepted };
         }
 
         if (invited is null)
@@ -528,12 +603,16 @@ public sealed partial class LanternServer
 
         Entry entry;
         Phase phase;
+        PairingState state;
         lock (table)
         {
             var now = Now();
             table.Purge(now);
             entry = table.Entries.GetValueOrDefault(poll)
-                ?? throw ServerProblemException.Gone("Refused, expired, already collected or unknown.");
+                ?? throw new ServerProblemException(410, "gone", "Refused, expired, already collected or unknown.")
+                {
+                    Pairing = table.Ended.GetValueOrDefault(poll).How, // for as long as a code lives (L-5.2-20)
+                };
 
             // `interval` counts from the last poll answered, never from one refused (L-5.2-15): a client that waits
             // Retry-After, the time left, is answered.
@@ -549,12 +628,19 @@ public sealed partial class LanternServer
             {
                 table.Entries.Remove(poll);
             }
+
+            if (phase is Refused)
+            {
+                table.End(poll, "refused", now);
+            }
+
+            state = new PairingState { Schema = Documents.Schema, State = entry.Seen ? "seen" : "waiting", Expires = table.Left(entry, now) };
         }
 
         switch (phase)
         {
             case Refused:
-                throw new ServerProblemException(410, "gone", "The user refused this device.", "Pairing refused");
+                throw new ServerProblemException(410, "gone", "The user refused this device.", "Pairing refused") { Pairing = "refused" };
             case Approved approved:
                 await approved.Stored.ConfigureAwait(false);
                 var lifetime = gate.Auth.TokenLifetime;
@@ -573,10 +659,10 @@ public sealed partial class LanternServer
                 reply.Headers.Set("Cache-Control", "no-store");
                 return reply;
             default:
-                var waiting = new Headers();
-                waiting.Set("Cache-Control", "no-store");
-                waiting.Set("Content-Length", "0");
-                return new ServerReply(202, waiting);
+                // While it waits: where it stands, and the seconds left (L-5.2-19)
+                var waiting = JsonReply(request, 202, state.ToJson());
+                waiting.Headers.Set("Cache-Control", "no-store");
+                return waiting;
         }
     }
 
@@ -678,6 +764,16 @@ public sealed partial class LanternServer
                 body.Append(CultureInfo.InvariantCulture, $"<dt>Device key</dt><dd>{HtmlEscape(fingerprint)}</dd>");
             }
 
+            if (found.Agreed.Count > 0)
+            {
+                body.Append(CultureInfo.InvariantCulture, $"<dt>Its user agreed to share, as this server requires</dt><dd>{HtmlEscape(string.Join(", ", found.Agreed))}</dd>");
+            }
+
+            if (PairingLeft(found.Id) is { } left)
+            {
+                body.Append(CultureInfo.InvariantCulture, $"<dt>The code ends in</dt><dd>{left} seconds</dd>");
+            }
+
             body.Append("</dl>");
         }
         else if (looked)
@@ -696,6 +792,7 @@ public sealed partial class LanternServer
 
         if (account is not null && found is not null)
         {
+            SawPairing(found.Id); // the device says that someone decides (L-5.2-19)
             var held = (await gate.Auth.Accounts.AccountAsync(account, ct).ConfigureAwait(false))?.Scopes ?? [];
             var token = _forms.Seal("a", new JsonObject { ["p"] = found.Id, ["a"] = account, ["t"] = Now() });
             body.Append(CultureInfo.InvariantCulture, $"<p>Signed in as <b>{HtmlEscape(account)}</b>. Opening this page approved nothing.</p><form method=\"post\"><input type=\"hidden\" name=\"form\" value=\"{HtmlEscape(token)}\"><fieldset><legend>Let this device use</legend>");
@@ -873,6 +970,12 @@ public sealed partial class LanternServer
 
         public long? Polled { get; set; }
 
+        /// <summary>What the device's user agreed to of what the server requires (SPEC.md § 5.10).</summary>
+        public IReadOnlyList<string> Agreed { get; init; } = [];
+
+        /// <summary>Whether someone gave its code on the server's side (L-5.2-19).</summary>
+        public bool Seen { get; set; }
+
         public PendingPairing View() => new(
             Id,
             PairingText.Shown(Code),
@@ -883,6 +986,8 @@ public sealed partial class LanternServer
             Until)
         {
             App = App,
+            Agreed = Agreed,
+            Seen = Seen,
         };
     }
 
@@ -965,12 +1070,36 @@ public sealed partial class LanternServer
 
         public int Expires { get; } = auth.PairExpires;
 
+        /// <summary>Poll address: how the pairing ended, and until when that is remembered, for its 410 (L-5.2-20).</summary>
+        public Dictionary<string, (string How, long Until)> Ended { get; } = new(StringComparer.Ordinal);
+
         public void Purge(long now)
         {
-            foreach (var key in Entries.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList())
+            foreach (var (key, entry) in Entries.Where(e => e.Value.Until <= now).ToList())
             {
                 Entries.Remove(key);
+                if (entry.Phase is not Approved)
+                {
+                    End(key, entry.Phase is Refused ? "refused" : "expired", now); // a token never collected says nothing
+                }
+            }
+
+            foreach (var key in Ended.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList())
+            {
+                Ended.Remove(key);
             }
         }
+
+        /// <summary>Remembers for a code's life how a pairing ended; never one that was collected.</summary>
+        public void End(string poll, string how, long now)
+        {
+            if (Ended.Count < PendingLimit)
+            {
+                Ended[poll] = (how, now + Expires);
+            }
+        }
+
+        /// <summary>The seconds left to a pairing's code.</summary>
+        public int Left(Entry entry, long now) => (int)Math.Clamp(entry.Until - now, 0, Expires);
     }
 }
