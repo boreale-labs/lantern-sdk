@@ -1,21 +1,22 @@
-# A release of the SDK (RELEASING.md): started by the GitHub release
-# release-please creates (release-please.yml), or by hand for a tag. Each
+# A release of the SDK (RELEASING.md): started by release-please.yml for the
+# tag of the draft release it made, or by hand for a tag. Each
 # language's files are built from the tag, reproducibly
 # (tools/release_build.sh), with their SBOMs; then every file is attested
 # (SLSA build provenance, and the SBOMs linked to what they describe),
-# listed in SHA256SUMS and attached to the release, whose notes are laid out
-# by language; then the Python package goes to PyPI, the TypeScript one to
+# listed in SHA256SUMS and attached to the draft, whose notes are laid out by
+# language, and the release is published: its files and its tag are then locked
+# (immutable releases). Then the Python package goes to PyPI, the TypeScript one to
 # npm, the Dart one to pub.dev and the C# ones to NuGet, each by trusted publishing (OIDC: no token kept). Nothing here runs
 # before a release exists.
 name: release
 
+# Not on "release: published": a draft triggers nothing, and pub.dev takes
+# only a push or a workflow_dispatch event.
 on:
-  release:
-    types: [ published ]
   workflow_dispatch:
     inputs:
       tag:
-        description: "The release's tag (vX.Y.Z), the one chosen above in 'Use workflow from': its files built, attested and attached again"
+        description: "The release's tag (vX.Y.Z), the one chosen above in 'Use workflow from': its files built and attested, and attached while the release is a draft"
         required: true
         type: string
       publish:
@@ -28,11 +29,11 @@ permissions:
 
 # One run a release at a time; never one cancelled halfway through publishing
 concurrency:
-  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 env:
-  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  TAG: ${{ inputs.tag }}
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   NPM_CONFIG_FUND: "false"
   NPM_CONFIG_AUDIT: "false"
@@ -55,7 +56,7 @@ jobs:
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG is not a version tag (vX.Y.Z)"; exit 1; }
           # By hand, from the tag itself (Use workflow from: Tags), so that the
-          # attestations name the tag as their source, as the release's do
+          # attestations name the tag as their source
           if [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
             echo "::error::run this workflow from the tag $TAG, not from $GITHUB_REF"
             exit 1
@@ -192,7 +193,8 @@ jobs:
           path: dist/
           if-no-files-found: error
 
-  # Every file attested, listed and attached; the notes laid out by language
+  # Every file attested, listed and attached; the notes laid out by language;
+  # then the release published
   attest:
     name: attest and attach
     needs: [ meta, python, npm, dart, dotnet, native ]
@@ -272,17 +274,36 @@ jobs:
         with:
           subject-path: dist/lantern-c-${{ env.VERSION }}-linux-x86_64.tar.gz
           sbom-path: dist/lantern-c-${{ env.VERSION }}.cdx.json
-      # The release exists (release-please made it with the tag): the files
-      # are added to it, a run again replacing its own; then its notes, by
-      # language, from CHANGELOG.md and .github/release-notes/X.Y.Z.md
-      - name: Attach to the release, and its notes
+      # release-please made the release as a draft, with the tag: the files are
+      # added to it, a run again replacing its own; then its notes, by language,
+      # from CHANGELOG.md and .github/release-notes/X.Y.Z.md; then it is
+      # published, and takes no other file. A run again on a published release
+      # (a registry that failed) attaches nothing, and goes on to the
+      # registries only if the packages built are the ones the release holds.
+      - name: Attach to the release, its notes, and publish it
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+            gh release download "$TAG" --pattern SHA256SUMS --dir "$RUNNER_TEMP/released"
+            for f in dist/*.whl dist/*.tar.gz dist/*.tgz dist/*.nupkg; do
+              # The native and source archives go to no registry, and depend on the runner's compiler
+              case "${f#dist/}" in lantern-cpp-*|lantern-c-*|lantern-sdk-*) continue ;; esac
+              line=$(grep -F "  ${f#dist/}" dist/SHA256SUMS)
+              grep -qxF "$line" "$RUNNER_TEMP/released/SHA256SUMS" \
+                || { echo "::error::${f#dist/} is not the file of the published release $TAG"; exit 1; }
+            done
+            echo "$TAG is published already, its files stay as they are" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           gh release upload "$TAG" --clobber dist/*
           python3 tools/release_notes.py "$VERSION" --sums dist/SHA256SUMS > "$RUNNER_TEMP/notes.md"
-          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
+          # The latest, unless a newer one came out meanwhile
+          newest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName' \
+            | { cat; echo "$TAG"; } | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then latest=true; else latest=false; fi
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --draft=false --latest="$latest"
           {
             echo "## Lantern SDK $VERSION"
             echo
@@ -297,7 +318,7 @@ jobs:
   pypi:
     name: publish to PyPI
     needs: [ meta, attest ]
-    if: github.repository == 'boreale-labs/lantern-sdk' && (github.event_name == 'release' || inputs.publish)
+    if: github.repository == 'boreale-labs/lantern-sdk' && inputs.publish
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment:
@@ -329,7 +350,7 @@ jobs:
   npm-publish:
     name: publish to npm
     needs: [ meta, attest ]
-    if: github.repository == 'boreale-labs/lantern-sdk' && (github.event_name == 'release' || inputs.publish)
+    if: github.repository == 'boreale-labs/lantern-sdk' && inputs.publish
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment:
@@ -374,7 +395,7 @@ jobs:
   pub:
     name: publish to pub.dev
     needs: [ meta, attest ]
-    if: github.repository == 'boreale-labs/lantern-sdk' && (github.event_name == 'release' || inputs.publish)
+    if: github.repository == 'boreale-labs/lantern-sdk' && inputs.publish
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment:
@@ -435,7 +456,7 @@ jobs:
   nuget:
     name: publish to NuGet
     needs: [ meta, attest ]
-    if: github.repository == 'boreale-labs/lantern-sdk' && (github.event_name == 'release' || inputs.publish)
+    if: github.repository == 'boreale-labs/lantern-sdk' && inputs.publish
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment:

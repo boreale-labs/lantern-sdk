@@ -63,7 +63,8 @@ version: they follow the C API's own policy (`c/README.md`).
    green if every library under `library/` is on a `vX.Y.Z` tag
    (`tools/release_pins.py`).
 3. Merging that pull request creates the tag `vX.Y.Z` and its GitHub
-   release, which starts **`release.yml`**:
+   release, as a **draft**; `release-please.yml` then starts
+   **`release.yml`** from the tag:
    - `meta`: the tag is a version, and every language states it;
    - `python`: the sdist and the wheel, built without isolation with the
      tools pinned by hash in `tools/release-requirements.txt`, and their
@@ -93,8 +94,10 @@ version: they follow the C API's own policy (`c/README.md`).
      the library, doctest for its tests only);
    - `attest`: `SHA256SUMS`, then GitHub's attestations, signed through
      Sigstore: SLSA build provenance for every file, and each SBOM linked
-     to the files it describes; the files attached to the release, and its
-     notes rewritten by language (`tools/release_notes.py`);
+     to the files it describes; the files attached to the draft, its notes
+     rewritten by language (`tools/release_notes.py`), and the release
+     published: its files and its tag are then locked (immutable releases),
+     so a wrong file is fixed by the next version;
    - `pypi`: the sdist and the wheel published to PyPI by trusted publishing
      (OIDC), with their PEP 740 attestations, in the `pypi` environment;
    - `npm-publish`: the tarball published to npm with its provenance, by
@@ -140,8 +143,10 @@ has the footer `Release-As: X.Y.Z`.
 
 A failed run: re-run the failed jobs from the Actions tab. Or start
 `release.yml` by hand (*Run workflow*, from the tag: *Use workflow from ›
-Tags › vX.Y.Z*, and the same tag below): the files are built,
-attested and attached again; with **publish**, PyPI, npm, pub.dev and NuGet too (they
+Tags › vX.Y.Z*, and the same tag below): the files are built and
+attested again, and attached while the release is still a draft (once it is
+published, its files stay, and the run stops if a package differs from them);
+with **publish**, PyPI, npm, pub.dev and NuGet too (they
 refuse a version they already have, or skip it, so only the missing one goes out).
 
 ## Reproducing
@@ -178,8 +183,8 @@ What the maintainer does once, before the first release, in this order.
    `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY` (or the
    organisation's). Without them `release-please.yml` fails. A ruleset that
    protects `v*` tags lists the app as a bypass.
-   Releases are not made immutable (*Settings › General*): the files are
-   attached after release-please has published the release.
+   Releases are immutable (*Settings › General*): release-please makes a
+   draft, and `release.yml` publishes it once the files are attached.
 2. **The environments**, in *Settings › Environments*: `pypi`, `npm`, `pub` and `nuget`,
    each limited to the tags `v*` (*Deployment branches and tags*), with
    the maintainer as required reviewer if each publication should wait for
@@ -209,8 +214,9 @@ What the maintainer does once, before the first release, in this order.
    it to a verified publisher, if there is one.
 7. **pub.dev, after the first version**: in the package's *Admin ›
    Automated publishing*, *Enable publishing from GitHub Actions*:
-   repository `boreale-labs/lantern-sdk`, tag pattern `v{{version}}`, and
-   *Require GitHub Actions environment*: `pub`. Then log out
+   repository `boreale-labs/lantern-sdk`, tag pattern `v{{version}}`,
+   *Enable publishing from `workflow_dispatch` events* (`release.yml` is
+   started that way), and *Require GitHub Actions environment*: `pub`. Then log out
    (`dart pub token remove`, and revoke the access at
    <https://myaccount.google.com/permissions>) and delete the
    `PUB_CREDENTIALS` secret: the next releases publish by OIDC alone.
