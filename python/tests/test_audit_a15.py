@@ -116,8 +116,6 @@ def test_dnssd_advertisements_are_bounded() -> None:
 
 
 def test_gather_stops_at_a_maximum_of_replies(monkeypatch: pytest.MonkeyPatch) -> None:
-    import select as select_module
-
     from lantern import discovery
 
     class Sock:
@@ -131,7 +129,17 @@ def test_gather_stops_at_a_maximum_of_replies(monkeypatch: pytest.MonkeyPatch) -
             self.n += 1
             return b"x", (f"10.0.{self.n // 256}.{self.n % 256}", 1)
 
-    monkeypatch.setattr(select_module, "select", lambda r, w, x, t: (r, [], []))
+    class Ready:
+        def __enter__(self) -> Ready:
+            return self
+
+        def __exit__(self, *a: object) -> None: ...
+        def register(self, *a: object) -> None: ...
+
+        def select(self, timeout: float) -> list[bool]:
+            return [True]
+
+    monkeypatch.setattr(discovery, "Selector", Ready)
     got = discovery._gather(
         b"q",
         ["10.0.0.255"],

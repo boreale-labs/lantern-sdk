@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
-import select
+import logging
+import selectors
 import socket
 import threading
 from collections.abc import Callable
@@ -26,6 +27,14 @@ LAN_PREFIX = 24
 LIMITED_BROADCAST = "255.255.255.255"
 
 Handler = Callable[[bytes, tuple[str, int], socket.socket], None]
+
+# Not `select()`, which cannot watch a descriptor numbered 1024 or more, what a loaded server hands out. `poll()`
+# takes any number and, unlike epoll and kqueue, no descriptor of its own, so none left does not stop it. Windows
+# has only `select()`, which counts sockets and not their numbers.
+Selector: type[selectors.BaseSelector] = getattr(selectors, "PollSelector", selectors.SelectSelector)
+# Seconds before listening again after an error, doubling up to the last one.
+_RETRY, _RETRY_MOST = 0.1, 30.0
+_LOG = logging.getLogger("lantern")
 
 
 def lan_address() -> str:
@@ -98,19 +107,38 @@ class UdpListeners:
         self._thread.start()
 
     def _loop(self) -> None:
+        pause = _RETRY
         while not self._stop.is_set():
             try:
-                ready, _, _ = select.select(self.sockets, [], [], 0.25)
+                with Selector() as selector:
+                    for sock in self.sockets:
+                        selector.register(sock, selectors.EVENT_READ)
+                    while not self._stop.is_set():
+                        ready = selector.select(0.25)
+                        pause = _RETRY
+                        for key, _ in ready:
+                            self._receive(key.fileobj)  # type: ignore[arg-type]
             except (OSError, ValueError):
-                return  # closed
-            for sock in ready:
-                try:
-                    data, source = sock.recvfrom(self._size)
-                except OSError:
-                    continue
-                if sock is self._limited and ipaddress.ip_address(source[0]) not in self._network:
-                    continue  # heard on another interface
-                self._handler(data, source, sock)
+                if self._stop.is_set():
+                    return  # closed
+                if any(sock.fileno() < 0 for sock in self.sockets):
+                    _LOG.exception("UDP port %d: stopped listening, a socket was closed", self.port)
+                    return
+                _LOG.exception("UDP port %d: listening failed, again in %.1f s", self.port, pause)
+                self._stop.wait(pause)
+                pause = min(pause * 2, _RETRY_MOST)
+
+    def _receive(self, sock: socket.socket) -> None:
+        try:
+            data, source = sock.recvfrom(self._size)
+        except OSError:
+            return
+        if sock is self._limited and ipaddress.ip_address(source[0]) not in self._network:
+            return  # heard on another interface
+        try:
+            self._handler(data, source, sock)
+        except Exception:  # noqa: BLE001 - one datagram, from anyone, must not end the listening
+            _LOG.exception("UDP port %d: a datagram was not answered", self.port)
 
     def close(self) -> None:
         self._stop.set()
