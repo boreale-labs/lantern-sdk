@@ -40,6 +40,10 @@ type Problem struct {
 	Maintenance *lantern.Maintenance
 	// Queue is where the caller's device stands, for the code `queued` (SPEC.md § 25.1).
 	Queue *lantern.QueuePlace
+	// Asks is what the server asks for, as its handshake gives it, for the code `agreement_required` (SPEC.md § 5.10).
+	Asks *lantern.Asks
+	// Pairing is how a pairing ended, `refused` or `expired`, for the 410 of its poll address (SPEC.md § 5.2).
+	Pairing string
 }
 
 // NewProblem is an error with status and code, and detail for people.
@@ -78,6 +82,16 @@ func (p *Problem) Document() lantern.Problem {
 	if p.Detail != "" {
 		detail := p.Detail
 		doc.Detail = &detail
+	}
+	if p.Code == "agreement_required" {
+		doc.Asks = p.Asks
+		if doc.Asks == nil {
+			doc.Asks = &lantern.Asks{}
+		}
+	}
+	if p.Pairing != "" {
+		pairing := p.Pairing
+		doc.Pairing = &pairing
 	}
 	return doc
 }

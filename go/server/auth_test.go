@@ -164,9 +164,11 @@ func TestPairingFlow(t *testing.T) {
 	f.signed(other, "", "GET", code.Poll, nil, 0, "").problem(t, 401, "signature_invalid")
 	clk.advance(10 * time.Second)
 	res = f.signed(key, "", "GET", code.Poll, nil, 0, "")
-	if res.StatusCode != 202 || len(res.body) != 0 || res.Header.Get("Cache-Control") != "no-store" {
+	if res.StatusCode != 202 || string(res.body) != `{"schema":1,"state":"waiting","expires":590}` || res.Header.Get("Cache-Control") != "no-store" ||
+		res.Header.Get("ETag") != "" {
 		t.Fatalf("poll while waiting: %d %q %v", res.StatusCode, res.body, res.Header)
 	}
+	res.valid(t, "pairing-state") // L-5.2-19
 
 	// Approved: for lea, with what she holds of what was asked for, a code typed with its dashes and case lost.
 	granted, err := f.s.Pairing().Approve(ctx, strings.ToLower(strings.ReplaceAll(code.Code, "-", " ")), "lea", server.ApproveOptions{

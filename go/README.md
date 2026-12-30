@@ -276,6 +276,58 @@ A server remembers `Options.NonceLimit` signed requests (200,000 unless told). O
 
 `Options.ClientAddr` replaces `TrustedProxies` for a proxy that says it otherwise. It must give the client's address, never the proxy's.
 
+### What a server asks for, and where a pairing stands
+
+A server's owner may **propose** a choice of telemetry, or **require** it (§ 5.10): its handshake says so to every caller in `asks`, before any token. Package `lantern` holds what a client does with it, and does no input or output:
+
+```go
+reads := []string{"system", "play"} // the sections this app can read on its console
+hello, err := c.Handshake(ctx)
+plan := lantern.PlanPairingOf(hello, reads)
+switch {
+case plan.Why == "older": // the server requires a choice that this version does not know: no pairing
+	say("This app is older than what this server asks: update it.")
+case plan.Screen != nil: // the server requires something: ask before the code
+	plan = plan.Answered(show(plan.Screen)) // the choices accepted; none when its user refused
+}
+if plan.Pair {
+	p, err := c.Pair(ctx, "Lea's console", []string{"library", "account"}, client.PairOptions{Agreed: plan.Agreed})
+	p.OnProgress = draw // draw(progress): the state and the seconds left
+	record, err := c.WaitForPairing(ctx, p, store)
+}
+```
+
+- `plan.Screen` names the lines: `Required`, marked and locked, under words that say that to refuse one is not to use this server and that refusing sends nothing; `Unread`, the required sections that this app does not read, which are not asked and are no refusal; `Proposed`, which may start at "Yes" and say that the server proposes them; `Optional`, which start at "No" as before; `HistoryDays` (`lantern.NoLimit`: without a limit; 0 without the line) and `RankingsAccounts`, to say on the lines of `history` and `rankings`. Nothing is agreed to before the act that closes the screen.
+- Where the server requires nothing, `plan.Screen` is nil and the app asks once paired, as before ([Telemetry](#telemetry)); what the server only proposes is then read with `lantern.ReadAsks(hello.Asks).Proposed`.
+- `PairOptions.Agreed` is sent only to a server that requires something. `Pair` gives a `*lantern.NotAgreedError` (`errors.Is(err, lantern.ErrNotAgreed)`), and sends nothing, when a required use is not in it (`Why` is `refused`) or when the server requires a choice that this version does not know (`older`): no code is asked for.
+- `lantern.ErrAgreementRequired` (403 `agreement_required`, a `lantern.ErrForbidden`) is a server's own refusal, at the pairing or later on any route when the device no longer shares what is required; the `*lantern.ProblemError`'s `Asks` is what it asks for. The app then calls nothing of that server but the handshake, the account's routes and telemetry, says which choice is required and where to agree again, and does not ask by itself. Before a required choice is stopped, say that the server requires it and that the app will no longer use that server.
+- `p.Progress()` is what to show under the code: `State` (`waiting`; `seen` once someone gave the code on the server's page; then `paired`, `refused`, `expired`, or `ended` when the server did not say which) and `Left`, the seconds left to the code, counted by a clock that does not jump from the last time the server said. An older server says neither: the state stays `waiting`, and the count starts from the code's own `expires`. At the end (`Over()`), stop, say which end it was and offer a new code: ask for none without that press.
+
+On the server's side, nothing is proposed nor required until its owner says so:
+
+```go
+srv, err := server.New(lib, server.Options{
+	Accounts:  accounts,
+	Telemetry: telemetry,
+	TelemetrySettings: server.TelemetrySettings{
+		Uses:     []string{"view", "statistics", "history"},
+		Required: []string{"system", "view"},     // no device uses the server without them
+		Proposed: []string{"play", "statistics"}, // a client may show them as chosen, saying that the server proposes them
+		HeldFrom: time.Date(2027, 1, 12, 0, 0, 0, 0, time.UTC), // the devices paired by then are held only from then
+	},
+})
+// myPairPage, once lea signed in and gave the code: the device then shows that someone decides
+waiting := srv.Pairing().ByCode(r.FormValue("code")) // waiting.Agreed: what its user agreed to; waiting.Left(time.Now()): the same count
+err = srv.Pairing().Saw(r.FormValue("code"))
+held, err := srv.HeldDevices(ctx, "") // for the server's own pages: the devices that no longer share what is required
+```
+
+- `Required` and `Proposed` name sections and uses that the server offers, none is in both, and `Required` holds one of `view`, `statistics`, `messages` and `rankings` at least; `server.New` and `SetSettings` refuse anything else. The handshake then gives `asks` to every caller, with or without a token.
+- A pairing request whose `agreed` lacks a required use gets `403` `agreement_required`, with `asks`, before an invitation is spent and without a code; a section never refuses one, since an app may not read it. `Pairing.Agreed` and the administration's list of pairings show what was agreed to.
+- A device that no longer meets what is required (an entry without a required use, or with a required section refused or stopped; no entry a day after it paired) is held: `403` `agreement_required` on every route but the handshake, the account's and telemetry's, until it sends a document that meets it again. Holding erases nothing and revokes nothing; a token without the scope `account`, which can send no entry, is never held, nor is a device paired by `HeldFrom` before that time. Give `HeldFrom` where a choice becomes required on a server that already has devices.
+- An app that does not know `asks` cannot pair with a server that requires something: its owner chose so. In European law a box ticked in advance is no consent, nor is one that access depends on: these are the owner's to decide, and to answer for.
+- A poll's `202` says where the pairing stands (`waiting`, then `seen` once `Saw` was called) and the seconds left to the code; the `410` of a pairing that was refused or that expired says which, for as long as a code lives, and one that was collected says nothing.
+
 ### Telemetry
 
 What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for it and once its user agreed, each section and each use on its own (§ 5.10). Package `lantern` holds the rules, with no input or output; the client sends nothing outside of them.

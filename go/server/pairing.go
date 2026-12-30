@@ -116,6 +116,18 @@ type Pairing struct {
 	Expires     time.Time
 	// App is the client's name and version, as it says them: shown to who approves, trusted for nothing.
 	App *lantern.ClientApp
+	// Agreed are the choices the server requires that the device's user agreed to (SPEC.md § 5.10), in the text's
+	// order: the approval page shows them to who approves.
+	Agreed []string
+	// Seen is whether someone gave its code on the server's side, and decides: the state `seen` of its polls
+	// (L-5.2-19).
+	Seen bool
+}
+
+// Left is the whole seconds left to the pairing's code at now, for a server's page to show the same time as the
+// device.
+func (p Pairing) Left(now time.Time) int {
+	return max(0, int(math.Ceil(p.Expires.Sub(now).Seconds())))
 }
 
 // ApproveOptions say what a user approved of a pairing.
@@ -154,20 +166,47 @@ type PairingDesk struct {
 	now      func() time.Time
 	mu       sync.Mutex
 	pending  map[string]*entry // by poll address
+	// ended is, by poll address, how a pairing ended and until when that is remembered, for its 410 (L-5.2-20).
+	ended map[string]ending
 	// paired is told of each device paired (the activity `signed_in`, SPEC.md § 5.8), under the desk's lock.
 	paired func(ctx context.Context, device Device)
 }
 
+// ending is how a pairing ended, `refused` or `expired`, and until when the desk remembers it.
+type ending struct {
+	how   string
+	until time.Time
+}
+
 func newPairingDesk(accounts Accounts, interval, expires int, lifetime time.Duration, now func() time.Time) *PairingDesk {
 	return &PairingDesk{accounts: accounts, interval: interval, expires: expires, lifetime: lifetime, now: now,
-		pending: map[string]*entry{}}
+		pending: map[string]*entry{}, ended: map[string]ending{}}
 }
 
 func (d *PairingDesk) purge(now time.Time) {
 	for poll, e := range d.pending {
 		if !e.until.After(now) {
 			delete(d.pending, poll)
+			switch e.state {
+			case "approved": // a token never collected says nothing
+			case "refused":
+				d.end(poll, "refused", now)
+			default:
+				d.end(poll, "expired", now)
+			}
 		}
+	}
+	for poll, e := range d.ended {
+		if !e.until.After(now) {
+			delete(d.ended, poll)
+		}
+	}
+}
+
+// end remembers for a code's life how a pairing ended; never one that was collected.
+func (d *PairingDesk) end(poll, how string, now time.Time) {
+	if len(d.ended) < pendingLimit {
+		d.ended[poll] = ending{how, now.Add(time.Duration(d.expires) * time.Second)}
 	}
 }
 
@@ -176,8 +215,8 @@ func randomText(prefix string, n int) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// start is a pairing waiting for its user.
-func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lantern.ClientApp) (*entry, *Problem) {
+// start is a pairing waiting for its user; agreed, what the device's user agreed to of what the server requires.
+func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lantern.ClientApp, agreed []string) (*entry, *Problem) {
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -201,7 +240,7 @@ func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lan
 	}
 	e := &entry{
 		Pairing: Pairing{ID: randomText("pr_", 9), Code: code, Device: device, Scopes: scopes, Bound: key != nil,
-			Fingerprint: keyFingerprint(key), Created: now.UTC(), Expires: now.Add(time.Duration(d.expires) * time.Second).UTC(), App: app},
+			Fingerprint: keyFingerprint(key), Created: now.UTC(), Expires: now.Add(time.Duration(d.expires) * time.Second).UTC(), App: app, Agreed: agreed},
 		poll: randomText("p_", 24), // 192 bits: whoever has it collects the token
 		key:  key, until: now.Add(time.Duration(d.expires) * time.Second), interval: d.interval, state: "pending",
 	}
@@ -226,7 +265,7 @@ func (d *PairingDesk) ByCode(typed string) *Pairing {
 	d.purge(d.now())
 	if e := d.byCode(typed); e != nil {
 		p := e.Pairing
-		p.Scopes = slices.Clone(p.Scopes)
+		p.Scopes, p.Agreed = slices.Clone(p.Scopes), slices.Clone(p.Agreed)
 		return &p
 	}
 	return nil
@@ -241,7 +280,7 @@ func (d *PairingDesk) Waiting() []Pairing {
 	for _, e := range d.pending {
 		if e.state == "pending" {
 			p := e.Pairing
-			p.Scopes = slices.Clone(p.Scopes)
+			p.Scopes, p.Agreed = slices.Clone(p.Scopes), slices.Clone(p.Agreed)
 			out = append(out, p)
 		}
 	}
@@ -294,8 +333,8 @@ func (d *PairingDesk) approveEntry(e *entry, account *User, opts ApproveOptions)
 
 // startInvited is a pairing approved at once by an invitation (SPEC.md § 5.5): its device collects its token at
 // its first poll.
-func (d *PairingDesk) startInvited(device string, scopes []string, key []byte, app *lantern.ClientApp, account *User, inv *Invitation) (*entry, *Problem) {
-	e, p := d.start(device, scopes, key, app)
+func (d *PairingDesk) startInvited(device string, scopes []string, key []byte, app *lantern.ClientApp, agreed []string, account *User, inv *Invitation) (*entry, *Problem) {
+	e, p := d.start(device, scopes, key, app, agreed)
 	if p != nil {
 		return nil, p
 	}
@@ -311,6 +350,30 @@ func (d *PairingDesk) byID(id string) *entry {
 			return e
 		}
 	}
+	return nil
+}
+
+// Saw says that someone gave this pairing's code on the server's side, and decides: its polls say `seen` from now,
+// and nothing of who they are nor from where (L-5.2-19). Call it where the approval page shows the pairing to a
+// signed-in user.
+func (d *PairingDesk) Saw(typed string) error {
+	return d.saw(func() *entry { return d.byCode(typed) })
+}
+
+// SawID is Saw for the pairing of this id (SPEC.md § 5.7).
+func (d *PairingDesk) SawID(id string) error {
+	return d.saw(func() *entry { return d.byID(id) })
+}
+
+func (d *PairingDesk) saw(find func() *entry) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.purge(d.now())
+	e := find()
+	if e == nil {
+		return ErrNoPairing
+	}
+	e.Seen = true
 	return nil
 }
 
@@ -359,35 +422,47 @@ func (d *PairingDesk) peek(poll string) []byte {
 	return nil
 }
 
-// poll answers a poll: the token's document once approved (given once), nil while waiting; a *Problem
-// 410 when refused, expired, collected or unknown, 429 when polled too fast. The interval is counted
-// from the last poll answered, never from one refused (L-5.2-15).
-func (d *PairingDesk) poll(ctx context.Context, poll string) (*lantern.PairingToken, *Problem, error) {
+// poll answers a poll: the token's document once approved (given once); while it waits, where the pairing stands,
+// `waiting`, then `seen` once someone gave the code (Saw), and the seconds left to the code (L-5.2-19); a *Problem
+// 410 when refused, expired, collected or unknown, 429 when polled too fast. The 410 of a pairing that was refused
+// or that expired says which in `pairing`, for as long as a code lives (L-5.2-20). The interval is counted from the
+// last poll answered, never from one refused (L-5.2-15).
+func (d *PairingDesk) poll(ctx context.Context, poll string) (*lantern.PairingToken, *lantern.PairingState, *Problem, error) {
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.purge(now)
 	e := d.pending[poll]
 	if e == nil {
-		return nil, NewProblem(410, "gone", "Refused, expired, already collected or unknown."), nil
+		p := NewProblem(410, "gone", "Refused, expired, already collected or unknown.")
+		p.Pairing = d.ended[poll].how
+		return nil, nil, p, nil
 	}
 	gap := time.Duration(float64(e.interval) * 0.8 * float64(time.Second))
 	if !e.polled.IsZero() && now.Sub(e.polled) < gap {
-		return nil, slowDown(gap-now.Sub(e.polled), "Poll every "+strconv.Itoa(e.interval)+" seconds."), nil
+		return nil, nil, slowDown(gap-now.Sub(e.polled), "Poll every "+strconv.Itoa(e.interval)+" seconds."), nil
 	}
 	e.polled = now
 	switch e.state {
 	case "refused":
 		delete(d.pending, poll)
-		return nil, NewProblem(410, "gone", "The user refused this device."), nil
+		d.end(poll, "refused", now)
+		p := NewProblem(410, "gone", "The user refused this device.")
+		p.Pairing = "refused"
+		return nil, nil, p, nil
 	case "approved":
 	default:
-		return nil, nil, nil
+		state := &lantern.PairingState{Schema: lantern.Schema, State: "waiting",
+			Expires: int64(max(0, min(d.expires, int(math.Ceil(e.until.Sub(now).Seconds())))))}
+		if e.Seen {
+			state.State = "seen"
+		}
+		return nil, state, nil, nil
 	}
 	token, device, err := d.accounts.Issue(ctx, e.user, e.Device, e.granted,
 		IssueOptions{Key: e.key, RatingCap: e.cap, Lifetime: d.lifetime, Invitation: e.invited, App: e.App})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	delete(d.pending, poll)
 	if d.paired != nil {
@@ -404,7 +479,7 @@ func (d *PairingDesk) poll(ctx context.Context, poll string) (*lantern.PairingTo
 		doc.Expires = &seconds
 	}
 	doc.RatingCap = e.cap
-	return doc, nil, nil
+	return doc, nil, nil, nil
 }
 
 // deviceKey reads a device's public key of a pairing request (SPEC.md § 5.4): 400 unless it is an
@@ -528,7 +603,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 	canonical, err := lantern.Canonical(raw)
 	var req lantern.PairingRequest
 	if err != nil || req.UnmarshalJSON(canonical) != nil {
-		return badRequest("A pairing request is {schema, device, scopes, key?, invitation?, app?}.")
+		return badRequest("A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}.")
 	}
 	device, p := deviceName(req.Device)
 	if p != nil {
@@ -556,6 +631,14 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 	addr, now := s.clientAddr(r), s.now()
 	if wait := s.pairLimit.hit(addr, now); wait > 0 {
 		return slowDown(wait, "Too many pairing requests from this address.")
+	}
+	var agreed []string
+	if s.telemetry != nil {
+		// Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
+		if len(s.telemetry.lacking(req.Agreed)) > 0 {
+			return s.agreementRequired("This server only pairs a device whose user agreed to what it requires.")
+		}
+		agreed = common(s.telemetry.Settings().Required, req.Agreed)
 	}
 	var inv *Invitation
 	if req.Invitation != nil { // a device with an invitation is approved at once (SPEC.md § 5.5)
@@ -594,9 +677,9 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 		if account == nil {
 			return Gone("This invitation is unknown, expired, revoked or used up.")
 		}
-		e, p = s.desk.startInvited(device, scopes, key, app, account, inv)
+		e, p = s.desk.startInvited(device, scopes, key, app, agreed, account, inv)
 	} else {
-		e, p = s.desk.start(device, scopes, key, app)
+		e, p = s.desk.start(device, scopes, key, app, agreed)
 	}
 	if p != nil {
 		return p
@@ -611,8 +694,8 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 	return nil
 }
 
-// handlePairPoll is GET <base>/v1/pairing/{poll}: 202 while the user has not decided, the token once
-// approved, 410 otherwise. A pairing with a key polls with requests signed by it, and the token is
+// handlePairPoll is GET <base>/v1/pairing/{poll}: 202 while the user has not decided, with where the pairing stands
+// and the seconds left (L-5.2-19), the token once approved, 410 otherwise. A pairing with a key polls with requests signed by it, and the token is
 // given to no other (L-5.4-11).
 func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) *Problem {
 	if _, p := query(r); p != nil {
@@ -624,26 +707,21 @@ func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) *Problem
 			return p
 		}
 	}
-	doc, p, err := s.desk.poll(r.Context(), poll)
+	doc, state, p, err := s.desk.poll(r.Context(), poll)
 	if err != nil {
 		return s.fail(r, err)
 	}
 	if p != nil {
 		return p
 	}
-	h := w.Header()
-	h.Set("Cache-Control", "no-store")
+	w.Header().Set("Cache-Control", "no-store")
 	if doc == nil {
-		setVary(h)
-		h.Set("Content-Length", "0")
-		w.WriteHeader(http.StatusAccepted)
+		s.writeJSON(w, r, http.StatusAccepted, state)
 		return nil
 	}
 	s.writeJSON(w, r, http.StatusOK, doc)
 	return nil
 }
-
-func setVary(h http.Header) { h.Set("Vary", "Authorization, Lantern-Platform, Accept-Language") }
 
 // approvalPage is the server's own approval step, minimal (SPEC.md § 5.2, § 5.3): it shows the short
 // fingerprint of the server's key next to the code asked, and approves nothing by itself (L-5.2-11).

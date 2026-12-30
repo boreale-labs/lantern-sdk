@@ -25,6 +25,7 @@ type caller struct {
 	scopes   []string
 	key      []byte
 	cap      *lantern.RatingCap
+	paired   time.Time // when its device paired: it is held to what the server requires by it (SPEC.md § 5.10)
 }
 
 // setupAccounts reads the options of tokens, pairing and signatures.
@@ -226,7 +227,8 @@ func (s *Server) account(r *http.Request) (*caller, *Problem) {
 	if device == nil || user == nil {
 		return nil, unauthorized("Unknown, revoked or expired token.", true)
 	}
-	c := &caller{state: "active", name: user.Name, device: device.Name, deviceID: device.ID, key: device.Key, cap: lantern.StricterCap(device.RatingCap, user.RatingCap)}
+	c := &caller{state: "active", name: user.Name, device: device.Name, deviceID: device.ID, key: device.Key, cap: lantern.StricterCap(device.RatingCap, user.RatingCap),
+		paired: device.Created}
 	if user.State == "frozen" || device.Suspended {
 		c.state = "frozen"
 	}
@@ -285,6 +287,65 @@ func (s *Server) allow(c *caller, family string) *Problem {
 		return NewProblem(403, "forbidden", "Permits are for a paired device whose token is bound to a key.")
 	}
 	return nil
+}
+
+// agreementRequired is the `403` of a pairing without what the server requires, and of a device that no longer meets
+// it, with `asks` as the handshake gives it (L-5.10-73, L-5.10-75).
+func (s *Server) agreementRequired(detail string) *Problem {
+	p := NewProblem(403, "agreement_required", detail+" An app that does not ask for it is older than this server: update it.")
+	p.Title = "Agreement required"
+	if s.telemetry != nil {
+		p.Asks = s.telemetry.Asks()
+	}
+	return p
+}
+
+// hold is the `403` of a held device (L-5.10-75), for every route but the handshake's, the account's (SPEC.md § 5.8)
+// and telemetry's: there its user sees what the server has, agrees again, erases it or signs out.
+func (s *Server) hold(r *http.Request, c *caller, rt route) *Problem {
+	switch rt.family {
+	case "pairing", "telemetry", "account", "account.read", "sign_out":
+		return nil
+	}
+	if rt.pattern[0] == "account" || s.telemetry == nil || c.name == "" || c.deviceID == "" || c.paired.IsZero() {
+		return nil
+	}
+	held, err := s.telemetry.Holds(r.Context(), c.name, c.deviceID, c.paired, slices.Contains(c.scopes, "account"))
+	if err != nil {
+		return s.fail(r, err)
+	}
+	if held {
+		return s.agreementRequired("This device no longer shares what this server requires.")
+	}
+	return nil
+}
+
+// HeldDevices are the devices, of an account or of every one when user is empty, that the server holds now to what
+// it requires (SPEC.md § 5.10): for its own pages.
+func (s *Server) HeldDevices(ctx context.Context, user string) ([]Device, error) {
+	if s.accounts == nil || s.telemetry == nil || len(s.telemetry.Settings().Required) == 0 {
+		return nil, nil
+	}
+	devices, err := s.accounts.Devices(ctx, user)
+	if err != nil {
+		return nil, err
+	}
+	var found []Device
+	for _, device := range devices {
+		owner, err := s.accounts.User(ctx, device.User)
+		if err != nil {
+			return nil, err
+		}
+		account := owner != nil && slices.Contains(owner.Scopes, "account") && slices.Contains(device.Scopes, "account")
+		held, err := s.telemetry.Holds(ctx, device.User, device.ID, device.Created, account)
+		if err != nil {
+			return nil, err
+		}
+		if held {
+			found = append(found, device)
+		}
+	}
+	return found, nil
 }
 
 // mayUse is whether the caller's scopes open the family: the scope it asks for, and for `events` the scope of any kind of

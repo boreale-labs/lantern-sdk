@@ -18,7 +18,7 @@ import (
 func (s *Server) setupTelemetry(opts Options) error {
 	if opts.Telemetry == nil {
 		if t := opts.TelemetrySettings; t.Sections != nil || t.Uses != nil || t.Size != 0 || t.Days != 0 || t.HistoryDays != 0 || t.Entries != 0 ||
-			t.RankingsAccounts != 0 || t.Rankings != nil || t.Unranked != nil {
+			t.RankingsAccounts != 0 || t.Rankings != nil || t.Unranked != nil || t.Required != nil || t.Proposed != nil || !t.HeldFrom.IsZero() {
 			return errors.New("lantern: TelemetrySettings needs Options.Telemetry")
 		}
 		if s.messages != nil { // nothing is shared any more (L-5.9-51)
