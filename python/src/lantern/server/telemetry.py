@@ -30,6 +30,60 @@ _PARTS = ("app", "system", "apps", "homebrew")
 _DAYS_MOST = 730_000
 
 
+#: What a device has to send its first entry, once paired, before it may be held (L-5.10-77).
+GRACE = timedelta(days=1)
+
+
+def chosen(
+    required: Collection[str], proposed: Collection[str], sections: Collection[str], uses: Collection[str]
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(`required`, `proposed`) as `asks` gives them, in the text's order; ValueError when the owner's choices do not
+    stand: one that the server does not offer, one in both, or a `required` without one of MAIN_USES (L-5.10-68)."""
+    offered = [c for c in SECTIONS + USES if c in sections or c in uses]
+    if not set(required) | set(proposed) <= set(offered):
+        raise ValueError("telemetry required and proposed are among the sections and uses that the server offers")
+    if set(required) & set(proposed):
+        raise ValueError("a telemetry choice is required or proposed, not both")
+    if required and not set(required) & set(MAIN_USES):
+        raise ValueError("telemetry required holds view, statistics, messages or rankings: a document needs one")
+    return tuple(c for c in offered if c in required), tuple(c for c in offered if c in proposed)
+
+
+def lacking(required: Collection[str], agreed: object) -> tuple[str, ...]:
+    """The required uses that a pairing request's `agreed` lacks (L-5.10-73); a section never is (L-5.10-74)."""
+    said = agreed if isinstance(agreed, list | tuple) else ()
+    return tuple(u for u in USES if u in required and u not in said)
+
+
+def meets(required: Collection[str], entries: Sequence[StoredTelemetry]) -> bool:
+    """Whether a device meets what its server requires, by the entries that it sent last, as kept: one at least, each
+    with every required use in effect and no required section refused or stopped (L-5.10-75)."""
+    uses = {c for c in required if c in USES}
+    sections = {c for c in required if c in SECTIONS}
+    return bool(entries) and all(
+        uses <= set(e.uses) and not sections & (set(e.refused) | set(e.stopped)) for e in entries
+    )
+
+
+def held(
+    required: Collection[str],
+    entries: Sequence[StoredTelemetry],
+    paired: datetime,
+    now: datetime,
+    *,
+    held_from: datetime | None = None,
+    account: bool = True,
+) -> bool:
+    """Whether a server may hold a device (L-5.10-77, L-5.10-82, L-5.10-83): never one that meets what is required,
+    one whose token has not the scope `account`, which can send no entry, one paired by `held_from` before that time,
+    nor one without an entry within a day of its pairing."""
+    if not required or not account or meets(required, entries):
+        return False
+    if held_from is not None and paired <= held_from and now < held_from:
+        return False
+    return bool(entries) or now - paired >= GRACE
+
+
 @dataclass(frozen=True)
 class TelemetrySettings:
     """What the server's owner decides (L-5.10-3): `sections`, those the server wants; `uses`, what it does with them,
@@ -41,7 +95,17 @@ class TelemetrySettings:
     With the use `rankings`: `rankings_accounts`, `limits.rankings_accounts`, is how many accounts a game needs to be in
     a list, from 1, which suits people who know each other (5 is a fair default, and 10 where they do not); who agreed
     to a higher number is not counted until they agree again (L-5.10-49). `rankings` are the lists given, of
-    lantern.telemetry.RANKINGS, and `unranked` the games, (platform, title_id), that none shows."""
+    lantern.telemetry.RANKINGS, and `unranked` the games, (platform, title_id), that none shows.
+
+    What the server asks for (L-5.10-65 to L-5.10-83): `required`, the sections and uses without which no device
+    uses the server, and `proposed`, those a client may show as already chosen, saying that the server proposes them.
+    Both are empty by default, and stay so until the owner sets them (L-5.10-67): every choice is then optional, as
+    before. Each names sections and uses that the server offers, none is in both, and `required` holds one of view,
+    statistics, messages and rankings at least (L-5.10-68). `held_from`, a time in UTC: the devices paired by then
+    are held to what is required only from then; give it where a choice becomes required on a server that already
+    has devices (L-5.10-78). An app that does not know `asks` cannot pair with a server that requires something:
+    its owner chose so. In European law a box ticked in advance is no consent, nor is one that access depends on:
+    these are the owner's to decide, and to answer for."""
 
     sections: Sequence[str] = SECTIONS
     uses: Sequence[str] = ()
@@ -52,8 +116,13 @@ class TelemetrySettings:
     rankings_accounts: int = 5
     rankings: Sequence[str] = RANKINGS
     unranked: Collection[Game] = ()
+    required: Sequence[str] = ()
+    proposed: Sequence[str] = ()
+    held_from: datetime | None = None
 
     def __post_init__(self) -> None:
+        if isinstance(self.required, str) or isinstance(self.proposed, str):
+            raise ValueError("telemetry required and proposed are lists of sections and uses")
         for name, every in (("sections", SECTIONS), ("uses", USES), ("rankings", RANKINGS)):
             some = getattr(self, name)
             if isinstance(some, str) or not set(some) <= set(every):
@@ -64,6 +133,11 @@ class TelemetrySettings:
         if "rankings" in self.uses and not set(self.sections) & set(RANKED_SECTIONS):
             raise ValueError("telemetry sections hold play or apps for the use rankings, which reads no other")
         object.__setattr__(self, "unranked", frozenset(self.unranked))
+        required, proposed = chosen(self.required, self.proposed, self.sections, self.uses)
+        object.__setattr__(self, "required", required)
+        object.__setattr__(self, "proposed", proposed)
+        if self.held_from is not None and self.held_from.tzinfo is None:
+            raise ValueError("telemetry held_from is a time with its zone (UTC)")
         if not (
             1 << 16 <= self.size <= TELEMETRY_MOST
             and 30 <= self.days <= 366
@@ -340,6 +414,39 @@ class TelemetryRecords:
         if "rankings" in s.uses:
             out["rankings_accounts"] = s.rankings_accounts  # L-5.10-46
         return out
+
+    # What the server asks for.
+
+    def asks(self) -> JSONObject | None:
+        """The handshake's `asks`, the same for every caller (L-4.2-19, L-5.10-65); None while its owner proposes
+        and requires nothing."""
+        s = self._settings
+        if not (s.required or s.proposed):
+            return None
+        said: JSONObject = {**self.announce(), "required": [*s.required], "proposed": [*s.proposed]}
+        limits = self.limits()
+        for key, limit in (("history_days", "telemetry_history_days"), ("rankings_accounts", "rankings_accounts")):
+            if limit in limits:  # absent as they are in `limits` (L-5.10-66)
+                said[key] = limits[limit]
+        if s.held_from is not None:
+            said["held_from"] = f"{s.held_from.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}"
+        return {"telemetry": said}
+
+    def lacking(self, agreed: object) -> tuple[str, ...]:
+        """The uses the server requires that a pairing request's `agreed` lacks: with any, no code (L-5.10-73)."""
+        return lacking(self._settings.required, agreed)
+
+    def holds(self, user: str, device_id: str, paired: datetime, account: bool = True) -> bool:
+        """Whether the device is held to what the server requires (L-5.10-75): `paired`, when it was; `account`,
+        whether its token has that scope. A held device is answered `403` `agreement_required` everywhere but on the
+        handshake, the account's routes and telemetry, until it meets what is required again (L-5.10-76); holding
+        erases nothing and revokes nothing."""
+        required = self._settings.required
+        if not required:
+            return False
+        with self._lock:
+            entries = [e for e in self._of(user) if e.device_id == device_id]
+        return held(required, entries, paired, self.now(), held_from=self._settings.held_from, account=account)
 
     # What goes by itself.
 

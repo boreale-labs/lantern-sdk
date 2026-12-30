@@ -904,7 +904,7 @@ Error Client::problem(
 {
     std::optional<Maintenance> maintenance;
     std::optional<QueuePlace> place;
-    std::optional<ServerAsks> asks;
+    std::optional<ProblemAsks> asks;
     Error error = Error::from_status(status);
     // § 12: a problem document says the code; one the library cannot read
     // (another schema, another form) leaves the status alone to act on
@@ -958,7 +958,12 @@ Error Client::problem(
         else
         {
             if (asks)
-                asks_said_ = std::move(asks);
+            {
+                // The same members as the handshake's, in a type of its own
+                ServerAsks& said = asks_said_.emplace(allocator_);
+                said.telemetry   = std::move(asks->telemetry);
+                said.extra       = std::move(asks->extra);
+            }
             held_ = !token_.empty();
         }
     }

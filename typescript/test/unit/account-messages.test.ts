@@ -569,7 +569,7 @@ describe("the events of an account that ends (SPEC.md § 5.7, § 18)", () => {
       assert.equal(answer.status, status);
       assert.equal(JSON.parse(new TextDecoder().decode(answer.body as Uint8Array)).code, code);
       await reading;
-      assert.doesNotMatch(streamed, /s_2/);
+      assert.doesNotMatch(streamed, /"s_2"/);
     });
 
   // `heartbeat` is the longest silence a client may see, so the line leaves before it, not at it. 20 seconds and not the

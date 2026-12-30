@@ -184,8 +184,6 @@ NAMED = {
     "telemetry_play": "TelemetryPlay",
     "telemetry_transfers": "TelemetryTransfers",
     "telemetry_transfer_group": "TelemetryTransferGroup",
-    "asks": "ServerAsks",
-    "telemetry_asks": "TelemetryAsks",
 }
 
 # Inline objects whose place-made name reads badly.
@@ -230,7 +228,7 @@ IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Han
            "MessageAction.app_id", "MessageAction.homebrew", "MessageAction.screen", "MessageAction.choices",
            "MessageAction.chosen", "MessageAction.url", "MessageAction.label"}
 
-KEEP_MEMBERS = {"Requires", "ServerAsks"}
+KEEP_MEMBERS = {"Requires", "HandshakeAsks", "ProblemAsks"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.
 PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies", "MessageRead.seen",
                   "Telemetry.apps", "Telemetry.homebrew", "TelemetrySystem.modules"}

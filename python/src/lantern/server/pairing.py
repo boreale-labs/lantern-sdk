@@ -10,6 +10,7 @@ memory: a code lives 10 minutes at most.
 from __future__ import annotations
 
 import html
+import math
 import secrets
 import threading
 import time
@@ -107,6 +108,10 @@ class Pending:
     user: str | None = None
     #: The client's name and version, as it says them (SPEC.md § 5.2): shown to who approves, trusted for nothing.
     app: ClientApp | None = None
+    #: The choices the server requires that the device's user agreed to (SPEC.md § 5.10): shown to who approves.
+    agreed: tuple[str, ...] = ()
+    #: Whether someone gave its code on the server's side, and decides: the state `seen` of its polls (L-5.2-19).
+    seen: bool = False
 
 
 class PairingDesk:
@@ -132,12 +137,23 @@ class PairingDesk:
         #: Told of each device paired (the activity `signed_in`, SPEC.md § 5.8).
         self.paired = paired
         self._pending: dict[str, Pending] = {}
+        #: Poll address: how the pairing ended, and until when that is remembered, for its 410 (L-5.2-20).
+        self._ended: dict[str, tuple[str, float]] = {}
         self._lock = threading.Lock()
 
     def _purge(self) -> None:
         now = self.clock()
         for poll in [p for p, e in self._pending.items() if e.until <= now]:
-            del self._pending[poll]
+            entry = self._pending.pop(poll)
+            if entry.state != "approved":  # a token never collected says nothing
+                self._end(poll, "refused" if entry.state == "refused" else "expired")
+        for poll in [p for p, (_, until) in self._ended.items() if until <= now]:
+            del self._ended[poll]
+
+    def _end(self, poll: str, how: str) -> None:
+        """Remembers for a code's life how a pairing ended; never one that was collected."""
+        if len(self._ended) < PENDING_LIMIT:
+            self._ended[poll] = (how, self.clock() + self.expires)
 
     def start(
         self,
@@ -147,14 +163,18 @@ class PairingDesk:
         *,
         waiting: bool = True,
         app: ClientApp | None = None,
+        agreed: Sequence[str] = (),
     ) -> Pending:
-        """A pairing waiting for its user; `waiting` False for one an invitation approves at once."""
-        entry = self._start(device, scopes, key, app)
+        """A pairing waiting for its user; `waiting` False for one an invitation approves at once. `agreed`: what
+        the device's user agreed to of what the server requires (SPEC.md § 5.10)."""
+        entry = self._start(device, scopes, key, app, tuple(agreed))
         if waiting and self.announce is not None:
             self.announce(entry)
         return entry
 
-    def _start(self, device: str, scopes: Sequence[str], key: bytes | None, app: ClientApp | None) -> Pending:
+    def _start(
+        self, device: str, scopes: Sequence[str], key: bytes | None, app: ClientApp | None, agreed: tuple[str, ...]
+    ) -> Pending:
         with self._lock:
             self._purge()
             if len(self._pending) >= PENDING_LIMIT:
@@ -174,6 +194,7 @@ class PairingDesk:
                 expires=utc_in(self.expires),
                 interval=self.interval,
                 app=app,
+                agreed=agreed,
             )
             self._pending[entry.poll] = entry
             return entry
@@ -187,6 +208,17 @@ class PairingDesk:
                 (e for e in self._pending.values() if e.state == "pending" and same_code(e.code, code)),
                 None,
             )
+
+    def saw(self, entry: Pending) -> None:
+        """Someone gave this pairing's code on the server's side, and decides: its polls say `seen` from now, and
+        nothing of who they are nor from where (L-5.2-19). Call it where the approval page shows the pairing to a
+        signed-in user."""
+        with self._lock:
+            entry.seen = True
+
+    def left(self, entry: Pending) -> int:
+        """The seconds left to the pairing's code, for a server's page to show the same time as the device."""
+        return max(0, min(int(self.expires), math.ceil(entry.until - self.clock())))
 
     def by_id(self, pairing_id: str) -> Pending | None:
         with self._lock:
@@ -249,12 +281,27 @@ class PairingDesk:
     def poll(self, poll: str) -> JSONObject | None:
         """The token's document once approved (given once), None while waiting;
         a ProblemError 410 when refused, expired, collected or unknown, 429 when
-        polled faster than `interval`."""
+        polled faster than `interval`. `answer()` also says where a waiting one stands."""
+        doc = self.answer(poll)
+        return doc if "token" in doc else None
+
+    def answer(self, poll: str) -> JSONObject:
+        """One poll's answer: the token's document once approved (given once, `200`), and while it waits (`202`)
+        where the pairing stands, `{schema, state, expires}`: `waiting`, then `seen` once someone gave the code
+        (`saw()`), and the seconds left to the code (L-5.2-19). The same errors as `poll()`; the 410 of a pairing
+        that was refused or that expired says which in `pairing`, for as long as a code lives (L-5.2-20)."""
         with self._lock:
             self._purge()
             entry = self._pending.get(poll)
             if entry is None:
-                raise ProblemError(410, "gone", "Refused, expired, already collected or unknown.", title="Gone")
+                how = self._ended.get(poll)
+                raise ProblemError(
+                    410,
+                    "gone",
+                    "Refused, expired, already collected or unknown.",
+                    title="Gone",
+                    members={"pairing": how[0]} if how else None,
+                )
             now = self.clock()
             if entry.polled is not None and now - entry.polled < entry.interval * 0.8:
                 # `interval` counts from the last poll answered, never from one refused (L-5.2-15), and
@@ -264,9 +311,13 @@ class PairingDesk:
             entry.polled = now
             if entry.state == "refused":
                 del self._pending[poll]
-                raise ProblemError(410, "gone", "The user refused this device.", title="Gone")
+                self._end(poll, "refused")
+                raise ProblemError(
+                    410, "gone", "The user refused this device.", title="Gone", members={"pairing": "refused"}
+                )
             if entry.state != "approved" or entry.token is None:
-                return None
+                left = max(0, min(int(self.expires), math.ceil(entry.until - now)))
+                return {"schema": 1, "state": "seen" if entry.seen else "waiting", "expires": left}
             del self._pending[poll]
         doc: JSONObject = {
             "schema": 1,

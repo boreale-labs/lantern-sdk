@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 57).
+specification's **draft 0.11** (C API version 58).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -774,11 +774,17 @@ Version 56 of the API only added to version 55, for a fuller sheet of a game (SP
 fields of a `lantern_title`. The server names in `similar` only the titles it serves to the caller. A program built for
 version 55 gives none of these.
 
-Version 57 of the API only added to version 56, the getters of what the specification's documents gained for what a
-server asks for (SPEC.md § 5.10, § 5.2): `lantern_handshake_get_asks()` and `lantern_problem_get_asks()` (a `lantern_server_asks`, with its `lantern_telemetry_asks`),
-`lantern_problem_get_pairing()`, and `agreed` of a waiting pairing (`lantern_admin_pairing_get_agreed_count()`,
-`_get_agreed_at()`). The C client does not act on them yet: it sends no `agreed` and says nothing of where a pairing
-stands, and the code `agreement_required` is read as `LANTERN_CODE_UNKNOWN`, with its status 403.
+Version 57 of the API only added to version 56 the getters of what the specification's documents gained (SPEC.md
+§ 5.2, § 5.10): `lantern_handshake_get_asks()` and `lantern_problem_get_asks()`, with `lantern_handshake_asks`,
+`lantern_problem_asks` and `lantern_handshake_asks_telemetry` (the sections and uses a server proposes or requires),
+`lantern_problem_get_pairing()` (how a pairing ended) and `lantern_admin_pairing_get_agreed_count()` and `_at()`. The
+client's and the server's own calls for them come later.
+
+Version 58 of the API only added to version 57 the members of `asks` that came with a later version of the
+specification, kept as they were written: `lantern_handshake_asks_get_extra_count()` and `_get_extra_at()`, and the same
+of a `lantern_problem_asks`. A client that reads there a `required` that is not empty cannot agree to it for its user,
+and does not pair (L-5.10-71). Until the C client has its own calls, the code `agreement_required` is read as
+`LANTERN_CODE_UNKNOWN`, with its status 403.
 
 Version 55 of the API only added to version 54, for a link between two devices (SPEC.md § 19.8,
 [below](#peers-and-the-devices-system)): `lantern_peer_address_of()`, `lantern_is_link_host()`,

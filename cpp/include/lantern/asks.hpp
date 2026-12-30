@@ -42,6 +42,11 @@
 namespace lantern
 {
 
+// `asks` as a handshake gives it, and a problem with the code `agreement_required` (Client::asks()); its
+// `extra` keeps the members of a later version, which read_asks() looks at.
+using ServerAsks    = HandshakeAsks;
+using TelemetryAsks = HandshakeAsksTelemetry;
+
 // Some sections and some uses of telemetry.
 struct TelemetryChoices
 {

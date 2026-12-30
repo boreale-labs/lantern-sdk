@@ -40,7 +40,6 @@ from lantern.server.http import (
     ServerRequest,
     ServerResponse,
     bad_request,
-    caching_headers,
     json_response,
     not_found,
     read_document,
@@ -70,7 +69,7 @@ class AdminRoutes(AppBase):
             doc = PairingRequest.from_json(raw, "the body")
         except DocumentError as e:
             raise bad_request(
-                f"A pairing request is {{schema, device, scopes, key?, invitation?, app?}}: {e}"
+                f"A pairing request is {{schema, device, scopes, key?, invitation?, app?, agreed?}}: {e}"
             ) from None
         device, app = _device_name(doc.device), _client_app(doc.app)
         known = ordered_scopes(doc.scopes)
@@ -89,6 +88,11 @@ class AdminRoutes(AppBase):
         wait = self.pair_limiter.hit(request.remote)
         if wait:
             raise slow_down(wait, "Too many pairing requests from this address.")
+        required = self.telemetry.settings.required if self.telemetry is not None else ()
+        if self.telemetry is not None and self.telemetry.lacking(doc.agreed):
+            # Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
+            raise self.agreement_required("This server only pairs a device whose user agreed to what it requires.")
+        agreed = tuple(c for c in required if c in (doc.agreed or ()))
         invitation: Invitation | None = None
         if doc.invitation is not None:
             wait = self.attempts.wait(request.remote)
@@ -100,7 +104,7 @@ class AdminRoutes(AppBase):
                 raise ProblemError(
                     410, "gone", "This invitation is unknown, expired, revoked or used up.", title="Invitation gone"
                 )
-        entry = self.desk.start(device, known, key, waiting=invitation is None, app=app)
+        entry = self.desk.start(device, known, key, waiting=invitation is None, app=app, agreed=agreed)
         if invitation is not None:  # approved at once, as the invitation says (SPEC.md § 5.5)
             self.desk.approve(entry, invitation.user, invitation.scopes, invitation.rating_cap, invitation.id)
         verify = self.verify_url(request)
@@ -125,13 +129,9 @@ class AdminRoutes(AppBase):
         entry = self.desk.peek(args[0])
         if entry is not None and entry.key is not None:  # a pairing with a key polls signed by it (SPEC.md § 5.4)
             self.verify_signature(request, entry.key, with_token=False)
-        doc = self.desk.poll(args[0])
-        if doc is None:
-            waiting = ServerResponse(202, caching_headers(request))
-            waiting.headers["Cache-Control"] = "no-store"
-            waiting.headers["Content-Length"] = "0"
-            return waiting
-        response = json_response(request, doc)
+        doc = self.desk.answer(args[0])
+        # While it waits, 202: where it stands, and the seconds left (L-5.2-19).
+        response = json_response(request, doc, 200 if "token" in doc else 202)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -312,6 +312,8 @@ class AdminRoutes(AppBase):
                 doc["key"] = sig.short_fingerprint(e.key)
             if e.app is not None:
                 doc["app"] = e.app.to_json()
+            if e.agreed:
+                doc["agreed"] = [*e.agreed]
             docs.append(doc)
         return self._admin_page(
             request, docs, self.cursors.scope("admin-pairings"), lambda d: (str(d["created"]), str(d["id"]))

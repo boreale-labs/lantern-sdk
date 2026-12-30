@@ -39,6 +39,7 @@ from lantern.client import AsyncLanternClient, BearerToken, LanternClient
 from lantern.e2e import BadPhrase, RefusedBackup
 from lantern.errors import (
     AccountFrozen,
+    AgreementRequired,
     BadRequest,
     Conflict,
     Forbidden,
@@ -47,6 +48,7 @@ from lantern.errors import (
     InsecureTransport,
     IntegrityError,
     NewerSchema,
+    NotAgreed,
     NotFound,
     PinMismatch,
     PreconditionFailed,
@@ -73,6 +75,7 @@ __all__ = [
     "SCHEMA",
     "SPEC_DRAFT",
     "AccountFrozen",
+    "AgreementRequired",
     "AsyncLanternClient",
     "BadPhrase",
     "BadRequest",
@@ -90,6 +93,7 @@ __all__ = [
     "LanternClient",
     "LanternError",
     "NewerSchema",
+    "NotAgreed",
     "NotFound",
     "PinMismatch",
     "PreconditionFailed",

@@ -113,6 +113,7 @@ from lantern._generated.models import (
     Homebrew as HomebrewEntry,
 )
 from lantern._version import __version__
+from lantern.asks import read_asks
 from lantern.client.auth import Pairing
 from lantern.client.coding import accepted
 from lantern.client.line import Line
@@ -125,6 +126,7 @@ from lantern.errors import (
     InsecureTransport,
     LanternError,
     NewerSchema,
+    NotAgreed,
     Queued,
     SignatureExpired,
     SignatureRefused,
@@ -207,6 +209,8 @@ class Call(Generic[T]):
     statuses: tuple[int, ...] = (200,)
     empty_statuses: tuple[int, ...] = ()
     empty: Callable[[int, Headers], T] | None = None
+    #: In place of `empty`, for a status of `empty_statuses` whose answer may have a body (a pairing's 202).
+    empty_body: Callable[[bytes], T] | None = None
     raw: bytes | None = None
     headers: dict[str, str] = field(default_factory=dict)
     url: str | None = None
@@ -237,6 +241,26 @@ def _platform(platform: str | None) -> list[tuple[str, str]]:
 
 def _none(status: int, headers: Headers) -> None:
     return None
+
+
+@dataclass(frozen=True, slots=True)
+class PairingWaiting:
+    """A poll's 202 (SPEC.md § 5.2): `doc`, its body, None without one or with one that is not a JSON object."""
+
+    doc: JSONObject | None = None
+
+
+def _waiting(status: int, headers: Headers) -> PairingWaiting:
+    return PairingWaiting()
+
+
+def _waiting_with(body: bytes) -> PairingWaiting:
+    """A 202's body, read without trust: one that is not a small JSON object is none (L-5.2-19)."""
+    try:
+        doc = load_json(body, limit=1 << 12, where="pairing state")
+    except DocumentError:
+        return PairingWaiting()
+    return PairingWaiting(doc if isinstance(doc, dict) else None)
 
 
 def _object(data: JSONValue) -> JSONObject:
@@ -551,6 +575,8 @@ class ClientCore:
                 self.keep_maintenance(read_maintenance(self.hello.maintenance, self.server_time(headers)))
             return result
         if status in call.empty_statuses and call.empty is not None:
+            if call.empty_body is not None and body:
+                return call.empty_body(body)
             return call.empty(status, headers)
         raise self.refusal(call.what, status, headers, body)
 
@@ -839,10 +865,13 @@ class ClientCore:
         key: DeviceKey | None,
         invitation: str | None,
         app: ClientApp | None = None,
+        *,
+        agreed: Sequence[str] | None = None,
     ) -> Call[PairingCode]:
         _device_text(device, "device")
         if not scopes:
             raise ValueError("ask for one scope at least")
+        agreed = self.agreed_for(agreed)
         doc = PairingRequest(
             schema=SCHEMA,
             device=device,
@@ -850,12 +879,28 @@ class ClientCore:
             key=DeviceKeyDocument(alg="ed25519", public_key=key.public_b64) if key is not None else None,
             invitation=invitation,
             app=app,
+            agreed=agreed,
         ).to_json()
         return Call("POST", "/pairing", _model(PairingCode), "pairing", body=doc, anonymous=True)
 
-    def poll(self, url: str, signer: RequestSigner | None) -> Call[PairingToken | None]:
-        """One poll: the token's document once approved, None while waiting (202)."""
-        read: Callable[[JSONValue], PairingToken | None] = _model(PairingToken)
+    def agreed_for(self, agreed: Sequence[str] | None) -> list[str] | None:
+        """What a pairing request says in `agreed`, by the handshake's `asks`: nothing to a server that requires
+        nothing (L-5.10-72), the required choices its user agreed to otherwise. NotAgreed, before anything is
+        sent, where the server requires a choice that this version does not know (L-5.10-71), or a use that
+        `agreed` lacks (L-5.10-70): a section may lack, which the app may not read."""
+        said = read_asks(self.hello.asks if self.hello is not None else None)
+        if said.older:
+            raise NotAgreed("older")
+        if not said.required:
+            return None
+        accepted = set(agreed or ())
+        if agreed is None or any(c in telemetering.USES and c not in accepted for c in said.required):
+            raise NotAgreed("refused")
+        return [c for c in said.required if c in accepted]
+
+    def poll(self, url: str, signer: RequestSigner | None) -> Call[PairingToken | PairingWaiting]:
+        """One poll: the token's document once approved; while waiting (202), the body the server gave, if any."""
+        read: Callable[[JSONValue], PairingToken | PairingWaiting] = _model(PairingToken)
         return Call(
             "GET",
             "",
@@ -863,7 +908,8 @@ class ClientCore:
             "pairing poll",
             url=self.on_origin(url, "pairing poll"),
             empty_statuses=(202,),
-            empty=_none,
+            empty=_waiting,
+            empty_body=_waiting_with,
             anonymous=True,
             signer=signer,
         )

@@ -647,7 +647,7 @@ struct HandshakeOffline
 };
 
 // The sections and uses of telemetry that a server proposes and requires.
-struct TelemetryAsks
+struct HandshakeAsksTelemetry
 {
     using allocator_type = Allocator;
 
@@ -659,8 +659,8 @@ struct TelemetryAsks
     std::optional<std::uint64_t> rankings_accounts;
     String held_from;
 
-    TelemetryAsks() : TelemetryAsks(allocator_type{}) {}
-    explicit TelemetryAsks(const allocator_type& allocator)
+    HandshakeAsksTelemetry() : HandshakeAsksTelemetry(allocator_type{}) {}
+    explicit HandshakeAsksTelemetry(const allocator_type& allocator)
         : sections(allocator),
           uses(allocator),
           required(allocator),
@@ -668,7 +668,7 @@ struct TelemetryAsks
           held_from(allocator)
     {
     }
-    TelemetryAsks(const TelemetryAsks& other, const allocator_type& allocator)
+    HandshakeAsksTelemetry(const HandshakeAsksTelemetry& other, const allocator_type& allocator)
         : sections(other.sections, allocator),
           uses(other.uses, allocator),
           required(other.required, allocator),
@@ -678,7 +678,7 @@ struct TelemetryAsks
           held_from(other.held_from, allocator)
     {
     }
-    TelemetryAsks(TelemetryAsks&& other, const allocator_type& allocator)
+    HandshakeAsksTelemetry(HandshakeAsksTelemetry&& other, const allocator_type& allocator)
         : sections(std::move(other.sections), allocator),
           uses(std::move(other.uses), allocator),
           required(std::move(other.required), allocator),
@@ -688,41 +688,41 @@ struct TelemetryAsks
           held_from(std::move(other.held_from), allocator)
     {
     }
-    TelemetryAsks(const TelemetryAsks&)            = default;
-    TelemetryAsks(TelemetryAsks&&) noexcept        = default;
-    TelemetryAsks& operator=(const TelemetryAsks&) = default;
-    TelemetryAsks& operator=(TelemetryAsks&&)      = default;
-    ~TelemetryAsks()                          = default;
+    HandshakeAsksTelemetry(const HandshakeAsksTelemetry&)            = default;
+    HandshakeAsksTelemetry(HandshakeAsksTelemetry&&) noexcept        = default;
+    HandshakeAsksTelemetry& operator=(const HandshakeAsksTelemetry&) = default;
+    HandshakeAsksTelemetry& operator=(HandshakeAsksTelemetry&&)      = default;
+    ~HandshakeAsksTelemetry()                          = default;
 };
 
 // What a server proposes to every device, and requires of it before it pairs.
-struct ServerAsks
+struct HandshakeAsks
 {
     using allocator_type = Allocator;
 
-    std::optional<TelemetryAsks> telemetry;
+    std::optional<HandshakeAsksTelemetry> telemetry;
     Vector<std::pair<String, String>> extra;
 
-    ServerAsks() : ServerAsks(allocator_type{}) {}
-    explicit ServerAsks(const allocator_type& allocator)
+    HandshakeAsks() : HandshakeAsks(allocator_type{}) {}
+    explicit HandshakeAsks(const allocator_type& allocator)
         : extra(allocator)
     {
     }
-    ServerAsks(const ServerAsks& other, const allocator_type& allocator)
+    HandshakeAsks(const HandshakeAsks& other, const allocator_type& allocator)
         : telemetry(with_allocator(other.telemetry, allocator)),
           extra(other.extra, allocator)
     {
     }
-    ServerAsks(ServerAsks&& other, const allocator_type& allocator)
+    HandshakeAsks(HandshakeAsks&& other, const allocator_type& allocator)
         : telemetry(with_allocator(std::move(other.telemetry), allocator)),
           extra(std::move(other.extra), allocator)
     {
     }
-    ServerAsks(const ServerAsks&)            = default;
-    ServerAsks(ServerAsks&&) noexcept        = default;
-    ServerAsks& operator=(const ServerAsks&) = default;
-    ServerAsks& operator=(ServerAsks&&)      = default;
-    ~ServerAsks()                          = default;
+    HandshakeAsks(const HandshakeAsks&)            = default;
+    HandshakeAsks(HandshakeAsks&&) noexcept        = default;
+    HandshakeAsks& operator=(const HandshakeAsks&) = default;
+    HandshakeAsks& operator=(HandshakeAsks&&)      = default;
+    ~HandshakeAsks()                          = default;
 };
 
 // GET /.well-known/lantern and GET <base>/v1/.
@@ -749,7 +749,7 @@ struct Handshake
     std::optional<Maintenance> maintenance;
     Vector<String> pages;
     std::optional<HandshakeOffline> offline;
-    std::optional<ServerAsks> asks;
+    std::optional<HandshakeAsks> asks;
 
     Handshake() : Handshake(allocator_type{}) {}
     explicit Handshake(const allocator_type& allocator)
@@ -2732,6 +2732,36 @@ struct QueuePlace
     ~QueuePlace()                          = default;
 };
 
+// With the code agreement_required: what the handshake gives.
+struct ProblemAsks
+{
+    using allocator_type = Allocator;
+
+    std::optional<HandshakeAsksTelemetry> telemetry;
+    Vector<std::pair<String, String>> extra;
+
+    ProblemAsks() : ProblemAsks(allocator_type{}) {}
+    explicit ProblemAsks(const allocator_type& allocator)
+        : extra(allocator)
+    {
+    }
+    ProblemAsks(const ProblemAsks& other, const allocator_type& allocator)
+        : telemetry(with_allocator(other.telemetry, allocator)),
+          extra(other.extra, allocator)
+    {
+    }
+    ProblemAsks(ProblemAsks&& other, const allocator_type& allocator)
+        : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          extra(std::move(other.extra), allocator)
+    {
+    }
+    ProblemAsks(const ProblemAsks&)            = default;
+    ProblemAsks(ProblemAsks&&) noexcept        = default;
+    ProblemAsks& operator=(const ProblemAsks&) = default;
+    ProblemAsks& operator=(ProblemAsks&&)      = default;
+    ~ProblemAsks()                          = default;
+};
+
 // Every error, application/problem+json (RFC 9457; SPEC.md § 12), extended by `schema` and `code`.
 struct Problem
 {
@@ -2745,7 +2775,7 @@ struct Problem
     String language;
     std::optional<Maintenance> maintenance;
     std::optional<QueuePlace> queue;
-    std::optional<ServerAsks> asks;
+    std::optional<ProblemAsks> asks;
     String pairing;
 
     Problem() : Problem(allocator_type{}) {}
@@ -6603,8 +6633,8 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, HandshakeTelemetry& out);
 [[nodiscard]] bool bind(BindContext& c, Maintenance& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeOffline& out);
-[[nodiscard]] bool bind(BindContext& c, TelemetryAsks& out);
-[[nodiscard]] bool bind(BindContext& c, ServerAsks& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeAsksTelemetry& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeAsks& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);
 [[nodiscard]] bool bind(BindContext& c, AppInclude& out);
@@ -6652,6 +6682,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, CheatSet& out);
 [[nodiscard]] bool bind(BindContext& c, CheatSets& out);
 [[nodiscard]] bool bind(BindContext& c, QueuePlace& out);
+[[nodiscard]] bool bind(BindContext& c, ProblemAsks& out);
 [[nodiscard]] bool bind(BindContext& c, Problem& out);
 [[nodiscard]] bool bind(BindContext& c, PairingCode& out);
 [[nodiscard]] bool bind(BindContext& c, PairingToken& out);

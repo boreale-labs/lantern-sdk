@@ -87,6 +87,7 @@ from lantern._generated.models import (
     Titles,
 )
 from lantern._generated.models import Homebrew as HomebrewEntry
+from lantern.asks import PairingProgress
 from lantern.canonical import canonical
 from lantern.chunks import INDEX_LIMIT, Collector, Index, Piece, Seed, UnusableIndex, read_index
 from lantern.client.auth import DeviceSigner, Pairing, check_pairing_code
@@ -96,6 +97,7 @@ from lantern.client.core import (
     USER_AGENT,
     Call,
     ClientCore,
+    PairingWaiting,
     UploadState,
     chunked,
     events_of,
@@ -798,12 +800,13 @@ class AsyncLanternClient:
         key: DeviceKey | None | bool = True,
         invitation: str | None = None,
         app: ClientApp | None = None,
+        agreed: Sequence[str] | None = None,
     ) -> Pairing:
         """LanternClient.pair(), awaited."""
         if self.core.hello is None:
             await self.handshake()
         device_key = DeviceKey.generate() if key is True else key if isinstance(key, DeviceKey) else None
-        doc = await self._send(self.core.pairing(device, scopes, device_key, invitation, app))
+        doc = await self._send(self.core.pairing(device, scopes, device_key, invitation, app, agreed=agreed))
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
         transport = self.transport
@@ -814,10 +817,17 @@ class AsyncLanternClient:
 
     async def poll_pairing(self, pairing: Pairing) -> PairingToken | None:
         signer = DeviceSigner(pairing.key, self.core.now) if pairing.key is not None else None
-        token = await self._send(self.core.poll(pairing.poll_url, signer))
-        if token is not None:
-            self.set_token(token.token, pairing.key if token.bound is not False else None)
-        return token
+        try:
+            answer = await self._send(self.core.poll(pairing.poll_url, signer))
+        except Gone as e:  # refused or expired when the server says which, ended otherwise (L-5.2-20)
+            pairing.read(410, e.problem.to_json() if e.problem is not None else None)
+            raise
+        if isinstance(answer, PairingWaiting):
+            pairing.read(202, answer.doc)
+            return None
+        pairing.read(200)
+        self.set_token(answer.token, pairing.key if answer.bound is not False else None)
+        return answer
 
     async def wait_for_pairing(
         self,
@@ -825,14 +835,22 @@ class AsyncLanternClient:
         *,
         store: ServerStore | None = None,
         sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
+        on_progress: Callable[[PairingProgress], object] | None = None,
     ) -> ServerRecord:
         """LanternClient.wait_for_pairing(), awaited."""
         interval = pairing.interval
         while True:
             if pairing.expired:
+                pairing.state = "expired"
+                if on_progress is not None:
+                    on_progress(pairing.progress)
                 raise Gone(410)
             try:
                 token = await self.poll_pairing(pairing)
+            except Gone:
+                if on_progress is not None:
+                    on_progress(pairing.progress)
+                raise
             except SlowDown as e:
                 interval = max(interval + 5, float(e.retry_after or 0))
                 token = None
@@ -845,6 +863,8 @@ class AsyncLanternClient:
                 if store is not None:
                     store.save(record)
                 return record
+            if on_progress is not None:
+                on_progress(pairing.progress)
             await sleep(interval)
 
     # Saves (SPEC.md § 9).
