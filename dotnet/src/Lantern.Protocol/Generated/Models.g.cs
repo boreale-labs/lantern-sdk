@@ -4099,6 +4099,10 @@ public sealed class HandshakeLimits
 
     public long? SavesKeptPerTitle { get; init; }
 
+    public bool? SaveLineage { get; init; }
+
+    public long? SavesTotalSize { get; init; }
+
     public long? Heartbeat { get; init; }
 
     public long? EventStreams { get; init; }
@@ -4156,7 +4160,7 @@ public sealed class HandshakeLimits
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"];
+    private static readonly HashSet<string> Keys = ["page_size", "save_body", "save_size", "saves_kept_per_title", "save_lineage", "saves_total_size", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static HandshakeLimits FromJson(JsonElement data, string where = "HandshakeLimits")
@@ -4168,6 +4172,8 @@ public sealed class HandshakeLimits
             SaveBody = Read.OptionalValue(data, "save_body", where, Read.Long),
             SaveSize = Read.OptionalValue(data, "save_size", where, Read.Long),
             SavesKeptPerTitle = Read.OptionalValue(data, "saves_kept_per_title", where, Read.Long),
+            SaveLineage = Read.OptionalValue(data, "save_lineage", where, Read.Bool),
+            SavesTotalSize = Read.OptionalValue(data, "saves_total_size", where, Read.Long),
             Heartbeat = Read.OptionalValue(data, "heartbeat", where, Read.Long),
             EventStreams = Read.OptionalValue(data, "event_streams", where, Read.Long),
             Wait = Read.OptionalValue(data, "wait", where, Read.Long),
@@ -4223,139 +4229,149 @@ public sealed class HandshakeLimits
             o["saves_kept_per_title"] = JsonValue.Create(f3);
         }
 
-        if (Heartbeat is { } f4)
+        if (SaveLineage is { } f4)
         {
-            o["heartbeat"] = JsonValue.Create(f4);
+            o["save_lineage"] = JsonValue.Create(f4);
         }
 
-        if (EventStreams is { } f5)
+        if (SavesTotalSize is { } f5)
         {
-            o["event_streams"] = JsonValue.Create(f5);
+            o["saves_total_size"] = JsonValue.Create(f5);
         }
 
-        if (Wait is { } f6)
+        if (Heartbeat is { } f6)
         {
-            o["wait"] = JsonValue.Create(f6);
+            o["heartbeat"] = JsonValue.Create(f6);
         }
 
-        if (SyncItems is { } f7)
+        if (EventStreams is { } f7)
         {
-            o["sync_items"] = JsonValue.Create(f7);
+            o["event_streams"] = JsonValue.Create(f7);
         }
 
-        if (ActivityDays is { } f8)
+        if (Wait is { } f8)
         {
-            o["activity_days"] = JsonValue.Create(f8);
+            o["wait"] = JsonValue.Create(f8);
         }
 
-        if (MessageSize is { } f9)
+        if (SyncItems is { } f9)
         {
-            o["message_size"] = JsonValue.Create(f9);
+            o["sync_items"] = JsonValue.Create(f9);
         }
 
-        if (MessagesPerMinute is { } f10)
+        if (ActivityDays is { } f10)
         {
-            o["messages_per_minute"] = JsonValue.Create(f10);
+            o["activity_days"] = JsonValue.Create(f10);
         }
 
-        if (MessagesPerDay is { } f11)
+        if (MessageSize is { } f11)
         {
-            o["messages_per_day"] = JsonValue.Create(f11);
+            o["message_size"] = JsonValue.Create(f11);
         }
 
-        if (MessagesKept is { } f12)
+        if (MessagesPerMinute is { } f12)
         {
-            o["messages_kept"] = JsonValue.Create(f12);
+            o["messages_per_minute"] = JsonValue.Create(f12);
         }
 
-        if (MessageDays is { } f13)
+        if (MessagesPerDay is { } f13)
         {
-            o["message_days"] = JsonValue.Create(f13);
+            o["messages_per_day"] = JsonValue.Create(f13);
         }
 
-        if (MessageLevels is { } f14)
+        if (MessagesKept is { } f14)
         {
-            o["message_levels"] = Write.List(f14, e56 => JsonValue.Create(e56));
+            o["messages_kept"] = JsonValue.Create(f14);
         }
 
-        if (MessageDisplays is { } f15)
+        if (MessageDays is { } f15)
         {
-            o["message_displays"] = Write.List(f15, e57 => JsonValue.Create(e57));
+            o["message_days"] = JsonValue.Create(f15);
         }
 
-        if (MessageActions is { } f16)
+        if (MessageLevels is { } f16)
         {
-            o["message_actions"] = Write.List(f16, e58 => JsonValue.Create(e58));
+            o["message_levels"] = Write.List(f16, e56 => JsonValue.Create(e56));
         }
 
-        if (MessageRich is { } f17)
+        if (MessageDisplays is { } f17)
         {
-            o["message_rich"] = JsonValue.Create(f17);
+            o["message_displays"] = Write.List(f17, e57 => JsonValue.Create(e57));
         }
 
-        if (MessageImage is { } f18)
+        if (MessageActions is { } f18)
         {
-            o["message_image"] = JsonValue.Create(f18);
+            o["message_actions"] = Write.List(f18, e58 => JsonValue.Create(e58));
         }
 
-        if (MessageViews is { } f19)
+        if (MessageRich is { } f19)
         {
-            o["message_views"] = JsonValue.Create(f19);
+            o["message_rich"] = JsonValue.Create(f19);
         }
 
-        if (AppBackupSize is { } f20)
+        if (MessageImage is { } f20)
         {
-            o["app_backup_size"] = JsonValue.Create(f20);
+            o["message_image"] = JsonValue.Create(f20);
         }
 
-        if (AppBackupsKept is { } f21)
+        if (MessageViews is { } f21)
         {
-            o["app_backups_kept"] = JsonValue.Create(f21);
+            o["message_views"] = JsonValue.Create(f21);
         }
 
-        if (AppBackupParts is { } f22)
+        if (AppBackupSize is { } f22)
         {
-            o["app_backup_parts"] = JsonValue.Create(f22);
+            o["app_backup_size"] = JsonValue.Create(f22);
         }
 
-        if (AppBackupsNew is { } f23)
+        if (AppBackupsKept is { } f23)
         {
-            o["app_backups_new"] = JsonValue.Create(f23);
+            o["app_backups_kept"] = JsonValue.Create(f23);
         }
 
-        if (TelemetrySize is { } f24)
+        if (AppBackupParts is { } f24)
         {
-            o["telemetry_size"] = JsonValue.Create(f24);
+            o["app_backup_parts"] = JsonValue.Create(f24);
         }
 
-        if (TelemetryDays is { } f25)
+        if (AppBackupsNew is { } f25)
         {
-            o["telemetry_days"] = JsonValue.Create(f25);
+            o["app_backups_new"] = JsonValue.Create(f25);
         }
 
-        if (TelemetryHistoryDays is { } f26)
+        if (TelemetrySize is { } f26)
         {
-            o["telemetry_history_days"] = JsonValue.Create(f26);
+            o["telemetry_size"] = JsonValue.Create(f26);
         }
 
-        if (RankingsAccounts is { } f27)
+        if (TelemetryDays is { } f27)
         {
-            o["rankings_accounts"] = JsonValue.Create(f27);
+            o["telemetry_days"] = JsonValue.Create(f27);
         }
 
-        if (PickupDays is { } f28)
+        if (TelemetryHistoryDays is { } f28)
         {
-            o["pickup_days"] = JsonValue.Create(f28);
+            o["telemetry_history_days"] = JsonValue.Create(f28);
         }
 
-        if (PickupsPerConsole is { } f29)
+        if (RankingsAccounts is { } f29)
         {
-            o["pickups_per_console"] = JsonValue.Create(f29);
+            o["rankings_accounts"] = JsonValue.Create(f29);
         }
 
-        if (PickupsPerAccount is { } f30)
+        if (PickupDays is { } f30)
         {
-            o["pickups_per_account"] = JsonValue.Create(f30);
+            o["pickup_days"] = JsonValue.Create(f30);
+        }
+
+        if (PickupsPerConsole is { } f31)
+        {
+            o["pickups_per_console"] = JsonValue.Create(f31);
+        }
+
+        if (PickupsPerAccount is { } f32)
+        {
+            o["pickups_per_account"] = JsonValue.Create(f32);
         }
 
         foreach (var (key, value) in Extra)
@@ -8091,10 +8107,14 @@ public sealed class Save
 
     public Encryption? Encryption { get; init; }
 
+    public IReadOnlyList<string>? Parents { get; init; }
+
+    public string? Sealed { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "platform", "title_id", "save_id", "created", "size", "sha256", "slot", "kind", "game_version_code", "profile", "note", "device", "encryption"];
+    private static readonly HashSet<string> Keys = ["schema", "platform", "title_id", "save_id", "created", "size", "sha256", "slot", "kind", "game_version_code", "profile", "note", "device", "encryption", "parents", "sealed"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static Save FromJson(JsonElement data, string where = "Save")
@@ -8116,6 +8136,8 @@ public sealed class Save
             Note = Read.Optional(data, "note", where, Read.String),
             Device = Read.Optional(data, "device", where, Read.String),
             Encryption = Read.Optional(data, "encryption", where, Encryption.FromJson),
+            Parents = Read.Optional(data, "parents", where, Read.List(Read.String)),
+            Sealed = Read.Optional(data, "sealed", where, Read.String),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -8168,6 +8190,16 @@ public sealed class Save
         if (Encryption is { } f13)
         {
             o["encryption"] = f13.ToJson();
+        }
+
+        if (Parents is { } f14)
+        {
+            o["parents"] = Write.List(f14, e117 => JsonValue.Create(e117));
+        }
+
+        if (Sealed is { } f15)
+        {
+            o["sealed"] = JsonValue.Create(f15);
         }
 
         foreach (var (key, value) in Extra)
@@ -8247,7 +8279,7 @@ public sealed class Saves
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["saves"] = Write.List(SavesValue, e117 => e117.ToJson());
+        o["saves"] = Write.List(SavesValue, e118 => e118.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8286,7 +8318,7 @@ public sealed class Sections
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["sections"] = Write.List(SectionsValue, e119 => e119.ToJson());
+        o["sections"] = Write.List(SectionsValue, e120 => e120.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8338,7 +8370,7 @@ public sealed class Section
         var o = new JsonObject();
         o["id"] = JsonValue.Create(Id);
         o["title"] = JsonValue.Create(Title);
-        o["apps"] = Write.List(Apps, e118 => JsonValue.Create(e118));
+        o["apps"] = Write.List(Apps, e119 => JsonValue.Create(e119));
         if (Kind is { } f3)
         {
             o["kind"] = JsonValue.Create(f3);
@@ -8446,7 +8478,7 @@ public sealed class SharedTitles
         o["lantern"] = JsonValue.Create(Lantern);
         o["state"] = JsonValue.Create(State);
         o["platform"] = JsonValue.Create(Platform);
-        o["title_ids"] = Write.List(TitleIds, e120 => JsonValue.Create(e120));
+        o["title_ids"] = Write.List(TitleIds, e121 => JsonValue.Create(e121));
         o["complete"] = JsonValue.Create(Complete);
         foreach (var (key, value) in Extra)
         {
@@ -8498,7 +8530,7 @@ public sealed class Sync
             o["device"] = JsonValue.Create(f2);
         }
 
-        o["collections"] = Write.Map(Collections, e121 => e121.ToJson());
+        o["collections"] = Write.Map(Collections, e122 => e122.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8595,7 +8627,7 @@ public sealed class SyncCollection
         o["collection"] = JsonValue.Create(Collection);
         o["generation"] = JsonValue.Create(Generation);
         o["rev"] = JsonValue.Create(Rev);
-        o["items"] = Write.List(Items, e122 => e122.ToJson());
+        o["items"] = Write.List(Items, e123 => e123.ToJson());
         if (Next is { } f5)
         {
             o["next"] = JsonValue.Create(f5);
@@ -8718,7 +8750,7 @@ public sealed class SyncWrite
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
         o["generation"] = JsonValue.Create(Generation);
-        o["items"] = Write.List(Items, e124 => e124.ToJson());
+        o["items"] = Write.List(Items, e125 => e125.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -8796,7 +8828,7 @@ public sealed class Telemetry
         }
 
         o["consent"] = JsonValue.Create(Consent);
-        o["uses"] = Write.List(Uses, e125 => JsonValue.Create(e125));
+        o["uses"] = Write.List(Uses, e126 => JsonValue.Create(e126));
         if (HistoryDays is { } f3)
         {
             o["history_days"] = JsonValue.Create(f3);
@@ -8813,7 +8845,7 @@ public sealed class Telemetry
 
         if (Refused is { } f5)
         {
-            o["refused"] = Write.List(f5, e127 => JsonValue.Create(e127));
+            o["refused"] = Write.List(f5, e128 => JsonValue.Create(e128));
         }
 
         o["app"] = App.ToJson();
@@ -8824,12 +8856,12 @@ public sealed class Telemetry
 
         if (Apps is { } f8)
         {
-            o["apps"] = Write.List(f8, e129 => e129.ToJson());
+            o["apps"] = Write.List(f8, e130 => e130.ToJson());
         }
 
         if (Homebrew is { } f9)
         {
-            o["homebrew"] = Write.List(f9, e130 => e130.ToJson());
+            o["homebrew"] = Write.List(f9, e131 => e131.ToJson());
         }
 
         if (Play is { } f10)
@@ -8902,7 +8934,7 @@ public sealed class TelemetrySystem
 
         if (Modules is { } f3)
         {
-            o["modules"] = Write.List(f3, e128 => e128.ToJson());
+            o["modules"] = Write.List(f3, e129 => e129.ToJson());
         }
 
         foreach (var (key, value) in Extra)
@@ -9172,10 +9204,10 @@ public sealed class TelemetryPlay
         o["last_week"] = JsonValue.Create(LastWeek);
         if (Partial is { } f2)
         {
-            o["partial"] = Write.List(f2, e131 => JsonValue.Create(e131));
+            o["partial"] = Write.List(f2, e132 => JsonValue.Create(e132));
         }
 
-        o["titles"] = Write.List(Titles, e133 => e133.ToJson());
+        o["titles"] = Write.List(Titles, e134 => e134.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -9214,7 +9246,7 @@ public sealed class TelemetryPlayTitles
     {
         var o = new JsonObject();
         o["title_id"] = JsonValue.Create(TitleId);
-        o["weeks"] = Write.Map(Weeks, e132 => JsonValue.Create(e132));
+        o["weeks"] = Write.Map(Weeks, e133 => JsonValue.Create(e133));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -9257,7 +9289,7 @@ public sealed class TelemetryTransfers
         var o = new JsonObject();
         o["first_week"] = JsonValue.Create(FirstWeek);
         o["last_week"] = JsonValue.Create(LastWeek);
-        o["groups"] = Write.List(Groups, e135 => e135.ToJson());
+        o["groups"] = Write.List(Groups, e136 => e136.ToJson());
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -9324,7 +9356,7 @@ public sealed class TelemetryTransferGroup
 
         o["downloads"] = JsonValue.Create(Downloads);
         o["rate"] = JsonValue.Create(Rate);
-        o["slowed_by"] = Write.Map(SlowedBy, e134 => JsonValue.Create(e134));
+        o["slowed_by"] = Write.Map(SlowedBy, e135 => JsonValue.Create(e135));
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -9369,13 +9401,13 @@ public sealed class TelemetryEntries
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["items"] = Write.List(Items, e141 => e141.ToJson());
+        o["items"] = Write.List(Items, e142 => e142.ToJson());
         if (Total is { } f2)
         {
             o["total"] = JsonValue.Create(f2);
         }
 
-        o["next"] = (Next is { } e142 ? JsonValue.Create(e142) : null);
+        o["next"] = (Next is { } e143 ? JsonValue.Create(e143) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -9461,10 +9493,10 @@ public sealed class TelemetryEntry
         o["size"] = JsonValue.Create(Size);
         o["device"] = JsonValue.Create(Device);
         o["device_id"] = JsonValue.Create(DeviceId);
-        o["uses"] = Write.List(Uses, e136 => JsonValue.Create(e136));
-        o["sections"] = Write.List(Sections, e137 => JsonValue.Create(e137));
-        o["refused"] = Write.List(Refused, e138 => JsonValue.Create(e138));
-        o["stopped"] = Write.List(Stopped, e139 => JsonValue.Create(e139));
+        o["uses"] = Write.List(Uses, e137 => JsonValue.Create(e137));
+        o["sections"] = Write.List(Sections, e138 => JsonValue.Create(e138));
+        o["refused"] = Write.List(Refused, e139 => JsonValue.Create(e139));
+        o["stopped"] = Write.List(Stopped, e140 => JsonValue.Create(e140));
         if (History is { } f12)
         {
             o["history"] = f12.ToJson();
@@ -9513,7 +9545,7 @@ public sealed class TelemetryEntryHistory
     {
         var o = new JsonObject();
         o["since"] = JsonValue.Create(Since);
-        o["days"] = (Days is { } e140 ? JsonValue.Create(e140) : null);
+        o["days"] = (Days is { } e141 ? JsonValue.Create(e141) : null);
         foreach (var (key, value) in Extra)
         {
             o[key] = value?.DeepClone();
@@ -9658,12 +9690,12 @@ public sealed class Title
 
         if (Genres is { } f9)
         {
-            o["genres"] = Write.List(f9, e143 => JsonValue.Create(e143));
+            o["genres"] = Write.List(f9, e144 => JsonValue.Create(e144));
         }
 
         if (Tags is { } f10)
         {
-            o["tags"] = Write.List(f10, e144 => JsonValue.Create(e144));
+            o["tags"] = Write.List(f10, e145 => JsonValue.Create(e145));
         }
 
         if (Players is { } f11)
@@ -9673,12 +9705,12 @@ public sealed class Title
 
         if (Ratings is { } f12)
         {
-            o["ratings"] = Write.List(f12, e145 => e145.ToJson());
+            o["ratings"] = Write.List(f12, e146 => e146.ToJson());
         }
 
         if (Languages is { } f13)
         {
-            o["languages"] = Write.List(f13, e146 => JsonValue.Create(e146));
+            o["languages"] = Write.List(f13, e147 => JsonValue.Create(e147));
         }
 
         if (Summary is { } f14)
@@ -9703,7 +9735,7 @@ public sealed class Title
 
         if (Screenshots is { } f18)
         {
-            o["screenshots"] = Write.List(f18, e147 => e147.ToJson());
+            o["screenshots"] = Write.List(f18, e148 => e148.ToJson());
         }
 
         if (Video is { } f19)
@@ -9713,7 +9745,7 @@ public sealed class Title
 
         if (Scores is { } f20)
         {
-            o["scores"] = Write.List(f20, e148 => e148.ToJson());
+            o["scores"] = Write.List(f20, e149 => e149.ToJson());
         }
 
         if (Popularity is { } f21)
@@ -9723,17 +9755,17 @@ public sealed class Title
 
         if (Similar is { } f22)
         {
-            o["similar"] = Write.List(f22, e149 => JsonValue.Create(e149));
+            o["similar"] = Write.List(f22, e150 => JsonValue.Create(e150));
         }
 
         if (AlsoOn is { } f23)
         {
-            o["also_on"] = Write.List(f23, e150 => e150.ToJson());
+            o["also_on"] = Write.List(f23, e151 => e151.ToJson());
         }
 
         if (Credits is { } f24)
         {
-            o["credits"] = Write.List(f24, e151 => e151.ToJson());
+            o["credits"] = Write.List(f24, e152 => e152.ToJson());
         }
 
         if (Atlas is { } f25)
@@ -10089,8 +10121,8 @@ public sealed class TitleChanges
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(Titles, e152 => e152.ToJson());
-        o["removed"] = Write.List(Removed, e153 => e153.ToJson());
+        o["titles"] = Write.List(Titles, e153 => e153.ToJson());
+        o["removed"] = Write.List(Removed, e154 => e154.ToJson());
         o["since"] = JsonValue.Create(Since);
         o["more"] = JsonValue.Create(More);
         foreach (var (key, value) in Extra)
@@ -10180,8 +10212,8 @@ public sealed class Titles
     {
         var o = new JsonObject();
         o["schema"] = JsonValue.Create(Schema);
-        o["titles"] = Write.List(TitlesValue, e154 => e154.ToJson());
-        o["unknown"] = Write.List(Unknown, e155 => JsonValue.Create(e155));
+        o["titles"] = Write.List(TitlesValue, e155 => e155.ToJson());
+        o["unknown"] = Write.List(Unknown, e156 => JsonValue.Create(e156));
         if (Next is { } f3)
         {
             o["next"] = JsonValue.Create(f3);
@@ -10272,10 +10304,14 @@ public sealed class UploadRequest
 
     public Encryption? Encryption { get; init; }
 
+    public IReadOnlyList<string>? Parents { get; init; }
+
+    public string? Sealed { get; init; }
+
     /// <summary>The fields this version does not know, kept (SPEC.md § 3.2).</summary>
     public IReadOnlyDictionary<string, JsonNode?> Extra { get; init; } = Read.NoExtra;
 
-    private static readonly HashSet<string> Keys = ["schema", "size", "sha256", "kind", "slot", "game_version_code", "profile", "note", "encryption"];
+    private static readonly HashSet<string> Keys = ["schema", "size", "sha256", "kind", "slot", "game_version_code", "profile", "note", "encryption", "parents", "sealed"];
 
     /// <summary>Reads the document, keeping the fields it does not know.</summary>
     public static UploadRequest FromJson(JsonElement data, string where = "UploadRequest")
@@ -10292,6 +10328,8 @@ public sealed class UploadRequest
             Profile = Read.Optional(data, "profile", where, Read.String),
             Note = Read.Optional(data, "note", where, Read.String),
             Encryption = Read.Optional(data, "encryption", where, Encryption.FromJson),
+            Parents = Read.Optional(data, "parents", where, Read.List(Read.String)),
+            Sealed = Read.Optional(data, "sealed", where, Read.String),
             Extra = Read.Extras(data, Keys),
         };
     }
@@ -10331,6 +10369,16 @@ public sealed class UploadRequest
         if (Encryption is { } f8)
         {
             o["encryption"] = f8.ToJson();
+        }
+
+        if (Parents is { } f9)
+        {
+            o["parents"] = Write.List(f9, e158 => JsonValue.Create(e158));
+        }
+
+        if (Sealed is { } f10)
+        {
+            o["sealed"] = JsonValue.Create(f10);
         }
 
         foreach (var (key, value) in Extra)

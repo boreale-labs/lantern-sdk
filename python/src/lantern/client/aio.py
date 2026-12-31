@@ -162,7 +162,7 @@ from lantern.client.transport import (
     Request,
     RequestSigner,
 )
-from lantern.digest import Sha256, sha256_file
+from lantern.digest import Sha256, sha256_file, sha256_hex
 from lantern.discovery import FoundPeer
 from lantern.errors import (
     Conflict,
@@ -927,6 +927,8 @@ class AsyncLanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | None = None,
     ) -> Save:
         return await self._send(
             self.core.save_post(
@@ -938,6 +940,8 @@ class AsyncLanternClient:
                 profile=profile,
                 note=note,
                 platform=platform,
+                parents=parents,
+                sealed=sealed,
             )
         )
 
@@ -952,6 +956,8 @@ class AsyncLanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | None = None,
         resume: str | None = None,
         progress: Progress | None = None,
     ) -> Save:
@@ -968,6 +974,8 @@ class AsyncLanternClient:
                 game_version_code=game_version_code,
                 profile=profile,
                 note=note,
+                parents=parents,
+                sealed=sealed,
             )
             opened = await self._send(self.core.upload_open(title_id, request, platform))
             address, chunk_size, offset = opened_upload(opened)
@@ -999,9 +1007,13 @@ class AsyncLanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | Callable[[str], str] | None = None,
     ) -> Save:
         """LanternClient.save_encrypted(), awaited."""
         data = await asyncio.to_thread(e2e.encrypt, key, archive)
+        if callable(sealed):
+            sealed = sealed(sha256_hex(data))
         return await self._send(
             self.core.save_post(
                 title_id,
@@ -1013,6 +1025,8 @@ class AsyncLanternClient:
                 note=note,
                 platform=platform,
                 key_id=key.key_id,
+                parents=parents,
+                sealed=sealed,
             )
         )
 
@@ -1028,6 +1042,8 @@ class AsyncLanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | Callable[[str], str] | None = None,
         resume: str | None = None,
         header: bytes | None = None,
         progress: Progress | None = None,
@@ -1042,6 +1058,8 @@ class AsyncLanternClient:
         tags: dict[int, bytes] = {} if resume is None or self.last_tags is None else self.last_tags
         if resume is None:
             digest = await asyncio.to_thread(_encrypted_digest, key, source, header, tags)
+            if callable(sealed):
+                sealed = sealed(digest)
             request = upload_request(
                 size,
                 digest,
@@ -1051,6 +1069,8 @@ class AsyncLanternClient:
                 profile=profile,
                 note=note,
                 encryption=Encryption(scheme=e2e.SCHEME, key_id=key.key_id),
+                parents=parents,
+                sealed=sealed,
             )
             opened = await self._send(self.core.upload_open(title_id, request, platform))
             address, chunk_size, offset = opened_upload(opened)

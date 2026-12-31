@@ -24,7 +24,13 @@ import { FileRef } from "./files.ts";
 type Maybe<T> = T | Promise<T>;
 
 /** What a backup is sent with (SPEC.md § 9.2, § 9.3): what its entry shows besides what the server gives it. */
-export type SaveFields = Omit<Save, "schema" | "save_id" | "created" | "size" | "sha256">;
+export type SaveFields = Omit<StoredSave, "schema" | "save_id" | "created" | "size" | "sha256">;
+
+/** A backup as a store keeps it: its entry and, when the store keeps lineage, `device_id`, which no client is shown. */
+export type StoredSave = Save & {
+  /** The device that sent it: the newest of each is never dropped to make room (SPEC.md § 9.6). */
+  device_id?: string;
+};
 
 /** An upload under way (SPEC.md § 9.3): its account, the backup's fields, its size and SHA-256, how much is in. */
 export interface UploadState {
@@ -42,12 +48,18 @@ export interface UploadState {
 export interface SaveStore {
   /** False when the store cannot be read (a file of a newer schema): the family `saves` is then not offered. */
   readonly available?: boolean;
+  /**
+   * True when the store gives back a backup's `parents`, `sealed` and `device_id` with it, and an upload's `fields`
+   * whole: the server then offers `limits.save_lineage` (SPEC.md § 9.6). Without it, LanternApp hands the store none of
+   * the three, and drops the oldest backups as before.
+   */
+  readonly lineage?: boolean;
   /** Every backup of `user`, oldest first (in the order they were kept). */
-  saves(user: string): Maybe<readonly Save[]>;
+  saves(user: string): Maybe<readonly StoredSave[]>;
   /** A backup's bytes, as a file (SPEC.md § 6.6). */
   file(user: string, saveId: string): Maybe<FileRef | undefined>;
   /** Keeps `data` as the backup `save` of `user`. */
-  add(user: string, save: Save, data: Uint8Array): Maybe<void>;
+  add(user: string, save: StoredSave, data: Uint8Array): Maybe<void>;
   /** Removes a backup and its bytes; false when `user` has none of that id. */
   delete(user: string, saveId: string): Maybe<boolean>;
   /** Opens an upload (its offset 0). A store drops the uploads whose `expires` has passed. */
@@ -63,7 +75,7 @@ export interface SaveStore {
    * their SHA-256 is the upload's (true), and are discarded otherwise (false).
    * Either way the upload is gone.
    */
-  finish(id: string, save: Save): Maybe<boolean>;
+  finish(id: string, save: StoredSave): Maybe<boolean>;
   /** Drops an upload and what it holds. */
   abandon(id: string): Maybe<void>;
   /** Every backup and upload of `user` erased (an account deleted, SPEC.md § 5.7). */
@@ -83,7 +95,8 @@ function expired(upload: { expires: string }, now: number): boolean {
 /** Backups and uploads held in memory. */
 export class MemorySaveStore implements SaveStore {
   readonly available = true;
-  readonly #saves = new Map<string, { save: Save; data: Uint8Array }[]>();
+  readonly lineage = true;
+  readonly #saves = new Map<string, { save: StoredSave; data: Uint8Array }[]>();
   readonly #uploads = new Map<string, { state: UploadState; chunks: Uint8Array[] }>();
 
   #purge(): void {
@@ -91,7 +104,7 @@ export class MemorySaveStore implements SaveStore {
     for (const [id, u] of this.#uploads) if (expired(u.state, now)) this.#uploads.delete(id);
   }
 
-  saves(user: string): Save[] {
+  saves(user: string): StoredSave[] {
     return (this.#saves.get(user) ?? []).map((s) => s.save);
   }
 
@@ -106,7 +119,7 @@ export class MemorySaveStore implements SaveStore {
     });
   }
 
-  add(user: string, save: Save, data: Uint8Array): void {
+  add(user: string, save: StoredSave, data: Uint8Array): void {
     const mine = this.#saves.get(user) ?? [];
     mine.push({ save, data: new Uint8Array(data) });
     this.#saves.set(user, mine);
@@ -144,7 +157,7 @@ export class MemorySaveStore implements SaveStore {
     return u.state.offset;
   }
 
-  finish(id: string, save: Save): boolean {
+  finish(id: string, save: StoredSave): boolean {
     const u = this.#uploads.get(id);
     this.#uploads.delete(id);
     if (u === undefined) return false;
@@ -179,19 +192,27 @@ const PUBLIC = [
   "note",
   "device",
   "encryption",
+  "parents",
+  "sealed",
 ] as const;
 
 const SAFE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** A record of the index as a backup's entry: its known fields, the others left in the file (SPEC.md § 3.2). */
-function entryOf(record: Record<string, unknown>): Save | undefined {
+function entryOf(record: Record<string, unknown>): StoredSave | undefined {
   if (typeof record["save_id"] !== "string" || !SAFE_ID.test(record["save_id"])) return undefined;
   if (typeof record["platform"] !== "string" || typeof record["title_id"] !== "string") return undefined;
   if (typeof record["created"] !== "string" || typeof record["sha256"] !== "string") return undefined;
   if (typeof record["size"] !== "number") return undefined;
   const out: Record<string, unknown> = {};
   for (const k of PUBLIC) if (record[k] !== undefined) out[k] = record[k];
-  return out as unknown as Save;
+  // Of another form, they read as absent: the backup says nothing of its line.
+  const parents = out["parents"];
+  if (parents !== undefined && !(Array.isArray(parents) && parents.every((p) => typeof p === "string")))
+    delete out["parents"];
+  if (typeof out["sealed"] !== "string") delete out["sealed"];
+  if (typeof record["device_id"] === "string") out["device_id"] = record["device_id"];
+  return out as unknown as StoredSave;
 }
 
 function uploadOf(id: string, record: unknown, offset: number): UploadState | undefined {
@@ -213,6 +234,7 @@ function uploadOf(id: string, record: unknown, offset: number): UploadState | un
 export class FileSaveStore implements SaveStore {
   readonly folder: string;
   readonly available: boolean;
+  readonly lineage = true;
   #index: Record<string, unknown>;
   #chain: Promise<unknown> = Promise.resolve();
 
@@ -299,8 +321,8 @@ export class FileSaveStore implements SaveStore {
     return this.#records.filter((r) => isObject(r) && r["user"] === user && entryOf(r) !== undefined);
   }
 
-  saves(user: string): Save[] {
-    return this.#mine(user).map((r) => entryOf(r) as Save);
+  saves(user: string): StoredSave[] {
+    return this.#mine(user).map((r) => entryOf(r) as StoredSave);
   }
 
   async file(user: string, saveId: string): Promise<FileRef | undefined> {
@@ -316,7 +338,7 @@ export class FileSaveStore implements SaveStore {
     return new FileRef({ path, size: save.size, sha256: save.sha256, contentType: saveContentType(save) });
   }
 
-  add(user: string, save: Save, data: Uint8Array): Promise<void> {
+  add(user: string, save: StoredSave, data: Uint8Array): Promise<void> {
     return this.#serial(async () => {
       await mkdir(join(this.folder, "archives"), { recursive: true });
       const path = this.#archive(save.save_id);
@@ -389,7 +411,7 @@ export class FileSaveStore implements SaveStore {
     });
   }
 
-  finish(id: string, save: Save): Promise<boolean> {
+  finish(id: string, save: StoredSave): Promise<boolean> {
     return this.#serial(async () => {
       const u = Object.hasOwn(this.#pending, id) ? uploadOf(id, this.#pending[id], 0) : undefined;
       const part = this.#part(id);

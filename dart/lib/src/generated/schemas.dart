@@ -3072,6 +3072,22 @@ const Map<String, String> schemas = <String, String>{
         "other"
       ]
     },
+    "save_parents": {
+      "description": "The backups a save backup was made from (SPEC.md § 9.6).",
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
+    },
+    "save_sealed": {
+      "description": "An encrypted backup's sealed block, lantern-save-seal-1, in Base64 (SPEC.md § 9.6).",
+      "type": "string",
+      "minLength": 140,
+      "maxLength": 1536,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    },
     "save": {
       "description": "A save backup (SPEC.md § 9.1).",
       "type": "object",
@@ -3114,6 +3130,12 @@ const Map<String, String> schemas = <String, String>{
         },
         "encryption": {
           "$ref": "common.json#/$defs/encryption"
+        },
+        "parents": {
+          "$ref": "common.json#/$defs/save_parents"
+        },
+        "sealed": {
+          "$ref": "common.json#/$defs/save_sealed"
         }
       },
       "required": [
@@ -7851,6 +7873,14 @@ const Map<String, String> schemas = <String, String>{
           "minimum": 1,
           "description": "Backups kept per title, platform and account (SPEC.md § 9.1)."
         },
+        "save_lineage": {
+          "type": "boolean",
+          "description": "The server keeps what each save backup was made from, and its sealed block (SPEC.md § 9.6)."
+        },
+        "saves_total_size": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "The most bytes an account's save backups take in all (SPEC.md § 9.6)."
+        },
         "heartbeat": {
           "type": "integer",
           "minimum": 5,
@@ -10663,6 +10693,12 @@ const Map<String, String> schemas = <String, String>{
     },
     "encryption": {
       "$ref": "common.json#/$defs/encryption"
+    },
+    "parents": {
+      "$ref": "common.json#/$defs/save_parents"
+    },
+    "sealed": {
+      "$ref": "common.json#/$defs/save_sealed"
     }
   },
   "required": [

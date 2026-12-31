@@ -149,6 +149,7 @@ export abstract class AppBase {
   readonly saveSize: number;
   readonly saveChunk: number;
   readonly savesKept: number;
+  readonly savesTotalSize: number;
   readonly encryptedSaves: boolean;
   readonly requestStore: RequestStore | undefined;
   /** Undefined when no activity is kept: `limits.activity_days` is then 0. */
@@ -304,11 +305,14 @@ export abstract class AppBase {
     this.saveBody = options.saveBody ?? Math.min(4 << 20, this.saveSize);
     this.saveChunk = options.saveChunk ?? 1 << 20;
     this.savesKept = options.savesKept ?? 10;
+    const savesTotalSize = options.savesTotalSize ?? 2 ** 31;
+    this.savesTotalSize = Math.max(savesTotalSize, this.saveSize);
     for (const [what, n] of [
       ["saveBody", this.saveBody],
       ["saveSize", this.saveSize],
       ["saveChunk", this.saveChunk],
       ["savesKept", this.savesKept],
+      ["savesTotalSize", savesTotalSize],
     ] as const) {
       if (!Number.isSafeInteger(n) || n < 1) throw new RangeError(`${what} is a whole number from 1`);
     }
@@ -1363,6 +1367,8 @@ export abstract class AppBase {
       limits["save_body"] = this.saveBody;
       limits["save_size"] = this.saveSize;
       limits["saves_kept_per_title"] = this.savesKept;
+      if (this.saveStore?.lineage === true) limits["save_lineage"] = true;
+      limits["saves_total_size"] = this.savesTotalSize;
     }
     if (this.accounts !== undefined) limits["activity_days"] = this.activityDays; // the same for all (L-5.8-12)
     if (this.may(account, "messages") || this.may(account, "admin.messages")) {

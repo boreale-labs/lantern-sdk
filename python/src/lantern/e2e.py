@@ -28,6 +28,19 @@ user's devices alone hold, so that the server keeps bytes it cannot read.
         sealed = encrypt(key, content, homebrew="org.example.frostline")
         content = decrypt(key, sealed, homebrew="org.example.frostline")
 
+**Saves between consoles** (§ 9.6): a backup says what it was made from
+(`parents`, in clear) and, sealed under the same key, whose it is and what it
+holds (scheme `lantern-save-seal-1`).
+
+    block = SaveBlock(sha256, parents, person, "Lea", content_sha256(files))
+    sealed = seal_block(key, "switch", title_id, block)   # sha256: of the bytes sent
+    block = read_block(key, entry)                        # None: ignore it
+    found = conclude(entries, base)                       # "same", "newer" or "ask"
+
+Nothing is written into a console unless its user asks (L-9.6-8). After a
+choice, the next backup names every head shown in `parents`, the newest first,
+8 at most: `parents=list(found.heads[:8])` (L-9.6-10).
+
 The AEAD is RFC 8439's ChaCha20-Poly1305 of the `cryptography` package (the
 `crypto` extra), after HChaCha20 (draft-irtf-cfrg-xchacha-03 § 2.2), which is
 written here: 20 rounds of additions, rotations and exclusive ors of 32-bit
@@ -37,21 +50,26 @@ HKDF, the key id, the phrases and the QR text need nothing but the standard
 library; sealing and opening need the extra, and say so when it is missing.
 
 Every function is checked byte for byte against the specification's
-vectors (vectors/encrypted-saves.json, vectors/app-backups.json).
+vectors (vectors/encrypted-saves.json, vectors/app-backups.json,
+vectors/save-lineage.json).
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
+import json
 import os
 import secrets
 import struct
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, Literal
 
-from lantern._base import LanternError
+from lantern._base import JSONObject, LanternError
+from lantern._generated.models import Save
 from lantern.vocabulary import HOMEBREW_ID
 
 SCHEME = "lantern-save-e2e-1"
@@ -59,6 +77,11 @@ MAGIC = b"LTNE2E01"
 #: An app's own backups (SPEC.md § 9.5): their scheme and their first 8 bytes.
 APP_SCHEME = "lantern-app-e2e-1"
 APP_MAGIC = b"LTNAPP01"
+#: What a save backup says of itself between consoles (SPEC.md § 9.6): the scheme, its first 8 bytes, and the
+#: bytes a block holds at most.
+SEAL_SCHEME = "lantern-save-seal-1"
+SEAL_MAGIC = b"LTNSEAL1"
+BLOCK_LIMIT = 1024
 #: The header: magic 8, key id 8, wrap nonce 24, the wrapped file key 32 + its tag 16.
 HEADER = 88
 CHUNK = 65536
@@ -549,6 +572,151 @@ def decrypt_file(key: SaveKey, backup: str | Path, dest: str | Path) -> Path:
     return target
 
 
+# Saves between consoles (SPEC.md § 9.6).
+
+
+def new_person_id() -> str:
+    """A new `person`: 32 lower-case hex digits from the secure random source, drawn once for each person and
+    used on every console where they play; never made from an account or hardware identifier (L-9.6-6)."""
+    return secrets.token_hex(16)
+
+
+@dataclass(frozen=True)
+class SaveBlock:
+    """What an encrypted backup says of itself, which the server cannot read: the `sha256` of the backup's
+    bytes as sent and its `parents` (both the entry's; None, no line, is not the empty list, a line of its
+    own), the `person` of a save of kind `account` (new_person_id()), the profile's `name`, and the
+    `content_sha256` of what the save holds."""
+
+    sha256: str
+    parents: list[str] | None = None
+    person: str | None = None
+    name: str | None = None
+    content_sha256: str | None = None
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {"schema": 1, "sha256": self.sha256}
+        if self.parents is not None:
+            out["parents"] = [*self.parents]
+        for key, value in (("person", self.person), ("name", self.name), ("content_sha256", self.content_sha256)):
+            if value is not None:
+                out[key] = value
+        return out
+
+
+def _seal_wrapping(key: SaveKey, platform: str, title_id: str) -> _Aead:
+    return _Aead(hkdf_sha256(key.raw, f"{SEAL_SCHEME} wrap {platform} {title_id}".encode("ascii")))
+
+
+def seal_block(
+    key: SaveKey,
+    platform: str,
+    title_id: str,
+    block: SaveBlock,
+    *,
+    file_key: bytes | None = None,
+    wrap_nonce: bytes | None = None,
+) -> str:
+    """A backup's `sealed`, in Base64: `block` under the save key, for one platform's title. A new file key and
+    wrap nonce from the secure random source for each block; given here only by the vectors' tests. ValueError
+    for a block of more than 1,024 bytes of JSON."""
+    data = json.dumps(block.to_json(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(data) > BLOCK_LIMIT:
+        raise ValueError(f"a sealed block holds {BLOCK_LIMIT} bytes at most, this one {len(data)}")
+    file_key = file_key if file_key is not None else secrets.token_bytes(KEY)
+    wrap_nonce = wrap_nonce if wrap_nonce is not None else secrets.token_bytes(NONCE)
+    if len(file_key) != KEY or len(wrap_nonce) != NONCE:
+        raise ValueError("a file key is 32 bytes, a wrap nonce 24")
+    start = SEAL_MAGIC + bytes.fromhex(key.key_id)
+    head = start + wrap_nonce + _seal_wrapping(key, platform, title_id).seal(wrap_nonce, file_key, start)
+    return base64.b64encode(head + _Aead(file_key).seal(chunk_nonce(0, True), data, head)).decode("ascii")
+
+
+def _unseal(key: SaveKey, platform: str, title_id: str, data: bytes) -> bytes | None:
+    if not HEADER + TAG <= len(data) <= HEADER + BLOCK_LIMIT + TAG:
+        return None
+    if data[:8] != SEAL_MAGIC or data[8:16].hex() != key.key_id:
+        return None
+    head = data[:HEADER]
+    file_key = _seal_wrapping(key, platform, title_id).open(data[16:40], data[40:HEADER], head[:16])
+    return None if file_key is None else _Aead(file_key).open(chunk_nonce(0, True), data[HEADER:], head)
+
+
+def read_block(key: SaveKey, entry: Save) -> SaveBlock | None:
+    """What a listed backup's sealed block says; None when there is none or a reader ignores it (L-9.6-7): it
+    does not open with this key for this platform and title, is of another schema, its sha256 or parents are
+    not the entry's, or it is malformed. It never raises for what a server sends, so that a listing goes on."""
+    if entry.sealed is None:
+        return None
+    try:
+        data = _unseal(key, entry.platform, entry.title_id, base64.b64decode(entry.sealed, validate=True))
+        doc = None if data is None else json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or type(doc.get("schema")) is not int or doc["schema"] != 1:
+        return None
+    if doc.get("sha256") != entry.sha256 or doc.get("parents") != entry.parents:
+        return None
+    person, name, content = doc.get("person"), doc.get("name"), doc.get("content_sha256")
+    if not all(v is None or isinstance(v, str) for v in (person, name, content)):
+        return None
+    return SaveBlock(entry.sha256, entry.parents, person, name, content)
+
+
+def content_sha256(files: Iterable[tuple[str, int, str]]) -> str:
+    """The digest of what a save holds, the same on every console whatever the zip or the encryption. `files`:
+    (path from the save's root, names joined by '/'; size in bytes; SHA-256 in hex) of each file, in any order,
+    so that large files are hashed as they are read; folders are not given. ValueError for a path given twice or
+    a size or digest of another form."""
+    out = hashlib.sha256()
+    previous: bytes | None = None
+    for path, size, digest in sorted((p.encode("utf-8"), s, d) for p, s, d in files):
+        raw = bytes.fromhex(digest)
+        if path == previous or size < 0 or len(raw) != 32:
+            raise ValueError(f"not one file of a save: {path[:80]!r}")
+        previous = path
+        out.update(path + b"\0" + str(size).encode("ascii") + b"\0" + raw)
+    return out.hexdigest()
+
+
+@dataclass(frozen=True)
+class Conclusion:
+    """What conclude() says: `verdict` "same" (nothing newer: `save_id` is the base), "newer" (`save_id` was
+    made from the base and may be offered) or "ask" (the person chooses among `heads`, newest first, and the
+    console's own save). `heads` holds the one head of the two first."""
+
+    verdict: Literal["same", "newer", "ask"]
+    heads: tuple[str, ...]
+    save_id: str | None = None
+
+
+def conclude(entries: Sequence[Save], base: str | None) -> Conclusion:
+    """What a client concludes of one person's backups of one title, `kind` and `slot`, newest first as a server
+    lists them, given `base`: the save_id of the backup last sent from the console's save or written into it,
+    None when there is none. Every backup no other names is a head here, one without `parents` too.
+
+    It writes nothing: a backup goes into a console only when its user asks (L-9.6-8). The backup sent after a
+    choice names in `parents` every head shown, the newest first, 8 at most (`list(found.heads[:8])`), so that
+    the choice is not asked again (L-9.6-10)."""
+    by_id = {e.save_id: e for e in entries}
+    named = {p for e in entries for p in e.parents or ()}
+    heads = tuple(e.save_id for e in entries if e.save_id not in named)
+    if len(heads) == 1 and base is not None:
+        if heads[0] == base:
+            return Conclusion("same", heads, base)
+        seen: set[str] = set()
+        todo = [heads[0]]
+        while todo:
+            entry = by_id.get(todo.pop())
+            for parent in (entry.parents if entry is not None else None) or ():
+                if parent == base:
+                    return Conclusion("newer", heads, heads[0])
+                if parent not in seen:
+                    seen.add(parent)
+                    todo.append(parent)
+    return Conclusion("ask", heads)
+
+
 def encryption_header(key_id: str, *, app: bool = False) -> str:
     """`Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4), or with `app` of an app's own
     (§ 9.5)."""
@@ -559,20 +727,27 @@ __all__ = [
     "ALPHABET",
     "APP_MAGIC",
     "APP_SCHEME",
+    "BLOCK_LIMIT",
     "CHUNK",
     "HEADER",
     "MAGIC",
     "QR_PREFIX",
     "SCHEME",
+    "SEAL_MAGIC",
+    "SEAL_SCHEME",
     "TAG",
     "AppBackupChunks",
     "BadPhrase",
+    "Conclusion",
     "RefusedBackup",
+    "SaveBlock",
     "SaveKey",
     "app_chunk_count",
     "app_chunk_range",
     "available",
     "chunk_nonce",
+    "conclude",
+    "content_sha256",
     "decrypt",
     "decrypt_file",
     "decrypt_stream",
@@ -586,7 +761,10 @@ __all__ = [
     "iter_encrypted",
     "key_id_of",
     "make_header",
+    "new_person_id",
     "open_header",
+    "read_block",
+    "seal_block",
     "xchacha20poly1305_open",
     "xchacha20poly1305_seal",
 ]

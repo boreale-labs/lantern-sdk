@@ -7,6 +7,7 @@ export {
   type DeltaOptions,
   type Deprecation,
   type DownloadOptions,
+  type EncryptedUploadOptions,
   type HomebrewOptions,
   hasControl,
   type ListOptions,

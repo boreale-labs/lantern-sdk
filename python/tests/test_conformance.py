@@ -202,6 +202,8 @@ WITH_TOKEN = [
     "saves.upload-digest",
     "saves.upload-too-large",
     "saves.single",
+    "saves.lineage",
+    "saves.heads",
     "saves.cleanup",
     "e2e.upload",
     "schema.refused.saves",

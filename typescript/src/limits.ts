@@ -235,3 +235,10 @@ export function printable(text: string, limit: number = STRING): string {
 export const CHUNKS = 100000;
 /** A chunk index's bytes (SPEC.md § 13, § 22.1). */
 export const CHUNK_INDEX = 8 << 20;
+
+/** A save's `parents` (SPEC.md § 9.6): 8 ids at most. */
+export const PARENTS_MAX = 8;
+/** A save's `sealed`, in Base64 (SPEC.md § 9.6, § 13). */
+export const SEALED_CHARS = 1536;
+/** What a sealed block holds, before it is sealed (SPEC.md § 9.6). */
+export const SEALED_BLOCK = 1024;

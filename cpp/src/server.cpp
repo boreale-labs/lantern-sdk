@@ -908,20 +908,22 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->invitation_window   = options.invitation_window;
     state->saves               = options.saves;
     state->save_limits         = options.save_limits;
-    state->encrypted_saves     = options.saves != nullptr && options.encrypted_saves;
-    state->app_backups         = options.app_backups;
-    state->app_backup_limits   = options.app_backup_limits;
-    state->app_backups_mode    = options.app_backups_mode;
-    state->app_backup_parts    = options.app_backup_parts;
-    state->telemetry           = options.telemetry;
-    state->telemetry_settings  = options.telemetry_settings;
-    state->requests            = options.requests;
-    state->sync                = options.sync;
-    state->activity            = options.activity_days != 0 ? options.activity : nullptr;
-    state->activity_days       = options.activity != nullptr ? options.activity_days : 0;
-    state->messages            = options.messages;
-    state->message_limits      = options.message_limits;
-    state->message_parts       = *parts;
+    state->save_limits.total   = std::min<std::uint64_t>(
+        std::max(options.save_limits.total, options.save_limits.size), detail::max_safe_integer);
+    state->encrypted_saves    = options.saves != nullptr && options.encrypted_saves;
+    state->app_backups        = options.app_backups;
+    state->app_backup_limits  = options.app_backup_limits;
+    state->app_backups_mode   = options.app_backups_mode;
+    state->app_backup_parts   = options.app_backup_parts;
+    state->telemetry          = options.telemetry;
+    state->telemetry_settings = options.telemetry_settings;
+    state->requests           = options.requests;
+    state->sync               = options.sync;
+    state->activity           = options.activity_days != 0 ? options.activity : nullptr;
+    state->activity_days      = options.activity != nullptr ? options.activity_days : 0;
+    state->messages           = options.messages;
+    state->message_limits     = options.message_limits;
+    state->message_parts      = *parts;
     if (options.grant_seed)
     {
         state->peers          = true;

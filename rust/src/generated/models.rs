@@ -1360,6 +1360,10 @@ pub struct Limits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saves_kept_per_title: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_lineage: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saves_total_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heartbeat: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_streams: Option<i64>,
@@ -2639,6 +2643,10 @@ pub struct Save {
     pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -3288,6 +3296,10 @@ pub struct UploadRequest {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<Encryption>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,

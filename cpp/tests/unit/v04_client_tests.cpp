@@ -480,6 +480,57 @@ TEST_CASE("pairing: a page to approve on without https is told from any other wr
     }
 }
 
+TEST_CASE("saves: parents and sealed, in the headers and in an upload's document (L-9.6-1)")
+{
+    Setup s;
+    s.shake();
+    REQUIRE(s.client->set_credentials("et_Zk81Qp-fictional", lea_key()));
+    s.transport.respond
+        = [](const Recorded&) { return json_answer(spec_file("examples/v1/save.json"), 201); };
+    const std::string archive = "PK fictional archive";
+    const auto bytes          = std::as_bytes(std::span(archive.data(), archive.size()));
+    const auto send           = [&](const SaveInfo& info)
+    { return s.client->upload_save("0100ABCD00010000", bytes, info).has_value(); };
+
+    SaveInfo info;
+    REQUIRE(send(info));
+    CHECK(s.transport.requests.back().header("Lantern-Save-Parents") == nullptr);
+    CHECK(s.transport.requests.back().header("Lantern-Save-Sealed") == nullptr);
+    info.parents.emplace();
+    REQUIRE(send(info));
+    CHECK(*s.transport.requests.back().header("Lantern-Save-Parents") == "none");
+    const std::array<std::string_view, 2> two { "s_03", "s_02" };
+    info.parents = two;
+    REQUIRE(send(info));
+    CHECK(*s.transport.requests.back().header("Lantern-Save-Parents") == "s_03,s_02");
+
+    const std::array<std::string_view, 2> twice { "s_03", "s_03" };
+    info.parents = twice;
+    CHECK_FALSE(send(info));
+    const std::array<std::string_view, 1> comma { "s_03,s_02" };
+    info.parents = comma;
+    CHECK_FALSE(send(info));
+    info.parents.reset();
+    info.sealed = "TFROU0VBTDE="; // a sealed block goes with an encrypted backup
+    CHECK_FALSE(send(info));
+
+    UploadRequest request;
+    request.size    = archive.size();
+    request.sha256  = Sha256::of(archive);
+    const auto sent = [&]
+    {
+        s.transport.respond = [](const Recorded&) { return problem_answer(413, "too_large"); };
+        const auto opened   = s.client->open_upload("0100ABCD00010000", request, "switch");
+        REQUIRE_FALSE(opened);
+        return s.transport.requests.back().body;
+    };
+    CHECK(sent().find("parents") == std::string::npos);
+    request.parents.emplace();
+    CHECK(sent().find(R"("parents":[])") != std::string::npos);
+    request.parents->emplace_back("s_03");
+    CHECK(sent().find(R"("parents":["s_03"])") != std::string::npos);
+}
+
 TEST_CASE("saves: one request's headers, and a resumable upload's conflict")
 {
     Setup s;

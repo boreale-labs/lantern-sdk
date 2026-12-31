@@ -927,14 +927,15 @@ struct ServerResponse
     std::uint16_t status, Code code, std::string_view detail, const Allocator& allocator = {});
 
 // The limits of the saves (§ 4.2, § 9), the handshake's `limits.save_body`,
-// `save_size` and `saves_kept_per_title`, and an upload's `chunk_size`.
+// `save_size`, `saves_kept_per_title` and `saves_total_size`, and an upload's `chunk_size`.
 struct SaveLimits
 {
     // The largest save sent in one request.
     std::uint64_t body = std::uint64_t { 8 } << 20U;
     // The largest save at all (an upload's `size`).
     std::uint64_t size = std::uint64_t { 1 } << 30U;
-    // The backups kept per title, platform and account; the oldest beyond are dropped.
+    // The backups kept per title, platform and account; the oldest beyond are dropped. With a store that
+    // keeps lineage (§ 9.6), never a head nor a device's newest.
     std::uint32_t kept = 10;
     // An upload's chunk_size.
     std::uint64_t chunk = std::uint64_t { 1 } << 20U;
@@ -948,6 +949,9 @@ struct SaveLimits
     std::uint64_t upload_bytes        = std::uint64_t { 4 } << 30U;
     // The uploads open on the whole server, accounts together.
     std::uint32_t uploads_total = 256;
+    // The bytes an account's backups take in all (§ 9.6), `size` at least (a smaller value counts as
+    // `size`): beyond, a 413, and nothing is dropped to make room.
+    std::uint64_t total = std::uint64_t { 2 } << 30U;
 };
 
 // What the server's owner says of the apps' own backups (§ 9.5).

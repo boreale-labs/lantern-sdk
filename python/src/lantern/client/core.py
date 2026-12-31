@@ -282,6 +282,16 @@ def _reject(data: JSONValue) -> None:
     raise UnexpectedResponse("a document where the protocol gives none")
 
 
+_BASE64 = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+
+
+def save_parents(parents: Sequence[str]) -> list[str]:
+    """A backup's `parents` as sent (SPEC.md § 9.6): a list of save ids; ValueError for one that is not."""
+    if isinstance(parents, str) or any(not CORE_ID.match(p) for p in parents):
+        raise ValueError("parents is a list of save ids")
+    return list(parents)
+
+
 def _upload_offset(status: int, headers: Headers) -> int:
     value = (headers.get("Upload-Offset") or "").strip()
     if not decimal_text(value):
@@ -942,9 +952,12 @@ class ClientCore:
         note: str | None,
         platform: str | None,
         key_id: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | None = None,
     ) -> Call[Save]:
         """A save in one request (SPEC.md § 9.2): the zip, its Content-Digest, and its fields as headers;
-        with `key_id`, a backup encrypted on the device (§ 9.4), its bytes the encrypted ones."""
+        with `key_id`, a backup encrypted on the device (§ 9.4), its bytes the encrypted ones. `parents` (None says
+        nothing, an empty list that it starts a line) and `sealed` (§ 9.6)."""
         self._needs_platform(platform, "writing a save")
         headers = {"Content-Type": "application/zip", "Content-Digest": format_digest(sha256_hex(data))}
         if key_id is not None:
@@ -964,6 +977,15 @@ class ClientCore:
             headers["Lantern-Profile"] = _header_text(profile, PROFILE, "profile")
         if note is not None:
             headers["Lantern-Note"] = _header_text(note, NOTE, "note")
+        if parents is not None:
+            ids = save_parents(parents)
+            if ids == ["none"]:
+                raise ValueError("a single parent named none cannot be said in a header: upload this backup")
+            headers["Lantern-Save-Parents"] = ",".join(ids) or "none"
+        if sealed is not None:
+            if not sealed or any(c not in _BASE64 for c in sealed):
+                raise ValueError("sealed is Base64")
+            headers["Lantern-Save-Sealed"] = sealed
         return Call(
             "POST",
             self.save_path(title_id),

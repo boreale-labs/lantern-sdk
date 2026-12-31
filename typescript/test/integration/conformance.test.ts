@@ -198,6 +198,8 @@ const WITH_TOKEN = [
   "saves.upload-digest",
   "saves.upload-too-large",
   "saves.single",
+  "saves.lineage",
+  "saves.heads",
   "saves.cleanup",
   "schema.refused.saves",
   "schema.refused.requests",

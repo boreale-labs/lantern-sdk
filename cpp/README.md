@@ -337,7 +337,8 @@ library's **changes, sections, titles, homebrew and cheat sets**, the
   when the server has accounts, and nothing else; the account is
   the caller's (`anonymous`, `active` or `frozen`, its scopes, whether its
   token is bound), `limits.page_size` is the largest page, and, with saves,
-  `save_body`, `save_size` and `saves_kept_per_title`, with the apps' own backups,
+  `save_body`, `save_size`, `saves_kept_per_title`,
+  `saves_total_size` and, with a store that keeps lineage, `save_lineage`, with the apps' own backups,
   `app_backup_size` and `app_backups_kept`; with telemetry, what it asks for, `telemetry_size`,
   `telemetry_days`, `telemetry_history_days` and `rankings_accounts`;
 - the platforms (§ 4.3), the listing of apps (§ 6.2) with `platform`, `type`,
@@ -2095,6 +2096,36 @@ client->download_save(save, state, opening);
 if (opening.finish())
     restore(file);                                // only now
 ```
+
+### Saves between consoles
+
+A backup says what it was made from and, sealed, whose it is and what it holds (SPEC.md § 9.6,
+`lantern/save_lineage.hpp`). `SaveInfo` and `UploadRequest` take `parents` (absent says nothing of its line, an
+empty list starts one) and `sealed`; a listed `Save` gives both back, and the handshake's `limits.save_lineage`
+and `limits.saves_total_size` say what the server keeps. A full account is a 413 `too_large`.
+
+```cpp
+lantern::SaveBlock block;
+block.sha256 = request.sha256;                    // of the bytes sent
+block.parents.emplace({ lantern::String(base) });
+block.person.assign(person);                      // new_person_id(), once for each person
+block.content_sha256 = lantern::save_content_sha256(files);   // path, size, SHA-256 of each
+auto sealed = lantern::seal_save_block(*key, "switch", title_id, block, random);
+request.parents = block.parents;
+request.sealed = *sealed;
+
+auto read = lantern::read_save_block(*key, entry);   // nothing for one to ignore, never an error
+auto said = lantern::conclude_saves(entries, base);  // same, newer(save_id) or ask(heads)
+```
+
+Write a backup into a console only when its user asks. Where `conclude_saves()` says `ask`, show each choice;
+the backup sent after it names every head shown in `parents`, 8 at most, newest first.
+
+On a server, a `SaveStore` that `keeps_lineage()` (`MemorySaveStore` does) keeps both fields and, from
+`senders()`, the device that sent each backup, never given to a client: only then does the handshake say
+`save_lineage`, and beyond `SaveLimits::kept` neither a head nor a device's newest is dropped. An app's own store
+that does not override them works as before. `SaveLimits::total` (2 GiB, `size` at least) bounds what an account
+keeps either way.
 
 ### An app's own backups
 

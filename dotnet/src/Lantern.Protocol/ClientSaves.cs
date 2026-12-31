@@ -24,6 +24,23 @@ public sealed partial record SaveMeta
     /// <summary>A note, 120 bytes at most.</summary>
     public string? Note { get; init; }
 
+    /// <summary>
+    /// The <c>save_id</c>s of the backups this one was made from (SPEC.md § 9.6), 8 at most. An empty list says that it
+    /// starts a line of its own; <c>null</c>, that it says nothing of its line. After a choice between several, name every
+    /// head shown, the newest first, up to 8 (L-9.6-10).
+    /// </summary>
+    public IReadOnlyList<string>? Parents { get; init; }
+
+    /// <summary>A sealed block already made (<see cref="SaveLineage.SealBlock"/>), in Base64: only on an encrypted backup (SPEC.md § 9.6).</summary>
+    public string? Sealed { get; init; }
+
+    /// <summary>
+    /// What an encrypted upload seals into <c>sealed</c> (SPEC.md § 9.6). Its <see cref="SaveBlock.Sha256"/> and
+    /// <see cref="SaveBlock.Parents"/> are replaced by the SHA-256 of the bytes sent, which only the upload knows, and by
+    /// <see cref="Parents"/>. Not with <see cref="Sealed"/>, nor on a backup in clear.
+    /// </summary>
+    public SaveBlock? Block { get; init; }
+
     [GeneratedRegex("^[A-Za-z0-9._-]{1,64}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex SlotPattern();
 
@@ -44,6 +61,24 @@ public sealed partial record SaveMeta
         if (GameVersionCode is < 0)
         {
             throw new DocumentException("game_version_code", "a version code is not negative");
+        }
+
+        if (Parents is { } parents
+            && (parents.Count > SaveLineage.MaxParents
+                || parents.Any(p => p is null or "none" || !Vocabulary.CoreIdPattern().IsMatch(p))
+                || parents.Distinct(StringComparer.Ordinal).Count() != parents.Count))
+        {
+            throw new DocumentException("parents", "parents is 8 save_ids at most, each once");
+        }
+
+        if (Sealed is { Length: 0 or > SaveLineage.MaxSealedChars })
+        {
+            throw new DocumentException("sealed", "a sealed block is 1,536 characters of Base64 at most");
+        }
+
+        if (Sealed is not null && Block is not null)
+        {
+            throw new DocumentException("sealed", "give Sealed or Block, not both");
         }
 
         foreach (var (name, value, cap) in new[] { ("profile", Profile, Limits.MaxProfile), ("note", Note, Limits.MaxNote) })
@@ -136,6 +171,7 @@ public sealed partial class LanternClient
     {
         CheckId(titleId, "title_id");
         meta.Check();
+        CheckSealable(meta, keyId);
         var call = new Call("save upload", "/saves/" + Origins.Quote(titleId))
         {
             Method = "POST",
@@ -175,7 +211,40 @@ public sealed partial class LanternClient
             call.Headers.Add(("Lantern-Note", Origins.Quote(meta.Note)));
         }
 
+        if (meta.Parents is { } parents)
+        {
+            call.Headers.Add(("Lantern-Save-Parents", parents.Count == 0 ? "none" : string.Join(',', parents)));
+        }
+
+        if (meta.Sealed is not null)
+        {
+            call.Headers.Add(("Lantern-Save-Sealed", meta.Sealed));
+        }
+
         return GetAsync(call, Save.FromJson, cancellationToken);
+    }
+
+    private static void CheckSealable(SaveMeta meta, string? keyId)
+    {
+        if (keyId is null && (meta.Sealed is not null || meta.Block is not null))
+        {
+            throw new DocumentException("sealed", "a sealed block goes with an encrypted backup (SPEC.md § 9.6)");
+        }
+    }
+
+    /// <summary><paramref name="meta"/> with its <see cref="SaveMeta.Block"/> sealed over the bytes to send.</summary>
+    private SaveMeta SealedMeta(SaveMeta meta, SaveKey key, string titleId, string? platform, string sha256)
+    {
+        if (meta.Block is not { } block)
+        {
+            return meta;
+        }
+
+        meta.Check();
+        SavePlatform(platform);
+        var made = SaveLineage.SealBlock(
+            key, platform ?? _options.Platform!, titleId, block with { Sha256 = sha256, Parents = meta.Parents }, _options.Entropy);
+        return meta with { Block = null, Sealed = made };
     }
 
     /// <summary>Starts a resumable upload (SPEC.md § 9.3): the server says where to send the chunks.</summary>
@@ -192,6 +261,7 @@ public sealed partial class LanternClient
     {
         CheckId(titleId, "title_id");
         meta.Check();
+        CheckSealable(meta, keyId);
         var request = new UploadRequest
         {
             Schema = Documents.Schema,
@@ -202,6 +272,8 @@ public sealed partial class LanternClient
             GameVersionCode = meta.GameVersionCode,
             Profile = meta.Profile,
             Note = meta.Note,
+            Parents = meta.Parents,
+            Sealed = meta.Sealed,
             Encryption = keyId is null ? null : new Encryption { Scheme = Documents.E2eScheme, KeyId = keyId },
         };
         var call = new Call("upload start", "/saves/" + Origins.Quote(titleId) + "/uploads")

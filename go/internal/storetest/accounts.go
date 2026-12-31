@@ -520,8 +520,10 @@ func Saves(t *testing.T, store server.SaveStore) {
 		t.Error("another account's given")
 	}
 
+	lineage(t, store)
+
 	// uploads
-	session := server.UploadSession{ID: "u_1", User: "lea", Save: backup("s_u", "in two parts"), Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
+	session := server.UploadSession{ID: "u_1", User: "lea", Device: "d_1", Save: backup("s_u", "in two parts"), Expires: time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)}
 	other := session
 	other.ID, other.User = "u_2", "noa"
 	for _, s := range []server.UploadSession{session, other} {
@@ -577,5 +579,38 @@ func Saves(t *testing.T, store server.SaveStore) {
 	}
 	if left := must[[]server.UploadSession](t)(store.Uploads(ctx)); len(left) != 1 || left[0].ID != "u_2" || len(saves(store.Saves(ctx, "lea"))) != 0 || len(saves(store.Saves(ctx, "noa"))) != 1 {
 		t.Errorf("an account forgotten: %+v", left)
+	}
+}
+
+// lineage is what a LineageSaveStore keeps beside; store has nothing of the account "kim", and keeps nothing of it after.
+func lineage(t *testing.T, store server.SaveStore) {
+	t.Helper()
+	l, ok := store.(server.LineageSaveStore)
+	if !ok {
+		return
+	}
+	ctx := context.Background()
+	sealed := "c2VhbGVk"
+	save := func(id string, parents []string, sealed *string) lantern.Save {
+		return lantern.Save{Platform: "switch", TitleID: "0100AB1200010000", SaveID: id, Created: "2026-12-22T19:30:00Z", Size: 1,
+			SHA256: lantern.SHA256Hex([]byte("x")), Parents: parents, Sealed: sealed}
+	}
+	want := []lantern.Save{save("s_p", []string{}, nil), save("s_q", []string{"s_p"}, &sealed), save("s_r", nil, nil)}
+	for _, s := range want {
+		if err := l.Keep(ctx, "kim", s, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(l.KeepSender(ctx, "kim", "s_p", "d_1"), l.KeepSender(ctx, "kim", "s_q", "d_2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := must[[]lantern.Save](t)(l.Saves(ctx, "kim")); !reflect.DeepEqual(got, want) {
+		t.Errorf("parents and sealed, absent and empty apart: %+v", got)
+	}
+	if got := must[map[string]string](t)(l.Senders(ctx, "kim")); !reflect.DeepEqual(got, map[string]string{"s_p": "d_1", "s_q": "d_2"}) {
+		t.Errorf("senders: %v", got)
+	}
+	if err := l.Forget(ctx, "kim"); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <ranges>
 #include <system_error>
 #include <tuple>
 
@@ -30,7 +31,12 @@ constexpr std::size_t note_limit    = 120;
 // I-JSON's largest integer (§ 2.3): 2^53 - 1.
 constexpr std::uint64_t max_safe = 9007199254740991ULL;
 constexpr std::array<std::string_view, 5> save_kinds { "account", "device", "bcat", "cache", "other" };
-constexpr std::string_view e2e_magic = "LTNE2E01";
+constexpr std::string_view e2e_magic  = "LTNE2E01";
+constexpr std::string_view seal_magic = "LTNSEAL1";
+// A sealed block (§ 9.6): in Base64 at most, decoded at least and at most.
+constexpr std::size_t sealed_text_max = 1536;
+constexpr std::size_t sealed_data_min = 104;
+constexpr std::size_t sealed_data_max = 1152;
 
 bool is_slot(std::string_view text) noexcept
 {
@@ -183,6 +189,15 @@ void write_save_members(json::Writer& w, const Save& save)
     text("profile", save.profile);
     text("note", save.note);
     text("device", save.device);
+    if (save.parents)
+    {
+        w.key("parents");
+        w.begin_array();
+        for (const String& id : *save.parents)
+            w.string(id);
+        w.end_array();
+    }
+    text("sealed", save.sealed);
     if (save.encryption)
     {
         w.key("encryption");
@@ -204,6 +219,9 @@ struct Fields
     std::string_view profile;
     std::string_view note;
     std::optional<SaveEncryption> encryption;
+    // § 9.6: nothing when not sent
+    std::optional<Vector<std::string_view>> parents;
+    std::optional<std::string_view> sealed;
 };
 
 // The platform a save is written for (400 without one, L-4.3-4); its title id in its form.
@@ -247,6 +265,131 @@ std::expected<std::optional<SaveEncryption>, ProblemError> checked_encryption(
     return std::optional<SaveEncryption>(SaveEncryption(*given, state.allocator));
 }
 
+// `parents` and `sealed` of a backup (§ 9.6, L-9.6-2) into `save`; 400 for another form. A store that keeps
+// no lineage is given neither: they are ignored, as by a server that does not know them.
+std::optional<ProblemError> set_lineage(const ServerState& state, const Fields& fields, Save& save)
+{
+    if (!state.saves->keeps_lineage())
+        return std::nullopt;
+    if (fields.parents)
+    {
+        const auto& ids = *fields.parents;
+        bool sound      = ids.size() <= 8;
+        for (std::size_t i = 0; sound && i < ids.size(); ++i)
+            sound = is_core_id(ids[i]) && std::ranges::count(std::span(ids).first(i), ids[i]) == 0;
+        if (!sound)
+            return bad_request(state, "parents is 8 save_ids at most, each once (SPEC.md § 9.6).");
+        save.parents.emplace(state.allocator);
+        for (const std::string_view id : ids)
+            save.parents->emplace_back(id);
+    }
+    if (fields.sealed)
+    {
+        const std::string_view text = *fields.sealed;
+        std::array<std::uint8_t, sealed_data_max> data {};
+        const auto size = text.size() <= sealed_text_max ? base64_decoded_size(text) : std::nullopt;
+        if (!save.encryption || !size || *size < sealed_data_min || *size > data.size()
+            || !base64_decode(text, std::span(data).first(*size))
+            || !begins_with_key(
+                std::as_bytes(std::span(data).first(16)), seal_magic, save.encryption->key_id))
+            return bad_request(state,
+                "sealed goes with an encrypted backup, and begins with LTNSEAL1 and its key id (SPEC.md § "
+                "9.6).");
+        save.sealed.assign(text);
+    }
+    return std::nullopt;
+}
+
+// What `entry`, not yet kept, would have dropped of the account's `all` (the oldest kept first): the oldest
+// of its title beyond the limit per title, but, where lineage is kept, for the heads (backups with parents
+// that no other names) and each device's newest (§ 9.6, L-9.6-3).
+Result<Vector<const Save*>> beyond(const ServerState& state, std::string_view user, const Vector<Save>& all,
+    const Save& entry, std::string_view device_id)
+{
+    Vector<const Save*> same(state.allocator);
+    for (const Save& save : all)
+    {
+        if (save.platform == entry.platform && save.title_id == entry.title_id)
+            same.push_back(&save);
+    }
+    same.push_back(&entry);
+    const std::size_t keep = state.save_limits.kept;
+    Vector<const Save*> out(state.allocator);
+    if (same.size() <= keep)
+        return out;
+    const std::size_t excess = same.size() - keep;
+
+    Vector<SaveSender> senders(state.allocator);
+    Vector<std::string_view> named(state.allocator);
+    Vector<std::string_view> devices(state.allocator); // those whose newest was met
+    Vector<const Save*> spared(state.allocator);
+    const bool lineage = state.saves->keeps_lineage();
+    if (lineage)
+    {
+        auto found = state.saves->senders(user, state.allocator);
+        if (!found)
+            return std::unexpected(found.error());
+        senders = std::move(*found);
+        for (const Save* save : same)
+        {
+            if (save->parents)
+                named.insert(named.end(), save->parents->begin(), save->parents->end());
+        }
+        // Newest first: the first of each device
+        for (const Save* one : std::views::reverse(same))
+        {
+            std::string_view device = device_id;
+            if (one != &entry)
+            {
+                const auto sender = std::ranges::find(senders, one->save_id, &SaveSender::save_id);
+                device = sender == senders.end() ? std::string_view {} : std::string_view(sender->device_id);
+            }
+            if (!device.empty() && std::ranges::find(devices, device) == devices.end())
+            {
+                devices.push_back(device);
+                spared.push_back(one);
+            }
+        }
+    }
+    for (const Save* save : same)
+    {
+        if (out.size() == excess || save == &entry)
+            break;
+        const bool head = lineage && save->parents
+            && std::ranges::find(named, std::string_view(save->save_id)) == named.end();
+        if (!head && std::ranges::find(spared, save) == spared.end())
+            out.push_back(save);
+    }
+    return out;
+}
+
+// 413 when the account would hold more than `saves_total_size` with `entry`, once what the limit per title
+// drops is gone: nothing is kept of it and nothing dropped to make room (§ 9.6, L-9.6-5). Under the lock of
+// saves.
+std::optional<ProblemError> check_room(
+    const ServerState& state, std::string_view user, const Save& entry, std::string_view device_id)
+{
+    const auto all = state.saves->saves(user, state.allocator);
+    if (!all)
+        return internal_error(state);
+    const auto going = beyond(state, user, *all, entry, device_id);
+    if (!going)
+        return internal_error(state);
+    const std::uint64_t total = state.save_limits.total;
+    std::uint64_t held        = 0;
+    for (const Save& save : *all)
+    {
+        if (std::ranges::find(*going, &save) == going->end())
+            held += std::min(save.size, total);
+    }
+    if (entry.size <= total && held <= total - entry.size)
+        return std::nullopt;
+    String why("This account keeps ", state.allocator);
+    why.append(number_text(total, state.allocator));
+    why.append(" bytes of save backups at most here: erase some.");
+    return make_problem(state, 413, Code::too_large, why);
+}
+
 // The backup a request makes (§ 9.1, § 13), its fields checked; its save_id and `created` are given now.
 std::expected<Save, ProblemError> make_backup(const ServerState& state, const Caller& caller,
     std::string_view platform, std::string_view title_id, std::uint64_t size, const Digest& sha256,
@@ -282,6 +425,8 @@ std::expected<Save, ProblemError> make_backup(const ServerState& state, const Ca
     save.note.assign(fields.note);
     save.device     = caller.device;
     save.encryption = std::move(*encryption);
+    if (auto problem = set_lineage(state, fields, save))
+        return std::unexpected(std::move(*problem));
     return save;
 }
 
@@ -407,29 +552,28 @@ std::optional<ProblemError> admission_problem(
     return internal_error(state);
 }
 
-// A backup was kept: the oldest beyond saves_kept_per_title dropped (§ 9.1), then its event (§ 18.2).
-// Under the lock of saves.
-bool prune(const ServerState& state, const Caller& caller, const Save& kept)
+// The upload's bytes become the backup `kept`: 413 when the account has no room left for it, else it is kept,
+// what the limit per title drops is dropped (§ 9.1, § 9.6), then its event (§ 18.2). Under the lock of saves.
+std::optional<ProblemError> keep_backup(const ServerState& state, const Caller& caller,
+    std::string_view upload_id, const Save& kept, std::string_view device_id)
 {
     const std::string_view user = caller.name;
-    auto all                    = state.saves->saves(user, state.allocator);
+    if (auto full = check_room(state, user, kept, device_id))
+        return full;
+    const auto all = state.saves->saves(user, state.allocator);
     if (!all)
-        return false;
-    Vector<const Save*> same(state.allocator);
-    for (const Save& save : *all)
+        return internal_error(state);
+    const auto going = beyond(state, user, *all, kept, device_id);
+    if (!going || !state.saves->keep_upload(upload_id, kept))
+        return internal_error(state);
+    for (const Save* old : *going)
     {
-        if (save.platform == kept.platform && save.title_id == kept.title_id)
-            same.push_back(&save);
-    }
-    const std::size_t keep = state.save_limits.kept;
-    for (std::size_t i = 0; i + keep < same.size(); ++i)
-    {
-        if (!state.saves->drop(user, same[i]->save_id))
-            return false;
+        if (!state.saves->drop(user, old->save_id))
+            return internal_error(state);
     }
     record_save_event(state, user, kept);
     note_title(state, caller, "save", kept.platform, kept.title_id);
-    return true;
+    return std::nullopt;
 }
 
 Answer created_answer(const ServerState& state, const ServerRequest& request, const Save& save)
@@ -709,6 +853,26 @@ Answer save_post_route(
     fields.note    = note;
     if (const auto text = request.header("Lantern-Save-Encryption"))
         fields.encryption = encryption_field(*text, state.allocator);
+    // § 9.6: ids separated by commas, `none` for the empty list
+    if (const auto text = request.header("Lantern-Save-Parents"))
+    {
+        fields.parents.emplace(state.allocator);
+        std::string_view rest = trim(*text);
+        if (rest != "none")
+        {
+            // One past the 8 it may be is enough to refuse it
+            while (fields.parents->size() <= 8)
+            {
+                const auto comma = rest.find(',');
+                fields.parents->push_back(trim(rest.substr(0, comma)));
+                if (comma == std::string_view::npos)
+                    break;
+                rest.remove_prefix(comma + 1);
+            }
+        }
+    }
+    if (const auto text = request.header("Lantern-Save-Sealed"))
+        fields.sealed = trim(*text);
     const std::uint64_t size = request.body_size();
     auto save                = make_backup(state, caller, *platform, title_id, size, *announced, fields);
     if (!save)
@@ -726,10 +890,11 @@ Answer save_post_route(
     if (!id)
         return std::unexpected(std::move(id.error()));
     StoredUpload upload(state.allocator);
-    upload.id      = *id;
-    upload.user    = caller.name;
-    upload.save    = *save;
-    upload.expires = state.clock->unix_seconds() + std::int64_t { state.save_limits.upload_hours } * 3600;
+    upload.id        = *id;
+    upload.user      = caller.name;
+    upload.save      = *save;
+    upload.expires   = state.clock->unix_seconds() + std::int64_t { state.save_limits.upload_hours } * 3600;
+    upload.device_id = caller.device_id;
     {
         const std::scoped_lock lock(state.saves_mutex);
         std::int64_t wait         = 0;
@@ -764,8 +929,11 @@ Answer save_post_route(
         return std::unexpected(std::move(*refused));
     }
     const std::scoped_lock lock(state.saves_mutex);
-    if (!state.saves->keep_upload(*id, *save) || !prune(state, caller, *save))
-        return std::unexpected(internal_error(state));
+    if (auto problem = keep_backup(state, caller, *id, *save, caller.device_id))
+    {
+        std::ignore = state.saves->abandon(*id);
+        return std::unexpected(std::move(*problem));
+    }
     return created_answer(state, request, *save);
 }
 
@@ -783,7 +951,7 @@ Answer upload_open_route(
     if (!bound || !*bound)
         return std::unexpected(bad_request(state,
             "An upload is {schema, size, sha256, kind?, slot?, game_version_code?, profile?, note?, "
-            "encryption?}."));
+            "encryption?, parents?, sealed?}."));
     const UploadRequest& doc = **bound;
     if (doc.size > max_safe)
         return std::unexpected(
@@ -802,19 +970,31 @@ Answer upload_open_route(
     fields.profile           = doc.profile;
     fields.note              = doc.note;
     fields.encryption        = doc.encryption;
-    auto save                = make_backup(state, caller, *platform, title_id, doc.size, doc.sha256, fields);
+    if (doc.parents)
+    {
+        fields.parents.emplace(state.allocator);
+        fields.parents->assign(doc.parents->begin(), doc.parents->end());
+    }
+    // An empty `sealed` is sent, and refused: the bound document does not tell it from none
+    const auto raw = json::parse(prepared->text, prepared->options.limits, state.allocator.resource());
+    if (raw && raw->root().find("sealed") != nullptr)
+        fields.sealed = doc.sealed;
+    auto save = make_backup(state, caller, *platform, title_id, doc.size, doc.sha256, fields);
     if (!save)
         return std::unexpected(std::move(save.error()));
     auto id = new_id(state, "u_", 18);
     if (!id)
         return std::unexpected(std::move(id.error()));
     StoredUpload upload(state.allocator);
-    upload.id      = *id;
-    upload.user    = caller.name;
-    upload.save    = *save;
-    upload.expires = state.clock->unix_seconds() + std::int64_t { state.save_limits.upload_hours } * 3600;
+    upload.id        = *id;
+    upload.user      = caller.name;
+    upload.save      = *save;
+    upload.expires   = state.clock->unix_seconds() + std::int64_t { state.save_limits.upload_hours } * 3600;
+    upload.device_id = caller.device_id;
     {
         const std::scoped_lock lock(state.saves_mutex);
+        if (auto full = check_room(state, caller.name, upload.save, upload.device_id))
+            return std::unexpected(std::move(*full));
         std::int64_t wait         = 0;
         const Admission admission = admit_upload(state, upload, wait);
         if (auto refused = admission_problem(state, admission, wait))
@@ -952,8 +1132,11 @@ Answer write_chunk(
     save.created = utc_text(state.clock->unix_seconds(), state.allocator);
     {
         const std::scoped_lock lock(state.saves_mutex);
-        if (!state.saves->keep_upload(session.id, save) || !prune(state, caller, save))
-            return std::unexpected(internal_error(state));
+        if (auto problem = keep_backup(state, caller, session.id, save, session.device_id))
+        {
+            std::ignore = state.saves->abandon(session.id);
+            return std::unexpected(std::move(*problem));
+        }
     }
     auto answer = created_answer(state, request, save);
     if (answer)

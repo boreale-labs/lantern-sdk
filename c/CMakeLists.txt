@@ -133,6 +133,7 @@ set(LANTERN_C_SOURCES
     src/save_store.cpp
     src/sync_store.cpp
     src/system.cpp
+    src/save_lineage.cpp
     src/saves.cpp
     src/server.cpp
     src/offline.cpp

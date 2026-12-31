@@ -78,6 +78,176 @@ public final class SaveKey {
     }
 }
 
+/// What a backup says of itself between consoles (SPEC.md 9.6), sealed so that the server cannot read it.
+public struct SaveBlock: Equatable {
+    /// Of the backup's bytes as sent.
+    public var sha256: Data
+    /// What it was made from, as the backup says it; nil says nothing of its line.
+    public var parents: [String]?
+    /// For a save of kind "account": `newPersonId()`, the same on each console.
+    public var person: String?
+    public var name: String?
+    public var contentSHA256: Data?
+
+    public init(sha256: Data, parents: [String]?, person: String? = nil, name: String? = nil,
+                contentSHA256: Data? = nil) {
+        self.sha256 = sha256
+        self.parents = parents
+        self.person = person
+        self.name = name
+        self.contentSHA256 = contentSHA256
+    }
+}
+
+/// A file of a save: its path from the save's root, names joined by "/".
+public struct SaveFile {
+    public let path: String
+    public let size: UInt64
+    public let sha256: Data
+
+    public init(path: String, size: UInt64, sha256: Data) {
+        self.path = path
+        self.size = size
+        self.sha256 = sha256
+    }
+}
+
+/// What a client concludes of a title's backups (SPEC.md 9.6).
+public enum SaveConclusion: Equatable {
+    /// Nothing newer than the base.
+    case same
+    /// A newer save, made from the base: offer it.
+    case newer(String)
+    /// Show each of these and let the user choose; the backup sent after names them in `parents`, 8 at most,
+    /// newest first.
+    case ask([String])
+}
+
+/// A new person's identifier, drawn at random: never made from an account or a device.
+public func newPersonId() throws -> String {
+    var error = newError()
+    var out = [CChar](repeating: 0, count: 33)
+    try withRandom { try check(lantern_new_person_id($0, &out, &error), error) }
+    return String(cString: out)
+}
+
+/// What a save holds, the same for the same files on any console; in any order.
+public func saveContentSHA256(_ files: [SaveFile]) throws -> Data {
+    var error = newError()
+    var paths: [UnsafeMutablePointer<CChar>] = []
+    defer { paths.forEach { free($0) } }
+    let entries: [lantern_save_file] = files.map { file in
+        precondition(file.sha256.count == 32, "a SHA-256 is 32 bytes")
+        var entry = lantern_save_file()
+        paths.append(strdup(file.path))
+        entry.path = UnsafePointer(paths[paths.count - 1])
+        entry.size = file.size
+        withUnsafeMutableBytes(of: &entry.sha256) { $0.copyBytes(from: file.sha256) }
+        return entry
+    }
+    var out = [UInt8](repeating: 0, count: 32)
+    let status = entries.withUnsafeBufferPointer {
+        lantern_save_content_sha256($0.baseAddress, $0.count, &out, &error)
+    }
+    try check(status, error)
+    return Data(out)
+}
+
+/// `texts` as C strings for a call.
+private func withTexts<R>(_ texts: [String], _ body: (UnsafeBufferPointer<UnsafePointer<CChar>?>) throws -> R)
+    rethrows -> R {
+    let copies = texts.map { strdup($0) }
+    defer { copies.forEach { free($0) } }
+    let pointers: [UnsafePointer<CChar>?] = copies.map { UnsafePointer($0) }
+    return try pointers.withUnsafeBufferPointer { try body($0) }
+}
+
+extension SaveKey {
+    /// The sealed block of a backup of that title, for `uploadSave(titleId:sealed:parents:block:)`.
+    public func sealBlock(titleId: String, _ block: SaveBlock, platform: String = "switch") throws -> String {
+        precondition(block.sha256.count == 32, "a SHA-256 is 32 bytes")
+        precondition(block.contentSHA256.map { $0.count == 32 } ?? true, "a SHA-256 is 32 bytes")
+        var error = newError()
+        var info = lantern_save_block_info()
+        info.struct_size = MemoryLayout<lantern_save_block_info>.size
+        withUnsafeMutableBytes(of: &info.sha256) { $0.copyBytes(from: block.sha256) }
+        if let content = block.contentSHA256 {
+            info.has_content_sha256 = true
+            withUnsafeMutableBytes(of: &info.content_sha256) { $0.copyBytes(from: content) }
+        }
+        var out = [CChar](repeating: 0, count: Int(LANTERN_SAVE_SEALED_MAX) + 1)
+        try withTexts(block.parents ?? []) { parents in
+            let sealed: Result<Void, Error> = withCStrings([block.person, block.name]) { texts in
+                info.has_parents = block.parents != nil
+                info.parents = parents.baseAddress
+                info.parent_count = parents.count
+                info.person = texts[0]
+                info.name = texts[1]
+                return Result {
+                    try withRandom { random in
+                        try check(lantern_seal_save_block(native, random, platform, titleId, &info, &out, &error),
+                                  error)
+                    }
+                }
+            }
+            try sealed.get()
+        }
+        return String(cString: out)
+    }
+
+    /// What a listed backup says of itself; nil when it has no block, or one to ignore (another key's, or not
+    /// of this backup).
+    public func block(of save: Save) throws -> SaveBlock? {
+        var error = newError()
+        var read: OpaquePointer?
+        let status = withExtendedLifetime(save) {
+            lantern_read_save_block(native, save.native, nil, &read, &error)
+        }
+        if status == lantern_status(LANTERN_ABSENT) {
+            return nil
+        }
+        try check(status, error)
+        defer { lantern_save_block_free(read) }
+        let info = lantern_save_block_get(read)!.pointee
+        let text = { (value: UnsafePointer<CChar>?) -> String? in
+            value.map { String(cString: $0) }.flatMap { $0.isEmpty ? nil : $0 }
+        }
+        return SaveBlock(
+            sha256: withUnsafeBytes(of: info.sha256) { Data($0) },
+            parents: info.has_parents ? (0..<info.parent_count).map { String(cString: info.parents![$0]!) } : nil,
+            person: text(info.person),
+            name: text(info.name),
+            contentSHA256: info.has_content_sha256 ? withUnsafeBytes(of: info.content_sha256) { Data($0) } : nil)
+    }
+}
+
+/// What to conclude of `saves`, one person's backups of a title, kind and slot, newest first as listed, given
+/// the id of the console's save's base. Nothing is ever written to a console unasked.
+public func concludeSaves(_ saves: [Save], base: String?) throws -> SaveConclusion {
+    var error = newError()
+    var state: lantern_save_state = 0
+    var count = 0
+    var ids = [lantern_str](repeating: lantern_str(), count: saves.count)
+    let entries = saves.map(\.native)
+    return try withExtendedLifetime(saves) {
+        let status = entries.withUnsafeBufferPointer { list in
+            ids.withUnsafeMutableBufferPointer { out in
+                withCStrings([base]) {
+                    lantern_conclude_saves(list.baseAddress, list.count, $0[0], &state, out.baseAddress,
+                                           out.count, &count, &error)
+                }
+            }
+        }
+        try check(status, error)
+        let named = ids.prefix(count).map { string($0) }
+        switch state {
+        case lantern_save_state(LANTERN_SAVE_SAME): return .same
+        case lantern_save_state(LANTERN_SAVE_NEWER): return .newer(named[0])
+        default: return .ask(named)
+        }
+    }
+}
+
 /// The system's random, for a call.
 func withRandom<R>(_ body: (OpaquePointer?) throws -> R) throws -> R {
     var error = newError()
@@ -95,6 +265,10 @@ public struct Save {
     public let size: UInt64
     public let device: String
     public let keyId: String?
+    /// What it was made from: nil says nothing of its line, an empty list that it starts one.
+    public let parents: [String]?
+    /// Its sealed block, for `SaveKey.block(of:)`.
+    public let sealed: String?
 
     let native: OpaquePointer?
     private let owner: Owned
@@ -112,6 +286,11 @@ public struct Save {
         device = string(lantern_save_get_device(save))
         let encryption = lantern_save_get_encryption(save)
         keyId = encryption == nil ? nil : string(lantern_save_encryption_get_key_id(encryption))
+        parents = lantern_save_has_parents(save)
+            ? (0..<lantern_save_get_parents_count(save)).map { string(lantern_save_get_parents_at(save, $0)) }
+            : nil
+        let block = string(lantern_save_get_sealed(save))
+        sealed = block.isEmpty ? nil : block
     }
 }
 
@@ -140,7 +319,8 @@ extension Client {
 
     /// Sends what `SaveKey.seal(_:)` gave, and nothing else: an archive in clear is refused here. Nil when it
     /// was sent but the answer is of a newer schema.
-    public func uploadSave(titleId: String, sealed: Data) throws -> Save? {
+    public func uploadSave(titleId: String, sealed: Data, parents: [String]? = nil,
+                           block: String? = nil) throws -> Save? {
         var error = newError()
         var kept: OpaquePointer?
         var keyId = [CChar](repeating: 0, count: 17)
@@ -154,7 +334,15 @@ extension Client {
                 var info = lantern_save_info()
                 info.struct_size = MemoryLayout<lantern_save_info>.size
                 info.encryption_key_id = id.baseAddress
-                return lantern_client_upload_save(client, titleId, bytes, raw.count, &info, &kept, &error)
+                return withTexts(parents ?? []) { named in
+                    withCStrings([block]) { texts in
+                        info.has_parents = parents != nil
+                        info.parents = named.baseAddress
+                        info.parent_count = named.count
+                        info.sealed = texts[0]
+                        return lantern_client_upload_save(client, titleId, bytes, raw.count, &info, &kept, &error)
+                    }
+                }
             }
         }
         if status == lantern_status(LANTERN_ABSENT) {

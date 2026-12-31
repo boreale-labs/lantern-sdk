@@ -238,6 +238,7 @@ func chunkNonce(i int64, last bool) []byte {
 type usage struct {
 	scheme, magic string
 	homebrew      string // the app's, for AppScheme; "" for a game's saves
+	title         string // "platform title_id", for SealScheme
 	unopened      string // why a header does not open
 }
 
@@ -247,6 +248,9 @@ var forSaves = usage{scheme: SaveScheme, magic: saveMagic, unopened: "the header
 func (u usage) wrappingKey(k *SaveKey) ([]byte, error) {
 	if u.scheme == SaveScheme {
 		return k.wrap[:], nil
+	}
+	if u.scheme == SealScheme {
+		return hkdf.Key(sha256.New, k.key[:], nil, u.scheme+" wrap "+u.title, 32)
 	}
 	if !IsHomebrewID(u.homebrew) {
 		return nil, fmt.Errorf("lantern: %q is not a homebrew's id (SPEC.md § 8.1)", Clip(u.homebrew, 40))

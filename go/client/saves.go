@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strconv"
+	"strings"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
 )
@@ -37,6 +38,15 @@ type SaveMeta struct {
 	// Encryption is set for a backup encrypted on the device (SPEC.md § 9.4): the bytes sent are
 	// then the encrypted ones.
 	Encryption *lantern.Encryption
+	// Parents are the save_ids of the backups this one was made from, 8 at most (SPEC.md § 9.6). nil says nothing of
+	// its line; an empty slice ([]string{}) says that it starts a line of its own. A server without
+	// limits.save_lineage ignores them.
+	Parents []string
+	// Sealed is the sealed block of an encrypted backup (lantern.SealSaveBlock), "" for none.
+	Sealed string
+	// Block, with UploadEncryptedSave and UploadEncryptedSaveResumable only, is sealed for this backup once it is
+	// encrypted, its SHA256 and Parents set from it, and sent as Sealed.
+	Block *lantern.SaveBlock
 }
 
 func (m SaveMeta) check() error {
@@ -55,8 +65,27 @@ func (m SaveMeta) check() error {
 		return fmt.Errorf("lantern: a game version code outside 0 to 2**53 - 1")
 	case m.Encryption != nil && (m.Encryption.Scheme == "" || !keyIDPattern.MatchString(m.Encryption.KeyID)):
 		return fmt.Errorf("lantern: an encryption needs a scheme and a key id of 16 hex digits")
+	case !parentsOK(m.Parents):
+		return fmt.Errorf("lantern: parents are %d save ids at most, each once", lantern.MaxSaveParents)
+	case m.Sealed != "" && (m.Encryption == nil || len(m.Sealed) > lantern.MaxSealedChars):
+		return fmt.Errorf("lantern: a sealed block goes with an encrypted backup, in %d characters at most", lantern.MaxSealedChars)
+	case m.Block != nil:
+		return fmt.Errorf("lantern: SaveMeta.Block is for UploadEncryptedSave and UploadEncryptedSaveResumable: elsewhere, give Sealed")
 	}
 	return nil
+}
+
+// parentsOK: an id "none" alone would read as the empty list in a header.
+func parentsOK(parents []string) bool {
+	if len(parents) > lantern.MaxSaveParents || (len(parents) == 1 && parents[0] == "none") {
+		return false
+	}
+	for i, p := range parents {
+		if !lantern.CoreIDPattern.MatchString(p) || contains(parents[:i], p) {
+			return false
+		}
+	}
+	return true
 }
 
 var keyIDPattern = regexp.MustCompile(`^[0-9a-f]{16}$`)
@@ -184,6 +213,16 @@ func (c *Client) UploadSave(ctx context.Context, titleID string, meta SaveMeta, 
 	if meta.Note != "" {
 		h.Set("Lantern-Note", url.PathEscape(meta.Note))
 	}
+	if meta.Parents != nil {
+		parents := "none"
+		if len(meta.Parents) > 0 {
+			parents = strings.Join(meta.Parents, ",")
+		}
+		h.Set("Lantern-Save-Parents", parents)
+	}
+	if meta.Sealed != "" {
+		h.Set("Lantern-Save-Sealed", meta.Sealed)
+	}
 	body := archive
 	if body == nil {
 		body = []byte{}
@@ -212,7 +251,10 @@ func (c *Client) StartSaveUpload(ctx context.Context, titleID string, meta SaveM
 	if size < 0 || size > lantern.MaxIJSONInteger || !lantern.SHA256Pattern.MatchString(sha256Hex) {
 		return nil, fmt.Errorf("lantern: an upload needs a size and a SHA-256")
 	}
-	body := &lantern.UploadRequest{Schema: 1, Size: size, SHA256: sha256Hex, GameVersionCode: meta.GameVersionCode, Encryption: meta.Encryption}
+	body := &lantern.UploadRequest{Schema: 1, Size: size, SHA256: sha256Hex, GameVersionCode: meta.GameVersionCode, Encryption: meta.Encryption, Parents: meta.Parents}
+	if meta.Sealed != "" {
+		body.Sealed = &meta.Sealed
+	}
 	for p, v := range map[**string]string{&body.Kind: meta.Kind, &body.Slot: meta.Slot, &body.Profile: meta.Profile, &body.Note: meta.Note} {
 		if v != "" {
 			s := v

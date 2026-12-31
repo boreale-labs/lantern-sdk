@@ -201,16 +201,21 @@ def declarations(model, t):
                         f"    if (out != nullptr)\n        *out = {member}[index].second;\n    return true;"))
         elif kind == "array" and f"{t.name}.{f.json_name}" in model.gt.PRESENT_ARRAYS:
             # Absent (not known) is not empty: _has_ tells them apart
-            if f.info["element"].kind != "object":
-                raise ValueError(f"{t.name}.{f.json_name}: an optional array of {f.info['element'].kind}")
-            sub = c_type(f.info["element"].info["type"])
+            element = f.info["element"]
+            if element.kind not in ("object", "string"):
+                raise ValueError(f"{t.name}.{f.json_name}: an optional array of {element.kind}")
             out.append((f"bool {tn}_has_{f.json_name}({arg})",
                         f"const auto* v = as(value);\n    return v != nullptr && {member}.has_value();"))
             out.append((f"size_t {base}_count({arg})",
                         f"const auto* v = as(value);\n    return v && {member} ? {member}->size() : 0;"))
-            out.append((f"const {sub}* {base}_at({arg}, size_t index)",
-                        f"const auto* v = as(value);\n    if (v == nullptr || !{member} || index >= {member}->size())\n"
-                        f"        return nullptr;\n    return wrap(&(*{member})[index]);"))
+            guard = f"const auto* v = as(value);\n    if (v == nullptr || !{member} || index >= {member}->size())\n"
+            if element.kind == "string":
+                out.append((f"lantern_str {base}_at({arg}, size_t index)",
+                            f"{guard}        return empty_str();\n    return view((*{member})[index]);"))
+            else:
+                sub = c_type(element.info["type"])
+                out.append((f"const {sub}* {base}_at({arg}, size_t index)",
+                            f"{guard}        return nullptr;\n    return wrap(&(*{member})[index]);"))
         elif kind == "array":
             element = f.info["element"]
             out.append((f"size_t {base}_count({arg})",

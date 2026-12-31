@@ -1,6 +1,7 @@
 // Saves encrypted on the device, kept by a server that sees only what it is sent.
 package dev.boreale.lantern
 
+import java.security.MessageDigest
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -8,6 +9,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 private const val GAME = "0100ABCD00010000"
@@ -21,7 +23,12 @@ private class SaveServer {
             asked.method == "POST" -> {
                 kept = asked.body
                 val (scheme, keyId) = checkNotNull(asked.headers["Lantern-Save-Encryption"]).split("; key_id=")
-                entry = """{"platform":"switch","title_id":"$GAME","save_id":"s_09","created":"2026-12-23T10:00:00Z","size":${kept.size},"sha256":"${sha256(kept)}","kind":"account","device":"Living room Switch","encryption":{"scheme":"$scheme","key_id":"$keyId"}}"""
+                val line = asked.headers["Lantern-Save-Parents"]?.let { ids ->
+                    val listed = if (ids == "none") "" else ids.split(",").joinToString(",") { "\"$it\"" }
+                    ""","parents":[$listed]"""
+                }.orEmpty()
+                val block = asked.headers["Lantern-Save-Sealed"]?.let { ",\"sealed\":\"$it\"" }.orEmpty()
+                entry = """{"platform":"switch","title_id":"$GAME","save_id":"s_09","created":"2026-12-23T10:00:00Z","size":${kept.size},"sha256":"${sha256(kept)}","kind":"account","device":"Living room Switch","encryption":{"scheme":"$scheme","key_id":"$keyId"}$line$block}"""
                 answer(entry.replaceFirst("{", "{\"schema\":1,"), 201)
             }
             asked.path.endsWith("/s_09") || "/s_09?" in asked.path ->
@@ -66,6 +73,35 @@ class SavesTest {
             val listed = assertNotNull(it.saves(GAME)).single()
             assertEquals(sent, listed)
             assertContentEquals(archive, it.openSave(listed, SaveKey.fromPhrase(key.phrase)))
+        }
+    }
+
+    @Test
+    fun whatABackupSaysOfItselfAndWhatIsConcluded() {
+        val server = SaveServer()
+        val key = SaveKey.generate()
+        val sealed = key.seal(archive)
+        val person = newPersonId()
+        assertTrue(Regex("[0-9a-f]{32}").matches(person), person)
+        val files = listOf(SaveFile("b.sav", 0, ByteArray(32)), SaveFile("a.sav", 3, ByteArray(32) { 1 }))
+        val content = saveContentSha256(files)
+        assertContentEquals(content, saveContentSha256(files.reversed()))
+        val digest = MessageDigest.getInstance("SHA-256").digest(sealed)
+        val block = key.sealBlock(GAME, SaveBlock(digest, listOf("s_03"), person, "Lea", content))
+        server.script.client {
+            val sent = assertNotNull(it.uploadSave(GAME, sealed, listOf("s_03"), block))
+            assertEquals(listOf("s_03"), sent.parents)
+            assertEquals(block, sent.sealed)
+            val listed = assertNotNull(it.saves(GAME)).single()
+            val read = assertNotNull(it.saveBlock(listed, key))
+            assertEquals(person, read.person)
+            assertEquals("Lea", read.name)
+            assertEquals(listOf("s_03"), read.parents)
+            assertContentEquals(content, read.contentSha256)
+            assertNull(it.saveBlock(listed, SaveKey.generate()))
+            assertEquals(SaveConclusion.Same, it.concludeSaves(listOf(listed), "s_09"))
+            assertEquals(SaveConclusion.Newer("s_09"), it.concludeSaves(listOf(listed), "s_03"))
+            assertEquals(SaveConclusion.Ask(listOf("s_09")), it.concludeSaves(listOf(listed), null))
         }
     }
 

@@ -849,7 +849,7 @@ func TestStoredRecordsAreMadeAgain(t *testing.T) {
 	again(t, server.StoredRequest{ID: "r_1", User: "lea", Platform: "switch", TitleID: lumen, Name: "Lumen", Status: "declined",
 		Created: at, Updated: later, Reason: "Not this year."})
 	again(t, server.UploadSession{ID: "u_1", User: "lea", Save: lantern.Save{SaveID: "s_1", Platform: "switch", TitleID: lumen, Size: 9},
-		Expires: later, Offset: 4})
+		Expires: later, Offset: 4, Device: "d_1"})
 }
 
 // L-4.2-11

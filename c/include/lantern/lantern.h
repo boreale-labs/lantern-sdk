@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 62
+#define LANTERN_C_API_VERSION 63
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -1807,6 +1807,16 @@ typedef struct lantern_save_info
      * id (lantern_save_key_id_text()), sent as Lantern-Save-Encryption.
      * Leave profile and note out unless the user wants them shown. */
     const char* encryption_key_id;
+    /* Since API 63 (§ 9.6): the save_ids this backup was made from, 8 at
+     * most, each once. `has_parents` false says nothing of its line; true
+     * with a count of 0 starts a line of its own. After a choice between
+     * several, name every head shown, the newest first, 8 at most
+     * (L-9.6-10). `sealed` (lantern_seal_save_block(), NULL or "" for none)
+     * goes on an encrypted backup only. */
+    bool has_parents;
+    const char* const* parents;
+    size_t parent_count;
+    const char* sealed;
 } lantern_save_info;
 /* § 9.2: at most limits.save_body bytes, in one request. */
 LANTERN_API lantern_status lantern_client_upload_save(lantern_client* client, const char* title_id,
@@ -1828,6 +1838,11 @@ typedef struct lantern_upload_request
      * neither; lantern_encrypting_source_describe() sets them */
     const char* encryption_scheme;
     const char* encryption_key_id;
+    /* Since API 63: as in lantern_save_info (§ 9.6). */
+    bool has_parents;
+    const char* const* parents;
+    size_t parent_count;
+    const char* sealed;
 } lantern_upload_request;
 /* § 9.3, a step at a time: open, HEAD, PATCH a chunk, DELETE. */
 LANTERN_API lantern_status lantern_client_open_upload(lantern_client* client, const char* title_id,
@@ -3160,6 +3175,86 @@ LANTERN_API lantern_status lantern_encrypt_save(const lantern_save_key* key,
     const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
 LANTERN_API lantern_status lantern_decrypt_save(const lantern_save_key* key, const uint8_t* backup,
     size_t size, lantern_download_sink* out, lantern_error* error);
+
+/* --------------------------- Saves between consoles (§ 9.6, since API 63) */
+
+/* A backup says what it was made from (lantern_save_info's `parents`) and,
+ * sealed so that the server cannot read it, whose it is and what it holds
+ * (`sealed`, under the save key). A client writes a backup into a console
+ * only when its user asks (L-9.6-8); where lantern_conclude_saves() says
+ * ASK, it shows each choice (L-9.6-9), and the backup sent after the choice
+ * names every head shown in `parents`, 8 at most, newest first (L-9.6-10). */
+#define LANTERN_SAVE_SEAL_SCHEME "lantern-save-seal-1"
+#define LANTERN_SAVE_BLOCK_MAX 1024 /* the block's JSON, in bytes */
+#define LANTERN_SAVE_SEALED_MAX 1536 /* the sealed block, in Base64 */
+
+/* What a sealed block says. `sha256` and `parents` are those the backup is
+ * sent with (of an encrypted upload: lantern_encrypting_source_describe()'s
+ * `sha256`). `person` (for a save of kind "account": lantern_new_person_id())
+ * and `name` are "" (or NULL) when absent. */
+typedef struct lantern_save_block_info
+{
+    size_t struct_size;
+    uint8_t sha256[32];
+    bool has_parents;
+    const char* const* parents;
+    size_t parent_count;
+    const char* person;
+    const char* name;
+    bool has_content_sha256;
+    uint8_t content_sha256[32];
+} lantern_save_block_info;
+/* Seals a block for a backup of that platform and title: NUL-terminated
+ * Base64 into `out`, a new file key and nonce each time. LANTERN_ERROR_LIMIT
+ * for a block above LANTERN_SAVE_BLOCK_MAX bytes. */
+LANTERN_API lantern_status lantern_seal_save_block(const lantern_save_key* key, lantern_random* random,
+    const char* platform, const char* title_id, const lantern_save_block_info* block,
+    char out[LANTERN_SAVE_SEALED_MAX + 1], lantern_error* error);
+/* The same with the file key and nonce given: the test vectors' way. */
+LANTERN_API lantern_status lantern_seal_save_block_with(const lantern_save_key* key,
+    const uint8_t file_key[32], const uint8_t wrap_nonce[24], const char* platform, const char* title_id,
+    const lantern_save_block_info* block, char out[LANTERN_SAVE_SEALED_MAX + 1], lantern_error* error);
+/* What the block of a listed backup says, to free. LANTERN_ABSENT and *out
+ * NULL when it has none or a reader ignores it (L-9.6-7: it does not open
+ * with this key for its platform and title, is of another schema, its
+ * `sha256` or `parents` are not the backup's, or it is malformed): go on with
+ * the listing. */
+typedef struct lantern_save_block lantern_save_block;
+LANTERN_API lantern_status lantern_read_save_block(const lantern_save_key* key, const lantern_save* save,
+    const lantern_allocator* allocator, lantern_save_block** out, lantern_error* error);
+/* Its fields, borrowed from the block; NULL for NULL. */
+LANTERN_API const lantern_save_block_info* lantern_save_block_get(const lantern_save_block* block);
+LANTERN_API void lantern_save_block_free(lantern_save_block* block);
+/* A new person's identifier: 32 lower-case hex digits from the secure random
+ * source, never from an account or a device (L-9.6-6). */
+LANTERN_API lantern_status lantern_new_person_id(lantern_random* random, char out[33], lantern_error* error);
+
+/* A file of a save: its path from the save's root, names joined by '/'. */
+typedef struct lantern_save_file
+{
+    const char* path;
+    uint64_t size;
+    uint8_t sha256[32];
+} lantern_save_file;
+/* The `content_sha256` of a save of those files, given in any order. */
+LANTERN_API lantern_status lantern_save_content_sha256(
+    const lantern_save_file* files, size_t count, uint8_t out[32], lantern_error* error);
+
+typedef int32_t lantern_save_state;
+enum
+{
+    LANTERN_SAVE_SAME  = 0, /* nothing newer than the base: ids[0] is it */
+    LANTERN_SAVE_NEWER = 1, /* ids[0] was made from the base: offer it */
+    LANTERN_SAVE_ASK   = 2 /* ids are the heads, newest first: the user picks */
+};
+/* What a client concludes of the backups of one person, kind and slot of a
+ * title, newest first as listed, given the save_id of the console's save's
+ * base (NULL or "": none). `ids` (at least `count` of them, borrowed from the
+ * backups) takes `*id_count` of them; LANTERN_ERROR_USAGE when `capacity` is
+ * too small, `*id_count` then saying how many there are. */
+LANTERN_API lantern_status lantern_conclude_saves(const lantern_save* const* saves, size_t count,
+    const char* base, lantern_save_state* state, lantern_str* ids, size_t capacity, size_t* id_count,
+    lantern_error* error);
 
 /* --------------- An app's own encrypted backups (§ 9.5, e2e-1; API 30) */
 
@@ -5483,6 +5578,15 @@ typedef struct lantern_stored_save
     const char* device;
     const char* encryption_scheme;
     const char* encryption_key_id;
+    /* Since API 63 (§ 9.6). `has_parents` tells an empty list from none;
+     * `sealed` is "" (or NULL) when absent. `device_id` is the paired device
+     * that sent it ("" or NULL without one), never given to a client. A store
+     * that says `keeps_lineage` keeps all of them and gives them back. */
+    bool has_parents;
+    const char* const* parents;
+    size_t parent_count;
+    const char* sealed;
+    const char* device_id;
 } lantern_stored_save;
 
 /* An upload under way (§ 9.3): the backup it will make (`save`: its platform,
@@ -5574,6 +5678,12 @@ typedef struct lantern_save_callbacks
     lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
+    /* Since API 63. The store keeps lantern_stored_save's `has_parents`,
+     * `parents`, `sealed` and `device_id`, for backups and uploads (§ 9.6):
+     * only then does the server say `limits.save_lineage`, and beyond the
+     * limit per title drop neither a head nor a device's newest. false: the
+     * two fields a client sends are ignored. */
+    bool keeps_lineage;
 } lantern_save_callbacks;
 typedef struct lantern_save_store lantern_save_store;
 LANTERN_API lantern_status lantern_save_store_create(const lantern_save_callbacks* callbacks,
@@ -6416,6 +6526,10 @@ typedef struct lantern_server_options
      * Anything else needs `app_backups`, a store that can forget them.
      * lantern_server_set_app_backup_parts() changes it while the server runs. */
     lantern_app_backup_parts app_backup_parts;
+    /* Since API 63. The bytes an account's save backups take in all
+     * (`limits.saves_total_size`, § 9.6); 0 keeps the default, 2 GiB; a value
+     * below the largest save counts as it. Beyond: a 413, nothing dropped. */
+    uint64_t saves_total_size;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;

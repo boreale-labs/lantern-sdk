@@ -288,6 +288,13 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.number(state.save_limits.size);
         w.key("saves_kept_per_title");
         w.number(static_cast<std::uint64_t>(state.save_limits.kept));
+        if (state.saves->keeps_lineage())
+        {
+            w.key("save_lineage");
+            w.boolean(true);
+        }
+        w.key("saves_total_size");
+        w.number(state.save_limits.total);
     }
     if (state.accounts != nullptr)
     {

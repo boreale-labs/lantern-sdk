@@ -349,7 +349,17 @@ internal object Native {
     external fun saveKeyId(key: ByteArray): String
     external fun saveKeySeal(key: ByteArray, archive: ByteArray): ByteArray
     external fun clientSaves(handle: Long, titleId: String?): ArrayList<ByteArray>?
-    external fun clientUploadSave(handle: Long, titleId: String, sealed: ByteArray): ArrayList<ByteArray>?
+    external fun clientUploadSave(
+        handle: Long, titleId: String, sealed: ByteArray, parents: Array<ByteArray?>?, block: ByteArray?,
+    ): ArrayList<ByteArray>?
+    external fun saveKeySealBlock(
+        key: ByteArray, platform: String, titleId: String, sha256: ByteArray, parents: Array<ByteArray?>?,
+        person: String?, name: String?, contentSha256: ByteArray?,
+    ): String
+    external fun clientSaveBlock(handle: Long, id: String, key: ByteArray): ArrayList<ByteArray>?
+    external fun newPersonId(): String
+    external fun saveContentSha256(paths: Array<ByteArray?>, sizes: LongArray, digests: Array<ByteArray>): ByteArray
+    external fun clientConcludeSaves(handle: Long, ids: Array<ByteArray?>, base: String?): ArrayList<ByteArray>
     external fun clientOpenSave(handle: Long, id: String, key: ByteArray): ByteArray
     external fun clientSections(handle: Long): ArrayList<ByteArray>?
     external fun deviceKeyPublic(seed: ByteArray): ByteArray

@@ -31,6 +31,12 @@
     },
     "encryption": {
       "$ref": "common.json#/$defs/encryption"
+    },
+    "parents": {
+      "$ref": "common.json#/$defs/save_parents"
+    },
+    "sealed": {
+      "$ref": "common.json#/$defs/save_sealed"
     }
   },
   "required": [

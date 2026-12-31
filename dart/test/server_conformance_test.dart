@@ -97,6 +97,8 @@ const List<String> requiredWithWrite = [
   'saves.upload-too-large',
   'saves.single',
   'saves.cleanup',
+  'saves.lineage',
+  'saves.heads',
   'e2e.upload',
   'requests.list',
   'requests.create',

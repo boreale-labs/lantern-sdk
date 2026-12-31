@@ -409,6 +409,70 @@ def main():
                      f"{c_string(path['why'])} }},")
     lines.append("};")
     lines.append("")
+    # Saves between consoles (§ 9.6): each set of backups as a listing the C client reads
+    lineage = json.loads((vectors / "save-lineage.json").read_text(encoding="utf-8"))
+
+    def listing(entries, sealed=None):
+        saves = []
+        for given in entries:
+            entry = {"platform": "switch", "title_id": "0100ABCD00010000", "save_id": "s_09",
+                     "created": "2026-12-30T09:00:00Z", "size": 104, "sha256": "0" * 64, **given}
+            if sealed is not None:
+                entry["sealed"] = sealed
+            saves.append(entry)
+        return c_string(json.dumps({"schema": 1, "saves": saves}, separators=(",", ":")))
+
+    lines.append(f"static const char* const lineage_key = {c_string(lineage['save_key'])};")
+    lines.append("typedef struct save_contents_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    size_t count;")
+    lines.append("    struct")
+    lines.append("    {")
+    lines.append("        const char* path;")
+    lines.append("        const char* bytes; /* hex */")
+    lines.append("    } files[4];")
+    lines.append("    const char* content_sha256;")
+    lines.append("} save_contents_case;")
+    lines.append("static const save_contents_case save_contents_cases[] = {")
+    for case in lineage["contents"]:
+        assert len(case["files"]) <= 4
+        files = ", ".join(f"{{ {c_string(path)}, {c_string(data)} }}" for path, data in case["files"].items())
+        lines.append(f"    {{ {c_string(case['name'])}, {len(case['files'])}U, {{ {files or '{ NULL, NULL }'} }}, "
+                     f"{c_string(case['content_sha256'])} }},")
+    lines.append("};")
+    sealed = lineage["sealed"]
+    block = json.loads(sealed["block"])
+    lines.append(f"static const char* const sealed_listing = {listing([sealed['entry']], sealed['sealed'])};")
+    lines.append(f"static const char* const sealed_text = {c_string(sealed['sealed'])};")
+    lines.append(f"static const char* const sealed_file_key = {c_string(sealed['file_key'])};")
+    lines.append(f"static const char* const sealed_wrap_nonce = {c_string(sealed['wrap_nonce'])};")
+    lines.append(f"static const char* const sealed_person = {c_string(block['person'])};")
+    lines.append(f"static const char* const sealed_name = {c_string(block['name'])};")
+    lines.append("typedef struct refused_block")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* listing;")
+    lines.append("} refused_block;")
+    lines.append("static const refused_block refused_blocks[] = {")
+    for case in lineage["refused"]:
+        lines.append(f"    {{ {c_string(case['name'])}, {listing([case['entry']], case['sealed'])} }},")
+    lines.append("};")
+    lines.append("typedef struct conclude_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* listing;")
+    lines.append('    const char* base; /* "" for none */')
+    lines.append("    const char* concludes;")
+    lines.append("    const char* of; /* ids separated by commas */")
+    lines.append("} conclude_case;")
+    lines.append("static const conclude_case conclude_cases[] = {")
+    for case in lineage["cases"]:
+        of = case["of"] if isinstance(case["of"], str) else ",".join(case["of"])
+        lines.append(f"    {{ {c_string(case['name'])}, {listing(case['backups'])}, {c_string(case['base'] or '')}, "
+                     f"{c_string(case['concludes'])}, {c_string(of)} }},")
+    lines.append("};")
+    lines.append("")
     # Draft 0.5: grants, sync's merge, a static library's paths, encrypted saves
     grants = json.loads((vectors / "grants.json").read_text(encoding="utf-8"))
     merge = json.loads((vectors / "sync-merge.json").read_text(encoding="utf-8"))

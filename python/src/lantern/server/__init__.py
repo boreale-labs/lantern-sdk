@@ -102,7 +102,14 @@ from lantern.server.pickups import (
     StoredPickup,
 )
 from lantern.server.rankings import Rankings
-from lantern.server.saves import FileSaveStore, MemorySaveStore, SaveLimits, SaveStore, UploadSession
+from lantern.server.saves import (
+    FileSaveStore,
+    LineageSaveStore,
+    MemorySaveStore,
+    SaveLimits,
+    SaveStore,
+    UploadSession,
+)
 from lantern.server.secrets_file import SecretsFile, SecretsSchemaError
 from lantern.server.sources import SourceNamer, SourceQuery, spread
 from lantern.server.sqlite_accounts import AccountsSchemaError, SqliteAccounts
@@ -166,6 +173,7 @@ __all__ = [
     "Limiter",
     "LineCaller",
     "LineFile",
+    "LineageSaveStore",
     "Maintenance",
     "MediaSource",
     "MemoryAccounts",

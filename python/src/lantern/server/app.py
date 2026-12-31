@@ -125,7 +125,8 @@ class LanternApp(
       (SPEC.md § 20) to the accounts with sync.read and sync.write.
     - `saves`: a SaveStore (MemorySaveStore, FileSaveStore), which offers
       save backups (SPEC.md § 9) to the accounts with the scope saves, within
-      `save_limits`; `encrypted_saves`: keep backups encrypted on the device
+      `save_limits`; a LineageSaveStore, as both are, also keeps what each backup was made from (§ 9.6);
+      `encrypted_saves`: keep backups encrypted on the device
       as they come (§ 9.4), which the server never decrypts.
     - `requests`: a RequestStore (MemoryRequests), which offers requests
       (SPEC.md § 11) to the accounts with the scope requests;

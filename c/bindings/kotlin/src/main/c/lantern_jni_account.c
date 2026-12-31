@@ -34,10 +34,20 @@ JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_saveKeySeal(
     JNIEnv* env, jobject self, jbyteArray key, jbyteArray archive);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaves(
     JNIEnv* env, jobject self, jlong handle, jstring title_id);
-JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientUploadSave(
-    JNIEnv* env, jobject self, jlong handle, jstring title_id, jbyteArray sealed);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientUploadSave(JNIEnv* env, jobject self,
+    jlong handle, jstring title_id, jbyteArray sealed, jobjectArray parents, jbyteArray block);
 JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientOpenSave(
     JNIEnv* env, jobject self, jlong handle, jstring id, jbyteArray key);
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEnv* env, jobject self,
+    jbyteArray key, jstring platform, jstring title_id, jbyteArray sha256, jobjectArray parents,
+    jstring person, jstring name, jbyteArray content);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaveBlock(
+    JNIEnv* env, jobject self, jlong handle, jstring id, jbyteArray key);
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_newPersonId(JNIEnv* env, jobject self);
+JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_saveContentSha256(
+    JNIEnv* env, jobject self, jobjectArray paths, jlongArray sizes, jobjectArray digests);
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientConcludeSaves(
+    JNIEnv* env, jobject self, jlong handle, jobjectArray ids, jstring base);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSections(
     JNIEnv* env, jobject self, jlong handle);
 
@@ -470,7 +480,8 @@ JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_saveKeySeal(
     return out;
 }
 
-/* [id, title, created, size, the device's name, the id of its key ("" for one in clear)] */
+/* [id, title, created, size, the device's name, the id of its key ("" for one in clear),
+ * whether it has parents, how many, each, its sealed block] */
 static void add_save(const field_list* out, const lantern_save* save)
 {
     uint64_t size                             = 0;
@@ -485,6 +496,12 @@ static void add_save(const field_list* out, const lantern_save* save)
         add_text(out, lantern_save_encryption_get_key_id(encryption));
     else
         add_chars(out, "");
+    const size_t parents = lantern_save_get_parents_count(save);
+    add_flag(out, lantern_save_has_parents(save));
+    add_count(out, parents);
+    for (size_t i = 0; i < parents; ++i)
+        add_text(out, lantern_save_get_parents_at(save, i));
+    add_text(out, lantern_save_get_sealed(save));
 }
 
 /* [how many, then each] */
@@ -516,8 +533,8 @@ JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaves(
 }
 
 /* § 9.2, in one request: what is not an encrypted backup never leaves */
-JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientUploadSave(
-    JNIEnv* env, jobject self, jlong handle, jstring title_id, jbyteArray sealed)
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientUploadSave(JNIEnv* env, jobject self,
+    jlong handle, jstring title_id, jbyteArray sealed, jobjectArray parents, jbyteArray block)
 {
     (void)self;
     lantern_error error = LANTERN_INIT(lantern_error);
@@ -530,11 +547,25 @@ JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientUploadSave(
     lantern_status status = lantern_save_backup_key_id((const uint8_t*)bytes, size, key_id, &error);
     if (status == LANTERN_OK)
     {
-        const char* chars      = text_of(env, title_id);
-        lantern_save_info info = LANTERN_INIT(lantern_save_info);
-        info.encryption_key_id = key_id;
-        status                 = lantern_client_upload_save(
-            client_of(handle)->client, chars, (const uint8_t*)bytes, size, &info, &kept, &error);
+        const char* chars                      = text_of(env, title_id);
+        lantern_save_info info                 = LANTERN_INIT(lantern_save_info);
+        info.encryption_key_id                 = key_id;
+        text_list lined                        = read_texts(env, parents);
+        info.has_parents                       = parents != NULL;
+        info.parents                           = (const char* const*)lined.items;
+        info.parent_count                      = lined.count;
+        char text[LANTERN_SAVE_SEALED_MAX + 2] = ""; /* one past the bound, to be refused */
+        const jsize length                     = block == NULL ? 0 : (*env)->GetArrayLength(env, block);
+        if (length > 0)
+            (*env)->GetByteArrayRegion(env, block, 0,
+                length < (jsize)sizeof text - 1 ? length : (jsize)sizeof text - 1, (jbyte*)text);
+        info.sealed = text;
+        status      = lined.failed ? LANTERN_ERROR_MEMORY
+                                   : lantern_client_upload_save(client_of(handle)->client, chars,
+                                         (const uint8_t*)bytes, size, &info, &kept, &error);
+        if (lined.failed)
+            lantern_error_set(&error, status, "no memory");
+        free_texts(&lined);
         release_text(env, title_id, chars);
     }
     (*env)->ReleaseByteArrayElements(env, sealed, bytes, JNI_ABORT);
@@ -654,6 +685,211 @@ JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientOpenSave(
         throw_error(env, &error);
     free(into.bytes);
     return out;
+}
+
+/* -------------------------------------------------- Saves between consoles (§ 9.6) */
+
+/* A save of the last list, by its id, or NULL */
+static const lantern_save* listed_save(const native_client* native, const char* id)
+{
+    const size_t count = native->saves == NULL ? 0 : lantern_saves_get_saves_count(native->saves);
+    for (size_t i = 0; id != NULL && i < count; ++i)
+    {
+        const lantern_save* one = lantern_saves_get_saves_at(native->saves, i);
+        if (is_text(lantern_save_get_save_id(one), id))
+            return one;
+    }
+    return NULL;
+}
+
+/* 32 bytes of a byte[]; false when it is not of that size */
+static bool digest_of_array(JNIEnv* env, jbyteArray array, uint8_t out[32])
+{
+    if (array == NULL || (*env)->GetArrayLength(env, array) != 32)
+        return false;
+    (*env)->GetByteArrayRegion(env, array, 0, 32, (jbyte*)out);
+    return true;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEnv* env, jobject self,
+    jbyteArray key, jstring platform, jstring title_id, jbyteArray sha256, jobjectArray parents,
+    jstring person, jstring name, jbyteArray content)
+{
+    (void)self;
+    lantern_save_key* read = key_of(env, key);
+    if (read == NULL)
+        return NULL;
+    lantern_error error           = LANTERN_INIT(lantern_error);
+    lantern_save_block_info block = LANTERN_INIT(lantern_save_block_info);
+    (void)digest_of_array(env, sha256, block.sha256);
+    text_list lined                       = read_texts(env, parents);
+    block.has_parents                     = parents != NULL;
+    block.parents                         = (const char* const*)lined.items;
+    block.parent_count                    = lined.count;
+    block.has_content_sha256              = digest_of_array(env, content, block.content_sha256);
+    block.person                          = text_of(env, person);
+    block.name                            = text_of(env, name);
+    const char* on                        = text_of(env, platform);
+    const char* of                        = text_of(env, title_id);
+    lantern_random* random                = NULL;
+    char out[LANTERN_SAVE_SEALED_MAX + 1] = "";
+    lantern_status status                 = lined.failed ? LANTERN_ERROR_MEMORY : LANTERN_OK;
+    if (status != LANTERN_OK)
+        lantern_error_set(&error, status, "no memory");
+    else
+        status = lantern_random_create_system(NULL, &random, &error);
+    if (status == LANTERN_OK)
+        status = lantern_seal_save_block(read, random, on, of, &block, out, &error);
+    release_text(env, title_id, of);
+    release_text(env, platform, on);
+    release_text(env, name, block.name);
+    release_text(env, person, block.person);
+    free_texts(&lined);
+    lantern_random_free(random);
+    lantern_save_key_free(read);
+    if (status == LANTERN_OK)
+        return (*env)->NewStringUTF(env, out);
+    throw_error(env, &error);
+    return NULL;
+}
+
+/* [sha256, whether it has parents, how many, each, person, name, content_sha256 (empty without one)], or null
+ * for a block to ignore */
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaveBlock(
+    JNIEnv* env, jobject self, jlong handle, jstring id, jbyteArray key)
+{
+    (void)self;
+    const char* chars        = text_of(env, id);
+    const lantern_save* save = listed_save(client_of(handle), chars);
+    release_text(env, id, chars);
+    if (save == NULL)
+    {
+        throw_status(env, LANTERN_ERROR_USAGE, "not a save of the last list");
+        return NULL;
+    }
+    lantern_save_key* read = key_of(env, key);
+    if (read == NULL)
+        return NULL;
+    lantern_error error         = LANTERN_INIT(lantern_error);
+    lantern_save_block* block   = NULL;
+    const lantern_status status = lantern_read_save_block(read, save, NULL, &block, &error);
+    lantern_save_key_free(read);
+    if (status == LANTERN_ABSENT)
+        return NULL;
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    const lantern_save_block_info* info = lantern_save_block_get(block);
+    const field_list out                = new_fields(env);
+    const lantern_str sha256            = { (const char*)info->sha256, 32 };
+    add_text(&out, sha256);
+    add_flag(&out, info->has_parents);
+    add_count(&out, info->parent_count);
+    for (size_t i = 0; i < info->parent_count; ++i)
+        add_chars(&out, info->parents[i]);
+    add_chars(&out, info->person);
+    add_chars(&out, info->name);
+    const lantern_str content = { (const char*)info->content_sha256, info->has_content_sha256 ? 32U : 0U };
+    add_text(&out, content);
+    lantern_save_block_free(block);
+    return out.list;
+}
+
+JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_newPersonId(JNIEnv* env, jobject self)
+{
+    (void)self;
+    lantern_error error    = LANTERN_INIT(lantern_error);
+    lantern_random* random = NULL;
+    char out[33]           = "";
+    lantern_status status  = lantern_random_create_system(NULL, &random, &error);
+    if (status == LANTERN_OK)
+        status = lantern_new_person_id(random, out, &error);
+    lantern_random_free(random);
+    if (status == LANTERN_OK)
+        return (*env)->NewStringUTF(env, out);
+    throw_error(env, &error);
+    return NULL;
+}
+
+/* The arrays are of one length: Saves.kt makes them from one list */
+JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_saveContentSha256(
+    JNIEnv* env, jobject self, jobjectArray paths, jlongArray sizes, jobjectArray digests)
+{
+    (void)self;
+    text_list names          = read_texts(env, paths);
+    lantern_save_file* files = names.failed ? NULL : calloc(names.count + 1, sizeof *files);
+    if (files == NULL)
+    {
+        free_texts(&names);
+        throw_status(env, LANTERN_ERROR_MEMORY, "no memory");
+        return NULL;
+    }
+    for (size_t i = 0; i < names.count; ++i)
+    {
+        jlong size = 0;
+        (*env)->GetLongArrayRegion(env, sizes, (jsize)i, 1, &size);
+        jbyteArray digest = (jbyteArray)(*env)->GetObjectArrayElement(env, digests, (jsize)i);
+        files[i].path     = names.items[i];
+        files[i].size     = (uint64_t)size;
+        (void)digest_of_array(env, digest, files[i].sha256);
+        (*env)->DeleteLocalRef(env, digest);
+    }
+    lantern_error error = LANTERN_INIT(lantern_error);
+    uint8_t out[32];
+    const lantern_status status = lantern_save_content_sha256(files, names.count, out, &error);
+    free(files);
+    free_texts(&names);
+    if (status != LANTERN_OK)
+    {
+        throw_error(env, &error);
+        return NULL;
+    }
+    const lantern_str view = { (const char*)out, sizeof out };
+    return new_bytes(env, view);
+}
+
+/* [the state, how many ids, each] */
+JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientConcludeSaves(
+    JNIEnv* env, jobject self, jlong handle, jobjectArray ids, jstring base)
+{
+    (void)self;
+    text_list wanted             = read_texts(env, ids);
+    const size_t room            = wanted.count + 1;
+    const lantern_save** entries = calloc(room, sizeof *entries);
+    lantern_str* out_ids         = calloc(room, sizeof *out_ids);
+    bool known                   = !wanted.failed && entries != NULL && out_ids != NULL;
+    for (size_t i = 0; known && i < wanted.count; ++i)
+        known = (entries[i] = listed_save(client_of(handle), wanted.items[i])) != NULL;
+    jobject result = NULL;
+    if (!known)
+        throw_status(env, LANTERN_ERROR_USAGE, "not saves of the last list");
+    else
+    {
+        lantern_error error         = LANTERN_INIT(lantern_error);
+        lantern_save_state state    = LANTERN_SAVE_ASK;
+        size_t count                = 0;
+        const char* from            = text_of(env, base);
+        const lantern_status status = lantern_conclude_saves(
+            entries, wanted.count, from, &state, out_ids, wanted.count, &count, &error);
+        release_text(env, base, from);
+        if (status == LANTERN_OK)
+        {
+            const field_list out = new_fields(env);
+            add_count(&out, (uint64_t)state);
+            add_count(&out, count);
+            for (size_t i = 0; i < count; ++i)
+                add_text(&out, out_ids[i]);
+            result = out.list;
+        }
+        else
+            throw_error(env, &error);
+    }
+    free(out_ids);
+    free(entries);
+    free_texts(&wanted);
+    return result;
 }
 
 /* ------------------------------------- Sections, and the lists of games (§ 6.5) */

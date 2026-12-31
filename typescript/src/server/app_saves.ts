@@ -1,8 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import { SCHEMA } from "../base.ts";
+import { concat, fromBase64, fromHex } from "../bytes.ts";
+import * as e2e from "../e2e.ts";
 import type { Encryption, Save } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
-import { NOTE, PROFILE } from "../limits.ts";
+import { NOTE, PARENTS_MAX, PROFILE, SEALED_CHARS } from "../limits.ts";
 import { profile, titleIdOk } from "../profiles.ts";
 import { CORE_ID, SHA256_HEX } from "../vocabulary.ts";
 import { utc } from "./accounts.ts";
@@ -35,11 +37,64 @@ import {
 } from "./http.ts";
 import type { Account } from "./library.ts";
 import { slowDown } from "./pairing.ts";
-import type { SaveFields, SaveStore } from "./saves.ts";
+import type { SaveFields, SaveStore, StoredSave } from "./saves.ts";
+
+/** The least a sealed block is, decoded: its header, and a tag (SPEC.md § 9.6). */
+const SEALED_LEAST = e2e.HEADER + e2e.TAG;
+
+/** `parents` and `sealed` of a backup (SPEC.md § 9.6), those given; 400 for another form (L-9.6-2). */
+function lineageOf(
+  parents: readonly string[] | undefined,
+  sealed: string | undefined,
+  encryption: Encryption | undefined,
+): Pick<SaveFields, "parents" | "sealed"> {
+  const out: Pick<SaveFields, "parents" | "sealed"> = {};
+  if (parents !== undefined) {
+    if (
+      parents.length > PARENTS_MAX ||
+      parents.some((p) => !CORE_ID.test(p)) ||
+      new Set(parents).size !== parents.length
+    )
+      throw badRequest(`parents is ${PARENTS_MAX} save_ids at most, each once (SPEC.md § 9.6).`);
+    out.parents = [...parents];
+  }
+  if (sealed !== undefined) {
+    const raw = sealed.length <= SEALED_CHARS ? fromBase64(sealed) : undefined;
+    const start = encryption !== undefined ? concat([e2e.SEAL_MAGIC, fromHex(encryption.key_id)]) : undefined;
+    if (raw === undefined || raw.length < SEALED_LEAST || !start?.every((b, i) => raw[i] === b))
+      throw badRequest(
+        "sealed goes with an encrypted backup, and begins with LTNSEAL1 and its key id (SPEC.md § 9.6).",
+      );
+    out.sealed = sealed;
+  }
+  return out;
+}
+
+/** `Lantern-Save-Parents`: ids separated by commas, or `none` for the empty list; undefined without it. */
+function parentsHeader(request: ServerRequest): string[] | undefined {
+  const value = request.header("Lantern-Save-Parents")?.trim();
+  if (value === undefined) return undefined;
+  return value === "none" ? [] : value.split(",").map((p) => p.replace(/^[ \t]+|[ \t]+$/g, ""));
+}
+
+/** A backup as clients see it: without the device's id, which the store alone keeps. */
+function publicSave(save: StoredSave): Save {
+  const { device_id: _, ...shown } = save;
+  return shown;
+}
 
 /** The save backup routes (SPEC.md § 9). */
 export abstract class AppSaves extends AppCheats {
   // Save backups (SPEC.md § 9).
+
+  #saveWrites: Promise<unknown> = Promise.resolve();
+
+  /** One backup kept at a time: what the account holds is counted and changed in one go. */
+  private changingSaves<T>(job: () => Promise<T>): Promise<T> {
+    const done = this.#saveWrites.then(job);
+    this.#saveWrites = done.catch(() => undefined);
+    return done;
+  }
 
   protected get saves(): SaveStore {
     return this.saveStore as SaveStore;
@@ -64,6 +119,8 @@ export abstract class AppSaves extends AppCheats {
       profile?: string | undefined;
       note?: string | undefined;
       encryption?: Encryption | undefined;
+      parents?: readonly string[] | undefined;
+      sealed?: string | undefined;
     },
   ): SaveFields {
     const kinds = profile(platform)?.saveKinds ?? [];
@@ -92,13 +149,18 @@ export abstract class AppSaves extends AppCheats {
     if (given.note) fields.note = given.note;
     if (account.deviceName !== undefined) fields.device = account.deviceName;
     if (given.encryption !== undefined) fields.encryption = given.encryption;
+    // A store that cannot keep lineage: both are ignored, as a server without save_lineage does.
+    if (this.saves.lineage === true) {
+      Object.assign(fields, lineageOf(given.parents, given.sealed, given.encryption));
+      if (account.device !== undefined) fields.device_id = account.device;
+    }
     return fields;
   }
 
   /** A new backup's entry (SPEC.md § 9.1), its fields in the order the specification gives them. */
-  static saveEntry(fields: SaveFields, size: number, sha256: string): Save {
+  static saveEntry(fields: SaveFields, size: number, sha256: string): StoredSave {
     const { platform, title_id, ...rest } = fields;
-    const save: Save = {
+    const save: StoredSave = {
       platform,
       title_id,
       save_id: `s_${randomBytes(12).toString("base64url")}`,
@@ -106,20 +168,52 @@ export abstract class AppSaves extends AppCheats {
       size,
       sha256,
     };
-    for (const k of ["slot", "kind", "game_version_code", "profile", "note", "device", "encryption"] as const) {
+    for (const k of [
+      "slot",
+      "kind",
+      "game_version_code",
+      "profile",
+      "note",
+      "device",
+      "encryption",
+      "parents",
+      "sealed",
+      "device_id",
+    ] as const) {
       if (rest[k] !== undefined) (save as unknown as Record<string, unknown>)[k] = rest[k];
     }
     return save;
   }
 
-  /** A backup kept: the oldest of its title beyond limits.saves_kept_per_title dropped, and its event (§ 18.2). */
-  protected async saved(account: Account, save: Save): Promise<void> {
+  /**
+   * What a new backup drops: the oldest of its title, platform and account beyond limits.saves_kept_per_title, but for
+   * the heads (backups with parents that no other names) and each device's newest (L-9.6-3). 413 when the account
+   * would still hold more than limits.saves_total_size with it: nothing is dropped for that (L-9.6-5).
+   */
+  private async roomFor(user: string, fields: SaveFields, size: number): Promise<StoredSave[]> {
+    const mine = await this.saves.saves(user);
+    const same = mine.filter((s) => s.platform === fields.platform && s.title_id === fields.title_id);
+    const named = new Set([...same, fields].flatMap((s) => s.parents ?? []));
+    const newest = new Map<string, unknown>();
+    for (const s of [...same, fields]) if (s.device_id !== undefined) newest.set(s.device_id, s);
+    const newestOnes = new Set(newest.values());
+    // The new one is never among them, and its id, not given yet, is named by none.
+    const spare = same.filter((s) => !(s.parents !== undefined && !named.has(s.save_id)) && !newestOnes.has(s));
+    const going = spare.slice(0, Math.max(0, same.length + 1 - this.savesKept));
+    const held = mine.filter((s) => !going.includes(s)).reduce((n, s) => n + s.size, 0);
+    if (held + size > this.savesTotalSize)
+      throw new HttpProblem(
+        413,
+        "too_large",
+        `This account keeps ${this.savesTotalSize} bytes of save backups at most here: erase some.`,
+      );
+    return going;
+  }
+
+  /** A backup kept: what roomFor() gave dropped, and its event (§ 18.2). */
+  protected async saved(account: Account, save: StoredSave, going: readonly StoredSave[]): Promise<void> {
     const user = AppBase.owner(account);
-    const same = (await this.saves.saves(user)).filter(
-      (s) => s.platform === save.platform && s.title_id === save.title_id,
-    );
-    for (const old of same.slice(0, Math.max(0, same.length - this.savesKept)))
-      await this.saves.delete(user, old.save_id);
+    for (const old of going) await this.saves.delete(user, old.save_id);
     const data: Record<string, unknown> = {
       platform: save.platform,
       title_id: save.title_id,
@@ -151,7 +245,7 @@ export abstract class AppSaves extends AppCheats {
         if (a.created !== b.created) return a.created < b.created ? 1 : -1;
         return (order.get(b) ?? 0) - (order.get(a) ?? 0);
       });
-    const response = jsonResponse(request, { schema: SCHEMA, saves });
+    const response = jsonResponse(request, { schema: SCHEMA, saves: saves.map(publicSave) });
     response.headers.set("Cache-Control", "private, no-cache");
     return response;
   }
@@ -178,6 +272,8 @@ export abstract class AppSaves extends AppCheats {
       profile: headerText(request, "Lantern-Profile", PROFILE),
       note: headerText(request, "Lantern-Note", NOTE),
       encryption: encryption !== undefined ? encryptionHeader(encryption) : undefined,
+      parents: parentsHeader(request),
+      sealed: request.header("Lantern-Save-Sealed")?.trim(),
     });
     checkContentDigest(request);
     if (!archiveStarts(request.body, fields.encryption, true)) {
@@ -192,9 +288,12 @@ export abstract class AppSaves extends AppCheats {
       request.body.length,
       createHash("sha256").update(request.body).digest("hex"),
     );
-    await this.saves.add(user, save, request.body);
-    await this.saved(account, save);
-    return jsonResponse(request, { schema: SCHEMA, ...save }, 201);
+    await this.changingSaves(async () => {
+      const going = await this.roomFor(user, fields, save.size);
+      await this.saves.add(user, save, request.body);
+      await this.saved(account, save, going);
+    });
+    return jsonResponse(request, { schema: SCHEMA, ...publicSave(save) }, 201);
   }
 
   async hUploadOpen(request: ServerRequest, account: Account, args: string[]): Promise<ServerResponse> {
@@ -213,9 +312,12 @@ export abstract class AppSaves extends AppCheats {
       profile: doc.profile,
       note: doc.note,
       encryption: doc.encryption !== undefined ? encryptionOf(doc.encryption) : undefined,
+      parents: doc.parents,
+      sealed: doc.sealed,
     });
     if ((await this.saves.uploads(user)).length >= UPLOADS_OPEN)
       throw slowDown(3600, `At most ${UPLOADS_OPEN} uploads open at once: finish or abandon one.`);
+    await this.roomFor(user, fields, doc.size);
     const id = `u_${randomBytes(18).toString("base64url")}`;
     const expires = utc(new Date(Date.now() + UPLOAD_HOURS * 3600000));
     await this.saves.open({ id, user, fields, size: doc.size, sha256: doc.sha256, offset: 0, expires });
@@ -287,18 +389,25 @@ export abstract class AppSaves extends AppCheats {
     if (at < upload.size) return answer(204, at);
     // The chunk that reaches the size ends the upload: the whole archive's SHA-256, checked (L-9.3-4).
     const save = AppSaves.saveEntry(upload.fields, upload.size, upload.sha256);
-    if (!(await store.finish(id, save))) {
-      throw new HttpProblem(
-        422,
-        "digest_mismatch",
-        "The backup's SHA-256 is not the one announced: it was discarded.",
-        {
-          title: "Digest mismatch",
-        },
-      );
-    }
-    await this.saved(account, save);
-    const response = jsonResponse(request, { schema: SCHEMA, ...save }, 201);
+    await this.changingSaves(async () => {
+      let going: StoredSave[];
+      try {
+        going = await this.roomFor(user, upload.fields, upload.size);
+      } catch (e) {
+        await store.abandon(id); // nothing of it is kept (L-9.6-5)
+        throw e;
+      }
+      if (!(await store.finish(id, save))) {
+        throw new HttpProblem(
+          422,
+          "digest_mismatch",
+          "The backup's SHA-256 is not the one announced: it was discarded.",
+          { title: "Digest mismatch" },
+        );
+      }
+      await this.saved(account, save, going);
+    });
+    const response = jsonResponse(request, { schema: SCHEMA, ...publicSave(save) }, 201);
     response.headers.set("Upload-Offset", String(at));
     return response;
   }

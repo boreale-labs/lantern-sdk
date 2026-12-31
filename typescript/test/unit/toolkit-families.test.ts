@@ -136,6 +136,8 @@ describe("the handshake of the families that write", () => {
         save_body: 1000,
         save_size: 5000,
         saves_kept_per_title: 3,
+        save_lineage: true,
+        saves_total_size: 2 ** 31,
         activity_days: 30,
       },
     );

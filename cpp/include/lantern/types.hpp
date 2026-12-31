@@ -291,6 +291,8 @@ struct HandshakeLimits
     std::optional<std::uint64_t> save_body;
     std::optional<std::uint64_t> save_size;
     std::optional<std::uint64_t> saves_kept_per_title;
+    std::optional<bool> save_lineage;
+    std::optional<std::uint64_t> saves_total_size;
     std::optional<std::uint64_t> heartbeat;
     std::optional<std::uint64_t> event_streams;
     std::optional<std::uint64_t> wait;
@@ -332,6 +334,8 @@ struct HandshakeLimits
           save_body(other.save_body),
           save_size(other.save_size),
           saves_kept_per_title(other.saves_kept_per_title),
+          save_lineage(other.save_lineage),
+          saves_total_size(other.saves_total_size),
           heartbeat(other.heartbeat),
           event_streams(other.event_streams),
           wait(other.wait),
@@ -366,6 +370,8 @@ struct HandshakeLimits
           save_body(other.save_body),
           save_size(other.save_size),
           saves_kept_per_title(other.saves_kept_per_title),
+          save_lineage(other.save_lineage),
+          saves_total_size(other.saves_total_size),
           heartbeat(other.heartbeat),
           event_streams(other.event_streams),
           wait(other.wait),
@@ -2569,6 +2575,8 @@ struct Save
     String note;
     String device;
     std::optional<SaveEncryption> encryption;
+    std::optional<Vector<String>> parents;
+    String sealed;
 
     Save() : Save(allocator_type{}) {}
     explicit Save(const allocator_type& allocator)
@@ -2580,7 +2588,8 @@ struct Save
           kind(allocator),
           profile(allocator),
           note(allocator),
-          device(allocator)
+          device(allocator),
+          sealed(allocator)
     {
     }
     Save(const Save& other, const allocator_type& allocator)
@@ -2596,7 +2605,9 @@ struct Save
           profile(other.profile, allocator),
           note(other.note, allocator),
           device(other.device, allocator),
-          encryption(with_allocator(other.encryption, allocator))
+          encryption(with_allocator(other.encryption, allocator)),
+          parents(with_allocator(other.parents, allocator)),
+          sealed(other.sealed, allocator)
     {
     }
     Save(Save&& other, const allocator_type& allocator)
@@ -2612,7 +2623,9 @@ struct Save
           profile(std::move(other.profile), allocator),
           note(std::move(other.note), allocator),
           device(std::move(other.device), allocator),
-          encryption(with_allocator(std::move(other.encryption), allocator))
+          encryption(with_allocator(std::move(other.encryption), allocator)),
+          parents(with_allocator(std::move(other.parents), allocator)),
+          sealed(std::move(other.sealed), allocator)
     {
     }
     Save(const Save&)            = default;
@@ -5694,13 +5707,16 @@ struct UploadRequest
     String profile;
     String note;
     std::optional<SaveEncryption> encryption;
+    std::optional<Vector<String>> parents;
+    String sealed;
 
     UploadRequest() : UploadRequest(allocator_type{}) {}
     explicit UploadRequest(const allocator_type& allocator)
         : kind(allocator),
           slot(allocator),
           profile(allocator),
-          note(allocator)
+          note(allocator),
+          sealed(allocator)
     {
     }
     UploadRequest(const UploadRequest& other, const allocator_type& allocator)
@@ -5711,7 +5727,9 @@ struct UploadRequest
           game_version_code(other.game_version_code),
           profile(other.profile, allocator),
           note(other.note, allocator),
-          encryption(with_allocator(other.encryption, allocator))
+          encryption(with_allocator(other.encryption, allocator)),
+          parents(with_allocator(other.parents, allocator)),
+          sealed(other.sealed, allocator)
     {
     }
     UploadRequest(UploadRequest&& other, const allocator_type& allocator)
@@ -5722,7 +5740,9 @@ struct UploadRequest
           game_version_code(other.game_version_code),
           profile(std::move(other.profile), allocator),
           note(std::move(other.note), allocator),
-          encryption(with_allocator(std::move(other.encryption), allocator))
+          encryption(with_allocator(std::move(other.encryption), allocator)),
+          parents(with_allocator(std::move(other.parents), allocator)),
+          sealed(std::move(other.sealed), allocator)
     {
     }
     UploadRequest(const UploadRequest&)            = default;

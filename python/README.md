@@ -813,6 +813,34 @@ nonce is its index alone (L-9.4-10). The client keeps each chunk's 16-byte tag
 archive changed (L-9.4-11); `iter_encrypted(…, tags=)` does the same for your own loop.
 `save_encrypted()` sends a small one in one request.
 
+### Saves between consoles
+
+A backup says what it was made from (`parents`, save ids in clear) and, encrypted, whose it is and what it holds
+(`sealed`, § 9.6). Every way of sending a save takes both: `parents=None` says nothing of its line, `parents=[]`
+starts one. The sealed block names the SHA-256 of the encrypted bytes, so the encrypted methods take a function of it.
+
+```python
+from lantern.e2e import SaveBlock, conclude, content_sha256, new_person_id, read_block, seal_block
+
+person = new_person_id()  # once for each person, the same on every console where they play
+holds = content_sha256((path, size, sha256) for path, size, sha256 in files)  # large files hashed as they are read
+client.upload_encrypted_save(
+    title_id,
+    "save.zip",
+    key,
+    platform="switch",
+    kind="account",
+    parents=[base],
+    sealed=lambda sha256: seal_block(key, "switch", title_id, SaveBlock(sha256, [base], person, "Lea", holds)),
+)
+mine = [s for s in client.saves(title_id=title_id).saves if (b := read_block(key, s)) and b.person == person]
+found = conclude(mine, base)  # one person's, kind's and slot's, newest first: "same", "newer" or "ask"
+```
+
+Write a backup into a console only when its user asks. After a choice, the next backup names every head shown,
+newest first, 8 at most: `parents=list(found.heads[:8])`. `read_block()` gives `None` for a block to ignore and never
+stops a listing. `limits.save_lineage` says the server keeps both; a full account gets `413 too_large`.
+
 ### An app's own backups
 
 What an app holds of its user and is no game's save (a play history, settings,
@@ -1632,6 +1660,11 @@ said = app.answer_requests(request_ids, "declined", "Not this year")  # many at 
   `save` tells the account's devices of each one kept. `FileSaveStore`
   keeps an `index.json` with its `schema` (one of a newer schema is read
   as empty and never written over), the archives and the uploads' parts;
+- saves between consoles (§ 9.6): with a `LineageSaveStore` (`MemorySaveStore` and `FileSaveStore` are),
+  `parents` and `sealed` are checked and kept, `limits.save_lineage` is `true`, and no head nor any device's newest
+  backup is dropped to make room. A `SaveStore` of your own without `keep_device()` and `devices()` keeps working as
+  before; `lantern.server.contracts.SAVE_LINEAGE_CONTRACT` checks one that has them. An account's backups take
+  `SaveLimits.total` bytes at most (2 GiB, `limits.saves_total_size`), `413` beyond;
 - encrypted backups (§ 9.4), on by default with `saves`
   (`encrypted_saves=False` refuses them with `400`): kept as sent, listed
   with their `encryption`; the server checks only that they begin with

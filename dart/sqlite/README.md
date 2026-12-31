@@ -10,7 +10,7 @@ the server of [`lantern_protocol`](../README.md):
 | `SqliteSync` | the sync data | § 20 |
 | `SqliteEvents` | the events, for the clients that come back | § 18 |
 | `SqliteJournal` | the changes of a library, for the clients that come back | § 6.4, § 7.3 |
-| `FileSaves` | the save backups and the uploads under way: a folder, not a SQLite file | § 9 |
+| `FileSaves` | the save backups, what each was made from, and the uploads under way: a folder, not a SQLite file | § 9, § 9.6 |
 | `FileAppBackups` | the apps' own backups, encrypted by the devices: a folder, not a SQLite file | § 9.5 |
 | `SqliteOffline` | the permits it signed, and what it took back | § 27 |
 | `SqliteActivity` | what the accounts' devices did | § 5.8 |

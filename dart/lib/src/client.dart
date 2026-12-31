@@ -14,7 +14,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'asks.dart';
-import 'bytes.dart' show toHex;
+import 'bytes.dart' show fromBase64, toHex;
 import 'chunks.dart';
 import 'digest.dart';
 import 'documents.dart';
@@ -38,6 +38,8 @@ import 'problem.dart';
 import 'queue.dart';
 import 'reader.dart';
 import 'release.dart';
+import 'save_lineage.dart'
+    show SaveBlock, saveParentsMax, saveSealedChars, sealSaveBlock;
 import 'signatures.dart';
 import 'sources.dart';
 import 'sync.dart';

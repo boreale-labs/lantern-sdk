@@ -2885,6 +2885,8 @@ class Limits:
     save_body: int | None = None
     save_size: int | None = None
     saves_kept_per_title: int | None = None
+    save_lineage: bool | None = None
+    saves_total_size: int | None = None
     heartbeat: int | None = None
     event_streams: int | None = None
     wait: int | None = None
@@ -2914,7 +2916,7 @@ class Limits:
     pickups_per_account: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "save_lineage", "saves_total_size", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2924,6 +2926,8 @@ class Limits:
             save_body=_m.opt(o, "save_body", where, _m.as_int),
             save_size=_m.opt(o, "save_size", where, _m.as_int),
             saves_kept_per_title=_m.opt(o, "saves_kept_per_title", where, _m.as_int),
+            save_lineage=_m.opt(o, "save_lineage", where, _m.as_bool),
+            saves_total_size=_m.opt(o, "saves_total_size", where, _m.as_int),
             heartbeat=_m.opt(o, "heartbeat", where, _m.as_int),
             event_streams=_m.opt(o, "event_streams", where, _m.as_int),
             wait=_m.opt(o, "wait", where, _m.as_int),
@@ -2964,6 +2968,10 @@ class Limits:
             out["save_size"] = self.save_size
         if self.saves_kept_per_title is not None:
             out["saves_kept_per_title"] = self.saves_kept_per_title
+        if self.save_lineage is not None:
+            out["save_lineage"] = self.save_lineage
+        if self.saves_total_size is not None:
+            out["saves_total_size"] = self.saves_total_size
         if self.heartbeat is not None:
             out["heartbeat"] = self.heartbeat
         if self.event_streams is not None:
@@ -5617,9 +5625,11 @@ class Save:
     note: str | None = None
     device: str | None = None
     encryption: Encryption | None = None
+    parents: list[str] | None = None
+    sealed: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "title_id", "save_id", "created", "size", "sha256", "slot", "kind", "game_version_code", "profile", "note", "device", "encryption"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "title_id", "save_id", "created", "size", "sha256", "slot", "kind", "game_version_code", "profile", "note", "device", "encryption", "parents", "sealed"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Save") -> Save:
@@ -5639,6 +5649,8 @@ class Save:
             note=_m.opt(o, "note", where, _m.as_str),
             device=_m.opt(o, "device", where, _m.as_str),
             encryption=_m.opt(o, "encryption", where, Encryption.from_json),
+            parents=_m.opt(o, "parents", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            sealed=_m.opt(o, "sealed", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -5666,6 +5678,10 @@ class Save:
             out["device"] = self.device
         if self.encryption is not None:
             out["encryption"] = self.encryption.to_json()
+        if self.parents is not None:
+            out["parents"] = _m.json_list(self.parents)
+        if self.sealed is not None:
+            out["sealed"] = self.sealed
         out.update(self.extra)
         return out
 
@@ -7109,9 +7125,11 @@ class UploadRequest:
     profile: str | None = None
     note: str | None = None
     encryption: Encryption | None = None
+    parents: list[str] | None = None
+    sealed: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "size", "sha256", "kind", "slot", "game_version_code", "profile", "note", "encryption"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "size", "sha256", "kind", "slot", "game_version_code", "profile", "note", "encryption", "parents", "sealed"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "UploadRequest") -> UploadRequest:
@@ -7126,6 +7144,8 @@ class UploadRequest:
             profile=_m.opt(o, "profile", where, _m.as_str),
             note=_m.opt(o, "note", where, _m.as_str),
             encryption=_m.opt(o, "encryption", where, Encryption.from_json),
+            parents=_m.opt(o, "parents", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            sealed=_m.opt(o, "sealed", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -7146,6 +7166,10 @@ class UploadRequest:
             out["note"] = self.note
         if self.encryption is not None:
             out["encryption"] = self.encryption.to_json()
+        if self.parents is not None:
+            out["parents"] = _m.json_list(self.parents)
+        if self.sealed is not None:
+            out["sealed"] = self.sealed
         out.update(self.extra)
         return out
 

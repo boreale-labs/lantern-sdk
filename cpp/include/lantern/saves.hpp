@@ -44,13 +44,50 @@ struct StoredUpload
     Save save;
     std::int64_t expires = 0;
     std::uint64_t offset = 0;
+    // The paired device that opened it (`d_…`), empty without one. Never given to a client.
+    String device_id;
 
     explicit StoredUpload(const Allocator& allocator = {})
         : id(allocator)
         , user(allocator)
         , save(allocator)
+        , device_id(allocator)
     {
     }
+};
+
+// Which device sent a backup (§ 9.6): what a store that keeps lineage remembers beside it.
+struct SaveSender
+{
+    using allocator_type = Allocator;
+
+    String save_id;
+    String device_id;
+
+    SaveSender()
+        : SaveSender(allocator_type {})
+    {
+    }
+    explicit SaveSender(const allocator_type& allocator)
+        : save_id(allocator)
+        , device_id(allocator)
+    {
+    }
+    SaveSender(const SaveSender& other, const allocator_type& allocator)
+        : save_id(other.save_id, allocator)
+        , device_id(other.device_id, allocator)
+    {
+    }
+    SaveSender(SaveSender&& other, const allocator_type& allocator)
+        : save_id(std::move(other.save_id), allocator)
+        , device_id(std::move(other.device_id), allocator)
+    {
+    }
+    SaveSender(const SaveSender&)            = default;
+    SaveSender(SaveSender&&)                 = default;
+    SaveSender& operator=(const SaveSender&) = default;
+    SaveSender& operator=(SaveSender&&)      = default;
+    ~SaveSender()                            = default;
 };
 
 // What the bytes of an upload hold now: their SHA-256 and their first 16.
@@ -73,6 +110,18 @@ class SaveStore
     SaveStore& operator=(SaveStore&&)      = default;
     virtual ~SaveStore()                   = default;
 
+    // Whether the store keeps what § 9.6 needs: each backup's `parents` (none apart from empty) and
+    // `sealed`, through an upload as well, and the device that sent it (StoredUpload::device_id, given by
+    // senders()). Only then does the server say `limits.save_lineage`. Without it, the server keeps neither
+    // field and drops the oldest beyond the limit per title. The answer does not change.
+    [[nodiscard]] virtual bool keeps_lineage() const noexcept { return false; }
+    // The device that sent each of the account's backups, for those sent by one. Asked of a store that
+    // keeps_lineage() alone.
+    [[nodiscard]] virtual Result<Vector<SaveSender>> senders(
+        std::string_view /*user*/, const Allocator& allocator)
+    {
+        return Vector<SaveSender>(allocator);
+    }
     // The account's backups, the oldest kept first.
     [[nodiscard]] virtual Result<Vector<Save>> saves(std::string_view user, const Allocator& allocator) = 0;
     // A backup's bytes, as kept: `size` and `sha256` those of the save,
@@ -113,6 +162,9 @@ class MemorySaveStore final : public SaveStore
   public:
     explicit MemorySaveStore(const Allocator& allocator = {});
 
+    [[nodiscard]] bool keeps_lineage() const noexcept override { return true; }
+    [[nodiscard]] Result<Vector<SaveSender>> senders(
+        std::string_view user, const Allocator& allocator) override;
     [[nodiscard]] Result<Vector<Save>> saves(std::string_view user, const Allocator& allocator) override;
     [[nodiscard]] Result<std::optional<LibraryFile>> archive(
         std::string_view user, std::string_view save_id, const Allocator& allocator) override;
@@ -135,6 +187,7 @@ class MemorySaveStore final : public SaveStore
         String user;
         Save save;
         std::shared_ptr<MemoryFileReader> reader;
+        String device_id;
     };
     struct Part
     {

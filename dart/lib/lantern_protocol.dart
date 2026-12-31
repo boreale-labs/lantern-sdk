@@ -52,6 +52,7 @@ export 'src/problem.dart' hide maintenanceError, queuedError;
 export 'src/queue.dart' hide readQueued;
 export 'src/ratings.dart';
 export 'src/release.dart';
+export 'src/save_lineage.dart';
 export 'src/signatures.dart' hide verifySignature;
 export 'src/sources.dart' hide readGrantSources;
 export 'src/spki.dart';

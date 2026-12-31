@@ -16,6 +16,7 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/paths.json ${LANTERN_SPEC_DIR}/vectors/canonical-json.json
         ${LANTERN_SPEC_DIR}/vectors/chunks.json ${LANTERN_SPEC_DIR}/vectors/app-requires.json
         ${LANTERN_SPEC_DIR}/vectors/app-backups.json
+        ${LANTERN_SPEC_DIR}/vectors/save-lineage.json
         ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
         ${LANTERN_SPEC_DIR}/vectors/peer-links.json
         ${LANTERN_SPEC_DIR}/vectors/min-system.json
@@ -63,6 +64,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/homebrew_server_tests.c
     unit/cheats_server_tests.c
     unit/requests_server_tests.c
+    unit/save_lineage_tests.c
     unit/saves_server_tests.c
     unit/deltas_server_tests.c
     unit/events_server_tests.c

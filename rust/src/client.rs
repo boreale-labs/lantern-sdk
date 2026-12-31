@@ -55,6 +55,7 @@ mod sources;
 mod sync;
 mod telemetry;
 
+pub use crate::lineage::SaveDetails;
 pub use account::ACTIVITY_KINDS;
 pub use admin::{AdminDevicesOptions, AdminList, AdminRequestsOptions, Approval};
 #[cfg(feature = "e2e")]

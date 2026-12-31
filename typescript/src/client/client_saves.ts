@@ -9,7 +9,9 @@ import { NOTE, PROFILE, UPLOAD_CHUNK } from "../limits.ts";
 import { CORE_ID } from "../vocabulary.ts";
 import {
   asciiWord,
+  checkLineage,
   type DownloadOptions,
+  type EncryptedUploadOptions,
   headerText,
   listing,
   platformQuery,
@@ -54,6 +56,9 @@ export abstract class ClientSaves extends ClientPairing {
     }
     if (options.profile !== undefined) headers["Lantern-Profile"] = headerText(options.profile, PROFILE, "profile");
     if (options.note !== undefined) headers["Lantern-Note"] = headerText(options.note, NOTE, "note");
+    checkLineage(options.parents, options.sealed);
+    if (options.parents !== undefined) headers["Lantern-Save-Parents"] = options.parents.join(",") || "none";
+    if (options.sealed !== undefined) headers["Lantern-Save-Sealed"] = options.sealed;
     return this.send({
       method: "POST",
       path: this.savePath(titleId),
@@ -98,18 +103,32 @@ export abstract class ClientSaves extends ClientPairing {
    * says. A lost connection throws TransportError: call again with the same
    * `resume` (`client.lastUpload`).
    */
-  async uploadSave(titleId: string, source: UploadSource, options: UploadOptions = {}): Promise<Save> {
+  uploadSave(titleId: string, source: UploadSource, options: UploadOptions = {}): Promise<Save> {
+    return this.resumable(titleId, source, options);
+  }
+
+  /** uploadSave(), with the source's SHA-256 when the caller has hashed it already. */
+  private async resumable(
+    titleId: string,
+    source: UploadSource,
+    options: UploadOptions,
+    sha256?: string,
+  ): Promise<Save> {
     let address: string;
     let chunkSize: number;
     let offset: number;
     if (options.resume === undefined) {
       this.needsPlatform(options.platform, "writing a save");
-      const body: Record<string, unknown> = { schema: SCHEMA, size: source.size, sha256: await this.sha256Of(source) };
+      checkLineage(options.parents, options.sealed);
+      const body: Record<string, unknown> = { schema: SCHEMA, size: source.size };
+      body["sha256"] = sha256 ?? (await this.sha256Of(source));
       if (options.kind !== undefined) body["kind"] = options.kind;
       if (options.slot !== undefined) body["slot"] = options.slot;
       if (options.gameVersionCode !== undefined) body["game_version_code"] = options.gameVersionCode;
       if (options.profile !== undefined) body["profile"] = options.profile;
       if (options.note !== undefined) body["note"] = options.note;
+      if (options.parents !== undefined) body["parents"] = [...options.parents];
+      if (options.sealed !== undefined) body["sealed"] = options.sealed;
       if (options.encryption !== undefined) {
         encryptionHeader(options.encryption); // of this scheme, or a RangeError
         body["encryption"] = { scheme: options.encryption.scheme, key_id: options.encryption.key_id };
@@ -217,9 +236,30 @@ export abstract class ClientSaves extends ClientPairing {
    * upload reads them, the same each time, never kept (L-9.4-3). Its
    * `encryption` (scheme and key id) goes in clear; nothing of the key does.
    * Wipe the backup once this resolves or is given up.
+   *
+   * With `block`, the upload hashes the backup once and seals `block` with that `sha256` and `options.parents`, for
+   * the title and platform it is sent to (§ 9.6). A resumed upload sent its `sealed` when it was opened: `block` is
+   * then ignored.
    */
-  uploadEncryptedSave(titleId: string, backup: EncryptedBackup, options: UploadOptions = {}): Promise<Save> {
-    return this.uploadSave(titleId, backup, { ...options, encryption: backup.encryption });
+  async uploadEncryptedSave(
+    titleId: string,
+    backup: EncryptedBackup,
+    options: EncryptedUploadOptions = {},
+  ): Promise<Save> {
+    const { block, ...rest } = options;
+    const sent: UploadOptions = { ...rest, encryption: backup.encryption };
+    if (block === undefined || sent.resume !== undefined) return this.uploadSave(titleId, backup, sent);
+    if (sent.sealed !== undefined) throw new RangeError("block or sealed, not both");
+    this.needsPlatform(sent.platform, "writing a save");
+    this.savePath(titleId); // a title id's form, before anything is hashed
+    const sha256 = await this.sha256Of(backup);
+    const platform = (sent.platform ?? this.platform) as string;
+    sent.sealed = await backup.sealBlock(platform, titleId, {
+      ...block,
+      sha256,
+      ...(sent.parents !== undefined ? { parents: [...sent.parents] } : {}),
+    });
+    return this.resumable(titleId, backup, sent, sha256);
   }
 
   /** An encrypted backup's bytes, checked against its sha256, in memory: decrypt them with e2e.decryptBytes(). */

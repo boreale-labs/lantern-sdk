@@ -987,3 +987,222 @@ TEST_CASE("saves: the limits are checked when the server is made")
     options.accounts    = nullptr;
     CHECK_FALSE(Server::create(library, options, random, clock));
 }
+
+namespace
+{
+
+// What a backup of the account's says it was made from, as the headers give it.
+Headers parents_header(const std::string& value)
+{
+    return { { "Lantern-Save-Parents", value } };
+}
+
+std::vector<std::string> ids_of(const Saves& all)
+{
+    std::vector<std::string> out;
+    for (const Save& save : all.saves)
+        out.emplace_back(save.save_id);
+    std::ranges::sort(out);
+    return out;
+}
+
+// The sealed block of an empty document under the key of id `key_id`: its header's first bytes, then filler.
+std::string sealed_of(std::string_view key_id_hex, std::size_t size = 104)
+{
+    std::string data = "LTNSEAL1";
+    for (std::size_t i = 0; i < 16; i += 2)
+        data.push_back(static_cast<char>(std::stoi(std::string(key_id_hex.substr(i, 2)), nullptr, 16)));
+    data.resize(size, '\x5a');
+    String out;
+    base64_encode(std::span(reinterpret_cast<const std::uint8_t*>(data.data()), data.size()), out);
+    return std::string(out);
+}
+
+// A store that keeps no lineage: an app's own, written before § 9.6.
+class PlainSaveStore final : public SaveStore
+{
+  public:
+    Result<Vector<Save>> saves(std::string_view user, const Allocator& a) override
+    {
+        return in.saves(user, a);
+    }
+    Result<std::optional<LibraryFile>> archive(
+        std::string_view user, std::string_view id, const Allocator& a) override
+    {
+        return in.archive(user, id, a);
+    }
+    Result<bool> drop(std::string_view user, std::string_view id) override { return in.drop(user, id); }
+    Result<void> open_upload(const StoredUpload& upload) override { return in.open_upload(upload); }
+    Result<std::optional<StoredUpload>> upload(std::string_view id, const Allocator& a) override
+    {
+        return in.upload(id, a);
+    }
+    Result<Vector<StoredUpload>> uploads(const Allocator& a) override { return in.uploads(a); }
+    Result<std::uint64_t> append(std::string_view id, std::span<const std::byte> b) override
+    {
+        return in.append(id, b);
+    }
+    Result<void> truncate(std::string_view id, std::uint64_t size) override { return in.truncate(id, size); }
+    Result<UploadState> upload_state(std::string_view id) override { return in.upload_state(id); }
+    Result<void> keep_upload(std::string_view id, const Save& save) override
+    {
+        return in.keep_upload(id, save);
+    }
+    Result<void> abandon(std::string_view id) override { return in.abandon(id); }
+    Result<void> forget(std::string_view user) override { return in.forget(user); }
+
+    MemorySaveStore in;
+};
+
+constexpr std::string_view lineage_key = "0a1b2c3d4e5f6071";
+
+} // namespace
+
+TEST_CASE("saves: parents and sealed are kept and given back, none apart from an empty list (L-9.6-1)")
+{
+    Fixture f;
+    const std::string archive = zip_of(100);
+    const Save first          = f.saved(f.post_save(archive, {}, parents_header("none")));
+    REQUIRE(first.parents);
+    CHECK(first.parents->empty());
+    const std::string both = std::string(first.save_id) + ", s_gone";
+    const Save second      = f.saved(f.post_save(archive, {}, parents_header(both)));
+    REQUIRE(second.parents);
+    REQUIRE(second.parents->size() == 2);
+    CHECK((*second.parents)[1] == "s_gone");
+    CHECK_FALSE(f.saved(f.post_save(archive)).parents);
+
+    // Through an upload, sealed included
+    const std::string sealed = encrypted_of(lineage_key, 200);
+    const std::string block  = sealed_of(lineage_key);
+    const std::string fields = R"(,"encryption":{"scheme":"lantern-save-e2e-1","key_id":")"
+        + std::string(lineage_key) + R"("},"parents":["s_03"],"sealed":")" + block + "\"";
+    const Save uploaded = f.saved(f.patch(std::string(f.opened(f.open(sealed, fields)).upload), 0, sealed));
+    CHECK(std::string_view(uploaded.sealed) == block);
+    REQUIRE(uploaded.parents);
+    CHECK(uploaded.parents->size() == 1);
+    const Saves all = f.listed();
+    CHECK(std::ranges::any_of(all.saves, [&](const Save& s) { return std::string_view(s.sealed) == block; }));
+    CHECK(std::ranges::any_of(all.saves, [](const Save& s) { return s.parents && s.parents->empty(); }));
+
+    auto shake = read_handshake(body_of(f.get("/")));
+    REQUIRE(shake);
+    REQUIRE(*shake);
+    CHECK((*shake)->limits->save_lineage == std::optional<bool> { true });
+    CHECK((*shake)->limits->saves_total_size == std::optional<std::uint64_t> { std::uint64_t { 2 } << 30U });
+}
+
+TEST_CASE("saves: malformed parents and sealed are a 400, and nothing is kept (L-9.6-2)")
+{
+    Fixture f;
+    const std::string archive = zip_of(100);
+    for (const std::string_view parents : { "", "a b", "s1,s1", "s1,", "s0,s1,s2,s3,s4,s5,s6,s7,s8", "s1/2" })
+        refused(f.post_save(archive, {}, parents_header(std::string(parents))), 400, "bad_request");
+    for (const std::string_view parents :
+        { R"(["s1","s1"])", R"(["a b"])", R"(["0","1","2","3","4","5","6","7","8"])", R"("s1")" })
+        refused(f.open(archive, ",\"parents\":" + std::string(parents)), 400, "bad_request");
+
+    // sealed: only beside an encryption, of its key, in Base64, from 104 bytes to 1,536 characters
+    refused(
+        f.post_save(archive, {}, { { "Lantern-Save-Sealed", sealed_of(lineage_key) } }), 400, "bad_request");
+    refused(f.open(archive, ",\"sealed\":\"" + sealed_of(lineage_key) + "\""), 400, "bad_request");
+    refused(f.open(archive, R"(,"sealed":"")"), 400, "bad_request");
+    const std::string sealed = encrypted_of(lineage_key, 200);
+    const std::string scheme = "lantern-save-e2e-1; key_id=" + std::string(lineage_key);
+    for (const std::string& block : { sealed_of("ffffffffffffffff"), sealed_of(lineage_key, 103),
+             sealed_of(lineage_key, 1155), std::string("not base64"), std::string() })
+        refused(f.post_save(
+                    sealed, {}, { { "Lantern-Save-Encryption", scheme }, { "Lantern-Save-Sealed", block } }),
+            400, "bad_request");
+    CHECK(f.listed().saves.empty());
+}
+
+TEST_CASE("saves: beyond the limit per title, neither a head nor a device's newest is dropped (L-9.6-3)")
+{
+    SaveLimits limits;
+    limits.kept = 2;
+    Fixture f(limits);
+    const std::string archive = zip_of(100);
+    const auto post           = [&](const std::string& parents, std::string_view token = lea)
+    { return std::string(f.saved(f.post_save(archive, {}, parents_header(parents), token)).save_id); };
+    const std::string base_id = post("none");
+    const std::string fork    = post(base_id);
+    const std::string silent(f.saved(f.post_save(archive)).save_id); // no parents: no head
+    std::string tip = base_id;
+    for (int i = 0; i < 3; ++i)
+        tip = post(tip);
+    std::vector<std::string> expected { fork, tip };
+    std::ranges::sort(expected);
+    CHECK(ids_of(f.listed()) == expected);
+    CHECK_FALSE(std::ranges::binary_search(ids_of(f.listed()), silent));
+
+    // A second console of the account: its newest stays, though no head
+    constexpr std::array<std::string_view, 2> with { "library", "saves" };
+    constexpr std::string_view other_token = "et_second-0123456789abcdef0123456789";
+    REQUIRE(f.store.add_token(other_token, "lea", "A second console", with, std::nullopt, start));
+    const std::string theirs = post(tip, other_token);
+    const std::string next   = post(theirs);
+    const std::string last   = post(next);
+    CHECK(std::ranges::binary_search(ids_of(f.listed()), theirs));
+    CHECK(std::ranges::binary_search(ids_of(f.listed()), last));
+    CHECK_FALSE(std::ranges::binary_search(ids_of(f.listed()), next));
+}
+
+TEST_CASE("saves: a full account is a 413 at each step, and loses nothing (L-9.6-5)")
+{
+    const std::string archive = zip_of(1000);
+    SaveLimits limits;
+    limits.size  = 1000;
+    limits.body  = 1000;
+    limits.total = 2000;
+    limits.chunk = 500;
+    Fixture f(limits);
+    // Opened while there is room, finished once there is none
+    const std::string late(f.opened(f.open(archive)).upload);
+    CHECK(f.patch(late, 0, std::string_view(archive).substr(0, 500)).status == 204);
+    CHECK(f.post_save(archive).status == 201);
+    CHECK(f.post_save(archive).status == 201);
+    const auto before = ids_of(f.listed());
+    refused(f.post_save(archive), 413, "too_large");
+    refused(f.open(archive), 413, "too_large");
+    refused(f.patch(late, 500, std::string_view(archive).substr(500)), 413, "too_large");
+    CHECK(f.upload_call("HEAD", late).status == 404);
+    CHECK(ids_of(f.listed()) == before);
+    // Another account has its own room
+    CHECK(f.post_save(archive, {}, {}, kim).status == 201);
+
+    // What the limit per title drops makes room; a bound below `size` counts as it
+    SaveLimits one;
+    one.kept  = 1;
+    one.total = 1;
+    one.size  = 1000;
+    one.body  = 1000;
+    Fixture g(one);
+    CHECK(g.post_save(archive).status == 201);
+    CHECK(g.post_save(archive).status == 201);
+    CHECK(g.listed().saves.size() == 1);
+}
+
+TEST_CASE("saves: a store that keeps no lineage works as before, and the server does not say save_lineage")
+{
+    Fixture f;
+    PlainSaveStore plain;
+    f.options.saves            = &plain;
+    f.options.save_limits      = {};
+    f.options.save_limits.kept = 2;
+    auto made                  = Server::create(f.library, f.options, f.random, f.clock);
+    REQUIRE(made);
+    f.server.emplace(std::move(*made));
+    const std::string archive = zip_of(100);
+    for (int i = 0; i < 3; ++i)
+    {
+        const Save save = f.saved(f.post_save(archive, {}, parents_header("none")));
+        CHECK_FALSE(save.parents);
+    }
+    CHECK(f.listed().saves.size() == 2);
+    auto shake = read_handshake(body_of(f.get("/")));
+    REQUIRE(shake);
+    REQUIRE(*shake);
+    CHECK_FALSE((*shake)->limits->save_lineage);
+    CHECK((*shake)->limits->saves_total_size);
+}

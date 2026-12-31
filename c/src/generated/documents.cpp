@@ -394,6 +394,24 @@ LANTERN_API bool lantern_handshake_limits_get_saves_kept_per_title(const lantern
     return true;
 }
 
+LANTERN_API bool lantern_handshake_limits_get_save_lineage(const lantern_handshake_limits* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->save_lineage)
+        return false;
+    *out = *v->save_lineage;
+    return true;
+}
+
+LANTERN_API bool lantern_handshake_limits_get_saves_total_size(const lantern_handshake_limits* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->saves_total_size)
+        return false;
+    *out = *v->saves_total_size;
+    return true;
+}
+
 LANTERN_API bool lantern_handshake_limits_get_heartbeat(const lantern_handshake_limits* value, uint64_t* out)
 {
     const auto* v = as(value);
@@ -2954,6 +2972,32 @@ LANTERN_API const lantern_save_encryption* lantern_save_get_encryption(const lan
 {
     const auto* v = as(value);
     return v && v->encryption ? wrap(&*v->encryption) : nullptr;
+}
+
+LANTERN_API bool lantern_save_has_parents(const lantern_save* value)
+{
+    const auto* v = as(value);
+    return v != nullptr && v->parents.has_value();
+}
+
+LANTERN_API size_t lantern_save_get_parents_count(const lantern_save* value)
+{
+    const auto* v = as(value);
+    return v && v->parents ? v->parents->size() : 0;
+}
+
+LANTERN_API lantern_str lantern_save_get_parents_at(const lantern_save* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || !v->parents || index >= v->parents->size())
+        return empty_str();
+    return view((*v->parents)[index]);
+}
+
+LANTERN_API lantern_str lantern_save_get_sealed(const lantern_save* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->sealed) : empty_str();
 }
 
 LANTERN_API size_t lantern_saves_get_saves_count(const lantern_saves* value)

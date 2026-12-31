@@ -35,6 +35,12 @@ final class SaveLimits {
   /// How long an upload may take before it is gone, seconds.
   final int upload;
 
+  /// The most bytes an account's backups take in all
+  /// (`limits.saves_total_size`, SPEC.md § 9.6), 2 GiB by default: `413`
+  /// beyond, and nothing is dropped to make room. Below [size], it counts as
+  /// [size].
+  final int total;
+
   /// Limits of save backups.
   const SaveLimits({
     this.body = 8 << 20,
@@ -42,6 +48,7 @@ final class SaveLimits {
     this.kept = 10,
     this.chunk = 1 << 20,
     this.upload = 24 * 3600,
+    this.total = 2 << 30,
   });
 
   /// What these limits are not allowed to be, as a field and what it wants;
@@ -83,6 +90,10 @@ final class UploadSession {
   /// How many bytes the store holds now.
   final int offset;
 
+  /// The device that opened it, which only a [SaveLineageStore] has to keep;
+  /// never sent to anyone.
+  final String? deviceId;
+
   /// An upload.
   const UploadSession({
     required this.id,
@@ -90,6 +101,7 @@ final class UploadSession {
     required this.save,
     required this.expires,
     this.offset = 0,
+    this.deviceId,
   });
 
   /// The same upload with [offset] bytes held.
@@ -99,6 +111,7 @@ final class UploadSession {
     save: save,
     expires: expires,
     offset: offset,
+    deviceId: deviceId,
   );
 }
 
@@ -148,6 +161,32 @@ abstract interface class SaveStore {
   FutureOr<void> forget(String user);
 }
 
+/// A [SaveStore] that keeps what a backup was made from (SPEC.md § 9.6): a
+/// server over one says `limits.save_lineage`. Over a plain [SaveStore], the
+/// server says nothing of it and drops `parents` and `sealed`.
+///
+/// Such a store gives back, on every [Save], the `parents` it was kept with (an
+/// empty list and none are not the same) and its `sealed`, keeps an
+/// [UploadSession.deviceId] with its upload, and remembers which device sent
+/// each backup, so that the newest of each device is not dropped. [MemorySaves]
+/// is one.
+abstract interface class SaveLineageStore implements SaveStore {
+  @override
+  FutureOr<void> keep(
+    String user,
+    Save save,
+    Uint8List data, {
+    String? deviceId,
+  });
+
+  @override
+  FutureOr<void> keepUpload(String id, Save save, {String? deviceId});
+
+  /// The device that sent each of the account's backups, by `save_id`; a backup
+  /// kept without one is not there.
+  FutureOr<Map<String, String>> senders(String user);
+}
+
 /// Save backups served: where they are kept, the limits and whether encrypted
 /// ones are taken. Give it to [ServerOptions.saves].
 final class SaveOptions {
@@ -162,6 +201,10 @@ final class SaveOptions {
   /// (L-9.4-5).
   final bool encrypted;
 
+  /// The most bytes an account's backups take in all: `limits.total`, never
+  /// below `limits.size`.
+  int get total => limits.total < limits.size ? limits.size : limits.total;
+
   /// Backups kept in [store].
   const SaveOptions(
     this.store, {
@@ -171,14 +214,23 @@ final class SaveOptions {
 }
 
 /// A [SaveStore] in memory, for tests, demos and small servers.
-final class MemorySaves implements SaveStore {
+final class MemorySaves implements SaveLineageStore {
   final Map<String, List<(Save, Uint8List)>> _saves =
       <String, List<(Save, Uint8List)>>{};
   final Map<String, (UploadSession, BytesBuilder)> _uploads =
       <String, (UploadSession, BytesBuilder)>{};
 
+  /// The device that sent a backup, by its `save_id`.
+  final Map<String, String> _senders = <String, String>{};
+
   /// An empty store.
   MemorySaves();
+
+  @override
+  Map<String, String> senders(String user) => {
+    for (final (save, _) in _saves[user] ?? const <(Save, Uint8List)>[])
+      save.saveId: ?_senders[save.saveId],
+  };
 
   @override
   List<Save> saves(String user) => [
@@ -201,9 +253,15 @@ final class MemorySaves implements SaveStore {
   }
 
   @override
-  void keep(String user, Save save, Uint8List data) => _saves
-      .putIfAbsent(user, () => <(Save, Uint8List)>[])
-      .add((_bare(save), Uint8List.fromList(data)));
+  void keep(String user, Save save, Uint8List data, {String? deviceId}) {
+    _saves.putIfAbsent(user, () => <(Save, Uint8List)>[]).add((
+      _bare(save),
+      Uint8List.fromList(data),
+    ));
+    if (deviceId != null) {
+      _senders[save.saveId] = deviceId;
+    }
+  }
 
   @override
   bool dropSave(String user, String saveId) {
@@ -213,7 +271,11 @@ final class MemorySaves implements SaveStore {
     }
     final before = list.length;
     list.removeWhere((e) => e.$1.saveId == saveId);
-    return list.length != before;
+    if (list.length == before) {
+      return false;
+    }
+    _senders.remove(saveId);
+    return true;
   }
 
   @override
@@ -258,7 +320,7 @@ final class MemorySaves implements SaveStore {
   }
 
   @override
-  void keepUpload(String id, Save save) {
+  void keepUpload(String id, Save save, {String? deviceId}) {
     final held = _uploads.remove(id);
     if (held == null) {
       throw StateError('no such upload');
@@ -267,6 +329,9 @@ final class MemorySaves implements SaveStore {
       _bare(save),
       held.$2.takeBytes(),
     ));
+    if (deviceId != null) {
+      _senders[save.saveId] = deviceId;
+    }
   }
 
   @override
@@ -276,7 +341,10 @@ final class MemorySaves implements SaveStore {
 
   @override
   void forget(String user) {
-    _saves.remove(user);
+    for (final (save, _)
+        in _saves.remove(user) ?? const <(Save, Uint8List)>[]) {
+      _senders.remove(save.saveId);
+    }
     _uploads.removeWhere((_, held) => held.$1.user == user);
   }
 }

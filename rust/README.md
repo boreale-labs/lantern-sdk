@@ -389,6 +389,38 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   stands after a conflict or a cut connection. An upload address on another
   host is refused.
 
+- **Saves between consoles** (SPEC.md § 9.6): `SaveMeta::parents` says what a
+  backup was made from (`None` says nothing, an empty list starts a line), and
+  the listed `Save` gives `parents` and `sealed` back where the server's
+  `limits.save_lineage` is true. The encrypted sends seal
+  `SaveMeta::details` (person, name, `content_sha256`) with the backup's
+  `sha256` and parents; `e2e::seal_block` and `e2e::read_block` do the same by
+  hand (a block that does not match its entry reads as `None`).
+  `lineage::content_sha256` takes each file's path, size and SHA-256,
+  `lineage::new_person_id` draws a person's id, and `lineage::conclude` says
+  `Same`, `Newer` or `Ask`. After a choice, send the backup with every head
+  shown in `parents`, 8 at most, the newest first. Write into a console only
+  when its user asks. A full account is `413 too_large`.
+
+  ```rust
+  use lantern_protocol::client::{SaveDetails, SaveMeta};
+  use lantern_protocol::lineage::{Conclusion, conclude};
+
+  let listed = client.saves(Some("0100ABCD00010000"), None)?.saves;
+  // Keep those of one person (`e2e::read_block`), kind and slot, then:
+  if let Conclusion::Ask(heads) = conclude(&listed, base.as_deref()) {
+      show_choices(&heads); // the console's own save among them
+      let meta = SaveMeta {
+          parents: Some(heads.into_iter().take(8).collect()),
+          details: Some(SaveDetails { name: Some("Lea".into()), ..SaveDetails::default() }),
+          ..SaveMeta::default()
+      };
+      client.save_upload_encrypted("0100ABCD00010000", &archive, &key, &meta, None)?;
+  }
+  ```
+
+  Checked against `vectors/save-lineage.json` (`tests/lineage.rs`).
+
 - **A server that means harm** (`tests/hostile.rs`): a body that never ends,
   a document nested without end, something that is not JSON, a listing that
   never stops (a client follows at most 10 000 pages), a download that never
@@ -1088,7 +1120,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   - **Saves** (`Options::saves`, `SaveStore`, `MemorySaves`, `FileSaves`; SPEC.md § 9): one
     request, or a resumable upload with the offset and the final digest, the
     most recent backups kept per title, and encrypted ones (§ 9.4) kept as
-    they come.
+    they come. `SaveLimits::total` (2 GiB, never below `size`) bounds an
+    account: `413`, and nothing is dropped for it. `MemorySaves` and
+    `FileSaves` also keep each backup's `parents` and `sealed` (§ 9.6,
+    `limits.save_lineage`): beyond the limit per title, neither a head nor a
+    device's newest is dropped. A `SaveStore` of your own keeps working
+    without that; to offer it, keep each `Save` whole and the sending device,
+    and override `keeps_lineage`, `keep_from` and `senders` (and keep
+    `UploadSession::device_id`).
   - **The apps' own backups** (`Options::app_backups`, `AppBackupStore`,
     `MemoryAppBackups`, `Options::app_backup_limits`; SPEC.md § 9.5), which the
     server cannot read. They are off until the owner says so:

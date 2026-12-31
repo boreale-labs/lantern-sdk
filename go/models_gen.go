@@ -1359,6 +1359,8 @@ type Limits struct {
 	SaveBody             *int64   `json:"save_body"`
 	SaveSize             *int64   `json:"save_size"`
 	SavesKeptPerTitle    *int64   `json:"saves_kept_per_title"`
+	SaveLineage          *bool    `json:"save_lineage"`
+	SavesTotalSize       *int64   `json:"saves_total_size"`
 	Heartbeat            *int64   `json:"heartbeat"`
 	EventStreams         *int64   `json:"event_streams"`
 	Wait                 *int64   `json:"wait"`
@@ -2647,6 +2649,8 @@ type Save struct {
 	Note            *string     `json:"note"`
 	Device          *string     `json:"device"`
 	Encryption      *Encryption `json:"encryption"`
+	Parents         []string    `json:"parents"`
+	Sealed          *string     `json:"sealed"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -3349,6 +3353,8 @@ type UploadRequest struct {
 	Profile         *string     `json:"profile"`
 	Note            *string     `json:"note"`
 	Encryption      *Encryption `json:"encryption"`
+	Parents         []string    `json:"parents"`
+	Sealed          *string     `json:"sealed"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }

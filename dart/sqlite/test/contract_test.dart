@@ -181,6 +181,10 @@ void main() {
   ]) {
     test('the save backups, in $where', () async => _saves(await open()));
     test('the uploads, in $where', () async => _uploads(await open()));
+    test(
+      'the line of a backup, in $where',
+      () async => _lineage(await open() as SaveLineageStore),
+    );
   }
   for (final (where, open) in <(String, EventStore Function())>[
     ('memory', MemoryEvents.new),
@@ -1359,6 +1363,51 @@ Future<void> _uploads(SaveStore store) async {
   await store.forget('noa');
   expect(await store.uploads(), isEmpty);
   expect(await store.saves('lea'), hasLength(1));
+}
+
+// [L-9.6-1], [L-9.6-3]
+Future<void> _lineage(SaveLineageStore store) async {
+  final data = Uint8List.fromList(utf8.encode('a save'));
+  Save made(String id, List<String>? parents) => Save.fromJson({
+    ..._backupOf(id, data).toJson(),
+    'parents': ?parents,
+    'sealed': 'TFRO',
+  });
+  await store.keep('lea', made('s_1', const []), data, deviceId: 'd_1');
+  await store.keep('lea', made('s_2', null), data);
+  await store.openUpload(
+    UploadSession(
+      id: 'u_1',
+      user: 'lea',
+      save: made('s_0', const ['s_1']),
+      expires: _at + 3600,
+      deviceId: 'd_2',
+    ),
+  );
+  final held = (await store.upload('u_1'))!;
+  expect(held.deviceId, 'd_2');
+  expect(held.save.parents, ['s_1']);
+  await store.append('u_1', data);
+  await store.keepUpload(
+    'u_1',
+    made('s_3', const ['s_1']),
+    deviceId: held.deviceId,
+  );
+  final kept = await store.saves('lea');
+  expect(
+    [for (final s in kept) s.parents],
+    [
+      <String>[],
+      null,
+      ['s_1'],
+    ],
+  );
+  expect(kept.map((s) => s.sealed), everyElement('TFRO'));
+  expect(await store.senders('lea'), {'s_1': 'd_1', 's_3': 'd_2'});
+  await store.dropSave('lea', 's_1');
+  expect(await store.senders('lea'), {'s_3': 'd_2'});
+  await store.forget('lea');
+  expect(await store.senders('lea'), isEmpty);
 }
 
 // [L-5.7-7]

@@ -774,6 +774,8 @@ public sealed partial class LanternServer
                 SaveBody = _saves?.Limits.Body,
                 SaveSize = _saves?.Limits.Size,
                 SavesKeptPerTitle = _saves?.Limits.Kept,
+                SaveLineage = _saves?.Store is ISaveLineageStore ? true : null,
+                SavesTotalSize = _saves?.Limits.Total,
                 Heartbeat = features["events"] == Documents.Schema ? _eventOptions?.Heartbeat : null,
                 EventStreams = features["events"] == Documents.Schema ? _eventOptions?.Streams : null,
                 Wait = features["events"] == Documents.Schema ? _eventOptions?.Wait : null,

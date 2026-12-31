@@ -182,6 +182,7 @@ export {
   MemorySaveStore,
   type SaveFields,
   type SaveStore,
+  type StoredSave,
   saveContentType,
   type UploadState,
 } from "./saves.ts";

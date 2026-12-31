@@ -338,13 +338,14 @@ void main() {
         headers: {
           'Origin': demoOrigin,
           'Access-Control-Request-Method': 'GET',
-          'Access-Control-Request-Headers': 'authorization, range',
+          'Access-Control-Request-Headers':
+              'authorization, range, lantern-save-parents, lantern-save-sealed',
         },
       );
       expect(preflight.status, 204);
       expect(
         preflight.headers['access-control-allow-headers'],
-        'Authorization, Range',
+        'Authorization, Range, Lantern-Save-Parents, Lantern-Save-Sealed',
       );
     });
 

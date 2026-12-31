@@ -39,7 +39,7 @@ import 'dart:typed_data';
 
 import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
 
-import '../bytes.dart' show fromBase64, toBase64, toHex;
+import '../bytes.dart' show fromBase64, fromHex, toBase64, toHex;
 import '../client.dart' show Entropy, secureEntropy;
 import '../digest.dart' show digestSha256, formatDigest, sha256Hex;
 import '../documents.dart' show e2eAppScheme;
@@ -59,6 +59,7 @@ import '../peers.dart' show mirrorsLimit, plainHttpToPeer, signGrant;
 import '../profiles.dart' show profile, titleIdOk;
 import '../queue.dart';
 import '../ratings.dart' show capProblem, hiddenByCap, stricterCap;
+import '../save_lineage.dart' show saveParentsMax, saveSealedChars;
 import '../signatures.dart';
 import '../sources.dart' show sourceUsable, sourcesLimit;
 import '../sync.dart' show parseSyncTime, syncCollections, syncWriteLimit;
@@ -1362,6 +1363,8 @@ final class LanternServer extends _Core
         saveBody: _saves?.limits.body,
         saveSize: _saves?.limits.size,
         savesKeptPerTitle: _saves?.limits.kept,
+        saveLineage: _saves?.store is SaveLineageStore ? true : null,
+        savesTotalSize: _saves?.total,
         heartbeat: features['events'] == docs.schema
             ? _eventOptions?.heartbeat
             : null,

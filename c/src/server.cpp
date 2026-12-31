@@ -1384,6 +1384,8 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
         made.save_limits.kept = given.saves_kept;
     if (given.upload_hours != 0)
         made.save_limits.upload_hours = given.upload_hours;
+    if (given.saves_total_size != 0)
+        made.save_limits.total = given.saves_total_size;
     made.encrypted_saves = !given.no_encrypted_saves;
 
     // Sync (§ 20): the app's store, borrowed

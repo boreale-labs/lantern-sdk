@@ -52,6 +52,7 @@
 #include <lantern/requests.hpp>
 #include <lantern/requires.hpp>
 #include <lantern/rich_messages.hpp>
+#include <lantern/save_lineage.hpp>
 #include <lantern/saves.hpp>
 #include <lantern/server.hpp>
 #include <lantern/sha256.hpp>

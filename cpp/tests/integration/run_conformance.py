@@ -104,7 +104,7 @@ CHEATS = ["features.cheats", "cheats.sets", "cheats.text", "cheats.unknown"]
 # archive back, deletion; the encrypted ones (§ 9.4) are kept as sent.
 SAVES = [
     "features.saves", "saves.limits", "saves.list", "saves.no-platform", "saves.upload", "saves.read",
-    "saves.upload-digest", "saves.upload-too-large", "saves.single", "saves.cleanup", "schema.refused.saves",
+    "saves.upload-digest", "saves.upload-too-large", "saves.single", "saves.lineage", "saves.heads", "saves.cleanup", "schema.refused.saves",
 ]
 ENCRYPTED_SAVES = ["e2e.upload"]
 # An app's own backups, encrypted on the device (§ 9.5), for a token with the scope app_backups: the limits, what is

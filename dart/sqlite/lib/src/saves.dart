@@ -24,7 +24,7 @@ final RegExp _uploadId = RegExp(r'^u_[A-Za-z0-9_-]{1,64}$');
 /// An index of a newer `schema` than this version's reads as no backup at all,
 /// and is never written over: every write then answers 503. What an index holds
 /// that this version does not know is kept.
-final class FileSaves implements SaveStore {
+final class FileSaves implements SaveLineageStore {
   final FolderIndex _index;
 
   FileSaves._(this._index);
@@ -89,9 +89,9 @@ final class FileSaves implements SaveStore {
     return save != null && _saveId.hasMatch(save.saveId) ? save : null;
   }
 
-  List<Object?> _with(String user, Save save) => [
+  List<Object?> _with(String user, Save save, String? deviceId) => [
     ..._entries,
-    {'user': user, ..._document(save)},
+    {'user': user, ..._document(save), 'device_id': ?deviceId},
   ];
 
   static void _checkId(RegExp form, String id) {
@@ -104,6 +104,13 @@ final class FileSaves implements SaveStore {
   List<Save> saves(String user) => [
     for (final raw in _entries) ?_of(user, raw),
   ];
+
+  @override
+  Map<String, String> senders(String user) => {
+    for (final raw in _entries)
+      if (_of(user, raw) case final save?)
+        if (raw case {'device_id': final String id}) save.saveId: id,
+  };
 
   @override
   Future<LibraryFile?> archive(String user, String saveId) async {
@@ -126,13 +133,18 @@ final class FileSaves implements SaveStore {
   }
 
   @override
-  Future<void> keep(String user, Save save, Uint8List data) async {
+  Future<void> keep(
+    String user,
+    Save save,
+    Uint8List data, {
+    String? deviceId,
+  }) async {
     _index.checkWritable();
     _checkId(_saveId, save.saveId);
     final path = _archive(save.saveId);
     await replacePrivate(path, data);
     try {
-      await _index.write({'saves': _with(user, save)});
+      await _index.write({'saves': _with(user, save, deviceId)});
     } on Object {
       await eraseFile(path); // bytes that nothing names
       rethrow;
@@ -171,6 +183,7 @@ final class FileSaves implements SaveStore {
             'user': session.user,
             'save': _document(session.save),
             'expires': writeTime(session.expires),
+            'device_id': ?session.deviceId,
           },
         },
       });
@@ -204,6 +217,10 @@ final class FileSaves implements SaveStore {
         save: save,
         expires: until,
         offset: await part?.length() ?? 0,
+        deviceId: switch (raw['device_id']) {
+          final String device => device,
+          _ => null,
+        },
       );
     }
     return null;
@@ -250,7 +267,7 @@ final class FileSaves implements SaveStore {
   }
 
   @override
-  Future<void> keepUpload(String id, Save save) async {
+  Future<void> keepUpload(String id, Save save, {String? deviceId}) async {
     _index.checkWritable();
     _checkId(_saveId, save.saveId);
     final session = await upload(id);
@@ -262,7 +279,7 @@ final class FileSaves implements SaveStore {
     await movePrivate(part, path);
     try {
       await _index.write({
-        'saves': _with(session.user, save),
+        'saves': _with(session.user, save, deviceId),
         'uploads': {..._sessions}..remove(id),
       });
     } on Object {

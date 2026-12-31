@@ -155,7 +155,7 @@ from lantern.client.shared import (
 from lantern.client.stdlib import StdlibTransport
 from lantern.client.streams import EventStream
 from lantern.client.transport import BearerToken, Credentials, Request, RequestSigner, Response, Transport
-from lantern.digest import Sha256, sha256_file
+from lantern.digest import Sha256, sha256_file, sha256_hex
 from lantern.discovery import FoundPeer
 from lantern.errors import (
     Conflict,
@@ -1269,11 +1269,19 @@ class LanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | Callable[[str], str] | None = None,
     ) -> Save:
         """A backup encrypted on the device, in one request: its bytes and Content-Digest the encrypted
         ones, its key id in Lantern-Save-Encryption. `profile` and `note` stay in clear: leave them out
-        unless the user wants them shown (L-9.4-6). The key never leaves the device (L-9.4-2)."""
+        unless the user wants them shown (L-9.4-6). The key never leaves the device (L-9.4-2).
+
+        `parents` and `sealed` (§ 9.6): what the backup was made from, and what it says of itself. The sealed
+        block names the SHA-256 of the encrypted bytes, made here: give `sealed` as a function of it, such as
+        `lambda sha256: e2e.seal_block(key, platform, title_id, e2e.SaveBlock(sha256, parents, …))`."""
         data = e2e.encrypt(key, archive)
+        if callable(sealed):
+            sealed = sealed(sha256_hex(data))
         return self._send(
             self.core.save_post(
                 title_id,
@@ -1285,6 +1293,8 @@ class LanternClient:
                 note=note,
                 platform=platform,
                 key_id=key.key_id,
+                parents=parents,
+                sealed=sealed,
             )
         )
 
@@ -1300,6 +1310,8 @@ class LanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | Callable[[str], str] | None = None,
         resume: str | None = None,
         header: bytes | None = None,
         progress: Progress | None = None,
@@ -1308,7 +1320,7 @@ class LanternClient:
         § 9.4), without an encrypted copy on disk: the encrypted bytes are made again from the archive and
         their header for each chunk. A new file key and nonce for each backup (L-9.4-3); to resume, give
         `resume` (self.last_upload) and `header` (self.last_header), which encrypt again to the same
-        bytes."""
+        bytes. `parents` and `sealed` (§ 9.6) as save_encrypted() takes them; a resumed upload has its own already."""
         source = Path(archive)
         if resume is None:
             header = e2e.make_header(key)
@@ -1320,15 +1332,20 @@ class LanternClient:
             hasher = Sha256()
             for piece in e2e.iter_encrypted(key, source, header, tags=tags):
                 hasher.update(piece)
+            digest = hasher.hexdigest()
+            if callable(sealed):
+                sealed = sealed(digest)
             request = upload_request(
                 size,
-                hasher.hexdigest(),
+                digest,
                 kind=kind,
                 slot=slot,
                 game_version_code=game_version_code,
                 profile=profile,
                 note=note,
                 encryption=Encryption(scheme=e2e.SCHEME, key_id=key.key_id),
+                parents=parents,
+                sealed=sealed,
             )
             address, chunk_size, offset = opened_upload(self._send(self.core.upload_open(title_id, request, platform)))
         else:
@@ -1602,8 +1619,12 @@ class LanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | None = None,
     ) -> Save:
-        """A save of at most limits.save_body bytes, in one request with its Content-Digest (SPEC.md § 9.2)."""
+        """A save of at most limits.save_body bytes, in one request with its Content-Digest (SPEC.md § 9.2).
+        `parents`: the save ids it was made from (§ 9.6): None says nothing of its line, an empty list that it
+        starts one; `sealed` goes with an encrypted backup."""
         return self._send(
             self.core.save_post(
                 title_id,
@@ -1614,6 +1635,8 @@ class LanternClient:
                 profile=profile,
                 note=note,
                 platform=platform,
+                parents=parents,
+                sealed=sealed,
             )
         )
 
@@ -1628,6 +1651,8 @@ class LanternClient:
         profile: str | None = None,
         note: str | None = None,
         platform: str | None = None,
+        parents: Sequence[str] | None = None,
+        sealed: str | None = None,
         resume: str | None = None,
         progress: Progress | None = None,
     ) -> Save:
@@ -1647,6 +1672,8 @@ class LanternClient:
                 game_version_code=game_version_code,
                 profile=profile,
                 note=note,
+                parents=parents,
+                sealed=sealed,
             )
             address, chunk_size, offset = opened_upload(self._send(self.core.upload_open(title_id, request, platform)))
         else:

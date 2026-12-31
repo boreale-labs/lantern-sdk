@@ -19,6 +19,15 @@ public sealed record SaveLimits
     /// <summary>The backups kept per title, platform and account (<c>limits.saves_kept_per_title</c>).</summary>
     public int Kept { get; init; } = 10;
 
+    /// <summary>
+    /// The most bytes an account's backups take in all (<c>limits.saves_total_size</c>, SPEC.md § 9.6), never below
+    /// <see cref="Size"/>: a smaller value counts as <see cref="Size"/>. A backup beyond it gets 413 and drops nothing.
+    /// </summary>
+    public long TotalSize { get; init; } = 2L << 30;
+
+    /// <summary>The bound as it is held to.</summary>
+    internal long Total => Math.Max(TotalSize, Size);
+
     /// <summary>An upload's <c>chunk_size</c>.</summary>
     public int Chunk { get; init; } = 1 << 20;
 
@@ -47,6 +56,30 @@ public sealed record UploadSession(string Id, string User, Save Save, long Expir
 {
     /// <summary>How many bytes the store holds now.</summary>
     public long Offset { get; init; }
+
+    /// <summary>The device that opened it, kept by an <see cref="ISaveLineageStore"/> and never told to a client.</summary>
+    public string? DeviceId { get; init; }
+}
+
+/// <summary>
+/// What a store of saves also implements to keep what each backup was made from (SPEC.md § 9.6): the server then says
+/// <c>limits.save_lineage</c>. It is optional: without it, <c>parents</c> and <c>sealed</c> are ignored, as by an older
+/// server, and the oldest backups beyond the limit per title are dropped. Such a store gives back the
+/// <see cref="Save.Parents"/> and <see cref="Save.Sealed"/> of every backup and upload, the
+/// <see cref="UploadSession.DeviceId"/> of every upload, and remembers which device sent each backup until it is dropped.
+/// The server keeps through these two calls in place of <see cref="ISaveStore.KeepAsync"/> and
+/// <see cref="ISaveStore.KeepUploadAsync"/>. <see cref="MemorySaves"/> and <see cref="FileSaves"/> implement it.
+/// </summary>
+public interface ISaveLineageStore : ISaveStore
+{
+    /// <summary>As <see cref="ISaveStore.KeepAsync"/>, with the device that sent it.</summary>
+    ValueTask KeepSentAsync(string user, Save save, string? deviceId, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default);
+
+    /// <summary>As <see cref="ISaveStore.KeepUploadAsync"/>, with the device that opened the upload.</summary>
+    ValueTask KeepSentUploadAsync(string id, Save save, string? deviceId, CancellationToken cancellationToken = default);
+
+    /// <summary>The device that sent each of the account's backups, by <c>save_id</c>; one not known is absent.</summary>
+    ValueTask<IReadOnlyDictionary<string, string>> SendersAsync(string user, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -109,11 +142,12 @@ public sealed record SaveOptions(ISaveStore Store)
 }
 
 /// <summary>An <see cref="ISaveStore"/> in memory, for tests, demos and small servers.</summary>
-public sealed class MemorySaves : ISaveStore
+public sealed class MemorySaves : ISaveLineageStore
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<string, List<(Save Save, byte[] Data)>> _saves = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (UploadSession Session, MemoryStream Data)> _uploads = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string User, string SaveId), string> _senders = [];
 
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<Save>> SavesAsync(string user, CancellationToken cancellationToken = default)
@@ -152,10 +186,54 @@ public sealed class MemorySaves : ISaveStore
     }
 
     /// <inheritdoc />
+    public async ValueTask KeepSentAsync(string user, Save save, string? deviceId, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        await KeepAsync(user, save, data, cancellationToken).ConfigureAwait(false);
+        Sent(user, save.SaveId, deviceId);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask KeepSentUploadAsync(string id, Save save, string? deviceId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(save);
+        string user;
+        lock (_lock)
+        {
+            user = Upload(id).Session.User;
+        }
+
+        await KeepUploadAsync(id, save, cancellationToken).ConfigureAwait(false);
+        Sent(user, save.SaveId, deviceId);
+    }
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyDictionary<string, string>> SendersAsync(string user, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult<IReadOnlyDictionary<string, string>>(
+                _senders.Where(s => s.Key.User == user).ToDictionary(s => s.Key.SaveId, s => s.Value, StringComparer.Ordinal));
+        }
+    }
+
+    private void Sent(string user, string saveId, string? deviceId)
+    {
+        if (deviceId is not null)
+        {
+            lock (_lock)
+            {
+                _senders[(user, saveId)] = deviceId;
+            }
+        }
+    }
+
+    /// <inheritdoc />
     public ValueTask<bool> DropSaveAsync(string user, string saveId, CancellationToken cancellationToken = default)
     {
         lock (_lock)
         {
+            _senders.Remove((user, saveId));
             return ValueTask.FromResult(_saves.TryGetValue(user, out var held) && held.RemoveAll(h => h.Save.SaveId == saveId) > 0);
         }
     }
@@ -241,6 +319,11 @@ public sealed class MemorySaves : ISaveStore
         lock (_lock)
         {
             _saves.Remove(user);
+            foreach (var key in _senders.Keys.Where(k => k.User == user).ToList())
+            {
+                _senders.Remove(key);
+            }
+
             foreach (var id in _uploads.Where(u => u.Value.Session.User == user).Select(u => u.Key).ToList())
             {
                 _uploads.Remove(id);

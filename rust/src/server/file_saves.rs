@@ -1,5 +1,6 @@
 //! Save backups and the uploads under way (SPEC.md § 9) in a folder.
 
+use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -29,6 +30,8 @@ const UPLOADS: &str = "uploads";
 /// A [`SaveStore`] in a folder, for one process: `index.json` (the backups' documents and the
 /// uploads under way, with its `schema`), `archives/<save id>` and `uploads/<upload id>`, the
 /// bytes as they came. The Python library's `FileSaveStore` opens the same folder.
+/// An entry, or an upload under way, also holds the `device_id` of the paired device
+/// that sent it, which no document shows (SPEC.md § 9.6).
 ///
 /// An index of a newer `schema` than this version's reads as no backup at all and is never
 /// written over: every write then answers 503.
@@ -44,6 +47,8 @@ struct Session {
     user: String,
     save: Save,
     expires: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_id: Option<String>,
 }
 
 impl FileSaves {
@@ -89,6 +94,7 @@ impl FileSaves {
             return Ok(None);
         };
         let mut session = UploadSession::new(id, &kept.user, public(kept.save), expires);
+        session.device_id = kept.device_id;
         match self.part(id).symlink_metadata() {
             Ok(meta) => session.offset = meta.len(),
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -126,7 +132,12 @@ fn sessions_mut(doc: &mut Map<String, Value>) -> Option<&mut Map<String, Value>>
 }
 
 /// The index with one more backup, once it is known that it can be kept.
-fn adding(index: &Index, user: &str, save: Save) -> Result<Map<String, Value>, StoreError> {
+fn adding(
+    index: &Index,
+    user: &str,
+    save: Save,
+    device_id: Option<&str>,
+) -> Result<Map<String, Value>, StoreError> {
     index.check_writable()?;
     check_id(&SAVE_ID, &save.save_id)?;
     let mut doc = index.doc.clone();
@@ -136,6 +147,9 @@ fn adding(index: &Index, user: &str, save: Save) -> Result<Map<String, Value>, S
         doc.get_mut(LIST).and_then(Value::as_array_mut),
     ) {
         raw.insert("user".to_owned(), user.into());
+        if let Some(device) = device_id {
+            raw.insert("device_id".to_owned(), device.into());
+        }
         list.push(Value::Object(raw.clone()));
     }
     Ok(doc)
@@ -162,9 +176,35 @@ impl SaveStore for FileSaves {
     }
 
     fn keep(&self, user: &str, save: Save, data: Vec<u8>) -> Result<(), StoreError> {
+        self.keep_from(user, save, data, None)
+    }
+
+    fn keeps_lineage(&self) -> bool {
+        true
+    }
+
+    fn senders(&self, user: &str) -> Result<HashMap<String, String>, StoreError> {
+        let index = self.lock();
+        let entries = index.entries(LIST).iter();
+        Ok(entries
+            .filter_map(|raw| {
+                let save = save_of(raw, user)?;
+                let device = raw.get("device_id")?.as_str()?;
+                Some((save.save_id, device.to_owned()))
+            })
+            .collect())
+    }
+
+    fn keep_from(
+        &self,
+        user: &str,
+        save: Save,
+        data: Vec<u8>,
+        device_id: Option<&str>,
+    ) -> Result<(), StoreError> {
         let mut index = self.lock();
         let path = self.bytes(&save.save_id);
-        let doc = adding(&index, user, save)?;
+        let doc = adding(&index, user, save, device_id)?;
         write_file(&path, &data)?;
         index.commit(doc).inspect_err(|_| {
             let _ = remove(&path); // named by nothing
@@ -196,6 +236,7 @@ impl SaveStore for FileSaves {
             user: session.user,
             save: public(session.save),
             expires: format_rfc3339(session.expires),
+            device_id: session.device_id,
         })?;
         let mut doc = index.doc.clone();
         if let Some(all) = sessions_mut(&mut doc) {
@@ -262,7 +303,7 @@ impl SaveStore for FileSaves {
         let mut index = self.lock();
         let session = self.session(&index, id)?.ok_or_else(missing_upload)?;
         let (part, kept) = (self.part(id), self.bytes(&save.save_id));
-        let mut doc = adding(&index, &session.user, save)?;
+        let mut doc = adding(&index, &session.user, save, session.device_id.as_deref())?;
         if let Some(all) = sessions_mut(&mut doc) {
             all.remove(id);
         }

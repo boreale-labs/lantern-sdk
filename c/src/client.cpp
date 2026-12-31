@@ -108,6 +108,14 @@ lantern::UploadRequest upload_request(const lantern_upload_request& r, lantern::
         out.encryption->scheme = text(r.encryption_scheme);
         out.encryption->key_id = text(r.encryption_key_id);
     }
+    if (r.has_parents)
+    {
+        out.parents.emplace(allocator);
+        // One past the 8 they may be is enough to have them refused
+        for (std::size_t i = 0; i < std::min<std::size_t>(r.parent_count, 9); ++i)
+            out.parents->emplace_back(r.parents == nullptr ? std::string_view {} : text(r.parents[i]));
+    }
+    out.sealed = text(r.sealed);
     return out;
 }
 
@@ -661,6 +669,15 @@ LANTERN_API lantern_status lantern_client_upload_save(lantern_client* client, co
     settings.profile           = text(i.profile);
     settings.note              = text(i.note);
     settings.encryption_key_id = text(i.encryption_key_id);
+    std::array<std::string_view, 9> parents {};
+    if (i.has_parents)
+    {
+        const std::size_t count = std::min(i.parent_count, parents.size());
+        for (std::size_t at = 0; i.parents != nullptr && at < count; ++at)
+            parents[at] = text(i.parents[at]);
+        settings.parents = std::span<const std::string_view>(parents).first(count);
+    }
+    settings.sealed = text(i.sealed);
     return give(client,
         client->client.upload_save(
             text(title_id), std::as_bytes(std::span(archive, archive == nullptr ? 0 : size)), settings),

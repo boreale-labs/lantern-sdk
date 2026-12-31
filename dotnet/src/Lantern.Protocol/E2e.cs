@@ -46,6 +46,10 @@ public sealed class SaveKey
             : throw new DocumentException("homebrew", "not a homebrew's id");
     }
 
+    /// <summary>What wraps the file key of a sealed block of a platform's title (SPEC.md § 9.6).</summary>
+    internal byte[] SealWrappingKey(string platform, string titleId) =>
+        E2e.Hkdf(_raw, Encoding.ASCII.GetBytes("lantern-save-seal-1 wrap " + platform + " " + titleId), E2e.KeySize);
+
     /// <summary>A key from its 32 bytes.</summary>
     /// <exception cref="DocumentException">It is not 32 bytes.</exception>
     public static SaveKey FromBytes(ReadOnlySpan<byte> raw)

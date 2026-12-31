@@ -71,6 +71,8 @@ export const CORS_HEADERS = [
   "Lantern-Profile",
   "Lantern-Note",
   "Lantern-Save-Encryption",
+  "Lantern-Save-Parents",
+  "Lantern-Save-Sealed",
   "Lantern-App-Backup-Parts",
   "Lantern-App-Version",
   "Upload-Offset",
@@ -587,6 +589,11 @@ export interface LanternAppOptions {
   saveChunk?: number;
   /** limits.saves_kept_per_title (10): beyond it, the oldest backups of a title are dropped. */
   savesKept?: number;
+  /**
+   * `limits.saves_total_size`, the bytes an account's save backups take in all (SPEC.md § 9.6): 2 GiB by default,
+   * never below `saveSize`. Beyond it, 413, and no backup is dropped to make room.
+   */
+  savesTotalSize?: number;
   /** Encrypted backups (SPEC.md § 9.4), kept as sent: on with saves, unless false. */
   encryptedSaves?: boolean;
   /** Requests (SPEC.md § 11): where they are kept (true: MemoryRequestStore). Without it, the family is off. */
