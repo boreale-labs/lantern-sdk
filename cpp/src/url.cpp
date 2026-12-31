@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <span>
 #include <system_error>
 
 namespace lantern
@@ -269,8 +270,10 @@ std::optional<bool> is_local_network_address(std::string_view address) noexcept
     if (!v6)
         return std::nullopt;
     const auto& a    = *v6;
-    const auto zeros = [&a](std::size_t from, std::size_t to)
-    { return std::all_of(a.begin() + from, a.begin() + to, [](std::uint8_t b) { return b == 0; }); };
+    const auto zeros = [&a](std::size_t from, std::size_t to) {
+        return std::ranges::all_of(
+            std::span(a).subspan(from, to - from), [](std::uint8_t b) { return b == 0; });
+    };
     if (zeros(0, 10) && a[10] == 0xFF && a[11] == 0xFF)
         return local({ a[12], a[13], a[14], a[15] });
     return (a[0] & 0xFEU) == 0xFCU || (a[0] == 0xFE && (a[1] & 0xC0U) == 0x80U)
