@@ -225,6 +225,8 @@ describe("a suspension on the server toolkit (SPEC.md § 5.11)", () => {
         accounts.revoke(device.id);
         assert.equal(await keySuspended(accounts, key), held);
       }
+      // Windows keeps an open file from being removed
+      if (accounts instanceof SqliteAccounts) accounts.close();
     });
   }
 
