@@ -144,6 +144,9 @@ typedef struct lantern_pickup_refusal lantern_pickup_refusal;
 typedef struct lantern_pickup_created lantern_pickup_created;
 typedef struct lantern_pickup_console lantern_pickup_console;
 typedef struct lantern_pickup_consoles lantern_pickup_consoles;
+typedef struct lantern_group_exchange_device_document lantern_group_exchange_device_document;
+typedef struct lantern_group_exchange_device lantern_group_exchange_device;
+typedef struct lantern_group_exchange lantern_group_exchange;
 typedef struct lantern_companion lantern_companion;
 typedef struct lantern_companions lantern_companions;
 typedef struct lantern_companion_invitation lantern_companion_invitation;
@@ -1226,6 +1229,23 @@ LANTERN_API const lantern_pickup_console* lantern_pickup_consoles_get_items_at(c
 LANTERN_API bool lantern_pickup_consoles_get_total(const lantern_pickup_consoles* value, uint64_t* out);
 LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_consoles* value);
 
+/* GroupExchangeDeviceDocument. */
+LANTERN_API lantern_str lantern_group_exchange_device_document_get_name(const lantern_group_exchange_device_document* value);
+LANTERN_API bool lantern_group_exchange_device_document_get_seq(const lantern_group_exchange_device_document* value, uint64_t* out);
+LANTERN_API lantern_str lantern_group_exchange_device_document_get_sealed(const lantern_group_exchange_device_document* value);
+
+/* GroupExchangeDevice. */
+LANTERN_API lantern_str lantern_group_exchange_device_get_device_id(const lantern_group_exchange_device* value);
+LANTERN_API bool lantern_group_exchange_device_get_current(const lantern_group_exchange_device* value, bool* out);
+LANTERN_API lantern_str lantern_group_exchange_device_get_seen(const lantern_group_exchange_device* value);
+LANTERN_API size_t lantern_group_exchange_device_get_documents_count(const lantern_group_exchange_device* value);
+LANTERN_API const lantern_group_exchange_device_document* lantern_group_exchange_device_get_documents_at(const lantern_group_exchange_device* value, size_t index);
+
+/* GroupExchange: The answer to POST <base>/v1/groups/{homebrew}. */
+LANTERN_API lantern_str lantern_group_exchange_get_since(const lantern_group_exchange* value);
+LANTERN_API size_t lantern_group_exchange_get_devices_count(const lantern_group_exchange* value);
+LANTERN_API const lantern_group_exchange_device* lantern_group_exchange_get_devices_at(const lantern_group_exchange* value, size_t index);
+
 /* Companion: Another server that a server names to its devices. */
 LANTERN_API lantern_str lantern_companion_get_uid(const lantern_companion* value);
 LANTERN_API lantern_str lantern_companion_get_name(const lantern_companion* value);
@@ -1442,6 +1462,9 @@ LANTERN_API lantern_status lantern_read_pickup_consoles(const char* text, size_t
 /* pickup-console.json */
 LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_pickup_console** out, lantern_error* error);
+/* group-exchange.json */
+LANTERN_API lantern_status lantern_read_group_exchange(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_group_exchange** out, lantern_error* error);
 /* companions.json */
 LANTERN_API lantern_status lantern_read_companions(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_companions** out, lantern_error* error);
@@ -1508,6 +1531,7 @@ LANTERN_API void lantern_pickup_free(lantern_pickup* value);
 LANTERN_API void lantern_pickup_created_free(lantern_pickup_created* value);
 LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value);
 LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value);
+LANTERN_API void lantern_group_exchange_free(lantern_group_exchange* value);
 LANTERN_API void lantern_companions_free(lantern_companions* value);
 LANTERN_API void lantern_companion_invitation_free(lantern_companion_invitation* value);
 LANTERN_API void lantern_peer_reply_free(lantern_peer_reply* value);

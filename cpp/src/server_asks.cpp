@@ -74,6 +74,7 @@ ServicesAsked services_asked(const ServerState& state)
     put(Service::app_backups, state.app_backups_level.load(),
         state.app_backups != nullptr && state.app_backups_mode.load() == AppBackupsMode::open);
     put(Service::saves, state.saves_level.load(), state.saves != nullptr && state.saves_new.load());
+    put(Service::groups, state.groups_level.load(), detail::offers_groups(state) && state.groups_new.load());
     return out;
 }
 

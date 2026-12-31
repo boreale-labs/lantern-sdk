@@ -18,7 +18,7 @@
 // (Options.GrantKey: grants, the mirrors of an app, and those Options.Sources names in a grant), `account` (an Accounts that implements DeviceKeeper, with
 // Options.Activity), `messages` (Options.Messages), `telemetry` (Options.Telemetry, once
 // Options.TelemetrySettings names a use), `sync` (Options.Sync: a SyncStore, NewMemorySync is one),
-// `queue` (Options.Queue: a FileLine), `offline` (Options.Offline: an OfflineStore, for the devices with a key; a mirror
+// `queue` (Options.Queue: a FileLine), `groups` (Options.Groups: a GroupStore, NewMemoryGroups is one), `offline` (Options.Offline: an OfflineStore, for the devices with a key; a mirror
 // checks its permits with a Holder) and `deltas` (a Library that implements ChunkSource, NewMemoryLibrary with WithChunks or WithFixedChunks), the rating caps that hide what a
 // token's cap hides (SPEC.md § 5.6), and, with Options.Accounts, who may read it:
 //
@@ -151,7 +151,7 @@ type Options struct {
 	SavesClosed bool
 	// Services are the levels the server's owner gives the services that may be required (SPEC.md § 5.12), as
 	// {"saves": ServiceProposed}: `app_backups` and `saves`, each ServiceOptional (the default), ServiceProposed or
-	// ServiceRequired; Server.SetServices changes them while the server runs. A level is said in the handshake's
+	// ServiceRequired, and `groups`, never required; Server.SetServices changes them while the server runs. A level is said in the handshake's
 	// `asks` only while the service is offered and takes new ones; a required one is agreed to at pairing.
 	Services map[string]string
 	// AppBackups is where the server keeps the apps' own backups (SPEC.md § 9.5), encrypted on the device under a key the
@@ -166,6 +166,14 @@ type Options struct {
 	// Required; Server.SetAppBackupParts changes it while the server runs. Without it (AppBackupPartsNone, the default)
 	// the server takes none of it and erases what the store kept, at start too.
 	AppBackupParts string
+	// Groups is where the server keeps what the devices of one account leave for each other (SPEC.md § 28), sealed on
+	// the device by a key the server never has, offered with the scope `groups` to tokens bound to a key when Accounts is
+	// set and `encrypted_saves` is offered. GroupsOff is the owner's switch, which erases what the store kept, and
+	// Server.SetGroupsOn changes it while the server runs. GroupsClosed takes no device that keeps nothing yet
+	// (Server.SetGroupsNew). Package sqlitestore keeps them in a file.
+	Groups       GroupStore
+	GroupsOff    bool
+	GroupsClosed bool
 	// Requests is where the server keeps its accounts' requests for games (SPEC.md § 11), offered with the scope
 	// `requests` when Accounts is set.
 	Requests RequestStore
@@ -324,6 +332,11 @@ type Server struct {
 	maintenance   *Maintenance
 	queue         atomic.Pointer[FileLine]
 	permits       *permits
+
+	groups       GroupStore
+	groupsOff    atomic.Bool
+	groupsClosed atomic.Bool
+	groupsMu     sync.Mutex // serializes what the groups' store keeps
 }
 
 // New is a server over lib.
@@ -420,6 +433,9 @@ func New(lib Library, opts Options) (*Server, error) {
 		return nil, err
 	}
 	s.SetSavesNew(!opts.SavesClosed)
+	if err := s.setupGroups(opts); err != nil {
+		return nil, err
+	}
 	if err := s.SetServices(opts.Services); err != nil {
 		return nil, err
 	}
@@ -546,6 +562,9 @@ var routes = []route{
 	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
 	{"queue", []string{"queue"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleQueue},
 	{"queue", []string{"queue", "pass"}, []string{"PUT"}, (*Server).handleQueuePass},
+	{"groups", []string{"groups", "{}"}, []string{"POST"}, (*Server).handleGroupExchange},
+	{"groups", []string{"groups", "{}"}, []string{"DELETE"}, (*Server).handleGroupErase},
+	{"groups", []string{"groups", "{}", "devices", "current"}, []string{"DELETE"}, (*Server).handleGroupLeave},
 	{"offline", []string{"offline"}, []string{"GET", "HEAD"}, (*Server).handleOffline},
 	{"offline", []string{"offline", "files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleOfflineFiles},
 	{"offline", []string{"offline", "withdrawn"}, []string{"GET", "HEAD"}, (*Server).handleOfflineWithdrawn},

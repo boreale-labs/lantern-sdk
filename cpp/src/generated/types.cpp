@@ -6120,6 +6120,113 @@ bool bind(BindContext& c, PickupConsoles& out)
     return true;
 }
 
+bool bind(BindContext& c, GroupExchangeDeviceDocument& out)
+{
+    if (!c.begin_object("GroupExchangeDeviceDocument"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "name")
+        {
+            if (!c.once(seen, 0, "GroupExchangeDeviceDocument.name") || !c.string(out.name, 4096, "GroupExchangeDeviceDocument.name"))
+                return false;
+        }
+        else if (key == "seq")
+        {
+            if (!c.once(seen, 1, "GroupExchangeDeviceDocument.seq") || !c.u64(out.seq, 1U, 9007199254740991U, "GroupExchangeDeviceDocument.seq"))
+                return false;
+        }
+        else if (key == "sealed")
+        {
+            if (!c.once(seen, 2, "GroupExchangeDeviceDocument.sealed") || !c.string(out.sealed, 4096, "GroupExchangeDeviceDocument.sealed"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeDeviceDocument.name", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeDeviceDocument.seq", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, GroupExchangeDevice& out)
+{
+    if (!c.begin_object("GroupExchangeDevice"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "device_id")
+        {
+            if (!c.once(seen, 0, "GroupExchangeDevice.device_id") || !c.string(out.device_id, 512, "GroupExchangeDevice.device_id"))
+                return false;
+        }
+        else if (key == "current")
+        {
+            if (!c.once(seen, 1, "GroupExchangeDevice.current") || !c.boolean(out.current, "GroupExchangeDevice.current"))
+                return false;
+        }
+        else if (key == "seen")
+        {
+            if (!c.once(seen, 2, "GroupExchangeDevice.seen") || !c.string(out.seen, 4096, "GroupExchangeDevice.seen"))
+                return false;
+        }
+        else if (key == "documents")
+        {
+            if (!c.once(seen, 3, "GroupExchangeDevice.documents") || !c.array(out.documents, 16, "GroupExchangeDevice.documents", [&](GroupExchangeDeviceDocument& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeDevice.device_id", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeDevice.current", "missing");
+    if ((seen & (std::uint64_t{1} << 3U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeDevice.documents", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, GroupExchange& out)
+{
+    if (!c.begin_object("GroupExchange"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "since")
+        {
+            if (!c.once(seen, 0, "GroupExchange.since") || !c.string(out.since, 128, "GroupExchange.since"))
+                return false;
+        }
+        else if (key == "devices")
+        {
+            if (!c.once(seen, 1, "GroupExchange.devices") || !c.array(out.devices, SIZE_MAX, "GroupExchange.devices", [&](GroupExchangeDevice& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchange.since", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchange.devices", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, Companion& out)
 {
     if (!c.begin_object("Companion"))
@@ -7096,6 +7203,71 @@ bool bind(BindContext& c, AdminMessageCreate& out)
     return true;
 }
 
+bool bind(BindContext& c, GroupExchangeRequestDocument& out)
+{
+    if (!c.begin_object("GroupExchangeRequestDocument"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "name")
+        {
+            if (!c.once(seen, 0, "GroupExchangeRequestDocument.name") || !c.string(out.name, 4096, "GroupExchangeRequestDocument.name"))
+                return false;
+        }
+        else if (key == "seq")
+        {
+            if (!c.once(seen, 1, "GroupExchangeRequestDocument.seq") || !c.u64(out.seq, 1U, 9007199254740991U, "GroupExchangeRequestDocument.seq"))
+                return false;
+        }
+        else if (key == "sealed")
+        {
+            if (!c.once(seen, 2, "GroupExchangeRequestDocument.sealed") || !c.string(out.sealed, 4096, "GroupExchangeRequestDocument.sealed"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeRequestDocument.name", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeRequestDocument.seq", "missing");
+    if ((seen & (std::uint64_t{1} << 2U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeRequestDocument.sealed", "missing");
+    return true;
+}
+
+bool bind(BindContext& c, GroupExchangeRequest& out)
+{
+    if (!c.begin_object("GroupExchangeRequest"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "since")
+        {
+            if (!c.once(seen, 0, "GroupExchangeRequest.since") || !c.string(out.since, 128, "GroupExchangeRequest.since"))
+                return false;
+        }
+        else if (key == "documents")
+        {
+            if (!c.once(seen, 1, "GroupExchangeRequest.documents") || !c.array(out.documents, 16, "GroupExchangeRequest.documents", [&](GroupExchangeRequestDocument& item) { return bind(c, item); }))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "GroupExchangeRequest.documents", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, PickupCreate& out)
 {
     if (!c.begin_object("PickupCreate"))
@@ -7881,6 +8053,12 @@ Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptio
 {
     return read_document<PickupConsole>(text, known_schema, options,
                                  [](BindContext& c, PickupConsole& value) { return bind(c, value); });
+}
+
+Read<GroupExchange> read_group_exchange(std::string_view text, const DecodeOptions& options)
+{
+    return read_document<GroupExchange>(text, known_schema, options,
+                                 [](BindContext& c, GroupExchange& value) { return bind(c, value); });
 }
 
 Read<Companions> read_companions(std::string_view text, const DecodeOptions& options)
@@ -9023,6 +9201,38 @@ void write(json::Writer& w, const Telemetry& value)
     w.end_object();
 }
 
+void write(json::Writer& w, const GroupExchangeRequestDocument& value)
+{
+    w.begin_object();
+    w.key("name");
+    w.string(value.name);
+    w.key("seq");
+    w.number(value.seq);
+    w.key("sealed");
+    w.string(value.sealed);
+    w.end_object();
+}
+
+void write(json::Writer& w, const GroupExchangeRequest& value)
+{
+    w.begin_object();
+    w.key("schema");
+    w.number(std::uint64_t{1});
+    if (!value.since.empty())
+    {
+        w.key("since");
+        w.string(value.since);
+    }
+    w.key("documents");
+    w.begin_array();
+    for (const auto& item : value.documents)
+    {
+        write(w, item);
+    }
+    w.end_array();
+    w.end_object();
+}
+
 void write(json::Writer& w, const PickupCreate& value)
 {
     w.begin_object();
@@ -9293,6 +9503,12 @@ void write_admin_message_create(const AdminMessageCreate& value, String& out)
 }
 
 void write_telemetry(const Telemetry& value, String& out)
+{
+    json::Writer w(out);
+    write(w, value);
+}
+
+void write_group_exchange_request(const GroupExchangeRequest& value, String& out)
 {
     json::Writer w(out);
     write(w, value);

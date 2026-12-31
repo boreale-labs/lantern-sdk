@@ -354,6 +354,41 @@ public sealed class SqliteStoreTests
         return Task.CompletedTask;
     }
 
+    [Fact]
+    public async Task AGroupsFileIsTheOneOfThePythonLibrary()
+    {
+        if (Environment.GetEnvironmentVariable("LANTERN_PYTHON") is not { } python)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        // Reads what was kept here, then keeps a document of its own
+        const string Script = """
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            from lantern.server import SqliteGroups, StoredGroupDocument
+            with SqliteGroups(sys.argv[2]) as store:
+                assert [(d.name, d.seq, d.change) for d in store.documents("lea")] == [("day", 7, 1)] and store.seen("d_1")
+                store.keep([StoredGroupDocument("lea", "org.example.frostline", "d_2", "day", 9, "TFRORw==")])
+            """;
+        using var folder = new TempFolder();
+        var path = folder.File("groups");
+        using var store = new SqliteGroups(path);
+        await store.KeepAsync([new StoredGroupDocument("lea", "org.example.frostline", "d_1", "day", 7, "TFRORw==")]);
+        await store.SawAsync("d_1", "2026-12-22T19:30:00Z");
+
+        var info = new ProcessStartInfo(python);
+        info.Environment["PYTHONDONTWRITEBYTECODE"] = "1";
+        foreach (var argument in new[] { "-c", Script.ReplaceLineEndings("\n"), Path.Combine(Repository(), "python", "src"), path })
+        {
+            info.ArgumentList.Add(argument);
+        }
+
+        await RunAsync(info);
+        Assert.Equal(2, await store.ChangeAsync());
+        Assert.Contains(await store.DocumentsAsync("lea"), d => d is { Device: "d_2", Seq: 9, Change: 2 });
+    }
+
     /// <summary>
     /// The epoch of a file is that of its whole life, and a server of either library takes up the ids that one of the other gave,
     /// over the same files and with the same secret.

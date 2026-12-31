@@ -34,6 +34,7 @@ internal sealed class Stores : IDisposable
         Events = inFile ? new SqliteEvents(_folder.File("events.sqlite3")) : new MemoryEvents();
         Journal = inFile ? new SqliteJournal(_folder.File("journal.sqlite3")) : new MemoryJournal();
         Saves = inFile ? new FileSaves(_folder.File("saves")) : new MemorySaves();
+        Groups = inFile ? new SqliteGroups(_folder.File("groups.sqlite3")) : new MemoryGroups();
         AppBackups = inFile ? new FileAppBackups(_folder.File("app-backups")) : new MemoryAppBackups();
         if (inFile)
         {
@@ -73,9 +74,11 @@ internal sealed class Stores : IDisposable
 
     public IAppBackupStore AppBackups { get; }
 
+    public IGroupStore Groups { get; }
+
     public void Dispose()
     {
-        foreach (var store in new object[] { Activity, Messages, Telemetry, Accounts, Requests, Sync, Events, Journal, Offline })
+        foreach (var store in new object[] { Activity, Messages, Telemetry, Accounts, Requests, Sync, Events, Journal, Offline, Groups })
         {
             (store as IDisposable)?.Dispose();
         }

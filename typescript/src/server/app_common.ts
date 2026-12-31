@@ -17,6 +17,7 @@ import type { ActivityStore } from "./activity.ts";
 import type { AppBackupLimits, AppBackupStore, AppBackupsMode } from "./app_backups.ts";
 import type { Deprecated } from "./deprecation.ts";
 import type { EventHub } from "./events.ts";
+import type { GroupStore } from "./groups.ts";
 import { badRequest, HttpProblem, notFound, type ServerRequest, type ServerResponse } from "./http.ts";
 import type { Account, Authenticate } from "./library.ts";
 import type { FileLine } from "./line.ts";
@@ -53,6 +54,7 @@ export const SCOPE_OF: Readonly<Record<string, string>> = {
   telemetry: "account",
   queue: "library",
   offline: "library",
+  groups: "groups",
 };
 /** Browsers (SPEC.md § 2.5): an origin's form, what a preflight may ask for and what a page may read of an answer. */
 export const ORIGIN = /^https?:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?$/;
@@ -123,6 +125,7 @@ export const ACCOUNT_FAMILIES = new Set([
   "app_backups",
   "telemetry",
   "offline",
+  "groups",
 ]);
 /** Save kinds (SPEC.md § 9.1), and a slot's form. */
 export const SAVE_KINDS = ["account", "device", "bcat", "cache", "other"];
@@ -159,6 +162,9 @@ export const ROUTES: Route[] = [
   { pattern: ["queue", "pass"], methods: ["PUT"], family: "queue", handler: "hQueuePass" },
   { pattern: ["grants", "sha256", "{}"], methods: ["GET", "HEAD"], family: "peers", handler: "hGrant" },
   { pattern: ["chunks", "sha256", "{}"], methods: ["GET", "HEAD"], family: "deltas", handler: "hChunks" },
+  { pattern: ["groups", "{}"], methods: ["POST"], family: "groups", handler: "hGroupExchange" },
+  { pattern: ["groups", "{}"], methods: ["DELETE"], family: "groups", handler: "hGroupErase" },
+  { pattern: ["groups", "{}", "devices", "current"], methods: ["DELETE"], family: "groups", handler: "hGroupLeave" },
   { pattern: ["offline"], methods: ["GET", "HEAD"], family: "offline", handler: "hOffline" },
   { pattern: ["offline", "files", "{}"], methods: ["GET", "HEAD"], family: "offline", handler: "hOfflineFiles" },
   { pattern: ["offline", "withdrawn"], methods: ["GET", "HEAD"], family: "offline", handler: "hOfflineWithdrawn" },
@@ -452,8 +458,11 @@ export function archiveStarts(start: Uint8Array, encryption: Encryption | undefi
 /** The levels a server's owner gives a service that may be required (SPEC.md § 5.12). */
 export const SERVICE_LEVELS = ["optional", "proposed", "required"] as const;
 export type ServiceLevel = (typeof SERVICE_LEVELS)[number];
-/** The level of each service that may be required, by its family's name. */
-export type ServiceLevels = Readonly<Partial<Record<RequirableService, ServiceLevel>>>;
+/** The level of each service an owner sets, by its family's name; `groups` is never `required` (SPEC.md § 28). */
+export type ServiceLevels = Readonly<Partial<Record<RequirableService | "groups", ServiceLevel>>>;
+
+/** One exchange of a group: 16 documents in base64, and room. */
+export const GROUP_BODY = 512 * 1024;
 
 /** A body against its Content-Digest (RFC 9530): 400 when it is not one this server reads, 422 `digest_mismatch` when it does not match. */
 export function checkContentDigest(request: ServerRequest): void {
@@ -609,11 +618,21 @@ export interface LanternAppOptions {
    */
   savesNew?: boolean;
   /**
-   * What the owner proposes or requires of `app_backups` and `saves` (SPEC.md § 5.12), each `optional` by default:
+   * What the owner proposes or requires of `app_backups`, `saves` and `groups` (never required) (SPEC.md § 5.12),
+   * each `optional` by default:
    * said in the handshake's `asks`, and a required one is agreed to at pairing. `app.services` changes it while the
    * server runs.
    */
   services?: ServiceLevels;
+  /**
+   * One account's devices together (SPEC.md § 28): where their sealed documents are kept (true: MemoryGroupStore;
+   * `SqliteGroupStore` of `lantern-protocol/node` in a file). Without it, or without encrypted saves, the family is off.
+   */
+  groups?: GroupStore | true;
+  /** The owner's switch of the family, on by default; `app.setGroupsOn()` changes it, and off erases everything. */
+  groupsOn?: boolean;
+  /** False: closed to devices that keep nothing yet (`limits.groups_new`); `app.groupsNew` changes it. */
+  groupsNew?: boolean;
   /** Requests (SPEC.md § 11): where they are kept (true: MemoryRequestStore). Without it, the family is off. */
   requests?: RequestStore | true;
   /**

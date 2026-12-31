@@ -1113,7 +1113,7 @@ impl Server {
     pub(crate) fn allow(caller: &Caller, family: &str) -> Result<(), Problem> {
         // What belongs to an account asks for a token on a public server too (SPEC.md § 5.8, § 5.9, § 9.5).
         if caller.state == State::Anonymous
-            && matches!(family, "account" | "messages" | "app_backups")
+            && matches!(family, "account" | "messages" | "app_backups" | "groups")
         {
             return Err(Problem::unauthorized(
                 "This asks for a token: pair this device first.",

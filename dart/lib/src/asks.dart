@@ -24,7 +24,8 @@
 /// }
 /// ```
 ///
-/// A server may also require a **service** (§ 5.12), `app_backups` or `saves`:
+/// A server may also require a **service** (§ 5.12), `app_backups` or `saves`
+/// (it may propose `groups`, never require it):
 /// [servicesPlan] says what to ask first, of the services the app offers, and
 /// `agreedServices` is what goes with the pairing:
 ///
@@ -50,10 +51,11 @@ const List<String> lanternServices = <String>[
   'saves',
   'telemetry',
   'messages',
+  'groups',
 ];
 
-/// Those that may be required: telemetry says its own in `asks.telemetry`, and
-/// messages admit no level.
+/// Those that may be required: telemetry says its own in `asks.telemetry`,
+/// messages admit no level, and `groups` may only be proposed.
 const List<String> requirableServices = <String>['app_backups', 'saves'];
 
 /// The longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond
@@ -352,7 +354,7 @@ final class ServicesPlan {
 /// `proposed` that this version does not know is skipped; one in `required`, or
 /// that admits no requirement, means an app older than the server (L-5.12-7).
 ///
-/// Nothing is sent for `saves` or `app_backups` before an act of its user for
+/// Nothing is sent for `saves`, `app_backups` or `groups` before an act of its user for
 /// this server, proposed or required (L-5.12-3): that is the app's to hold,
 /// each service on its own (L-5.12-5).
 ServicesPlan servicesPlan(

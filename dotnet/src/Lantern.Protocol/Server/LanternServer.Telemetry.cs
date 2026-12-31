@@ -41,7 +41,7 @@ public sealed partial class LanternServer
     }
 
     private async Task<bool> MayAsync(Caller caller, string family, CancellationToken ct) =>
-        Allows(caller, ScopeOfFamily(family)) && (family != "sections" || SectionsFor(caller)) && (family != "offline" || HasAKey(caller)) && await OfferedAsync(family, ct).ConfigureAwait(false);
+        Allows(caller, ScopeOfFamily(family)) && (family != "sections" || SectionsFor(caller)) && (family is not ("offline" or "groups") || HasAKey(caller)) && await OfferedAsync(family, ct).ConfigureAwait(false);
 
     // What the server asks for (SPEC.md § 5.10).
 

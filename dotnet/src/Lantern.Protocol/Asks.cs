@@ -135,7 +135,7 @@ public static class AsksRules
     public static IReadOnlyList<string> PairingStates { get; } = ["waiting", "seen", "paired", "refused", "expired", "ended"];
 
     /// <summary>The services of SPEC.md § 5.12 that this version knows.</summary>
-    public static IReadOnlyList<string> Services { get; } = ["app_backups", "saves", "telemetry", "messages"];
+    public static IReadOnlyList<string> Services { get; } = ["app_backups", "saves", "telemetry", "messages", "groups"];
 
     /// <summary>Those that may be required: telemetry says its own in <c>asks.telemetry</c>, and messages admit no level.</summary>
     public static IReadOnlyList<string> RequirableServices { get; } = ["app_backups", "saves"];

@@ -116,6 +116,7 @@
   "fam_queue": "Waiting in line when many people download",
   "fam_companions": "Companion apps, such as a phone, tied to a console",
   "fam_offline": "Downloading while the server is away",
+  "fam_groups": "One account's devices together",
   "levels_title": "The level each server reaches",
   "levels_text": "The protocol's test suite gives a server its level. These servers are given theirs at every change.",
   "levels_link": "What the levels mean",

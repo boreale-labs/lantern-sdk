@@ -261,6 +261,10 @@ WITH_TOKEN = [
     "pickups.none",
     "pickups.event",
     "pickups.cleanup",
+    "groups.bound",
+    "groups.cycle",
+    "groups.refused",
+    "groups.erase",
     # The other servers of its owner.
     "companions.list",
     "companions.closed",
@@ -278,7 +282,7 @@ WITH_TOKEN = [
     "offline.restart-card",
 ]
 #: The levels the demo reaches with its token (SPEC.md § 17): every one of the draft 0.11.
-LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas +offline"  # noqa: E501
+LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +pickups +deltas +offline +groups"  # noqa: E501
 
 
 def suite() -> ModuleType:

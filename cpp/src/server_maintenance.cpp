@@ -44,7 +44,7 @@ constexpr std::array known_families { std::string_view { "library" }, std::strin
     std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
     std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" },
     std::string_view { "pickups" }, std::string_view { "queue" }, std::string_view { "companions" },
-    std::string_view { "offline" } };
+    std::string_view { "offline" }, std::string_view { "groups" } };
 
 bool is_moment(std::optional<std::int64_t> seconds) noexcept
 {

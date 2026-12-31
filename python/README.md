@@ -27,7 +27,7 @@ for a console, sends events, makes grants, keeps
 sync, chunk indexes for differential updates, permits for when it is away, and the answers a browser's
 page needs (CORS); it reaches **Lantern Core +titles +homebrew +saves
 +cheats +requests +admin +events +peers +sync +encrypted_saves
-+app_backups +deltas +account +messages +telemetry +pickups +offline**, every level of
++app_backups +deltas +account +messages +telemetry +pickups +offline +groups**, every level of
 the specification's conformance suite, whose checks of the line for files (§ 25) and of companions (§ 26) it passes too, its peer passes the suite's
 `--peer`, and what its generator writes, **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions are
@@ -66,6 +66,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `queue` | ✓ | ✓ |
 | `companions` | ✓ | ✓ |
 | `offline` | ✓ | ✓ |
+| `groups` | ✓ | ✓ |
 <!-- families:end -->
 
 ## Installing
@@ -237,7 +238,8 @@ if plan.pair:
 
 #### Services
 
-A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks
+A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`; it may also
+propose `groups`, never require it. Before it asks
 for a code, a client asks its user about the required ones that its app offers, and sends what they accepted in
 `agreed_services`, beside `agreed`:
 
@@ -358,6 +360,34 @@ for who in client.iter_admin_message_recipients(sent.id):  # `answer`, and `seen
 What a server says of itself is `hello.about` (§ 4.2: `provider`, `text`, `website`, `account_url`), and
 `client.server_icon()` gives its icon's bytes once checked, or `None`: then show something of your own. It proves
 nothing of who the server is.
+
+### One account's devices together
+
+A household's consoles can tell each other what they know, such as the day's play time, through the server
+(§ 28, feature and scope `groups`). The server keeps the latest **sealed** document of each device and reads none:
+the key is made from the save key of § 9.4, which the user carries between consoles by its recovery phrase. Ask for
+the scope `groups` when pairing, and send nothing before the user turned the service on for that server.
+
+```python
+from lantern import groups
+
+key = groups.GroupKey.from_save_key(save_key, "org.example.frostline")  # a background process gets this alone
+answer = client.group_exchange(key.homebrew, since=since)  # the first device listed is this one
+device_id = answer.devices[0].device_id
+seq = groups.next_seq(last, int(time.time()))
+answer = client.group_exchange(
+    key.homebrew, [key.seal(device_id, "presence", seq, groups.presence("5a0c3e11", every=60))], since=since
+)
+for device in answer.devices[1:]:
+    for entry in device.documents:
+        plain = key.open_text(device.device_id, entry.name, entry.seq, entry.sealed)  # drop what does not open
+        said = groups.read_plaintext(entry.name, plain)  # None: newer or of another form, as absent
+```
+
+`lantern.groups` holds the rules every app shares: `next_seq()`, `takes()`, `is_away()`, `to_resend()`,
+`judge_member()`, `day_count()` and `read_answer()`, which tells a service withdrawn from a server out of reach.
+The library keeps nothing between runs: what `takes()` and `judge_member()` are given is the app's to keep.
+`group_leave()` erases what this device keeps there, and `group_erase()` what every device of the account keeps.
 
 ### Games left for a console
 
@@ -1636,6 +1666,18 @@ server = links.server_address("shelf.example.org")  # "https://shelf.example.org
 links.title_link(server, "switch", ["0100ABCD00010000"])
 links.read_shared_titles(data, origin, from_window, server=server, platform="switch", state=state)  # or None: drop it
 ```
+
+### One account's devices together
+
+```python
+app = LanternApp(library, ..., accounts=accounts, saves=saves, groups=SqliteGroups("groups.sqlite3"))
+```
+
+With `groups` (a `GroupStore`: `SqliteGroups`, `MemoryGroups` or the server's own), accounts with the scope
+`groups` and a token bound to a key leave sealed documents for their other devices (§ 28). The server has no key.
+It is offered only with `encrypted_saves`, and is a service: `services={"groups": "proposed"}` proposes it, and it
+is never required. `groups_new=False` closes it to devices that keep nothing yet; `app.groups_on = False` turns it
+off and erases everything. What a device left goes when it signs out or is revoked, and with its account.
 
 ### Permits, for when the server is away
 

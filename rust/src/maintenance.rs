@@ -174,6 +174,7 @@ pub fn family_of(route: &str, waits: bool) -> Option<&'static str> {
             "pickups",
             "queue",
             "offline",
+            "groups",
             "pairing",
             "admin",
         ]

@@ -57,6 +57,7 @@ export const EVERY_SCOPE = [
   "account",
   "messages",
   "app_backups",
+  "groups",
 ];
 /** The demo's grant key (SPEC.md § 19.3), from a fixed phrase: the demo's alone. */
 export const GRANT_SEED = new Uint8Array(createHash("sha256").update("Demo shelf's fictional grant key").digest());
@@ -553,6 +554,7 @@ export async function makeLantern(
     peers: { seed: GRANT_SEED },
     sync: true,
     saves: true,
+    groups: true,
     requests: true,
     about: demoAbout(),
     activity: true,

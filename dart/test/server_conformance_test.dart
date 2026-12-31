@@ -27,7 +27,7 @@ import 'support/served.dart';
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller
 /// with a token: tools/site_data.py reads them from here for the site.
 const String levels =
-    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline';
+    'Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline +groups';
 
 /// The levels reached without a token.
 const String anonymousLevels =
@@ -161,6 +161,10 @@ const List<String> requiredWithWrite = [
   'telemetry.history',
   'telemetry.transfers',
   'telemetry.end',
+  'groups.bound',
+  'groups.cycle',
+  'groups.refused',
+  'groups.erase',
 ];
 
 /// The checks of the permits, and of a console that gives on them.
@@ -362,6 +366,7 @@ void main() {
         'account',
         'messages',
         'app_backups',
+        'groups',
       ], key: key);
       await running.server.approvePairing(
         running.server.pairings().single.id,

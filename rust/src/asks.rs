@@ -53,10 +53,10 @@ use crate::generated::models::{Asks, Handshake};
 use crate::telemetry::{SECTIONS, USES};
 
 /// The services of SPEC.md § 5.12 that this version knows.
-pub const SERVICES: [&str; 4] = ["app_backups", "saves", "telemetry", "messages"];
+pub const SERVICES: [&str; 5] = ["app_backups", "saves", "telemetry", "messages", "groups"];
 
-/// Those that may be required: telemetry says its own in `asks.telemetry`, and
-/// messages admit no level.
+/// Those that may be required: telemetry says its own in `asks.telemetry`,
+/// messages admit no level, and `groups` is at most proposed.
 pub const SERVICES_REQUIRABLE: [&str; 2] = ["app_backups", "saves"];
 
 /// The longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond

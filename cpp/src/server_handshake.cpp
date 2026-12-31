@@ -60,6 +60,9 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
     const bool sync     = state.sync != nullptr && !check_scope(state, caller, "sync.read").has_value();
     const bool account  = state.accounts != nullptr && caller.state == Caller::State::active;
     const bool messages = state.messages != nullptr && !check_scope(state, caller, "messages").has_value();
+    // For a device whose token is bound to its key (L-28-2)
+    const bool groups = offers_groups(state) && caller.key.has_value() && !caller.device_id.empty()
+        && !check_scope(state, caller, "groups").has_value();
     Offered out;
     out.backups_mode = state.app_backups != nullptr ? state.app_backups_mode.load() : AppBackupsMode::off;
     const bool app_backups
@@ -84,7 +87,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
             || (family == "deltas" && deltas) || (family == "account" && account)
             || (family == "messages" && messages) || (family == "app_backups" && app_backups)
             || (family == "telemetry" && telemetry) || (family == "queue" && queue)
-            || (family == "offline" && offline)
+            || (family == "offline" && offline) || (family == "groups" && groups)
             || ((family == "pairing" || family == "signatures") && state.accounts != nullptr);
     }
     return out;
@@ -96,6 +99,9 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     auto platforms = state.library->platforms(state.allocator);
     if (!platforms)
         return std::unexpected(detail::internal_error(state));
+    // What is left of an access gone goes in time, the family off or on (L-28-12); a store that failed is
+    // swept again later
+    std::ignore        = detail::sweep_groups(state, {});
     const auto offered = offered_to(state, caller);
     if (!offered)
         return std::unexpected(offered.error());
@@ -301,6 +307,11 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
             w.key("saves_new");
             w.boolean(false);
         }
+    }
+    if (offered->has("groups") && !state.groups_new.load()) // closed to new ones (§ 28)
+    {
+        w.key("groups_new");
+        w.boolean(false);
     }
     if (state.accounts != nullptr)
     {

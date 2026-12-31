@@ -54,6 +54,7 @@ _OWN = frozenset(
         "queue",
         "companions",
         "offline",
+        "groups",
         "pairing",
         "admin",
     ]

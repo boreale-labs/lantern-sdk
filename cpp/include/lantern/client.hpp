@@ -393,6 +393,7 @@ enum class Family : std::uint8_t
     queue,
     offline,
     companions, // after offline: the C API has these numbers
+    groups,
 };
 
 // What Client::events() and Client::wait_changes() take.
@@ -404,6 +405,7 @@ struct EventsQuery
 };
 
 class AppBackupChunks; // encrypted_save.hpp
+struct SealedGroupDocument; // groups.hpp
 class AppBackupReader; // encrypted_save.hpp
 
 class Client
@@ -697,6 +699,19 @@ class Client
     // does not share what it saw, never that it did not see the message (L-5.9-59).
     [[nodiscard]] Read<AdminMessageRecipients> admin_message_recipients(
         std::string_view id, const PageQuery& page = {});
+
+    // § 28: what one account's devices tell each other, sealed (scope groups; groups.hpp seals what is sent
+    // and reads what comes). Not before its user turned it on for this server (L-28-3). `since` is what an
+    // earlier answer gave. An error says whether the service is withdrawn or the server out of reach:
+    // read_group_answer(). Nothing that is not sealed is sent.
+    [[nodiscard]] Read<GroupExchange> group_exchange(std::string_view homebrew,
+        std::span<const SealedGroupDocument> documents = {}, std::string_view since = {});
+    // Erases what this device keeps in the group, as when its user turns the service off (L-28-38).
+    [[nodiscard]] Result<void> group_leave(std::string_view homebrew);
+    // Erases what every device of the account keeps in the group.
+    [[nodiscard]] Result<void> group_erase(std::string_view homebrew);
+    // Whether the server takes a device that keeps nothing in a group yet (L-28-5).
+    [[nodiscard]] bool groups_open() const noexcept;
 
     // § 23: games left for a console (scopes pickups and library; pickups.hpp says what a console does with
     // one).
@@ -1025,6 +1040,7 @@ class Client
     // One of a homebrew's backups, or all of them.
     [[nodiscard]] Result<void> erase_app_backups(
         std::string_view homebrew, std::optional<std::string_view> backup_id, std::string_view platform);
+    [[nodiscard]] Result<void> erase_group(std::string_view homebrew, std::string_view rest);
     [[nodiscard]] Result<void> erase_telemetry(
         std::string_view console, std::string_view homebrew, std::string_view choice);
     [[nodiscard]] Result<void> check_message(std::string_view body, std::string_view client_id) const;

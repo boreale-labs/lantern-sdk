@@ -19,7 +19,8 @@
 /// (`app_backups`, § 9.5, in [ServerOptions.appBackups]), `requests` (§ 11, in
 /// [ServerOptions.requests]), the account itself (`account`, § 5.8, its
 /// activity in [ServerOptions.activity]), its messages with the administrators
-/// (`messages`, § 5.9, in [ServerOptions.messages]) and the administration
+/// (`messages`, § 5.9, in [ServerOptions.messages]), one account's devices
+/// together (`groups`, § 28, in [ServerOptions.groups]) and the administration
 /// (`admin`, § 5.7, given [ServerAuth.admin]). Given no
 /// [ServerOptions.auth], it serves the library to everyone, the scope `library`
 /// for each, and refuses a request that carries a token with 401, as § 4.2
@@ -50,6 +51,14 @@ import '../e2e.dart' show e2eHeader, e2eTag, keyIdOf;
 import '../error.dart';
 import '../generated/models.dart' hide scopes;
 import '../generated/models.dart' as gen show scopes;
+import '../groups.dart'
+    show
+        groupKeyIdOf,
+        groupMagic,
+        groupNamesLimit,
+        groupSealedLimit,
+        groupSeqLimit,
+        isGroupName;
 import '../homebrew.dart' show caselessKey, packagesOf;
 import '../limits.dart' as limits;
 import '../maintenance.dart' show familyOfRoute;
@@ -76,12 +85,14 @@ import '../transfers.dart' show Pace, paceHeader;
 import '../transport.dart' show Headers;
 import '../variants.dart' show formatWord, requiresToken, wordsMax;
 import '../vocabulary.dart' as vocabulary;
+import '../vocabulary.dart' show isHomebrewId;
 import 'about.dart';
 import 'activity.dart';
 import 'app_backups.dart';
 import 'auth.dart';
 import 'compression_cache.dart';
 import 'events.dart';
+import 'groups.dart';
 import 'library.dart';
 import 'maintenance.dart';
 import 'message.dart';
@@ -104,6 +115,7 @@ part 'account_routes.dart';
 part 'app_backups_routes.dart';
 part 'cors.dart';
 part 'events_routes.dart';
+part 'groups_routes.dart';
 part 'maintenance_routes.dart';
 part 'messages_routes.dart';
 part 'offline_routes.dart';
@@ -221,11 +233,25 @@ final class ServerOptions {
   /// belong to the accounts that hold the scope `app_backups`: it needs [auth].
   final AppBackupOptions? appBackups;
 
-  /// What the server's owner proposes or requires of `app_backups` and `saves`
-  /// (SPEC.md § 5.12); a service left out is [ServiceLevel.optional]. A level
-  /// other than it needs the service's store. [LanternServer.services] changes
-  /// it while the server runs.
+  /// What the server's owner proposes or requires of `app_backups`, `saves` and
+  /// `groups` (SPEC.md § 5.12); a service left out is [ServiceLevel.optional]. A
+  /// level other than it needs the service's store, and `groups` is never
+  /// required. [LanternServer.services] changes it while the server runs.
   final Map<String, ServiceLevel> services;
+
+  /// Where the sealed documents that one account's devices leave each other are
+  /// kept (SPEC.md § 28); `null` offers none. The server has no key. Offered to
+  /// the accounts with the scope `groups`, to a token bound to a key, and only
+  /// with encrypted saves. It needs [auth].
+  final GroupStore? groups;
+
+  /// The owner's switch of [groups] ([LanternServer.setGroupsOn]): turned off,
+  /// everything kept there is erased (L-28-12).
+  final bool groupsOn;
+
+  /// Whether [groups] takes devices that keep nothing there yet (L-28-5).
+  /// [LanternServer.groupsNew] changes it while the server runs.
+  final bool groupsNew;
 
   /// Where the requests of the accounts are kept (SPEC.md § 11); `null` offers
   /// none. They belong to accounts: it needs [auth].
@@ -345,6 +371,9 @@ final class ServerOptions {
     this.appBackups,
     this.services = const <String, ServiceLevel>{},
     this.requests,
+    this.groups,
+    this.groupsOn = true,
+    this.groupsNew = true,
     this.activity,
     this.activityDays = 30,
     this.messages,
@@ -547,8 +576,28 @@ final class LanternServer extends _Core
   /// Nothing kept is erased by it.
   bool savesNew;
 
-  /// What the server's owner proposes or requires of `app_backups` and `saves`
-  /// (SPEC.md § 5.12); a service left out is optional. A level is said in the
+  /// Whether one account's groups take devices that keep nothing there yet
+  /// ([ServerOptions.groupsNew] at first). `false`: those that take part go on,
+  /// a first document gets `403` `forbidden`, and the handshake says
+  /// `limits.groups_new` (L-28-5).
+  bool groupsNew;
+
+  /// The owner's switch of one account's devices together (SPEC.md § 28).
+  bool get groupsOn => _groupsOn;
+
+  /// Turns [groups][ServerOptions.groups] on or off; turned off, everything the
+  /// devices left there is erased (L-28-12).
+  Future<void> setGroupsOn(bool on) {
+    _groupsOn = on;
+    return _groupsLock.run(() async {
+      if (!on) {
+        await _groups?.clear();
+      }
+    });
+  }
+
+  /// What the server's owner proposes or requires of `app_backups`, `saves` and
+  /// `groups` (SPEC.md § 5.12); a service left out is optional. A level is said in the
   /// handshake's `asks` only while the service is offered and takes new ones
   /// (L-5.12-1). A required one is asked at pairing alone: no paired device is
   /// held for it (L-5.12-10). It may be set while the server runs.
@@ -560,13 +609,24 @@ final class LanternServer extends _Core
 
   set services(Map<String, ServiceLevel> levels) {
     for (final MapEntry(key: name, value: level) in levels.entries) {
-      if (!requirableServices.contains(name)) {
+      final grouped = name == 'groups';
+      if (!requirableServices.contains(name) && !grouped) {
         throw DocumentException(
-          'levels are of ${requirableServices.join(', ')}',
+          'levels are of ${requirableServices.join(', ')} and groups',
           'services',
         );
       }
-      final kept = name == 'saves' ? _saves != null : _appBackups != null;
+      if (grouped && level == ServiceLevel.required) {
+        throw const DocumentException(
+          'groups is never required (SPEC.md § 5.12)',
+          'services',
+        );
+      }
+      final kept = switch (name) {
+        'saves' => _saves != null,
+        'groups' => _groups != null,
+        _ => _appBackups != null,
+      };
       if (level != ServiceLevel.optional && !kept) {
         throw DocumentException(
           '$name is ${level.name} and has no store',
@@ -615,6 +675,10 @@ final class LanternServer extends _Core
   bool _partsToErase;
   Map<String, ServiceLevel> _services = const <String, ServiceLevel>{};
   final RequestStore? _requests;
+  final GroupStore? _groups;
+  bool _groupsOn;
+  final _Serial _groupsLock = _Serial();
+  int? _groupsSwept;
   final SyncStore? _sync;
   final int _syncItems;
   final _Serial _syncLock = _Serial();
@@ -684,6 +748,9 @@ final class LanternServer extends _Core
       _partsToErase = o.appBackups != null && o.appBackups?.parts == null,
       savesNew = o.saves?.savesNew ?? true,
       _requests = o.requests,
+      _groups = o.groups,
+      _groupsOn = o.groupsOn,
+      groupsNew = o.groupsNew,
       _activity = o.activityDays > 0 ? o.activity : null,
       _activityDays = o.activity == null ? 0 : o.activityDays,
       _messages = o.messages,
@@ -743,6 +810,9 @@ final class LanternServer extends _Core
     if (_viewsToErase || _targetsToErase) {
       // At once; what fails is tried again with the next message
       unawaited(_messagesLock.run(_eraseUnshared).catchError((Object _) {}));
+    }
+    if (!_groupsOn) {
+      unawaited(setGroupsOn(false).catchError((Object _) {}));
     }
     if (_partsToErase) {
       // At once; what fails is tried again with the next request of the family
@@ -849,13 +919,14 @@ final class LanternServer extends _Core
         (saves != null ||
             options.appBackups != null ||
             options.requests != null ||
+            options.groups != null ||
             options.sync != null ||
             options.activity != null ||
             options.messages != null ||
             options.telemetry != null)) {
       throw const DocumentException(
-        "backups, the apps' own ones, requests, sync, activity, messages and "
-            'telemetry belong to accounts: give auth',
+        "backups, the apps' own ones, requests, sync, activity, messages, "
+            'telemetry and groups belong to accounts: give auth',
         'auth',
       );
     }
@@ -1250,11 +1321,13 @@ final class LanternServer extends _Core
 
   // The services of [level] that are offered and take new ones (L-5.12-1)
   List<String> _servicesAt(ServiceLevel level) => [
-    for (final name in requirableServices)
+    for (final name in [...requirableServices, 'groups'])
       if (_services[name] == level &&
-          (name == 'saves'
-              ? _saves != null && savesNew
-              : _appBackupsMode == AppBackupsMode.open))
+          switch (name) {
+            'saves' => _saves != null && savesNew,
+            'groups' => _offers('groups') && groupsNew,
+            _ => _appBackupsMode == AppBackupsMode.open,
+          })
         name,
   ];
 
@@ -1379,6 +1452,7 @@ final class LanternServer extends _Core
   /// `<base>/v1/`, for every caller.
   Future<ServerReply> _handshake(ServerRequest request, Caller caller) async {
     await telemetry?.refresh();
+    await _sweepGroups();
     final apps = await _allApps();
     final features = _featuresOf(caller);
     final gate = _gate;
@@ -1444,6 +1518,10 @@ final class LanternServer extends _Core
         savesNew: features['saves'] == docs.schema && !savesNew ? false : null,
         saveLineage: _saves?.store is SaveLineageStore ? true : null,
         savesTotalSize: _saves?.total,
+        // Closed to new ones (§ 28)
+        groupsNew: features['groups'] == docs.schema && !groupsNew
+            ? false
+            : null,
         heartbeat: features['events'] == docs.schema
             ? _eventOptions?.heartbeat
             : null,

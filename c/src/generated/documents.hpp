@@ -2153,6 +2153,57 @@ inline lantern_pickup_consoles* wrap_mutable(lantern::PickupConsoles* value) noe
     return reinterpret_cast<lantern_pickup_consoles*>(value);
 }
 
+inline const lantern::GroupExchangeDeviceDocument* as(const lantern_group_exchange_device_document* value) noexcept
+{
+    return reinterpret_cast<const lantern::GroupExchangeDeviceDocument*>(value);
+}
+inline lantern::GroupExchangeDeviceDocument* as_mutable(lantern_group_exchange_device_document* value) noexcept
+{
+    return reinterpret_cast<lantern::GroupExchangeDeviceDocument*>(value);
+}
+inline const lantern_group_exchange_device_document* wrap(const lantern::GroupExchangeDeviceDocument* value) noexcept
+{
+    return reinterpret_cast<const lantern_group_exchange_device_document*>(value);
+}
+inline lantern_group_exchange_device_document* wrap_mutable(lantern::GroupExchangeDeviceDocument* value) noexcept
+{
+    return reinterpret_cast<lantern_group_exchange_device_document*>(value);
+}
+
+inline const lantern::GroupExchangeDevice* as(const lantern_group_exchange_device* value) noexcept
+{
+    return reinterpret_cast<const lantern::GroupExchangeDevice*>(value);
+}
+inline lantern::GroupExchangeDevice* as_mutable(lantern_group_exchange_device* value) noexcept
+{
+    return reinterpret_cast<lantern::GroupExchangeDevice*>(value);
+}
+inline const lantern_group_exchange_device* wrap(const lantern::GroupExchangeDevice* value) noexcept
+{
+    return reinterpret_cast<const lantern_group_exchange_device*>(value);
+}
+inline lantern_group_exchange_device* wrap_mutable(lantern::GroupExchangeDevice* value) noexcept
+{
+    return reinterpret_cast<lantern_group_exchange_device*>(value);
+}
+
+inline const lantern::GroupExchange* as(const lantern_group_exchange* value) noexcept
+{
+    return reinterpret_cast<const lantern::GroupExchange*>(value);
+}
+inline lantern::GroupExchange* as_mutable(lantern_group_exchange* value) noexcept
+{
+    return reinterpret_cast<lantern::GroupExchange*>(value);
+}
+inline const lantern_group_exchange* wrap(const lantern::GroupExchange* value) noexcept
+{
+    return reinterpret_cast<const lantern_group_exchange*>(value);
+}
+inline lantern_group_exchange* wrap_mutable(lantern::GroupExchange* value) noexcept
+{
+    return reinterpret_cast<lantern_group_exchange*>(value);
+}
+
 inline const lantern::Companion* as(const lantern_companion* value) noexcept
 {
     return reinterpret_cast<const lantern::Companion*>(value);

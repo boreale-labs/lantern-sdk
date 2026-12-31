@@ -9,7 +9,8 @@
  * answers a browser's page (CORS, § 2.5), and keeps sync data, save backups (encrypted ones as
  * sent; MemorySaveStore, FileSaveStore), the apps' own backups (§ 9.5, encrypted on
  * the device; MemoryAppBackupStore, FileAppBackupStore), requests (MemoryRequestStore), each
- * account's activity (MemoryActivityStore), its messages with the
+ * account's activity (MemoryActivityStore), what one account's devices leave each other, sealed (§ 28,
+ * MemoryGroupStore), its messages with the
  * administrators (MemoryMessageStore) and what its consoles say of themselves
  * once their user agreed (telemetry, MemoryTelemetryStore), from which it
  * ranks its games (countRankings());
@@ -85,6 +86,7 @@ export {
   sseEvent,
 } from "./events.ts";
 export { FileRef, fileResponse, parseRange } from "./files.ts";
+export { type GroupStore, HOMEBREWS_LIMIT, MemoryGroupStore, type StoredGroupDocument } from "./groups.ts";
 export {
   BODY_LIMIT,
   badRequest,

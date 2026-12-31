@@ -343,6 +343,14 @@ impl Server {
         if family == "offline" && caller.key.is_none() {
             return Err(needs_a_key());
         }
+        // L-28-2
+        if family == "groups" && caller.key.is_none() {
+            return Err(Problem::new(
+                403,
+                "forbidden",
+                "A group is for a device whose token is bound to its key.",
+            ));
+        }
         Ok(())
     }
 }

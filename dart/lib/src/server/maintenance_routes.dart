@@ -25,6 +25,7 @@ const List<String> _scopedFamilies = <String>[
   'deltas',
   'queue',
   'offline',
+  'groups',
 ];
 
 /// What a maintenance of the server closes, and what it says of itself (SPEC.md
@@ -58,6 +59,7 @@ extension _MaintenanceRoutes on LanternServer {
     for (final family in _scopedFamilies)
       if (_offers(family) &&
           (family != 'offline' || _hasAKey(caller)) && // L-27-1
+          (family != 'groups' || _hasAKey(caller)) && // L-28-2
           _allows(caller, _scopeHere(family)))
         family: docs.schema,
     // Whoever reaches the server may pair, with a key (SPEC.md § 4.2).

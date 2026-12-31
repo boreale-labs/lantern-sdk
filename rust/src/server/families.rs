@@ -73,6 +73,7 @@ pub(super) fn scope_of(family: &str) -> &str {
         "sync.write" => "sync.write",
         "account.read" | "telemetry" => "account",
         "messages" => "messages",
+        "groups" => "groups",
         "admin" | "admin.requests" | "admin.messages" | "admin.messages.image" => "admin",
         _ => "library",
     }
@@ -123,6 +124,8 @@ impl Server {
             "events" => self.events.is_some(),
             "queue" => self.queue().is_some(),
             "offline" => !self.offline_settings().off,
+            // Its documents are sealed from the save key (L-28-2).
+            "groups" => self.gate.is_some() && self.groups_on() && self.offers("encrypted_saves"),
             "peers" => self.peers.is_some(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
             other => self.lib.offers(other),
@@ -195,6 +198,19 @@ impl Server {
                     s.handle_offline_card_drop(r, c)
                 }),
             ],
+            ["groups", homebrew] if !homebrew.is_empty() => vec![
+                route("groups", &["POST"], |s, r, c, a| {
+                    s.handle_group_exchange(r, c, arg(a, 1))
+                }),
+                route("groups", &["DELETE"], |s, r, c, a| {
+                    s.handle_group_erase(r, c, arg(a, 1), true)
+                }),
+            ],
+            ["groups", homebrew, "devices", "current"] if !homebrew.is_empty() => {
+                vec![route("groups", &["DELETE"], |s, r, c, a| {
+                    s.handle_group_erase(r, c, arg(a, 1), false)
+                })]
+            }
             ["sections"] => vec![route("sections", READ, |s, r, c, _| {
                 s.handle_sections(r, c)
             })],

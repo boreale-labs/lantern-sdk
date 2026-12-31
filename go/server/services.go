@@ -21,6 +21,10 @@ const (
 	ServiceRequired = "required" // a device that offers it does not pair without it
 )
 
+// servicesLevelled are the services the owner gives a level: those that may be required, and `groups`, which may only
+// be proposed.
+var servicesLevelled = append(slices.Clone(lantern.ServicesRequirable), "groups")
+
 // Services are the levels the owner set, without the services left optional.
 func (s *Server) Services() map[string]string {
 	levels := map[string]string{}
@@ -31,16 +35,16 @@ func (s *Server) Services() map[string]string {
 }
 
 // SetServices changes the levels of the services, from the next request: `app_backups` and `saves`, each
-// ServiceOptional (as when left out), ServiceProposed or ServiceRequired. A required one is asked at pairing alone:
+// ServiceOptional (as when left out), ServiceProposed or ServiceRequired, and `groups`, never required. A required one is asked at pairing alone:
 // no paired device is held for it (L-5.12-10).
 func (s *Server) SetServices(levels map[string]string) error {
-	stored := map[string]bool{"app_backups": s.appBackups != nil, "saves": s.saves != nil}
+	stored := map[string]bool{"app_backups": s.appBackups != nil, "saves": s.saves != nil, "groups": s.groups != nil}
 	set := map[string]string{}
 	for name, level := range levels {
-		if !slices.Contains(lantern.ServicesRequirable, name) ||
+		if !slices.Contains(servicesLevelled, name) || (name == "groups" && level == ServiceRequired) ||
 			!slices.Contains([]string{ServiceOptional, ServiceProposed, ServiceRequired}, level) {
-			return fmt.Errorf("lantern: services maps %s to optional, proposed or required, not %q to %q",
-				strings.Join(lantern.ServicesRequirable, " and "), name, level)
+			return fmt.Errorf("lantern: services maps %s to optional, proposed or required, groups never required, not %q to %q",
+				strings.Join(servicesLevelled, ", "), name, level)
 		}
 		if level == ServiceOptional {
 			continue
@@ -75,9 +79,10 @@ func (s *Server) servicesAsked() (required, proposed []string) {
 	taking := map[string]bool{
 		"app_backups": s.offered("app_backups") && s.AppBackupsMode() == AppBackupsOpen,
 		"saves":       s.offered("saves") && s.SavesNew(),
+		"groups":      s.offered("groups") && s.GroupsNew(),
 	}
 	levels := s.Services()
-	for _, name := range lantern.ServicesRequirable {
+	for _, name := range servicesLevelled {
 		switch {
 		case !taking[name]:
 		case levels[name] == ServiceRequired:

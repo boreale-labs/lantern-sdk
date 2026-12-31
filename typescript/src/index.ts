@@ -3,7 +3,7 @@
  * (https://lantern.boreale.dev/), for a browser and Node. This entry holds
  * nothing of Node's: the client over fetch(), the documents and their checks,
  * signatures, pinning, profiles and homebrew rules, events, grants, the mirrors they name
- * and peers, permits for when the server is away, what slows a download, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
+ * and peers, permits for when the server is away, what slows a download, one account's devices together, sync, encrypted saves, static libraries, canonical JSON and differential updates. `lantern-protocol/node`
  * adds the Node transport that pins keys, files and discovery;
  * `lantern-protocol/server`, the server toolkit.
  */
@@ -86,6 +86,8 @@ export * from "./errors.ts";
 export type { ServerEvent } from "./events.ts";
 export * as events from "./events.ts";
 export * from "./generated/models.ts";
+export * as groups from "./groups.ts";
+export { GroupKey, type SealedDocument } from "./groups.ts";
 export * as homebrew from "./homebrew.ts";
 export * as http from "./http.ts";
 export * as icon from "./icon.ts";

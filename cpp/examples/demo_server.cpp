@@ -68,6 +68,7 @@
 #include <thread>
 #include <vector>
 
+#include <lantern/group_store.hpp>
 #include <lantern/lantern.hpp>
 
 #include "demo_about.hpp"
@@ -364,6 +365,9 @@ int main(int argc, char** argv)
     lantern::MemoryActivityStore memory_activity;
     lantern::MemoryMessageStore memory_messages;
     lantern::MemoryAppBackupStore memory_app_backups;
+    lantern::MemoryGroupStore memory_groups;
+    std::unique_ptr<lantern::DurableGroupStore> durable_groups;
+    lantern::GroupStore* groups = &memory_groups;
     lantern::MemoryTelemetryStore memory_telemetry;
     lantern::MemoryOfflineStore memory_offline;
     lantern::AccountStore* account_store   = &memory_accounts;
@@ -382,11 +386,16 @@ int main(int argc, char** argv)
         if (!opened)
             return report(opened.error());
         blobs.emplace(std::move(*opened));
-        auto accounts_open  = lantern::DurableAccountStore::open(*blobs);
-        auto requests_open  = lantern::DurableRequestStore::open(*blobs);
-        auto sync_open      = lantern::DurableSyncStore::open(*blobs, random);
-        auto activity_open  = lantern::DurableActivityStore::open(*blobs);
-        auto messages_open  = lantern::DurableMessageStore::open(*blobs);
+        auto accounts_open = lantern::DurableAccountStore::open(*blobs);
+        auto requests_open = lantern::DurableRequestStore::open(*blobs);
+        auto sync_open     = lantern::DurableSyncStore::open(*blobs, random);
+        auto activity_open = lantern::DurableActivityStore::open(*blobs);
+        auto messages_open = lantern::DurableMessageStore::open(*blobs);
+        auto groups_open   = lantern::DurableGroupStore::open(*blobs);
+        if (!groups_open)
+            return report(groups_open.error());
+        durable_groups      = std::move(*groups_open);
+        groups              = durable_groups.get();
         auto apps_open      = lantern::DurableAppBackupStore::open(*blobs);
         auto telemetry_open = lantern::DurableTelemetryStore::open(*blobs);
         auto offline_open   = lantern::DurableOfflineStore::open(*blobs);
@@ -447,6 +456,7 @@ int main(int argc, char** argv)
     options.require_auth                         = is_private;
     options.saves                                = &saves;
     options.app_backups                          = app_backups;
+    options.groups                               = groups;
     options.app_backups_mode                     = app_backups_mode;
     options.app_backup_parts                     = app_backup_parts;
     options.telemetry                            = telemetry;

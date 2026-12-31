@@ -3,7 +3,8 @@
 // Package sqlitestore keeps what a server holds in SQLite files that survive a restart: Accounts is the server.Accounts
 // (its devices and its invitations with it), Requests the server.RequestStore, Sync the server.SyncStore, Activity the
 // server.ActivityStore, Messages the server.MessageStore, Telemetry the server.TelemetryStore, Offline the
-// server.OfflineStore, Events the server.EventStore, and Journal the server.ChangeLog of a server.MemoryLibrary. The files are those of the Python
+// server.OfflineStore, Groups the
+// server.GroupStore, Events the server.EventStore, and Journal the server.ChangeLog of a server.MemoryLibrary. The files are those of the Python
 // library, and of the others that have such a store (but the TypeScript library's events, which have a layout of their
 // own): a server may be written again in another language and keep its own. Save backups are files of their own:
 // server.FileSaves keeps them in a folder.

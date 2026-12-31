@@ -322,7 +322,7 @@ public sealed partial class LanternServer
     /// <summary>
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations, pairings approved
     /// and not yet collected, save backups, its apps' own backups (whatever their mode), requests, activity, messages,
-    /// telemetry, sync data and events. For an application's own pages; the administration API's <c>DELETE</c> does the same after its checks.
+    /// telemetry, sync data, what its devices left in groups, and events. For an application's own pages; the administration API's <c>DELETE</c> does the same after its checks.
     /// </summary>
     /// <exception cref="ServerProblemException">404 for an unknown account, 409 for one the store will not delete or when this server has no administration of accounts.</exception>
     public async Task DeleteAccountAsync(string name, CancellationToken cancellationToken = default)
@@ -365,6 +365,7 @@ public sealed partial class LanternServer
         await ForgetSyncAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetMessagesAsync(name, cancellationToken).ConfigureAwait(false);
         await ForgetOfflineAsync(name, cancellationToken).ConfigureAwait(false);
+        await EraseGroupsAsync(name).ConfigureAwait(false);
         if (_activity is { } activity)
         {
             await activity.ForgetAsync(name, cancellationToken).ConfigureAwait(false);

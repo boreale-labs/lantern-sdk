@@ -30,6 +30,7 @@
 #include <lantern/document.hpp>
 #include <lantern/error.hpp>
 #include <lantern/file_line.hpp>
+#include <lantern/group_store.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/memory.hpp>
 #include <lantern/messages.hpp>
@@ -502,6 +503,14 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     mutable std::atomic<ServiceLevel> app_backups_level { ServiceLevel::optional };
     mutable std::atomic<ServiceLevel> saves_level { ServiceLevel::optional };
     mutable std::mutex app_backups_mutex;
+    // One account's devices together (§ 28): their store, the owner's switches, and the mutex that makes an
+    // exchange's checks and its keeping one step. `groups_swept`: when every account was last swept.
+    GroupStore* groups = nullptr;
+    mutable std::atomic<bool> groups_on { true };
+    mutable std::atomic<bool> groups_new { true };
+    mutable std::atomic<ServiceLevel> groups_level { ServiceLevel::optional };
+    mutable std::atomic<std::int64_t> groups_swept { 0 };
+    mutable std::mutex groups_mutex;
     // The requests for games (§ 11) and their store; this mutex makes the check (an open request for the
     // title already?) and the change it leads to one step.
     RequestStore* requests = nullptr;
@@ -1041,6 +1050,24 @@ template <class Sink> Pumped pump(const ServerState& state, const ServerRequest&
     return Pumped::done;
 }
 
+// One account's devices together (§ 28): offered while the server's owner lets it, where encrypted saves are
+// taken (L-28-2).
+[[nodiscard]] inline bool offers_groups(const ServerState& state) noexcept
+{
+    return state.groups != nullptr && state.groups_on.load() && state.saves != nullptr
+        && state.encrypted_saves;
+}
+// Erases what devices without an access left (L-28-12): of one account, or of all, once a minute at most
+// (`user` empty).
+[[nodiscard]] Result<void> sweep_groups(const ServerState& state, std::string_view user);
+// What a device keeps, when it signs out or its access is revoked (`user` empty), or what an account keeps.
+[[nodiscard]] Result<void> forget_groups(
+    const ServerState& state, std::string_view user, std::string_view device);
+[[nodiscard]] Answer group_exchange_route(
+    const ServerState& state, const ServerRequest& request, const Caller& caller, std::string_view homebrew);
+[[nodiscard]] Answer group_erase_route(const ServerState& state, const ServerRequest& request,
+    const Caller& caller, std::string_view homebrew, bool every_device);
+
 // The apps' own backups (§ 9.5), for a caller with the scope `app_backups`: each 404 while the server's owner
 // has not turned them on.
 [[nodiscard]] inline bool offers_app_backups(const ServerState& state) noexcept
@@ -1218,7 +1245,7 @@ inline constexpr std::array served_families { std::string_view { "library" }, st
     std::string_view { "events" }, std::string_view { "peers" }, std::string_view { "sync" },
     std::string_view { "encrypted_saves" }, std::string_view { "deltas" }, std::string_view { "account" },
     std::string_view { "messages" }, std::string_view { "app_backups" }, std::string_view { "telemetry" },
-    std::string_view { "queue" }, std::string_view { "offline" } };
+    std::string_view { "queue" }, std::string_view { "offline" }, std::string_view { "groups" } };
 struct Offered
 {
     std::array<bool, served_families.size()> on {}; // in the order of `served_families`

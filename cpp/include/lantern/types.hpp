@@ -5409,6 +5409,107 @@ struct PickupConsoles
     ~PickupConsoles()                          = default;
 };
 
+struct GroupExchangeDeviceDocument
+{
+    using allocator_type = Allocator;
+
+    String name;
+    std::uint64_t seq = 0;
+    String sealed;
+
+    GroupExchangeDeviceDocument() : GroupExchangeDeviceDocument(allocator_type{}) {}
+    explicit GroupExchangeDeviceDocument(const allocator_type& allocator)
+        : name(allocator),
+          sealed(allocator)
+    {
+    }
+    GroupExchangeDeviceDocument(const GroupExchangeDeviceDocument& other, const allocator_type& allocator)
+        : name(other.name, allocator),
+          seq(other.seq),
+          sealed(other.sealed, allocator)
+    {
+    }
+    GroupExchangeDeviceDocument(GroupExchangeDeviceDocument&& other, const allocator_type& allocator)
+        : name(std::move(other.name), allocator),
+          seq(other.seq),
+          sealed(std::move(other.sealed), allocator)
+    {
+    }
+    GroupExchangeDeviceDocument(const GroupExchangeDeviceDocument&)            = default;
+    GroupExchangeDeviceDocument(GroupExchangeDeviceDocument&&) noexcept        = default;
+    GroupExchangeDeviceDocument& operator=(const GroupExchangeDeviceDocument&) = default;
+    GroupExchangeDeviceDocument& operator=(GroupExchangeDeviceDocument&&)      = default;
+    ~GroupExchangeDeviceDocument()                          = default;
+};
+
+struct GroupExchangeDevice
+{
+    using allocator_type = Allocator;
+
+    String device_id;
+    bool current = false;
+    String seen;
+    Vector<GroupExchangeDeviceDocument> documents;
+
+    GroupExchangeDevice() : GroupExchangeDevice(allocator_type{}) {}
+    explicit GroupExchangeDevice(const allocator_type& allocator)
+        : device_id(allocator),
+          seen(allocator),
+          documents(allocator)
+    {
+    }
+    GroupExchangeDevice(const GroupExchangeDevice& other, const allocator_type& allocator)
+        : device_id(other.device_id, allocator),
+          current(other.current),
+          seen(other.seen, allocator),
+          documents(other.documents, allocator)
+    {
+    }
+    GroupExchangeDevice(GroupExchangeDevice&& other, const allocator_type& allocator)
+        : device_id(std::move(other.device_id), allocator),
+          current(other.current),
+          seen(std::move(other.seen), allocator),
+          documents(std::move(other.documents), allocator)
+    {
+    }
+    GroupExchangeDevice(const GroupExchangeDevice&)            = default;
+    GroupExchangeDevice(GroupExchangeDevice&&) noexcept        = default;
+    GroupExchangeDevice& operator=(const GroupExchangeDevice&) = default;
+    GroupExchangeDevice& operator=(GroupExchangeDevice&&)      = default;
+    ~GroupExchangeDevice()                          = default;
+};
+
+// The answer to POST <base>/v1/groups/{homebrew}.
+struct GroupExchange
+{
+    using allocator_type = Allocator;
+
+    String since;
+    Vector<GroupExchangeDevice> devices;
+
+    GroupExchange() : GroupExchange(allocator_type{}) {}
+    explicit GroupExchange(const allocator_type& allocator)
+        : since(allocator),
+          devices(allocator)
+    {
+    }
+    GroupExchange(const GroupExchange& other, const allocator_type& allocator)
+        : since(other.since, allocator),
+          devices(other.devices, allocator)
+    {
+    }
+    GroupExchange(GroupExchange&& other, const allocator_type& allocator)
+        : since(std::move(other.since), allocator),
+          devices(std::move(other.devices), allocator)
+    {
+    }
+    GroupExchange(const GroupExchange&)            = default;
+    GroupExchange(GroupExchange&&) noexcept        = default;
+    GroupExchange& operator=(const GroupExchange&) = default;
+    GroupExchange& operator=(GroupExchange&&)      = default;
+    ~GroupExchange()                          = default;
+};
+
 // Another server that a server names to its devices.
 struct Companion
 {
@@ -6349,6 +6450,70 @@ struct AdminMessageCreate
     ~AdminMessageCreate()                          = default;
 };
 
+struct GroupExchangeRequestDocument
+{
+    using allocator_type = Allocator;
+
+    String name;
+    std::uint64_t seq = 0;
+    String sealed;
+
+    GroupExchangeRequestDocument() : GroupExchangeRequestDocument(allocator_type{}) {}
+    explicit GroupExchangeRequestDocument(const allocator_type& allocator)
+        : name(allocator),
+          sealed(allocator)
+    {
+    }
+    GroupExchangeRequestDocument(const GroupExchangeRequestDocument& other, const allocator_type& allocator)
+        : name(other.name, allocator),
+          seq(other.seq),
+          sealed(other.sealed, allocator)
+    {
+    }
+    GroupExchangeRequestDocument(GroupExchangeRequestDocument&& other, const allocator_type& allocator)
+        : name(std::move(other.name), allocator),
+          seq(other.seq),
+          sealed(std::move(other.sealed), allocator)
+    {
+    }
+    GroupExchangeRequestDocument(const GroupExchangeRequestDocument&)            = default;
+    GroupExchangeRequestDocument(GroupExchangeRequestDocument&&) noexcept        = default;
+    GroupExchangeRequestDocument& operator=(const GroupExchangeRequestDocument&) = default;
+    GroupExchangeRequestDocument& operator=(GroupExchangeRequestDocument&&)      = default;
+    ~GroupExchangeRequestDocument()                          = default;
+};
+
+// The body of POST <base>/v1/groups/{homebrew}.
+struct GroupExchangeRequest
+{
+    using allocator_type = Allocator;
+
+    String since;
+    Vector<GroupExchangeRequestDocument> documents;
+
+    GroupExchangeRequest() : GroupExchangeRequest(allocator_type{}) {}
+    explicit GroupExchangeRequest(const allocator_type& allocator)
+        : since(allocator),
+          documents(allocator)
+    {
+    }
+    GroupExchangeRequest(const GroupExchangeRequest& other, const allocator_type& allocator)
+        : since(other.since, allocator),
+          documents(other.documents, allocator)
+    {
+    }
+    GroupExchangeRequest(GroupExchangeRequest&& other, const allocator_type& allocator)
+        : since(std::move(other.since), allocator),
+          documents(std::move(other.documents), allocator)
+    {
+    }
+    GroupExchangeRequest(const GroupExchangeRequest&)            = default;
+    GroupExchangeRequest(GroupExchangeRequest&&) noexcept        = default;
+    GroupExchangeRequest& operator=(const GroupExchangeRequest&) = default;
+    GroupExchangeRequest& operator=(GroupExchangeRequest&&)      = default;
+    ~GroupExchangeRequest()                          = default;
+};
+
 // POST <base>/v1/pickups.
 struct PickupCreate
 {
@@ -6959,6 +7124,9 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, PickupCreated& out);
 [[nodiscard]] bool bind(BindContext& c, PickupConsole& out);
 [[nodiscard]] bool bind(BindContext& c, PickupConsoles& out);
+[[nodiscard]] bool bind(BindContext& c, GroupExchangeDeviceDocument& out);
+[[nodiscard]] bool bind(BindContext& c, GroupExchangeDevice& out);
+[[nodiscard]] bool bind(BindContext& c, GroupExchange& out);
 [[nodiscard]] bool bind(BindContext& c, Companion& out);
 [[nodiscard]] bool bind(BindContext& c, Companions& out);
 [[nodiscard]] bool bind(BindContext& c, CompanionInvitation& out);
@@ -6985,6 +7153,8 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, AccountUpdate& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreateImage& out);
 [[nodiscard]] bool bind(BindContext& c, AdminMessageCreate& out);
+[[nodiscard]] bool bind(BindContext& c, GroupExchangeRequestDocument& out);
+[[nodiscard]] bool bind(BindContext& c, GroupExchangeRequest& out);
 [[nodiscard]] bool bind(BindContext& c, PickupCreate& out);
 [[nodiscard]] bool bind(BindContext& c, PickupState& out);
 [[nodiscard]] bool bind(BindContext& c, PickupConsoleUpdate& out);
@@ -7100,6 +7270,8 @@ struct Installed
 [[nodiscard]] Read<PickupConsoles> read_pickup_consoles(std::string_view text, const DecodeOptions& options = {});
 // pickup-console.json
 [[nodiscard]] Read<PickupConsole> read_pickup_console(std::string_view text, const DecodeOptions& options = {});
+// group-exchange.json
+[[nodiscard]] Read<GroupExchange> read_group_exchange(std::string_view text, const DecodeOptions& options = {});
 // companions.json
 [[nodiscard]] Read<Companions> read_companions(std::string_view text, const DecodeOptions& options = {});
 // companion-invitation.json
@@ -7157,6 +7329,8 @@ void write(json::Writer& w, const TelemetrySlowedBy& value);
 void write(json::Writer& w, const TelemetryTransferGroup& value);
 void write(json::Writer& w, const TelemetryTransfers& value);
 void write(json::Writer& w, const Telemetry& value);
+void write(json::Writer& w, const GroupExchangeRequestDocument& value);
+void write(json::Writer& w, const GroupExchangeRequest& value);
 void write(json::Writer& w, const PickupCreate& value);
 void write(json::Writer& w, const PickupState& value);
 void write(json::Writer& w, const PickupConsoleUpdate& value);
@@ -7203,6 +7377,8 @@ void write_account_update(const AccountUpdate& value, String& out);
 void write_admin_message_create(const AdminMessageCreate& value, String& out);
 // telemetry.json
 void write_telemetry(const Telemetry& value, String& out);
+// group-exchange-request.json
+void write_group_exchange_request(const GroupExchangeRequest& value, String& out);
 // pickup-create.json
 void write_pickup_create(const PickupCreate& value, String& out);
 // pickup-state.json

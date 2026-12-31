@@ -2693,4 +2693,153 @@ Result<void> DurableSyncStore::changed(std::string_view user, const Account* min
     return detail::write_blob(*blobs_, blob, text);
 }
 
+// One account's devices together.
+
+namespace
+{
+
+constexpr std::array<std::string_view, 4> groups_root { "schema", "change", "documents", "seen" };
+constexpr std::array<std::string_view, 7> group_keys { "user", "homebrew", "device", "name", "seq", "sealed",
+    "change" };
+
+String group_path(const StoredGroupDocument& one, const Allocator& allocator)
+{
+    String out("group:", allocator);
+    for (const std::string_view part : { std::string_view(one.user), std::string_view(one.homebrew),
+             std::string_view(one.device), std::string_view(one.name) })
+    {
+        out.append(part);
+        out.push_back('\n');
+    }
+    return out;
+}
+
+} // namespace
+
+DurableGroupStore::DurableGroupStore(BlobStore& blobs, std::string_view name, const Allocator& allocator)
+    : MemoryGroupStore(allocator)
+    , blobs_(&blobs)
+    , name_(name, allocator)
+    , extras_(std::make_unique<ExtrasMap>(allocator))
+{
+}
+
+DurableGroupStore::~DurableGroupStore() = default;
+
+Result<std::unique_ptr<DurableGroupStore>> DurableGroupStore::open(
+    BlobStore& blobs, std::string_view name, const Allocator& allocator)
+{
+    if (!is_blob_name(name))
+        return fail(Category::usage, "not a blob's name");
+    std::unique_ptr<DurableGroupStore> store(new DurableGroupStore(blobs, name, allocator));
+    if (auto loaded = store->load(); !loaded)
+        return std::unexpected(loaded.error());
+    return store;
+}
+
+Result<void> DurableGroupStore::load()
+{
+    auto opened = open_blob(*blobs_, name_, "the groups", allocator_);
+    if (!opened)
+        return std::unexpected(opened.error());
+    state_ = opened->found;
+    if (!opened->document)
+        return {};
+    const json::Value& root = opened->document->root();
+    extras_->keep("", root, groups_root);
+    const std::scoped_lock lock(mutex_);
+    const auto change = integer_of(root, "change", 0);
+    if (!change || *change < 0)
+        return std::unexpected(malformed("change"));
+    change_ = static_cast<std::uint64_t>(*change);
+    if (const json::Value* list = root.find("documents"); list != nullptr)
+    {
+        if (!list->is_array())
+            return std::unexpected(malformed("documents"));
+        for (const json::Value& item : list->items())
+        {
+            StoredGroupDocument one(allocator_);
+            auto user     = text_of(item, "user", true, allocator_);
+            auto homebrew = text_of(item, "homebrew", true, allocator_);
+            auto device   = text_of(item, "device", true, allocator_);
+            auto name     = text_of(item, "name", true, allocator_);
+            auto sealed   = text_of(item, "sealed", true, allocator_);
+            auto seq      = integer_of(item, "seq", 0);
+            auto at       = integer_of(item, "change", 0);
+            if (!user || !homebrew || !device || !name || !sealed || !seq || !at || *seq < 1 || *at < 0)
+                return std::unexpected(malformed("a group's document"));
+            one.user     = std::move(*user);
+            one.homebrew = std::move(*homebrew);
+            one.device   = std::move(*device);
+            one.name     = std::move(*name);
+            one.sealed   = std::move(*sealed);
+            one.seq      = static_cast<std::uint64_t>(*seq);
+            one.change   = static_cast<std::uint64_t>(*at);
+            extras_->keep(group_path(one, allocator_), item, group_keys);
+            kept_.push_back(std::move(one));
+        }
+    }
+    if (const json::Value* list = root.find("seen"); list != nullptr && list->is_object())
+    {
+        for (const json::Member& member : list->members())
+        {
+            const auto at = member.value.is_number() ? member.value.to_i64() : std::nullopt;
+            if (!at)
+                return std::unexpected(malformed("seen"));
+            seen_.push_back({ String(member.key, allocator_), *at });
+        }
+    }
+    return {};
+}
+
+Result<void> DurableGroupStore::changed()
+{
+    if (auto newer = refuse_newer(state_); !newer)
+        return newer;
+    String text(allocator_);
+    json::Writer w(text);
+    w.begin_object();
+    w.key("schema");
+    w.number(durable_schema);
+    w.key("change");
+    w.number(change_);
+    extras_->write(w, "");
+    w.key("documents");
+    w.begin_array();
+    for (const StoredGroupDocument& one : kept_)
+    {
+        w.begin_object();
+        w.key("user");
+        w.string(one.user);
+        w.key("homebrew");
+        w.string(one.homebrew);
+        w.key("device");
+        w.string(one.device);
+        w.key("name");
+        w.string(one.name);
+        w.key("seq");
+        w.number(one.seq);
+        w.key("sealed");
+        w.string(one.sealed);
+        w.key("change");
+        w.number(one.change);
+        extras_->write(w, group_path(one, allocator_));
+        w.end_object();
+    }
+    w.end_array();
+    w.key("seen");
+    w.begin_object();
+    for (const Seen& seen : seen_)
+    {
+        w.key(seen.device);
+        w.number(seen.at);
+    }
+    w.end_object();
+    w.end_object();
+    auto saved = detail::write_blob(*blobs_, name_, text);
+    if (saved && state_ == DurableState::nothing)
+        state_ = DurableState::loaded;
+    return saved;
+}
+
 } // namespace lantern

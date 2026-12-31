@@ -62,6 +62,7 @@ export { StoreSchemaError } from "./sqlite.ts";
 export { ACCOUNTS_SCHEMA, SqliteAccounts } from "./sqlite-accounts.ts";
 export { ACTIVITY_SCHEMA, SqliteActivityStore } from "./sqlite-activity.ts";
 export { EVENTS_SCHEMA, SqliteEventHub } from "./sqlite-events.ts";
+export { GROUPS_SCHEMA, SqliteGroupStore } from "./sqlite-groups.ts";
 export { JOURNAL_SCHEMA, SqliteJournal } from "./sqlite-journal.ts";
 export { MESSAGES_SCHEMA, SqliteMessageStore } from "./sqlite-messages.ts";
 export { OFFLINE_SCHEMA, SqliteOfflineStore } from "./sqlite-offline.ts";

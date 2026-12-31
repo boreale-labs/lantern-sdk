@@ -116,6 +116,7 @@
   "fam_queue": "A fila de espera quando muita gente baixa",
   "fam_companions": "Aplicativos complementares, como um celular, ligados a um console",
   "fam_offline": "Baixar enquanto o servidor está indisponível",
+  "fam_groups": "Os dispositivos de uma conta em conjunto",
   "levels_title": "O nível que cada servidor alcança",
   "levels_text": "A suíte de testes do protocolo dá a um servidor o seu nível. Estes voltam a merecê-lo a cada mudança.",
   "levels_link": "O que significam os níveis",

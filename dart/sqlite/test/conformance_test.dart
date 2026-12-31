@@ -32,6 +32,7 @@ const List<String> _scopes = [
   'account',
   'messages',
   'app_backups',
+  'groups',
 ];
 
 /// Lea's agreement to sync her wishes with the demo server.
@@ -57,6 +58,7 @@ void main() {
     final messages = SqliteMessages.open('${folder.path}/messages');
     final telemetry = SqliteTelemetry.open('${folder.path}/telemetry');
     final offline = SqliteOffline.open('${folder.path}/offline');
+    final groups = SqliteGroups.open('${folder.path}/groups');
     final running = await start(
       pairs: true,
       backups: true,
@@ -73,6 +75,7 @@ void main() {
       messages: messages,
       telemetry: telemetry,
       offline: OfflineOptions(store: offline),
+      groups: groups,
     );
     Future<void> stop() async {
       await running.stop();
@@ -84,6 +87,7 @@ void main() {
       messages.close();
       telemetry.close();
       offline.close();
+      groups.close();
     }
 
     addTearDown(stop);
@@ -249,6 +253,10 @@ void main() {
         'offline.files',
         'offline.withdrawn',
         'offline.card',
+        'groups.bound',
+        'groups.cycle',
+        'groups.refused',
+        'groups.erase',
         'account.view',
         'account.devices',
         'admin.devices',

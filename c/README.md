@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 67).
+specification's **draft 0.11** (C API version 68).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -65,6 +65,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | ✓ | ✓ |
+| `groups` | ✓ | ✓ |
 <!-- families:end -->
 
 ## Building
@@ -429,6 +430,7 @@ where it is given a `lantern_error`.
 | `lantern_account_store` | Where a server keeps its accounts, devices, pairings and invitations (§ 5): the library's own, in memory (`lantern_account_store_create_memory()`) or kept over a `lantern_blob_store`, or your database through `lantern_account_callbacks`; each callback answers in a sink (`lantern_account_sink_add()`, `lantern_device_sink_add()`…) |
 | `lantern_activity_store`, `lantern_message_store` | Where a server keeps what the accounts' devices did (§ 5.8) and the messages (§ 5.9): the library's own, in memory or kept over a `lantern_blob_store`, or your database |
 | `lantern_app_backup_store` | Where a server keeps the apps' own encrypted backups (§ 9.5): the library's own, in memory or kept over a `lantern_blob_store`, or your disk |
+| `lantern_group_key`, `lantern_group_store` | A homebrew's group key (§ 28), and where a server keeps its accounts' sealed documents ([below](#one-accounts-devices-together)) |
 | `lantern_offline_store`, `lantern_offline_app` | Where a server keeps what it signed for when it is away (§ 27): in memory, or over a `lantern_blob_store`; and what it asks of its app for it, the mirrors that take permits and the files that are away for a moment ([below](#while-the-server-is-away)) |
 | `lantern_blob_store` | Named blobs, read, replaced whole, added to and removed, where the library's own stores, the event log and the server's secret are kept across a restart ([below](#what-survives-a-restart)) |
 | `lantern_static_files` | A static library's files (§ 21): the app's own (a USB key, an SD card), pushed into the sink it is lent with `lantern_download_sink_write()`; or `lantern_static_files_create_http()` |
@@ -442,6 +444,38 @@ A transport of the app's that does TLS itself checks the server's key with
 `lantern_trust_accept_certificate(trust, leaf_der, size, ca_verified)` once
 per connection, and shows `lantern_pairing_get_fingerprint()` (or
 `lantern_short_form()` of a pinned SPKI) next to a pairing code.
+
+## One account's devices together
+
+Since C API version 68 (SPEC.md § 28), the devices of one account may tell each other small documents through the
+server, which reads none of them: each is sealed with a group key made from the save key and a homebrew's id.
+
+```c
+lantern_group_key_from_save_key(save_key, "org.example.frostline", NULL, &key, &error);
+lantern_group_presence("mira", 60, NULL, &text, &error);
+lantern_group_seal(key, random, device_id, "presence", seq, bytes, size, NULL, &sealed, &error);
+lantern_client_group_exchange(client, "org.example.frostline", &document, 1, since, &answer, &error);
+/* each document of the other devices; an error: drop it */
+lantern_group_open_text(key, device_id, name, seq, sealed_text, NULL, &plain, &error);
+```
+
+A process that only exchanges, such as a background one, is given the group key and its key id alone
+(`lantern_group_key_create()`): never the save key nor its phrase.
+
+- The key: `lantern_group_key_create()`, `_from_save_key()`, `_bytes()`, `_id_text()`, `_homebrew()`.
+- Sealing: `lantern_group_seal()` (`_seal_with()` for the vectors), `lantern_group_open()`, `_open_text()`,
+  `lantern_group_sealed_key_id()`.
+- The plaintext: `lantern_group_presence()`, `lantern_group_document()`, `lantern_read_group_plaintext()`.
+- The rules every app shares: `lantern_next_group_seq()`, `lantern_group_takes()`, `lantern_group_member_away()`,
+  `lantern_group_to_resend()`, `lantern_read_group_answer()` and `lantern_group_answer_of()`,
+  `lantern_judge_group_member()`, `lantern_group_day_count()`. The library keeps nothing: the highest `seq` taken,
+  the device a member was first seen under and a period's count are the app's to keep.
+- The calls: `lantern_client_group_exchange()`, `lantern_client_group_leave()`, `lantern_client_group_erase()`,
+  `lantern_client_groups_open()`.
+- A server: a `lantern_group_store` (in memory, over a `lantern_blob_store`, or the app's `lantern_group_callbacks`)
+  in the options' `groups`, offered to a device with the scope `groups` where encrypted saves are;
+  `lantern_server_set_groups_on()` (off erases everything), `lantern_server_set_groups_new()` and
+  `lantern_server_set_groups_level()` (optional or proposed, never required).
 
 ## Plain HTTP on a local network
 

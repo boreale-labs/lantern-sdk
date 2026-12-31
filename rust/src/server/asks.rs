@@ -52,13 +52,16 @@ pub struct ServiceLevels {
     pub app_backups: ServiceLevel,
     /// Save backups (§ 9).
     pub saves: ServiceLevel,
+    /// One account's devices together (§ 28): proposed at most.
+    pub groups: ServiceLevel,
 }
 
 impl ServiceLevels {
     /// Whether a service that the server has no store for has a level.
-    pub(super) fn without_store(self, app_backups: bool, saves: bool) -> bool {
+    pub(super) fn without_store(self, app_backups: bool, saves: bool, groups: bool) -> bool {
         (!app_backups && self.app_backups != ServiceLevel::Optional)
             || (!saves && self.saves != ServiceLevel::Optional)
+            || (!groups && self.groups != ServiceLevel::Optional)
     }
 }
 
@@ -253,6 +256,11 @@ impl Server {
                 levels.saves,
                 self.saves.is_some() && self.saves_new(),
             ),
+            (
+                "groups",
+                levels.groups,
+                self.offers("groups") && self.groups_new(),
+            ),
         ];
         let at = |wanted: ServiceLevel| -> Vec<String> {
             taking
@@ -279,9 +287,19 @@ impl Server {
     /// # Errors
     ///
     /// [`Error::Document`](crate::Error::Document) for a level of a service
-    /// that the server has no store for.
+    /// that the server has no store for, or for `groups` required.
     pub fn set_service_levels(&self, levels: ServiceLevels) -> crate::Result<()> {
-        if levels.without_store(self.app_backups.is_some(), self.saves.is_some()) {
+        if levels.groups == ServiceLevel::Required {
+            return Err(crate::Error::field(
+                "groups is proposed at most (SPEC.md § 5.12)",
+                "service_levels",
+            ));
+        }
+        if levels.without_store(
+            self.app_backups.is_some(),
+            self.saves.is_some(),
+            self.groups.is_some(),
+        ) {
             return Err(crate::Error::field(
                 "a level needs the store of its service",
                 "service_levels",

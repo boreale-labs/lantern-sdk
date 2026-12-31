@@ -197,9 +197,9 @@ public sealed partial class LanternServer
         }
 
         if (options.Auth is null
-            && (options.Saves is not null || options.AppBackups is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null || options.Telemetry is not null))
+            && (options.Saves is not null || options.AppBackups is not null || options.Requests is not null || options.Sync is not null || options.Activity is not null || options.Messages is not null || options.Telemetry is not null || options.Groups is not null))
         {
-            throw new DocumentException("auth", "backups, the apps' own ones, requests, sync, activity, messages and telemetry belong to accounts: give auth");
+            throw new DocumentException("auth", "backups, the apps' own ones, requests, sync, activity, messages, telemetry and groups belong to accounts: give auth");
         }
 
         if (options.ActivityDays is < 0 or > ActivityDaysLimit)
@@ -353,6 +353,9 @@ public sealed partial class LanternServer
         _appBackupsMode = options.AppBackups?.Mode ?? AppBackupsMode.Off;
         _appBackupParts = options.AppBackups?.Parts ?? AppBackupPartsAsked.None;
         _savesNew = options.Saves?.TakesNew ?? true;
+        _groups = options.Groups?.Store;
+        _groupsOn = options.Groups?.On ?? true;
+        _groupsNew = options.Groups?.TakesNew ?? true;
         if (options.Services is { } levels)
         {
             Services = levels;
@@ -399,6 +402,12 @@ public sealed partial class LanternServer
                     TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
             });
+        }
+
+        // L-28-12: turned off, what was left is erased
+        if (options.Groups is { On: false } unused)
+        {
+            Task.Run(() => unused.Store.ClearAsync().AsTask()).GetAwaiter().GetResult();
         }
 
         // L-9.5-36: a server that does not ask erases what it was told before; last, once every option was accepted
@@ -635,7 +644,7 @@ public sealed partial class LanternServer
     private static void Allow(Caller caller, string family)
     {
         // An account's own families are never anonymous, a public library's callers included (SPEC.md § 5.8, § 5.9, § 9.5)
-        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages" or "app_backups" or MessagesOrAdmin))
+        if (caller.State == CallerState.Anonymous && (caller.Scopes.Count == 0 || family is AnyDevice or EvenFrozen or "account" or "messages" or "app_backups" or "groups" or MessagesOrAdmin))
         {
             throw ServerProblemException.Unauthorized("This server asks for a token: pair this device first.");
         }
@@ -740,6 +749,7 @@ public sealed partial class LanternServer
     private async Task<ServerReply> HandshakeAsync(ServerRequest request, Caller caller, CancellationToken ct)
     {
         var apps = await AllAppsAsync(ct).ConfigureAwait(false);
+        await SweepGroupsAsync(null, ct).ConfigureAwait(false);
         var features = await FeaturesAsync(caller, ct).ConfigureAwait(false);
 
         // One language for both texts (SPEC.md § 4.2)
@@ -803,6 +813,7 @@ public sealed partial class LanternServer
                 AppBackupsKept = appBackups?.Kept,
                 AppBackupParts = appBackups is null ? null : AskedWord(AppBackupParts),
                 AppBackupsNew = appBackups is not null && AppBackupsMode == AppBackupsMode.Closed ? false : null, // absent, true (L-9.5-22)
+                GroupsNew = features["groups"] == Documents.Schema && !GroupsNew ? false : null, // absent, true (L-28-5)
                 TelemetrySize = telemetry?.Size,
                 TelemetryDays = telemetry?.Days,
                 TelemetryHistoryDays = telemetry?.Uses.Contains("history") == true ? telemetry.HistoryDays : null, // absent, no limit (L-5.10-35)

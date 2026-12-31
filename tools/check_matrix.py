@@ -58,6 +58,7 @@ CPP_CONFORMANCE = {
     "telemetry": "telemetry.cycle",
     "queue": "queue.file",
     "offline": "offline.permit",
+    "groups": "groups.cycle",
     "deltas": "features.deltas",
 }
 #: The calls that read each family in the Rust client (`fn name`, under rust/src), the Go client (`func … Name`, under
@@ -115,6 +116,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         ],
         "queue": ["queue_place", "use_queue_pass", "leave_queue"],
         "offline": ["permit", "ask_withdrawn", "share_card", "drop_card", "download_without_server", "read_without_server"],
+        "groups": ["group_exchange", "group_leave", "group_erase", "groups_open"],
     },
     "Go": {
         "library": ["AppsPage", "Apps", "MissingPage", "Missing"],
@@ -139,6 +141,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "telemetry": ["PlanTelemetry", "SendTelemetry", "Telemetry", "TelemetryEntry", "StopTelemetry", "StopAllTelemetry"],
         "queue": ["QueuePlace", "UseQueuePass", "LeaveQueue"],
         "offline": ["Permit", "AskWithdrawn", "ShareCard", "DropCard", "DownloadWithoutServer", "ReadWithoutServer"],
+        "groups": ["GroupExchange", "GroupLeave", "GroupErase", "GroupsOpen"],
     },
     # The Dart client grows by slice (plans/lantern/sdk-dart.md of the workbench): a family appears with its calls.
     "Dart": {
@@ -164,6 +167,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "telemetry": ["planTelemetry", "sendTelemetry", "telemetry", "telemetryEntry", "stopTelemetry", "stopAllTelemetry"],
         "queue": ["queuePlace", "useQueuePass", "leaveQueue"],
         "offline": ["permit", "askWithdrawn", "shareCard", "dropCard", "downloadWithoutServer", "readWithoutServer"],
+        "groups": ["groupExchange", "groupLeave", "groupErase", "groupsOpen"],
     },
     # The C# client grows by slice (plans/lantern/sdk-dotnet.md of the workbench): a family appears with its calls.
     "C#": {
@@ -204,6 +208,7 @@ CLIENTS: dict[str, dict[str, list[str]]] = {
         "queue": ["QueuePlaceAsync", "UseQueuePassAsync", "LeaveQueueAsync"],
         "offline": ["PermitAsync", "AskWithdrawnAsync", "ShareCardAsync", "DropCardAsync", "DownloadWithoutServerAsync",
                     "ReadWithoutServerAsync"],
+        "groups": ["GroupExchangeAsync", "GroupLeaveAsync", "GroupEraseAsync", "GroupsOpenAsync"],
     },
 }
 #: Where each client's calls are defined, how a definition reads, and where its tests are.

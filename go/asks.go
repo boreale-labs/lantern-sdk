@@ -23,7 +23,7 @@ import (
 //		pairing, err := c.Pair(ctx, "Lea's Switch", scopes, client.PairOptions{Agreed: plan.Agreed})
 //	}
 //
-// A server may also require a service (§ 5.12), `app_backups` or `saves`: PlanServices says what to ask first, of the
+// A server may also require a service (§ 5.12), `app_backups` or `saves` (`groups` it may propose, never require): PlanServices says what to ask first, of the
 // services the app offers, and AgreedServices is what goes with the pairing:
 //
 //	services := lantern.PlanServicesOf(hello, []string{"app_backups", "saves"})
@@ -39,7 +39,7 @@ import (
 // (ReadPairingState is the rule behind it). None of this does any input or output.
 
 // Services are the services of SPEC.md § 5.12 that this version knows, by their family's name.
-var Services = []string{"app_backups", "saves", "telemetry", "messages"}
+var Services = []string{"app_backups", "saves", "telemetry", "messages", "groups"}
 
 // ServicesRequirable are those that may be required: telemetry says its own in `asks.telemetry`, and messages admit
 // no level.

@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 67
+#define LANTERN_C_API_VERSION 68
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -1134,7 +1134,9 @@ enum
     /* Since API 46 */
     LANTERN_FAMILY_QUEUE = 21,
     /* Since API 47 */
-    LANTERN_FAMILY_OFFLINE = 22
+    LANTERN_FAMILY_OFFLINE = 22,
+    /* Since API 68 */
+    LANTERN_FAMILY_GROUPS = 24
 };
 /* The schema the server writes for a family, 0 when it does not offer it
  * to this caller. */
@@ -1340,7 +1342,8 @@ enum
     LANTERN_SERVICE_APP_BACKUPS = 1,
     LANTERN_SERVICE_SAVES       = 2,
     LANTERN_SERVICE_TELEMETRY   = 4, /* says what it asks in `asks.telemetry` */
-    LANTERN_SERVICE_MESSAGES    = 8 /* admits no level */
+    LANTERN_SERVICE_MESSAGES    = 8, /* admits no level */
+    LANTERN_SERVICE_GROUPS      = 16 /* since API 68: optional or proposed, never required (§ 28) */
 };
 /* Since API 66. What to ask of the services before asking for a code (L-5.12-6 to
  * L-5.12-8, L-5.12-13). Every set holds bits of LANTERN_SERVICE_*. A client asks
@@ -6428,6 +6431,273 @@ LANTERN_API lantern_status lantern_offline_app_create(const lantern_offline_app_
     const lantern_allocator* allocator, lantern_offline_app** out, lantern_error* error);
 LANTERN_API void lantern_offline_app_free(lantern_offline_app* app);
 
+/* ------------------- One account's devices together (§ 28; since API 68) */
+
+/* What a device seals for the others of its account, and what it concludes
+ * from what it reads. The server is a letterbox that reads nothing: each
+ * device seals its documents with the group key, sends what changed with
+ * lantern_client_group_exchange(), and takes the others'.
+ *
+ *     lantern_group_key_from_save_key(save_key, self, NULL, &key, &error);
+ *     seq = lantern_next_group_seq(last, now);
+ *     lantern_group_presence(member, 60, NULL, &text, &error);
+ *     lantern_group_seal(key, random, device_id, "presence", seq, bytes, size,
+ *         NULL, &sealed, &error);
+ *     lantern_client_group_exchange(client, self, &document, 1, since, &answer, &error);
+ *     // each document of each device but this one:
+ *     lantern_group_open_text(key, device_id, name, seq, sealed, NULL, &plain, &error);
+ *     // an error: drop it (L-28-18)
+ *
+ * A process that only exchanges, such as a background one, is given the group
+ * key and the key id alone (lantern_group_key_create()), never the save key
+ * nor its phrase (L-28-15), and needs nothing else of this header's save
+ * keys. Never send the group key anywhere (L-28-14). The library keeps
+ * nothing: the highest `seq` taken of each member and name (L-28-22), the
+ * device under which a member was first taken (L-28-28) and the largest count
+ * of a period (L-28-31) are the app's to keep across restarts. */
+#define LANTERN_GROUP_SCHEME "lantern-group-e2e-1"
+/* The largest sealed document, and the smallest. */
+#define LANTERN_GROUP_SEALED_MAX 16384
+#define LANTERN_GROUP_SEALED_MIN 56
+/* The most names a device keeps for one homebrew, and the most homebrews (L-28-10). */
+#define LANTERN_GROUP_NAMES_MAX 16
+#define LANTERN_GROUP_HOMEBREWS_MAX 8
+/* Seconds between two exchanges while what is shared is in use, otherwise,
+ * and at the least (L-28-35, L-28-36). */
+#define LANTERN_GROUP_IN_USE_SECONDS 60
+#define LANTERN_GROUP_AT_REST_SECONDS 300
+#define LANTERN_GROUP_LEAST_SECONDS 30
+
+/* The key of one homebrew's group, and its key id. A secret; wiped when freed. */
+typedef struct lantern_group_key lantern_group_key;
+/* What a process that only exchanges is given. `key_id`: 16 lower-case hex
+ * digits (lantern_group_key_id_text()). USAGE for a homebrew id or a key id of
+ * another form. */
+LANTERN_API lantern_status lantern_group_key_create(const char* homebrew, const uint8_t key[32],
+    const char* key_id, const lantern_allocator* allocator, lantern_group_key** out, lantern_error* error);
+/* The group key of a homebrew, made from the save key of § 9.4. */
+LANTERN_API lantern_status lantern_group_key_from_save_key(const lantern_save_key* save_key,
+    const char* homebrew, const lantern_allocator* allocator, lantern_group_key** out, lantern_error* error);
+LANTERN_API void lantern_group_key_free(lantern_group_key* key);
+/* The 32 bytes a process that only exchanges keeps (never sent anywhere). */
+LANTERN_API void lantern_group_key_bytes(const lantern_group_key* key, uint8_t out[32]);
+LANTERN_API void lantern_group_key_id_text(const lantern_group_key* key, char out[17]);
+/* Borrowed from the key. */
+LANTERN_API lantern_str lantern_group_key_homebrew(const lantern_group_key* key);
+/* The key id of a sealed document, in clear (L-28-19). INTEGRITY for anything else. */
+LANTERN_API lantern_status lantern_group_sealed_key_id(
+    const uint8_t* sealed, size_t size, char out[17], lantern_error* error);
+/* Whether `name` names a document of a group: [a-z][a-z0-9_]{0,31}. */
+LANTERN_API bool lantern_is_group_name(const char* name);
+
+/* Seals `size` bytes as this device's document `name` of turn `seq`, with a
+ * new nonce from `random` each time (L-28-16); `*out` holds the sealed bytes.
+ * USAGE for a name or a turn out of bounds, LIMIT above
+ * LANTERN_GROUP_SEALED_MAX bytes once sealed. */
+LANTERN_API lantern_status lantern_group_seal(const lantern_group_key* key, lantern_random* random,
+    const char* device_id, const char* name, uint64_t seq, const uint8_t* plaintext, size_t size,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* The same with the nonce given: the test vectors' way. */
+LANTERN_API lantern_status lantern_group_seal_with(const lantern_group_key* key, const uint8_t wrap_nonce[24],
+    const char* device_id, const char* name, uint64_t seq, const uint8_t* plaintext, size_t size,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* Its plaintext. INTEGRITY for another key, another device, name, homebrew or
+ * turn, or a changed byte: take nothing of it (L-28-18). */
+LANTERN_API lantern_status lantern_group_open(const lantern_group_key* key, const char* device_id,
+    const char* name, uint64_t seq, const uint8_t* sealed, size_t size, const lantern_allocator* allocator,
+    lantern_string** out, lantern_error* error);
+/* The same of the Base64 that an answer gives. */
+LANTERN_API lantern_status lantern_group_open_text(const lantern_group_key* key, const char* device_id,
+    const char* name, uint64_t seq, const char* sealed, const lantern_allocator* allocator,
+    lantern_string** out, lantern_error* error);
+
+/* The plaintext of the document `presence`, sent anew at each exchange
+ * (L-28-23): JSON into `*out`. USAGE unless `member` is 1 to 32 of
+ * [0-9a-z_-] and `every` 30 to 900. */
+LANTERN_API lantern_status lantern_group_presence(const char* member, uint32_t every,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* The plaintext of any other document: `doc` is a JSON object that carries its
+ * own `schema`, or NULL once the app withdraws it. Put no password, PIN, token
+ * or key in it (L-28-17). */
+LANTERN_API lantern_status lantern_group_document(const char* member, const char* doc,
+    const lantern_allocator* allocator, lantern_string** out, lantern_error* error);
+/* What an open document says. LANTERN_ABSENT and *out NULL, without an error,
+ * for a newer schema or another form (L-28-20). Read the `schema` of its `doc`
+ * the same way: it is the app's. */
+typedef struct lantern_group_plaintext lantern_group_plaintext;
+LANTERN_API lantern_status lantern_read_group_plaintext(const char* name, const uint8_t* plaintext,
+    size_t size, const lantern_allocator* allocator, lantern_group_plaintext** out, lantern_error* error);
+/* Texts borrowed from it. */
+LANTERN_API lantern_str lantern_group_plaintext_member(const lantern_group_plaintext* plaintext);
+/* Of the document `presence` alone: the seconds to the member's next exchange. */
+LANTERN_API bool lantern_group_plaintext_every(const lantern_group_plaintext* plaintext, uint32_t* out);
+/* The app's document, in JSON; empty once withdrawn, and for `presence`. */
+LANTERN_API lantern_str lantern_group_plaintext_doc(const lantern_group_plaintext* plaintext);
+LANTERN_API void lantern_group_plaintext_free(lantern_group_plaintext* plaintext);
+
+/* The `seq` to send for a name (L-28-21): above `last`, the highest sent (or
+ * the one the server says it keeps, when higher; 0: none), and no less than
+ * the clock's Unix time `now`. */
+LANTERN_API uint64_t lantern_next_group_seq(uint64_t last, int64_t now);
+/* Whether a document of turn `seq` is taken, `highest` being the highest taken
+ * for its member and name, 0 for none (L-28-22). */
+LANTERN_API bool lantern_group_takes(uint64_t highest, uint64_t seq);
+/* Whether a member is away (L-28-24). `quiet`: the seconds, by this device's
+ * own clock, since its `presence` last took a higher `seq` than an earlier
+ * exchange gave since this process started; NULL when it never did. */
+LANTERN_API bool lantern_group_member_away(uint32_t every, const uint64_t* quiet);
+
+/* A name and a turn: what was sent, or what an answer lists of this device. */
+typedef struct lantern_group_turn
+{
+    const char* name;
+    uint64_t seq;
+} lantern_group_turn;
+/* The names to send again, with a higher `seq`: those `listed` has not at the
+ * `seq` last sent (L-28-40). `names` (of `capacity`) are borrowed from `sent`;
+ * `*count` is set to how many there are, USAGE when `capacity` is too small. */
+LANTERN_API lantern_status lantern_group_to_resend(const lantern_group_turn* sent, size_t sent_count,
+    const lantern_group_turn* listed, size_t listed_count, lantern_str* names, size_t capacity, size_t* count,
+    lantern_error* error);
+
+/* What an exchange's answer is to a client (L-28-33, L-28-34). Once withdrawn,
+ * stop applying what came by this channel alone, and say so. */
+typedef int32_t lantern_group_answer;
+enum
+{
+    LANTERN_GROUP_ANSWER_OK          = 0,
+    LANTERN_GROUP_ANSWER_UNREACHABLE = 1,
+    LANTERN_GROUP_ANSWER_WITHDRAWN   = 2
+};
+/* `status`: the HTTP status, 0 when the server was not reached; `code`: the
+ * problem's, NULL for none; `took_part`: whether this device kept something
+ * there before; `offered`: `features.groups` of a handshake taken with that
+ * token, NULL when none was. */
+LANTERN_API lantern_group_answer lantern_read_group_answer(
+    uint16_t status, const char* code, bool took_part, const uint64_t* offered);
+/* The same from the error of lantern_client_group_exchange(). */
+LANTERN_API lantern_group_answer lantern_group_answer_of(
+    const lantern_error* failure, bool took_part, const uint64_t* offered);
+
+/* What to do with a member's document (L-28-26 to L-28-28). */
+typedef int32_t lantern_group_member;
+enum
+{
+    LANTERN_GROUP_MEMBER_TAKE    = 0,
+    LANTERN_GROUP_MEMBER_ASK     = 1, /* ask its user to confirm it, and apply nothing */
+    LANTERN_GROUP_MEMBER_CHANGED = 2, /* its device changed: take nothing until confirmed again */
+    LANTERN_GROUP_MEMBER_IGNORE  = 3 /* this device's own member */
+};
+/* A confirmed member, and the `device_id` it was first taken under. */
+typedef struct lantern_group_binding
+{
+    const char* member;
+    const char* device_id;
+} lantern_group_binding;
+LANTERN_API lantern_group_member lantern_judge_group_member(const char* const* confirmed,
+    size_t confirmed_count, const lantern_group_binding* devices, size_t device_count, const char* own,
+    const char* member, const char* device_id);
+/* A count that only grows within a period, such as the minutes played in a
+ * day: the largest of `taken` and of those told, never their sum (L-28-30,
+ * L-28-31). NULL entries say nothing; false when nothing does. */
+LANTERN_API bool lantern_group_day_count(
+    const uint64_t* taken, const uint64_t* const* told, size_t told_count, uint64_t* out);
+
+/* A sealed document as it is sent (lantern_group_seal()'s bytes). */
+typedef struct lantern_sealed_group_document
+{
+    const char* name;
+    uint64_t seq;
+    const uint8_t* sealed;
+    size_t size;
+} lantern_sealed_group_document;
+/* POST <base>/v1/groups/{homebrew} (scope `groups`): sends what changed, 16
+ * documents at most, and gives what the account's devices keep; `since` (NULL
+ * or "": everything) is an earlier answer's. Only what is sealed is sent:
+ * anything else is a USAGE error (L-28-9). `documents` may be NULL when there
+ * are none. Freed with lantern_group_exchange_free(). */
+LANTERN_API lantern_status lantern_client_group_exchange(lantern_client* client, const char* homebrew,
+    const lantern_sealed_group_document* documents, size_t count, const char* since,
+    lantern_group_exchange** out, lantern_error* error);
+/* Erases what this device keeps in the group, as when its user turns the
+ * service off (L-28-38). */
+LANTERN_API lantern_status lantern_client_group_leave(
+    lantern_client* client, const char* homebrew, lantern_error* error);
+/* Erases what every device of the account keeps in the group. */
+LANTERN_API lantern_status lantern_client_group_erase(
+    lantern_client* client, const char* homebrew, lantern_error* error);
+/* Whether the server takes a device that keeps nothing in a group yet (L-28-5). */
+LANTERN_API bool lantern_client_groups_open(const lantern_client* client);
+
+/* What a server keeps of its accounts' groups: each device's last sealed
+ * document by name, as sent, which it cannot read. The library's own stores,
+ * in memory or over the app's blobs, or the app's callbacks. */
+
+/* A kept document: `sealed` its Base64, `change` the store's count when it
+ * was kept, which an answer's `since` is compared with. */
+typedef struct lantern_stored_group_document
+{
+    size_t struct_size;
+    const char* user;
+    const char* homebrew;
+    const char* device; /* its `device_id` */
+    const char* name;
+    uint64_t seq;
+    const char* sealed;
+    uint64_t change;
+} lantern_stored_group_document;
+
+/* What `documents` and `users` put their answers into: each is copied at once. */
+typedef struct lantern_group_sink lantern_group_sink;
+LANTERN_API lantern_status lantern_group_sink_add(
+    lantern_group_sink* sink, const lantern_stored_group_document* document);
+LANTERN_API lantern_status lantern_group_sink_add_user(lantern_group_sink* sink, const char* user);
+
+/* Called from several threads; the server makes its checks and the change
+ * they lead to one step. A status other than LANTERN_OK makes the request a
+ * 500. All are required. */
+typedef struct lantern_group_callbacks
+{
+    size_t struct_size;
+    void* user;
+    /* What an account's devices keep, every homebrew. */
+    lantern_status (*documents)(
+        void* user, lantern_str account, lantern_group_sink* sink, lantern_error* error);
+    /* Keeps each, all or none, in place of the one of its account, homebrew,
+     * device and name, with the next `change`, set by the store. */
+    lantern_status (*keep)(
+        void* user, const lantern_stored_group_document* documents, size_t count, lantern_error* error);
+    /* The `change` of the last document kept, never one given before; 0 at first. */
+    lantern_status (*change)(void* user, uint64_t* change, lantern_error* error);
+    /* Notes when a device last passed, Unix seconds to the minute. */
+    lantern_status (*saw)(void* user, lantern_str device, int64_t at, lantern_error* error);
+    /* Sets `*known` and `*at` when it was noted. */
+    lantern_status (*seen)(void* user, lantern_str device, bool* known, int64_t* at, lantern_error* error);
+    /* The accounts whose devices keep something, each once. */
+    lantern_status (*users)(void* user, lantern_group_sink* sink, lantern_error* error);
+    /* Erases documents: of `account`, of one homebrew or of all (empty), of one
+     * device or of all (empty). With `account` empty, `device` is not: all that
+     * device keeps, whosever it is. */
+    lantern_status (*erase)(
+        void* user, lantern_str account, lantern_str homebrew, lantern_str device, lantern_error* error);
+    /* Erases everything: the server's owner turned the family off (L-28-12). */
+    lantern_status (*clear)(void* user, lantern_error* error);
+    /* Called once the store is gone; may be NULL. */
+    void (*release)(void* user);
+} lantern_group_callbacks;
+
+typedef struct lantern_group_store lantern_group_store;
+LANTERN_API lantern_status lantern_group_store_create(const lantern_group_callbacks* callbacks,
+    const lantern_allocator* allocator, lantern_group_store** out, lantern_error* error);
+/* Gone with the process: the devices then send again (L-28-40). */
+LANTERN_API lantern_status lantern_group_store_create_memory(
+    const lantern_allocator* allocator, lantern_group_store** out, lantern_error* error);
+/* Kept in the app's blobs under `name` (NULL: "groups"). */
+LANTERN_API lantern_status lantern_group_store_create_durable(lantern_blob_store* blobs, const char* name,
+    const lantern_allocator* allocator, lantern_group_store** out, lantern_error* error);
+LANTERN_API lantern_durable_state lantern_group_store_state(const lantern_group_store* store);
+LANTERN_API void lantern_group_store_free(lantern_group_store* store);
+
 /* What a server is: zero (or NULL) members keep the defaults. */
 /* Since API 66. The level of a service that may be required (§ 5.12). Disabled
  * is the family at 0. */
@@ -6704,6 +6974,17 @@ typedef struct lantern_server_options
      * lantern_server_set_service_levels() changes them while the server runs. */
     lantern_service_level app_backups_level;
     lantern_service_level saves_level;
+    /* Since API 68. One account's devices together (§ 28): the store, borrowed;
+     * needs `accounts`. Offered to a device with the scope `groups` where
+     * encrypted saves are. */
+    lantern_group_store* groups;
+    /* The owner turned it off: everything kept is erased (L-28-12). */
+    bool groups_off;
+    /* Closed to devices that keep nothing yet: `limits.groups_new`, and a 403
+     * on their first document (L-28-5). */
+    bool groups_closed;
+    /* The level of the service `groups`: OPTIONAL or PROPOSED, never REQUIRED. */
+    lantern_service_level groups_level;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -6936,6 +7217,19 @@ LANTERN_API lantern_status lantern_server_set_saves_new(
  * level other than OPTIONAL without the service's store. */
 LANTERN_API lantern_status lantern_server_set_service_levels(const lantern_server* server,
     lantern_service_level app_backups, lantern_service_level saves, lantern_error* error);
+/* Since API 68. Whether the family of § 28 is on, and whether it takes a
+ * device that keeps nothing yet, from the next request on. Turning it off
+ * erases everything kept (L-28-12). */
+LANTERN_API bool lantern_server_groups_on(const lantern_server* server);
+LANTERN_API lantern_status lantern_server_set_groups_on(
+    const lantern_server* server, bool on, lantern_error* error);
+LANTERN_API bool lantern_server_groups_new(const lantern_server* server);
+LANTERN_API lantern_status lantern_server_set_groups_new(
+    const lantern_server* server, bool taken, lantern_error* error);
+/* The level of the service `groups`, as lantern_server_set_service_levels()
+ * sets the two others: USAGE for REQUIRED, or for PROPOSED without the store. */
+LANTERN_API lantern_status lantern_server_set_groups_level(
+    const lantern_server* server, lantern_service_level level, lantern_error* error);
 /* Since API 59. Someone gave this pairing's code on the server's side, and
  * decides: the device's polls say `seen` from now, and nothing of who they are
  * nor from where (L-5.2-19). Call it where the approval page shows the pairing

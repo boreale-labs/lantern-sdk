@@ -45,14 +45,14 @@ use lantern_protocol::server::static_export::{
 #[cfg(feature = "sqlite")]
 use lantern_protocol::server::{
     AccountAdmin, FileAppBackups, FileSaves, SqliteAccounts, SqliteActivity, SqliteEvents,
-    SqliteMessages, SqliteOffline, SqliteRequests, SqliteSync, SqliteTelemetry,
+    SqliteGroups, SqliteMessages, SqliteOffline, SqliteRequests, SqliteSync, SqliteTelemetry,
 };
 use lantern_protocol::server::{
     AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, Holder, HolderAsk,
-    HolderOptions, MemoryAccounts, MemoryAppBackups, MemoryOffline, MemoryRequests, MemorySaves,
-    MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, OfflineOptions, Options,
-    PeersOptions, PlannedMaintenance, Request, SaveOptions, Server, ServiceLevel,
-    TelemetrySettings, TelemetryStore, TokenRecord, Tokens, spread, token_hash,
+    HolderOptions, MemoryAccounts, MemoryAppBackups, MemoryGroups, MemoryOffline, MemoryRequests,
+    MemorySaves, MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore,
+    OfflineOptions, Options, PeersOptions, PlannedMaintenance, Request, SaveOptions, Server,
+    ServiceLevel, TelemetrySettings, TelemetryStore, TokenRecord, Tokens, spread, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
@@ -67,7 +67,7 @@ use regex::Regex;
 /// token that may use saves, requests and the administration: `tools/site_data.py` reads
 /// them from here for the site. Anonymously, it reaches [`ANONYMOUS_LEVELS`].
 #[rustfmt::skip]
-const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
+const LEVELS: &str = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline +groups";
 
 /// The levels reached without a token.
 const ANONYMOUS_LEVELS: &str = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -274,6 +274,10 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "queue.leave",
     "queue.older",
     "queue.cleanup",
+    "groups.bound",
+    "groups.cycle",
+    "groups.refused",
+    "groups.erase",
     "offline.handshake",
     "offline.permit",
     "offline.files",
@@ -603,6 +607,8 @@ impl Kept {
         options.requests = Some(Arc::new(requests));
         let sync = SqliteSync::open(self.0.join("sync.sqlite3")).unwrap();
         options.sync = Some(Arc::new(sync));
+        let groups = SqliteGroups::open(self.0.join("groups.sqlite3")).unwrap();
+        options.groups = Some(Arc::new(groups));
         let offline = SqliteOffline::open(self.0.join("offline.sqlite3")).unwrap();
         options.offline.as_mut().unwrap().store = Arc::new(offline);
         let events = SqliteEvents::open(self.0.join("events.sqlite3")).unwrap();
@@ -888,6 +894,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     let mut offline = OfflineOptions::new(Arc::new(MemoryOffline::new()));
     offline.settings.peers = true;
     options.offline = Some(offline);
+    options.groups = Some(Arc::new(MemoryGroups::new()));
     let kept = Kept::new();
     kept.others(&mut options);
     options.activity = Some(kept.activity());

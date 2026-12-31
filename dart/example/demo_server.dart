@@ -9,7 +9,8 @@
 // which asks for a token) also pairs devices (SPEC.md § 5.2) and takes tokens
 // bound to a key (§ 5.4), keeps save backups (§ 9), the apps' own ones, which it
 // cannot read (§ 9.5), requests (§ 11), what the devices did (§ 5.8), messages (§ 5.9) and the telemetry their users agreed to
-// (§ 5.10), and offers the administration (§ 5.7). A demo has no sign-in, so it
+// (§ 5.10), keeps the sealed documents one account's devices leave each other
+// (§ 28), and offers the administration (§ 5.7). A demo has no sign-in, so it
 // approves nothing: an application's own page calls
 // `LanternServer.approvePairing`, as the tests do.
 
@@ -60,6 +61,7 @@ Future<void> main(List<String> arguments) async {
           'account',
           'messages',
           'app_backups',
+          'groups',
         ]),
       );
     auth = ServerAuth(
@@ -95,6 +97,7 @@ Future<void> main(List<String> arguments) async {
           : const TelemetrySettings(uses: telemetryUses),
       requests: auth == null ? null : MemoryRequests(),
       sync: auth == null ? null : MemorySyncStore(),
+      groups: auth == null ? null : MemoryGroups(),
       events: const EventOptions(),
       peers: const PeersOptions(),
       offline: auth == null ? null : OfflineOptions(store: MemoryOffline()),

@@ -62,6 +62,7 @@ const List<String> families = <String>[
   'queue',
   'companions',
   'offline',
+  'groups',
 ];
 
 /// The pairing alphabet (SPEC.md § 5.2), also a save key's (§ 9.4): 5 bits a

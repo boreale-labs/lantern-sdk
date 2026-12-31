@@ -16,9 +16,9 @@ use lantern_protocol::client::Entropy;
 use lantern_protocol::generated::models::Handshake;
 use lantern_protocol::server::{
     AccountInfo, AppBackupsMode, Auth, EventOptions, MemoryAccounts, MemoryActivity,
-    MemoryAppBackups, MemoryMessages, MemoryOffline, MemoryRequests, MemorySaves, MemorySync,
-    MemoryTelemetry, MemoryTokens, MessageParts, OfflineOptions, Options, PeersOptions, Request,
-    SaveOptions, Server, TelemetrySettings,
+    MemoryAppBackups, MemoryGroups, MemoryMessages, MemoryOffline, MemoryRequests, MemorySaves,
+    MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, OfflineOptions, Options, PeersOptions,
+    Request, SaveOptions, Server, TelemetrySettings,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::telemetry::USES;
@@ -101,6 +101,7 @@ fn main() -> Result<(), String> {
     options.peers = Some(PeersOptions::new(DeviceKey::from_seed(grant_seed)));
     options.offline = Some(OfflineOptions::new(Arc::new(MemoryOffline::new())));
     options.queue = Some(Arc::new(line::Line::wide()));
+    options.groups = Some(Arc::new(MemoryGroups::new()));
     let server = Server::new(Arc::new(library), options).map_err(|e| e.to_string())?;
 
     let mut seed = [0u8; 32];

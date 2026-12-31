@@ -325,6 +325,28 @@ internal object Native {
         pageSize: Int, cursor: String?, console: String?,
     ): ArrayList<ByteArray>?
     external fun clientServerIcon(handle: Long): ByteArray?
+    external fun groupKeyFromSaveKey(saveKey: ByteArray, homebrew: String): ByteArray
+    external fun groupSeal(
+        key: ByteArray, homebrew: String, keyId: String, deviceId: String, name: String, seq: Long,
+        plaintext: ByteArray,
+    ): ByteArray
+    external fun groupOpen(
+        key: ByteArray, homebrew: String, keyId: String, deviceId: String, name: String, seq: Long, sealed: String,
+    ): ByteArray
+    external fun groupPresence(member: String, every: Int): ByteArray
+    external fun groupDocument(member: String, doc: ByteArray?): ByteArray
+    external fun groupRead(name: String, plaintext: ByteArray): ArrayList<ByteArray>?
+    external fun groupAnswer(status: Int, code: String, tookPart: Boolean, offered: Long): Int
+    external fun groupMember(
+        confirmed: Array<ByteArray?>, members: Array<ByteArray?>, devices: Array<ByteArray?>, own: String,
+        member: String, deviceId: String,
+    ): Int
+    external fun clientGroupExchange(
+        handle: Long, homebrew: String, names: Array<ByteArray?>, seqs: LongArray, sealed: Array<ByteArray>,
+        since: String?,
+    ): ArrayList<ByteArray>?
+    external fun clientGroupErase(handle: Long, homebrew: String, everyDevice: Boolean)
+    external fun clientGroupsOpen(handle: Long): Boolean
     external fun clientSetToken(handle: Long, token: String)
 
     // UTF-8 as bytes: a JNI string is modified UTF-8, which has no emoji

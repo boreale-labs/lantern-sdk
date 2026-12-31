@@ -75,6 +75,8 @@ struct Route
         offline_files,
         offline_withdrawn,
         offline_card,
+        group, // one homebrew's: an exchange, or what every device keeps erased
+        group_current, // what the calling device keeps
     };
     Kind kind = Kind::none;
     std::string_view allowed; // the methods it takes
@@ -108,6 +110,9 @@ Route route_of(std::string_view rest) noexcept
             return { Route::Kind::telemetry_one, "GET, HEAD, PUT, DELETE", segments[1], segments[2] };
         return { Route::Kind::telemetry_choice, "DELETE", segments[1], segments[2], segments[3] };
     }
+    if (count == 4 && segments[0] == "groups" && !segments[1].empty() && segments[2] == "devices"
+        && segments[3] == "current")
+        return { Route::Kind::group_current, "DELETE", segments[1], {} };
     if (count == 4)
     {
         if (segments[0] != "admin" || segments[1] != "messages" || segments[2].empty() || segments[3].empty())
@@ -162,6 +167,8 @@ Route route_of(std::string_view rest) noexcept
         return { Route::Kind::app_backups_of, "POST, DELETE", segments[1], {} };
     if (count == 3 && segments[0] == "app-backups" && !segments[1].empty() && !segments[2].empty())
         return { Route::Kind::app_backup, "GET, HEAD, DELETE", segments[1], segments[2] };
+    if (count == 2 && segments[0] == "groups" && !segments[1].empty())
+        return { Route::Kind::group, "POST, DELETE", segments[1], {} };
     if (count == 1 && segments[0] == "telemetry")
         return { Route::Kind::telemetry, "GET, HEAD, DELETE", {}, {} };
     if (count == 1 && segments[0] == "queue")
@@ -302,6 +309,9 @@ std::string_view family_of(Route::Kind kind, bool long_poll) noexcept
         case Route::Kind::app_backups_of:
         case Route::Kind::app_backup:
             return "app_backups";
+        case Route::Kind::group:
+        case Route::Kind::group_current:
+            return "groups";
         case Route::Kind::telemetry:
         case Route::Kind::telemetry_one:
         case Route::Kind::telemetry_choice:
@@ -466,6 +476,10 @@ Answer route(const ServerState& state, const ServerRequest& request)
         case Route::Kind::app_backup:
             offered = detail::offers_app_backups(state);
             break;
+        case Route::Kind::group:
+        case Route::Kind::group_current:
+            offered = detail::offers_groups(state);
+            break;
         case Route::Kind::telemetry:
         case Route::Kind::telemetry_one:
         case Route::Kind::telemetry_choice:
@@ -540,6 +554,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
         if (chosen.kind == Route::Kind::app_backups || chosen.kind == Route::Kind::app_backups_of
             || chosen.kind == Route::Kind::app_backup)
             scope = "app_backups";
+        if (chosen.kind == Route::Kind::group || chosen.kind == Route::Kind::group_current)
+            scope = "groups";
         // One's account and its device: any token of it; a frozen account signs out too (L-5.8-7)
         const bool own = (chosen.kind == Route::Kind::account && !sets_views)
             || chosen.kind == Route::Kind::account_current;
@@ -568,6 +584,11 @@ Answer route(const ServerState& state, const ServerRequest& request)
             if (auto held = detail::check_held(state, *caller))
                 return std::unexpected(std::move(*held));
         }
+        // A group is for a device whose token is bound to its key (L-28-2)
+        if ((chosen.kind == Route::Kind::group || chosen.kind == Route::Kind::group_current)
+            && (!caller->key || caller->device_id.empty()))
+            return std::unexpected(detail::make_problem(
+                state, 403, Code::forbidden, "A group is for a device whose token is bound to its key."));
         // A permit is for a device and its key, even where the library is public (L-27-1, L-27.1-2)
         if (is_offline_route(chosen.kind))
         {
@@ -693,6 +714,12 @@ Answer route(const ServerState& state, const ServerRequest& request)
                 : detail::app_backup_post_route(state, request, *caller, chosen.name);
         case Route::Kind::app_backup:
             return detail::app_backup_route(state, request, *caller, chosen.name, chosen.second);
+        case Route::Kind::group:
+            return request.method == "POST"
+                ? detail::group_exchange_route(state, request, *caller, chosen.name)
+                : detail::group_erase_route(state, request, *caller, chosen.name, true);
+        case Route::Kind::group_current:
+            return detail::group_erase_route(state, request, *caller, chosen.name, false);
         case Route::Kind::telemetry:
             return detail::telemetry_route(state, request, *caller);
         case Route::Kind::telemetry_one:
@@ -786,8 +813,13 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
             "app_backup_limits: size 1 to 64 MiB, kept 1 or more, total size or more (SPEC.md 9.5)");
 
     if ((options.services.app_backups != ServiceLevel::optional && options.app_backups == nullptr)
-        || (options.services.saves != ServiceLevel::optional && options.saves == nullptr))
+        || (options.services.saves != ServiceLevel::optional && options.saves == nullptr)
+        || (options.services.groups != ServiceLevel::optional && options.groups == nullptr))
         return fail(Category::usage, "services: a level of a service needs its store");
+    if (options.services.groups == ServiceLevel::required)
+        return fail(Category::usage, "services: groups is never required (SPEC.md 28)");
+    if (options.groups != nullptr && options.accounts == nullptr)
+        return fail(Category::usage, "groups need accounts: a group is an account's");
 
     if (options.telemetry != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "telemetry needs accounts: an entry belongs to one");
@@ -922,6 +954,10 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->saves_new          = options.saves_new;
     state->app_backups_level  = options.services.app_backups;
     state->saves_level        = options.services.saves;
+    state->groups             = options.groups;
+    state->groups_on          = options.groups_on;
+    state->groups_new         = options.groups_new;
+    state->groups_level       = options.services.groups;
     state->telemetry          = options.telemetry;
     state->telemetry_settings = options.telemetry_settings;
     state->requests           = options.requests;
@@ -971,6 +1007,11 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
             return std::unexpected(opened.error());
     }
     // A server that starts without asking keeps nothing of what was told (§ 9.5, L-9.5-36)
+    if (!options.groups_on && options.groups != nullptr)
+    {
+        if (auto erased = options.groups->clear(); !erased)
+            return std::unexpected(erased.error());
+    }
     if (state->app_backup_parts == AppBackupParts::none && state->app_backups != nullptr)
     {
         if (auto erased = state->app_backups->forget_parts(); !erased)
@@ -1001,18 +1042,46 @@ void Server::set_saves_new(bool taken) const noexcept
     state_->saves_new.store(taken);
 }
 
+bool Server::groups_on() const noexcept
+{
+    return state_->groups_on.load();
+}
+
+Result<void> Server::set_groups_on(bool on) const
+{
+    const std::scoped_lock lock(state_->groups_mutex);
+    state_->groups_on.store(on);
+    if (!on && state_->groups != nullptr)
+        return state_->groups->clear();
+    return {};
+}
+
+bool Server::groups_new() const noexcept
+{
+    return state_->groups_new.load();
+}
+
+void Server::set_groups_new(bool taken) const noexcept
+{
+    state_->groups_new.store(taken);
+}
+
 ServiceLevels Server::service_levels() const noexcept
 {
-    return { state_->app_backups_level.load(), state_->saves_level.load() };
+    return { state_->app_backups_level.load(), state_->saves_level.load(), state_->groups_level.load() };
 }
 
 Result<void> Server::set_service_levels(const ServiceLevels& levels) const
 {
     if ((levels.app_backups != ServiceLevel::optional && state_->app_backups == nullptr)
-        || (levels.saves != ServiceLevel::optional && state_->saves == nullptr))
+        || (levels.saves != ServiceLevel::optional && state_->saves == nullptr)
+        || (levels.groups != ServiceLevel::optional && state_->groups == nullptr))
         return fail(Category::usage, "services: a level of a service needs its store");
+    if (levels.groups == ServiceLevel::required)
+        return fail(Category::usage, "services: groups is never required (SPEC.md 28)");
     state_->app_backups_level.store(levels.app_backups);
     state_->saves_level.store(levels.saves);
+    state_->groups_level.store(levels.groups);
     return {};
 }
 

@@ -13,7 +13,7 @@ internal static class Families
     private const string Host = "127.0.0.1:8080";
 
     /// <summary>The scopes the demo's account holds.</summary>
-    public static readonly string[] Held = ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"];
+    public static readonly string[] Held = ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups", "groups"];
 
     public static async Task<string> RunAsync()
     {
@@ -43,6 +43,7 @@ internal static class Families
                 Requests = new MemoryRequests(),
                 Activity = new MemoryActivity(),
                 Messages = new MemoryMessages(),
+                Groups = new GroupOptions(new MemoryGroups()),
                 MessageParts = new MessageParts(),
                 Telemetry = new MemoryTelemetry(),
                 TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },

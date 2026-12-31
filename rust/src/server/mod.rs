@@ -95,6 +95,7 @@ mod file_app_backups;
 mod file_saves;
 mod files;
 mod folder;
+mod groups;
 mod holder;
 mod library;
 mod line;
@@ -120,6 +121,8 @@ mod sqlite;
 mod sqlite_accounts;
 #[cfg(feature = "sqlite")]
 mod sqlite_events;
+#[cfg(feature = "sqlite")]
+mod sqlite_groups;
 #[cfg(feature = "sqlite")]
 mod sqlite_offline;
 #[cfg(feature = "sqlite")]
@@ -151,6 +154,7 @@ pub use event_store::{EventStore, MemoryEvents, StoredEvent};
 pub use events::{ChangeListener, EventOptions, LibraryChange};
 pub use file_app_backups::FileAppBackups;
 pub use file_saves::FileSaves;
+pub use groups::{GroupStore, MemoryGroups, StoredGroupDocument};
 pub use holder::{Holder, HolderAsk, HolderError, HolderOptions, HolderSave, HolderState, Why};
 pub use library::{
     CheatDraft, File, Journal, Library, MemoryLibrary, Source, file_path, media_path,
@@ -181,6 +185,8 @@ pub use sqlite::{SqliteActivity, SqliteMessages, SqliteTelemetry, StoreSchemaErr
 pub use sqlite_accounts::SqliteAccounts;
 #[cfg(feature = "sqlite")]
 pub use sqlite_events::{SqliteEvents, SqliteJournal};
+#[cfg(feature = "sqlite")]
+pub use sqlite_groups::SqliteGroups;
 #[cfg(feature = "sqlite")]
 pub use sqlite_offline::SqliteOffline;
 #[cfg(feature = "sqlite")]
@@ -339,6 +345,7 @@ impl Reply {
 /// What a [`Server`] is made with.
 #[derive(Clone)]
 #[non_exhaustive]
+#[allow(clippy::struct_excessive_bools)] // independent switches, each its own
 pub struct Options {
     /// The server's `uid`, a random UUID of version 4 or 7 that never changes (SPEC.md § 4.2).
     pub uid: String,
@@ -413,7 +420,19 @@ pub struct Options {
     /// given and erased, and the handshake says `limits.saves_new` (SPEC.md § 9.1).
     /// [`Server::set_saves_new`] changes it while the server runs.
     pub saves_new: bool,
-    /// What the owner requires or proposes of `app_backups` and `saves` (SPEC.md § 5.12),
+    /// Where what one account's devices tell each other is kept (SPEC.md § 28), sealed
+    /// under a key the server never has, with the scope `groups` and a token bound to a
+    /// device key; offered only with `encrypted_saves`. `None`, the default, keeps none.
+    /// It needs [`Options::auth`]; [`MemoryGroups`] keeps it in memory.
+    pub groups: Option<Arc<dyn GroupStore>>,
+    /// The owner's switch of that family (`true`, the default); off, what the store kept
+    /// is erased. [`Server::set_groups_on`] changes it while the server runs.
+    pub groups_on: bool,
+    /// Whether a device that keeps nothing in a group yet is taken (`true`, the default);
+    /// closed, the handshake says `limits.groups_new`. [`Server::set_groups_new`] changes
+    /// it while the server runs.
+    pub groups_new: bool,
+    /// What the owner requires or proposes of `app_backups`, `saves` and `groups` (SPEC.md § 5.12),
     /// said in the handshake's `asks`; a required one is agreed to at pairing. Each is
     /// optional by default, and one without its store stays so.
     /// [`Server::set_service_levels`] changes them while the server runs.
@@ -524,6 +543,9 @@ impl Options {
             app_backup_parts: None,
             app_backup_limits: AppBackupLimits::default(),
             saves_new: true,
+            groups: None,
+            groups_on: true,
+            groups_new: true,
             service_levels: ServiceLevels::default(),
             requests: None,
             events: None,
@@ -587,6 +609,7 @@ pub struct Server {
     pub(crate) gate: Option<Gate>,
     saves: Option<SaveOptions>,
     saves_new: AtomicBool,
+    groups: Option<groups::Groups>,
     service_levels: Mutex<ServiceLevels>,
     saves_lock: std::sync::Mutex<()>,
     app_backups: Option<app_backups::Kept>,
@@ -651,12 +674,13 @@ impl Server {
                 || options.app_backups.is_some()
                 || options.requests.is_some()
                 || options.sync.is_some()
+                || options.groups.is_some()
                 || options.activity.is_some()
                 || options.messages.is_some()
                 || options.telemetry.is_some())
         {
             return Err(Error::field(
-                "backups, requests, sync data, activity, messages and telemetry belong to accounts: give auth",
+                "backups, requests, sync data, groups, activity, messages and telemetry belong to accounts: give auth",
                 "auth",
             ));
         }
@@ -744,10 +768,17 @@ impl Server {
                 .ask_parts(options.app_backup_parts)
                 .map_err(|error| Error::Io(error.to_string()))?;
         }
-        if options
-            .service_levels
-            .without_store(app_backups.is_some(), options.saves.is_some())
-        {
+        if options.service_levels.groups == ServiceLevel::Required {
+            return Err(Error::field(
+                "groups is proposed at most (SPEC.md § 5.12)",
+                "service_levels",
+            ));
+        }
+        if options.service_levels.without_store(
+            app_backups.is_some(),
+            options.saves.is_some(),
+            options.groups.is_some(),
+        ) {
             return Err(Error::field(
                 "a level needs the store of its service",
                 "service_levels",
@@ -758,6 +789,11 @@ impl Server {
         {
             return Err(Error::field(expected, field));
         }
+        let groups = options
+            .groups
+            .map(|store| groups::Groups::new(store, options.groups_on, options.groups_new))
+            .transpose()
+            .map_err(|error| Error::Io(error.to_string()))?;
         let mut fixed = None;
         if let Some(platforms) = &options.platforms {
             if let Some(bad) = platforms.iter().find(|p| !is_platform(p)) {
@@ -852,6 +888,7 @@ impl Server {
             gate: options.auth.map(Gate::new),
             saves: options.saves,
             saves_new: AtomicBool::new(options.saves_new),
+            groups,
             service_levels: Mutex::new(options.service_levels),
             saves_lock: std::sync::Mutex::new(()),
             app_backups,
@@ -979,6 +1016,9 @@ impl Server {
             }
             query(request)?;
             self.device_used(request, &caller);
+            if let Err(error) = self.sweep_groups(None) {
+                self.failed(request, &error.to_string()); // it goes at the next sweep
+            }
             return self.handle_handshake(request, &caller).map(T::from);
         }
         let rest = path.strip_prefix(&format!("{v1}/")).ok_or_else(not_found)?;
@@ -1165,6 +1205,7 @@ impl Server {
             "telemetry",
             "queue",
             "offline",
+            "groups",
         ] {
             // A family is offered to the callers that hold its scope (SPEC.md § 4.2).
             if self.offers(family) && self.admit(caller, family).is_ok() {
@@ -1232,6 +1273,8 @@ impl Server {
         // Closed to new ones (§ 9.1), said to whom the family is offered.
         let saves_closed =
             !self.saves_new() && features.get("saves").is_some_and(|level| *level > 0);
+        let groups_closed =
+            !self.groups_new() && features.get("groups").is_some_and(|level| *level > 0);
         let backups = self
             .app_backups
             .as_ref()
@@ -1330,6 +1373,7 @@ impl Server {
                 telemetry_history_days,
                 rankings_accounts,
                 saves_new: saves_closed.then_some(false),
+                groups_new: groups_closed.then_some(false),
                 app_backup_size: backups.map(|b| count(b.limits.size)),
                 app_backups_kept: backups.map(|b| count(b.limits.kept)),
                 app_backup_parts: backups

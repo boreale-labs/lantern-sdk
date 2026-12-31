@@ -33,7 +33,7 @@ from lantern._generated.models import Asks, Handshake
 from lantern.telemetry import SECTIONS, USES
 
 #: The services of SPEC.md § 5.12 that this version knows.
-SERVICES = ("app_backups", "saves", "telemetry", "messages")
+SERVICES = ("app_backups", "saves", "telemetry", "messages", "groups")
 #: Those that may be required: telemetry says its own in `asks.telemetry`, and messages admit no level.
 SERVICES_REQUIRABLE = ("app_backups", "saves")
 

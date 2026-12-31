@@ -24,7 +24,7 @@ namespace Lantern.Tests;
 public sealed partial class ServerConformanceTests
 {
     /// <summary>The conformance levels the demo server reaches (SPEC.md § 17): tools/site_data.py reads them from here for the site.</summary>
-    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
+    public const string Levels = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline +groups";
 
     /// <summary>The levels reached without a token.</summary>
     public const string AnonymousLevels = "Lantern Core +titles +homebrew +cheats +peers +deltas";
@@ -57,6 +57,7 @@ public sealed partial class ServerConformanceTests
         "offline.restart", "offline.restart-withdrawn", "offline.restart-card", "features.offline",
         "peer.refused", "peer.serves", "peer.rate", "peer.discovery",
         "pairing.state",
+        "groups.bound", "groups.cycle", "groups.refused", "groups.erase",
     ];
 
     /// <summary>The checks of the telemetry of a server that makes every use of it.</summary>
@@ -296,7 +297,7 @@ public sealed partial class ServerConformanceTests
 
         using var stores = new Stores(inFile);
         var seed = SHA256.HashData("a grant key of the tests"u8);
-        await stores.Admin.CreateUserAsync(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"]));
+        await stores.Admin.CreateUserAsync(new AccountInfo("mila", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups", "groups"]));
         await using var served = await Served.StartAsync(Served.Options() with
         {
             Auth = new ServerAuth(stores.Accounts, stores.Tokens) { PairInterval = 1, Admin = stores.Admin },
@@ -307,6 +308,7 @@ public sealed partial class ServerConformanceTests
             Activity = stores.Activity,
             Messages = stores.Messages,
             MessageParts = new MessageParts(),
+            Groups = new GroupOptions(stores.Groups),
             Telemetry = stores.Telemetry,
             TelemetrySettings = new TelemetrySettings { Uses = TelemetryRules.Uses },
             Sync = stores.Sync,
@@ -319,7 +321,7 @@ public sealed partial class ServerConformanceTests
         var key = SigningKey.FromSeed([.. Enumerable.Range(0, 32).Select(i => (byte)(7 * i + 1))]);
         using var transport = new HttpTransport();
         var device = new LanternClient(served.Url, transport, new ClientOptions { Platform = "switch" });
-        var pairing = await device.PairAsync("Conformance console", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups"], new PairOptions { Key = key });
+        var pairing = await device.PairAsync("Conformance console", ["library", "cheats.write", "saves", "requests", "admin", "sync.read", "sync.write", "account", "messages", "app_backups", "groups"], new PairOptions { Key = key });
         await served.Server.ApprovePairingAsync(served.Server.PendingPairings().Single().Id, "mila");
         await Task.Delay(1100);
         var token = (await device.PollPairingAsync(pairing))!;

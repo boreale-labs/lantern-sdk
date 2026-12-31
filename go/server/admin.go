@@ -320,7 +320,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request, name string)
 }
 
 // DeleteAccount deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its devices, invitations,
-// pairings approved and not yet collected, save backups, the apps' own ones, requests, activity, messages and telemetry.
+// pairings approved and not yet collected, save backups, the apps' own ones, requests, activity, messages, telemetry and groups.
 // For an application's own pages; the administration API's DELETE does the same after its checks. A *Problem 404 for an
 // unknown account, 409 for one the store will not delete.
 func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
@@ -386,6 +386,9 @@ func (s *Server) DeleteAccount(r *http.Request, name string) *Problem {
 		if err != nil {
 			return s.fail(r, err)
 		}
+	}
+	if err := s.eraseGroups(ctx, name, "", ""); err != nil {
+		return s.fail(r, err)
 	}
 	if s.permits != nil {
 		if err := s.forgetOffline(ctx, name); err != nil {

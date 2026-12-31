@@ -116,6 +116,7 @@
   "fam_queue": "下載人數較多時排隊等候",
   "fam_companions": "與主機連結的手機等配套應用程式",
   "fam_offline": "伺服器無法連線時的下載",
+  "fam_groups": "同一帳號的裝置協同",
   "levels_title": "各伺服器達到的等級",
   "levels_text": "伺服器的等級由協定的測試套件評定。以下伺服器在每次變更時都會重新評定。",
   "levels_link": "各等級的意義",

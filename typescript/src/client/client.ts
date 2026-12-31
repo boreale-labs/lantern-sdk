@@ -1,4 +1,4 @@
-import { ClientSync } from "./client_sync.ts";
+import { ClientGroups } from "./client_groups.ts";
 
 export { ACTIVITY_KINDS } from "./client_account.ts";
 export {
@@ -35,4 +35,4 @@ export { type AdminMessageOptions, type MessageOptions, newClientId } from "./cl
  * document says, IntegrityError.
  */
 
-export class LanternClient extends ClientSync {}
+export class LanternClient extends ClientGroups {}
