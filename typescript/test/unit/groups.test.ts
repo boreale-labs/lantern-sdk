@@ -207,11 +207,23 @@ function sealed(device: string, seq: number, name = "presence", key = KEY): grou
 }
 
 const folder = mkdtempSync(join(tmpdir(), "lantern-groups-"));
-process.on("exit", () => rmSync(folder, { recursive: true, force: true }));
+const opened: SqliteGroupStore[] = [];
+// Closed first: Windows does not remove a file that is still open.
+process.on("exit", () => {
+  for (const store of opened) store.close();
+  rmSync(folder, { recursive: true, force: true });
+});
 
 const STORES: [string, () => GroupStore][] = [
   ["memory", () => new MemoryGroupStore()],
-  ["sqlite", () => new SqliteGroupStore(join(folder, `${Math.random()}.db`))],
+  [
+    "sqlite",
+    () => {
+      const store = new SqliteGroupStore(join(folder, `${Math.random()}.db`));
+      opened.push(store);
+      return store;
+    },
+  ],
 ];
 
 for (const [kind, store] of STORES) {
