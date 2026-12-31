@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
@@ -207,6 +208,11 @@ class AdminRoutes(AppBase):
             if doc.state != "frozen":
                 raise bad_request("suspension comes with state: frozen (SPEC.md § 5.11).")
             suspension = suspension_given(raw["suspension"])
+            # A store written before suspensions still serves: a plain freeze says nothing it would lose.
+            if "suspension" not in inspect.signature(self.accounts.update_user).parameters:
+                if suspension != Suspension():
+                    raise bad_request("This server keeps no reason for a suspension.")
+                suspension = None
         try:
             if suspension is None:
                 self.accounts.update_user(args[0], state=doc.state, scopes=scopes)

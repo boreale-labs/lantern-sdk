@@ -11,7 +11,7 @@ import pytest
 
 from lantern import schema
 from lantern.server import MemoryMessages
-from lantern.server.accounts import Suspension
+from lantern.server.accounts import UNSET, MemoryAccounts, Suspension
 from lantern.server.sqlite_accounts import SqliteAccounts
 from test_account_messages import ALL, Shelf
 from test_server_auth import code
@@ -182,3 +182,16 @@ def test_the_file_keeps_the_suspension(tmp_path: Path) -> None:
         assert user is not None and user.suspension == kept
         assert store.key_suspended(b"k" * 32) is True
         assert store.holds()[0].until == FUTURE
+
+
+def test_a_store_written_before_suspensions_still_serves() -> None:
+    class Former(MemoryAccounts):
+        def update_user(self, name, *, state=None, scopes=None, rating_cap=UNSET):  # type: ignore[no-untyped-def,override]
+            return super().update_user(name, state=state, scopes=scopes, rating_cap=rating_cap)
+
+    s = shelf()
+    s.accounts.__class__ = Former
+    assert freeze(s, reason="Back soon.").status == 400
+    assert hello(s)["account"]["state"] == "active"
+    assert freeze(s).status == 200
+    assert hello(s)["account"]["state"] == "frozen"
