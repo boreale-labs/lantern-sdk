@@ -74,7 +74,8 @@ class AdminRoutes(AppBase):
             doc = PairingRequest.from_json(raw, "the body")
         except DocumentError as e:
             raise bad_request(
-                f"A pairing request is {{schema, device, scopes, key?, invitation?, app?, agreed?}}: {e}"
+                "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?, "
+                f"agreed_services?}}: {e}"
             ) from None
         device, app = _device_name(doc.device), _client_app(doc.app)
         known = ordered_scopes(doc.scopes)
@@ -98,6 +99,13 @@ class AdminRoutes(AppBase):
             # Before an invitation is spent, and without a code (L-5.10-73); never for a section (L-5.10-74).
             raise self.agreement_required("This server only pairs a device whose user agreed to what it requires.")
         agreed = tuple(c for c in required if c in (doc.agreed or ()))
+        services = self.services_asked()[0]
+        if any(s in known and s not in (doc.agreed_services or ()) for s in services):
+            # Likewise before an invitation is spent (L-5.12-9).
+            raise self.agreement_required(
+                "This server only pairs a device whose user agreed to the services it requires."
+            )
+        agreed_services = tuple(s for s in services if s in (doc.agreed_services or ()))
         if doc.invitation is not None and key is not None and key_suspended(self.accounts, key):
             # Before the invitation is spent (L-5.11-11)
             raise ProblemError(403, "account_frozen", "This device is suspended.", title="Account frozen")
@@ -112,7 +120,15 @@ class AdminRoutes(AppBase):
                 raise ProblemError(
                     410, "gone", "This invitation is unknown, expired, revoked or used up.", title="Invitation gone"
                 )
-        entry = self.desk.start(device, known, key, waiting=invitation is None, app=app, agreed=agreed)
+        entry = self.desk.start(
+            device,
+            known,
+            key,
+            waiting=invitation is None,
+            app=app,
+            agreed=agreed,
+            agreed_services=agreed_services,
+        )
         if invitation is not None:  # approved at once, as the invitation says (SPEC.md § 5.5)
             self.desk.approve(entry, invitation.user, invitation.scopes, invitation.rating_cap, invitation.id)
         verify = self.verify_url(request)
@@ -339,6 +355,8 @@ class AdminRoutes(AppBase):
                 doc["app"] = e.app.to_json()
             if e.agreed:
                 doc["agreed"] = [*e.agreed]
+            if e.agreed_services:
+                doc["agreed_services"] = [*e.agreed_services]
             docs.append(doc)
         return self._admin_page(
             request, docs, self.cursors.scope("admin-pairings"), lambda d: (str(d["created"]), str(d["id"]))

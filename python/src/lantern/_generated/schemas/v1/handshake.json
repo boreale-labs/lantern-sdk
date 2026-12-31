@@ -347,6 +347,10 @@
           "minimum": 1,
           "description": "An app's backups kept per homebrew, platform and device (SPEC.md § 9.5)."
         },
+        "saves_new": {
+          "type": "boolean",
+          "description": "false: the server takes no new save, and still lists, gives and erases those it has; absent, true (SPEC.md § 9.1)."
+        },
         "app_backup_parts": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,31}$",
