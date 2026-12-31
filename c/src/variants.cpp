@@ -155,12 +155,12 @@ LANTERN_API lantern_status lantern_launcher_files_create(const char* folder, con
         return usage(error, "an allocator without its functions");
     const lantern::Allocator memory(resource.get());
     const lantern::LauncherPackage package { .folder = text(folder),
-        .title = text(title),
-        .app_id = text(app_id),
-        .version_code = version_code,
-        .format = text(format),
-        .size = size,
-        .fat32 = fat32,
+        .title                                       = text(title),
+        .app_id                                      = text(app_id),
+        .version_code                                = version_code,
+        .format                                      = text(format),
+        .size                                        = size,
+        .fat32                                       = fat32,
         .form = as_folder ? lantern::PartsForm::folder : lantern::PartsForm::numbered };
     auto files = lantern::launcher_files(package, memory);
     *out       = reinterpret_cast<lantern_nup_files*>(

@@ -150,8 +150,8 @@ std::string file_name(std::string_view title, std::size_t budget)
 }
 
 // `base`, or with `split` its parts: `base.001`, `.002`..., or `base/00`, `01`... (folder form)
-Vector<NupFile> placed(const std::string& base, std::uint64_t size, bool split, PartsForm form,
-    const Allocator& allocator)
+Vector<NupFile> placed(
+    const std::string& base, std::uint64_t size, bool split, PartsForm form, const Allocator& allocator)
 {
     Vector<NupFile> files(allocator);
     if (!split)
@@ -162,8 +162,8 @@ Vector<NupFile> placed(const std::string& base, std::uint64_t size, bool split, 
         files.push_back(std::move(whole));
         return files;
     }
-    const bool folder   = form == PartsForm::folder;
-    std::uint64_t left  = size;
+    const bool folder  = form == PartsForm::folder;
+    std::uint64_t left = size;
     for (unsigned n = folder ? 0U : 1U; left > 0; ++n)
     {
         const std::uint64_t take = std::min(left, nup_part);
@@ -227,9 +227,11 @@ Vector<NupFile> nup_files(std::string_view title, std::string_view app_id, std::
 {
     const std::string suffix = name_suffix(app_id, version_code, "nup");
     const bool split         = fat32 && size > nup_part;
-    const std::size_t extra  = !split ? 0U : form == PartsForm::folder ? part_suffix : numbered_suffix;
-    return placed("/Games/" + file_name(title, name_max - suffix.size() - extra) + suffix, size, split,
-        form, allocator);
+    std::size_t extra        = 0;
+    if (split)
+        extra = form == PartsForm::folder ? part_suffix : numbered_suffix;
+    return placed("/Games/" + file_name(title, name_max - suffix.size() - extra) + suffix, size, split, form,
+        allocator);
 }
 
 bool launcher_placeable(const App& app, bool can_install) noexcept

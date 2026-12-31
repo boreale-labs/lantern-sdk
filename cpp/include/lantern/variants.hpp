@@ -155,12 +155,12 @@ enum class PartsForm : std::uint8_t
 struct LauncherPackage
 {
     std::string_view folder; // the folder the launcher reads, which the user agreed to (L-A.1-8)
-    std::string_view title;  // the base game's, for its updates and add-ons too (L-A.1-9)
+    std::string_view title; // the base game's, for its updates and add-ons too (L-A.1-9)
     std::string_view app_id;
     std::int64_t version_code = 0;
     std::string_view format;
     std::uint64_t size = 0;
-    bool fat32         = false;               // the card is in FAT32
+    bool fat32         = false; // the card is in FAT32
     PartsForm form     = PartsForm::numbered; // as the launcher reads them
 };
 
@@ -168,7 +168,6 @@ struct LauncherPackage
 // launcher. One file `<folder>/<name> [<app_id>][v<version_code>].<format>`, or
 // on FAT32 a file over `nup_part` bytes in parts. What is written keeps `.part`
 // until the SHA-256 of the whole file is checked, which these paths do not show.
-[[nodiscard]] Vector<NupFile> launcher_files(
-    const LauncherPackage& package, const Allocator& allocator = {});
+[[nodiscard]] Vector<NupFile> launcher_files(const LauncherPackage& package, const Allocator& allocator = {});
 
 } // namespace lantern

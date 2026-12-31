@@ -224,12 +224,12 @@ TEST_CASE("launcher: what is placed, where, and in which parts (L-A.1-4, L-A.1-7
         ++count;
         INFO(c.find("name")->text());
         const LauncherPackage package { .folder = c.find("folder")->text(),
-            .title = c.find("title")->text(),
-            .app_id = c.find("app_id")->text(),
-            .version_code = *c.find("version_code")->to_i64(),
-            .format = c.find("format")->text(),
-            .size = *c.find("size")->to_u64(),
-            .fat32 = c.find("fat32")->boolean(),
+            .title                              = c.find("title")->text(),
+            .app_id                             = c.find("app_id")->text(),
+            .version_code                       = *c.find("version_code")->to_i64(),
+            .format                             = c.find("format")->text(),
+            .size                               = *c.find("size")->to_u64(),
+            .fat32                              = c.find("fat32")->boolean(),
             .form = c.find("as_folder")->boolean() ? PartsForm::folder : PartsForm::numbered };
         same(launcher_files(package), *c.find("files"));
     }
