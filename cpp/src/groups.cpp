@@ -37,8 +37,7 @@ std::span<std::uint8_t> octets(std::span<std::byte> bytes) noexcept
 
 bool is_key_id(std::string_view text) noexcept
 {
-    return text.size() == 16
-        && std::ranges::all_of(text, [](char c) { return hex.contains(c); });
+    return text.size() == 16 && std::ranges::all_of(text, [](char c) { return hex.contains(c); });
 }
 
 bool is_member(std::string_view text) noexcept
