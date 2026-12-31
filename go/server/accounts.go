@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -172,18 +173,52 @@ type DeviceKeeper interface {
 	Used(ctx context.Context, deviceID string, when time.Time) error
 }
 
+// Hold is the device key of a suspended device that signed out (SPEC.md § 5.11): no key held is paired again, until
+// the hold is released or its account deleted. ID is the device's former id, and Name its name.
+type Hold struct {
+	ID      string
+	User    string
+	Name    string
+	Key     []byte
+	Created time.Time
+}
+
+// HoldKeeper is what an Accounts also implements so that a suspended device that signs out is still recognised when
+// it pairs again (SPEC.md § 5.11, L-5.11-11). MemoryAccounts implements it. Without it, nothing is held, and only the
+// keys of the suspended devices still paired are refused. Deleting an account deletes its holds.
+type HoldKeeper interface {
+	// Hold keeps the key of a device that signs out while suspended; nothing for one without a key.
+	Hold(ctx context.Context, device Device) error
+	// Holds are the keys held, the oldest first.
+	Holds(ctx context.Context) ([]Hold, error)
+	// ReleaseHold lifts a hold; false when there is none.
+	ReleaseHold(ctx context.Context, id string) (bool, error)
+	// KeySuspended reports whether key is held, or is that of a suspended device, its token expired or not.
+	KeySuspended(ctx context.Context, key []byte) (bool, error)
+}
+
+// keySuspended is HoldKeeper.KeySuspended; a store without it answers from its live devices alone.
+func keySuspended(ctx context.Context, accounts Accounts, key []byte) (bool, error) {
+	if keeper, ok := accounts.(HoldKeeper); ok {
+		return keeper.KeySuspended(ctx, key)
+	}
+	devices, err := accounts.Devices(ctx, "")
+	return slices.ContainsFunc(devices, func(d Device) bool { return d.Suspended && bytes.Equal(d.Key, key) }), err
+}
+
 // MemoryAccounts is an Accounts held in memory: for tests, demos, and as a reference to read.
 type MemoryAccounts struct {
 	mu          sync.RWMutex
 	users       map[string]User
 	devices     map[string]Device // by token hash
 	invitations map[string]Invitation
+	holds       map[string]Hold // by id
 	now         func() time.Time
 }
 
 // NewMemoryAccounts is a store holding users.
 func NewMemoryAccounts(users ...User) *MemoryAccounts {
-	m := &MemoryAccounts{users: map[string]User{}, devices: map[string]Device{}, invitations: map[string]Invitation{}, now: time.Now}
+	m := &MemoryAccounts{users: map[string]User{}, devices: map[string]Device{}, invitations: map[string]Invitation{}, holds: map[string]Hold{}, now: time.Now}
 	for _, u := range users {
 		_ = m.AddUser(u)
 	}
@@ -334,6 +369,77 @@ func (m *MemoryAccounts) UpdateDevice(_ context.Context, deviceID, name string, 
 		}
 	}
 	return nil, nil
+}
+
+// SetSuspended holds a device back, or lifts that: it stays paired, and is answered as a frozen account's would be.
+// False for an unknown one.
+func (m *MemoryAccounts) SetSuspended(_ context.Context, deviceID string, suspended bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for h, d := range m.devices {
+		if d.ID == deviceID {
+			d.Suspended = suspended
+			m.devices[h] = d
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// Hold implements HoldKeeper.
+func (m *MemoryAccounts) Hold(_ context.Context, device Device) error {
+	if len(device.Key) == 0 {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.holds[device.ID] = Hold{ID: device.ID, User: device.User, Name: device.Name, Key: slices.Clone(device.Key),
+		Created: m.now().UTC()}
+	return nil
+}
+
+// Holds implements HoldKeeper.
+func (m *MemoryAccounts) Holds(context.Context) ([]Hold, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []Hold
+	for _, h := range m.holds {
+		h.Key = slices.Clone(h.Key)
+		out = append(out, h)
+	}
+	slices.SortFunc(out, func(a, b Hold) int {
+		if c := a.Created.Compare(b.Created); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
+// ReleaseHold implements HoldKeeper.
+func (m *MemoryAccounts) ReleaseHold(_ context.Context, id string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.holds[id]
+	delete(m.holds, id)
+	return ok, nil
+}
+
+// KeySuspended implements HoldKeeper.
+func (m *MemoryAccounts) KeySuspended(_ context.Context, key []byte) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, h := range m.holds {
+		if bytes.Equal(h.Key, key) {
+			return true, nil
+		}
+	}
+	for _, d := range m.devices {
+		if d.Suspended && bytes.Equal(d.Key, key) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Used implements DeviceKeeper.

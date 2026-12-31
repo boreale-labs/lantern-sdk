@@ -128,8 +128,9 @@ export abstract class ClientAccount extends ClientRequests {
   /**
    * Signs this device out: asks the server to revoke its token, then forgets the token and the key here, whatever the
    * answer and even without one (L-5.8-8). Whatever `features.account` says, the server is asked. True when no access
-   * is left on the server; false when it may still exist: tell the user, and where to remove it (L-5.8-9). Erase the
-   * ServerRecord too: the store is the app's own.
+   * is left on the server; false when it may still exist: tell the user, and where to remove it (L-5.8-9). Forget
+   * the ServerRecord too (`ServerStore.forget`, which keeps the device key for the next pairing with this server):
+   * the store is the app's own.
    */
   async signOut(): Promise<boolean> {
     try {

@@ -14,6 +14,49 @@ import 'limits.dart';
 import 'signatures.dart';
 import 'spki.dart';
 
+/// The device key an app made for one server, which it keeps after the token is
+/// gone and sends again when it pairs with that server again, so that a
+/// suspension is not lifted by pairing again (SPEC.md § 5.4, § 5.11).
+/// [Client.reusableKey] says whether it serves the server a client talks to.
+/// Erasing the app's data erases it.
+final class KeptKey {
+  /// The server's `uid`, from its handshake.
+  final String uid;
+
+  /// The address of the server it was made for.
+  final String url;
+
+  /// Its secret seed, in base64 ([SigningKey.seedBase64]).
+  final String seed;
+
+  /// The fingerprint (hex) of the key of that server the app saw or pinned.
+  final String? spki;
+
+  /// A kept key.
+  const KeptKey({
+    required this.uid,
+    required this.url,
+    required this.seed,
+    this.spki,
+  });
+
+  /// Whether the server of [uid], reached at [url] over the TLS key [spki], is
+  /// the one this key was made for: the same `uid`, then the same origin or the
+  /// same key (L-5.4-17, L-5.4-18).
+  bool serves(String uid, String url, [String? spki]) {
+    if (uid != this.uid) {
+      return false;
+    }
+    final kept = this.spki;
+    if (kept != null &&
+        spki != null &&
+        kept.toLowerCase() == spki.toLowerCase()) {
+      return true;
+    }
+    return _sameOrigin(this.url, url);
+  }
+}
+
 /// A pairing under way (SPEC.md § 5.2). Show [code], [verify] and the
 /// [fingerprint] (the short one of the key of the server the client talks to:
 /// the user compares it with the one the server's page shows), [verify] as a QR

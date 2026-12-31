@@ -1262,6 +1262,7 @@ if (!client->sign_in(store).value_or(false))  // nothing kept for this uid
     lantern::PairingOptions options;
     options.device = "Lea's Switch";
     options.scopes = scopes;                  // {"library", "saves"}
+    options.store  = &store;                  // the device key it had for this server is sent again
     auto pairing   = client->start_pairing(options);
     // Show pairing->code.code, a QR code of pairing->code.verify_complete,
     // and pairing->fingerprint_view(), side by side (Annex B.6)
@@ -1271,6 +1272,13 @@ if (!client->sign_in(store).value_or(false))  // nothing kept for this uid
 }
 client->apps();                               // signed with the device key
 ```
+
+**Pairing again** (§ 5.4, § 5.11). A device that pairs again with a server sends the key it had there, so that a
+suspension is not lifted by pairing again. Give `PairingOptions::store`, and in your `CredentialStore` keep
+`Credentials::origin` with the rest and override `keep_key()` and `kept_key()`: `forget()` and `sign_out()` then keep
+the key, apart from the token they erase. `erase()` leaves it; only erasing the app's data erases it. A store without
+the two keeps the key only while it keeps the record. The key is sent to the server of the same `uid` at the same
+origin, or with the same pinned key, and to no other.
 
 **Where a pairing stands** (§ 5.2, Annex B.27). Each poll moves `Pairing::standing`: `waiting`, then `seen`
 once someone gave the code on the server's side, then `paired`, or how it ended: `refused`, `expired`, or
@@ -1348,7 +1356,7 @@ change.device = "Living room";
 client->update_current_device(change);
 client->account_devices();                    // a page; `current` is true on this one
 client->account_activity();                   // downloads, backups, requests, sign-ins; client->erase_activity()
-if (!client->sign_out(&store).value_or(false))   // the token and the key are forgotten here whatever the answer
+if (!client->sign_out(&store).value_or(false))   // the token is forgotten here whatever the answer; the store keeps the key
     warn("This device may still have access: remove it from the server's page");   // L-5.8-9
 
 lantern::MessageCreate draft;
@@ -1573,7 +1581,7 @@ for (const lantern::Companion& there : list.value()->items)
         trust.pin(*there.spki);                      // otherwise the CA store vouches for it
     // a Client at one of there.urls, over that trust, and its handshake; then:
     if (lantern::may_redeem(there, its_handshake.uid, trust.seen(), !there.spki))
-        pair_with(there, invited.value()->code);     // PairingOptions::invitation, and a new device key
+        pair_with(there, invited.value()->code);     // PairingOptions::invitation and ::store
 }
 ```
 

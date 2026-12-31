@@ -319,6 +319,15 @@ extension _OwnAccount on LanternServer {
   /// (L-5.8-6), a frozen account's too (L-5.8-7); nothing else goes.
   Future<ServerReply> _signOut(ServerRequest request, Caller caller) async {
     _query(request);
+    // A suspended device leaves its key behind, so that pairing again does not
+    // lift the suspension (L-5.11-11)
+    final tokens = _pairingGate().auth.tokens;
+    if (tokens case final Holds holds) {
+      final (_, _, record) = await _me(caller);
+      if (record.suspended) {
+        await holds.hold(record);
+      }
+    }
     await revokeDevice(caller.deviceId ?? '');
     return _noContent(request);
   }

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:lantern_protocol/lantern_protocol.dart'
     show ClientApp, RatingCap;
@@ -43,6 +44,18 @@ CREATE TABLE invitations (
     used INTEGER NOT NULL,
     rating_cap TEXT,
     note TEXT,
+    created TEXT NOT NULL
+)
+''';
+
+/// Made at every open rather than with a new schema: a file of schema 2 gains
+/// it, and an older library leaves it be.
+const String _holds = '''
+CREATE TABLE IF NOT EXISTS holds (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    key BLOB NOT NULL,
     created TEXT NOT NULL
 )
 ''';
@@ -137,7 +150,7 @@ bool _sameCode(String kept, String typed) {
 }
 
 /// The accounts, their devices and their invitations in a SQLite file (SPEC.md
-/// § 5.1, § 5.5, § 5.7): what `MemoryAccounts` and `MemoryTokens` are together,
+/// § 5.1, § 5.5, § 5.7, § 5.11): what `MemoryAccounts` and `MemoryTokens` are together,
 /// surviving a restart. Give it to `ServerAuth` as its accounts, its tokens and
 /// its `admin`.
 ///
@@ -148,7 +161,7 @@ bool _sameCode(String kept, String typed) {
 ///
 /// A call works at once, on the isolate that makes it, and waits up to five
 /// seconds for another process that writes.
-final class SqliteAccounts implements Accounts, AccountAdmin, Tokens {
+final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
   final StoreFile _file;
 
   /// Opens the file at [path], made when it is not there. Throws a
@@ -165,6 +178,7 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens {
     // Each commit reaches the disk: a token revoked must not come back after a
     // power cut
     _file.execute('PRAGMA synchronous = FULL');
+    _file.write(() => _file.execute(_holds));
   }
 
   /// Closes the file, once the server has stopped.
@@ -328,6 +342,55 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens {
         ]) >
         0,
   );
+
+  // The keys of suspended devices that signed out.
+
+  @override
+  void hold(TokenRecord device) {
+    final key = device.key;
+    if (key == null) {
+      return;
+    }
+    _file.write(
+      () => _file.execute(
+        'INSERT OR REPLACE INTO holds (id, user, device, key, created) '
+        'VALUES (?, ?, ?, ?, ?)',
+        [
+          device.id,
+          device.account,
+          device.device,
+          key,
+          writeTime(DateTime.now().millisecondsSinceEpoch ~/ 1000),
+        ],
+      ),
+    );
+  }
+
+  @override
+  List<Hold> holds() => [
+    for (final row in _file.select(
+      'SELECT id, user, device, key, created FROM holds ORDER BY created, id',
+    ))
+      Hold(
+        id: row.text(0),
+        account: row.text(1),
+        device: row.text(2),
+        key: row.bytesOrNull(3)!,
+        created: row.time(4),
+      ),
+  ];
+
+  @override
+  bool releaseHold(String id) => _file.write(
+    () => _file.change('DELETE FROM holds WHERE id = ?', [id]) > 0,
+  );
+
+  @override
+  bool keySuspended(Uint8List key) => _file.select(
+    'SELECT 1 FROM holds WHERE key = ? '
+    'UNION SELECT 1 FROM devices WHERE key = ? AND suspended <> 0',
+    [key, key],
+  ).isNotEmpty;
 
   // The invitations.
 

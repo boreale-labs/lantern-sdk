@@ -72,6 +72,10 @@ void main() {
       await _tokens(admin, tokens);
     });
     test('the invitations, in $where', () => _invitations(open().$1));
+    test('the keys of suspended devices, in $where (L-5.11-11)', () async {
+      final (admin, _, tokens) = open();
+      await _holds(admin, tokens, tokens as Holds);
+    });
   }
   test(
     'what a file of accounts also does',
@@ -663,6 +667,37 @@ List<Object?> _account(AccountInfo a) => [
 ];
 
 // [L-5.7-7]
+Future<void> _holds(AccountAdmin admin, Tokens tokens, Holds holds) async {
+  await admin.createUser(const AccountInfo('lea', ['library'], created: _at));
+  final key = Uint8List(32)..fillRange(0, 32, 7);
+  final other = Uint8List(32);
+  final console = TokenRecord(
+    id: 'd_1',
+    account: 'lea',
+    device: 'console',
+    scopes: const ['library'],
+    created: _at,
+    expires: _at + 1, // expired counts too
+    key: key,
+    suspended: true,
+  );
+  await tokens.insert('hash-1', console);
+  expect(await holds.keySuspended(key), isTrue);
+  expect(await holds.keySuspended(other), isFalse);
+  await holds.hold(console);
+  expect(await tokens.revoke('hash-1'), isTrue);
+  expect(await holds.keySuspended(key), isTrue);
+  final held = (await holds.holds()).single;
+  expect(
+    [held.id, held.account, held.device, held.key],
+    ['d_1', 'lea', 'console', key],
+  );
+  expect(await holds.releaseHold('d_1'), isTrue);
+  expect(await holds.releaseHold('d_1'), isFalse);
+  expect(await holds.keySuspended(key), isFalse);
+  expect(await holds.holds(), isEmpty);
+}
+
 Future<void> _accounts(AccountAdmin admin, Accounts accounts) async {
   const lea = AccountInfo(
     'lea',

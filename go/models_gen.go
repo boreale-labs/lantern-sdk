@@ -696,12 +696,13 @@ func (m TitleRequest) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From common.json#/$defs/admin_user.
 type AdminUser struct {
-	Schema  *int64   `json:"schema"`
-	Name    string   `json:"name" lantern:"required"`
-	State   string   `json:"state" lantern:"required"`
-	Scopes  []string `json:"scopes" lantern:"required"`
-	Devices *int64   `json:"devices"`
-	Created *string  `json:"created"`
+	Schema     *int64      `json:"schema"`
+	Name       string      `json:"name" lantern:"required"`
+	State      string      `json:"state" lantern:"required"`
+	Scopes     []string    `json:"scopes" lantern:"required"`
+	Devices    *int64      `json:"devices"`
+	Suspension *Suspension `json:"suspension"`
+	Created    *string     `json:"created"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -711,6 +712,24 @@ func (m *AdminUser) UnmarshalJSON(data []byte) error { return model.Decode(data,
 
 // MarshalJSON writes AdminUser with the fields it kept.
 func (m AdminUser) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// Suspension is why an access is suspended and until when (SPEC.md § 5.11).
+//
+// From common.json#/$defs/suspension.
+type Suspension struct {
+	Of       string  `json:"of" lantern:"required"`
+	Reason   *string `json:"reason"`
+	Language *string `json:"language"`
+	Until    *string `json:"until"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads Suspension, keeping the fields it does not know.
+func (m *Suspension) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes Suspension with the fields it kept.
+func (m Suspension) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // AdminUserCreate is POST <base>/v1/admin/users (SPEC.md § 5.7).
 //
@@ -730,13 +749,14 @@ func (m *AdminUserCreate) UnmarshalJSON(data []byte) error { return model.Decode
 // MarshalJSON writes AdminUserCreate with the fields it kept.
 func (m AdminUserCreate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// AdminUserUpdate is PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.
+// AdminUserUpdate is PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.
 //
 // From admin-user-update.
 type AdminUserUpdate struct {
-	Schema *int64   `json:"schema"`
-	State  *string  `json:"state"`
-	Scopes []string `json:"scopes"`
+	Schema     *int64                     `json:"schema"`
+	State      *string                    `json:"state"`
+	Scopes     []string                   `json:"scopes"`
+	Suspension *AdminUserUpdateSuspension `json:"suspension"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -746,6 +766,24 @@ func (m *AdminUserUpdate) UnmarshalJSON(data []byte) error { return model.Decode
 
 // MarshalJSON writes AdminUserUpdate with the fields it kept.
 func (m AdminUserUpdate) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// AdminUserUpdateSuspension is with state frozen (SPEC.md § 5.11).
+//
+// From admin-user-update/suspension.
+type AdminUserUpdateSuspension struct {
+	Reason   *string `json:"reason"`
+	Language *string `json:"language"`
+	Until    *string `json:"until"`
+	Messages *bool   `json:"messages"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads AdminUserUpdateSuspension, keeping the fields it does not know.
+func (m *AdminUserUpdateSuspension) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes AdminUserUpdateSuspension with the fields it kept.
+func (m AdminUserUpdateSuspension) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // AdminUsers is GET <base>/v1/admin/users (SPEC.md § 5.7): a page of accounts.
 //
@@ -1295,11 +1333,12 @@ func (m Software) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From handshake/account.
 type Account struct {
-	Name      *string    `json:"name"`
-	State     string     `json:"state" lantern:"required"`
-	Scopes    []string   `json:"scopes" lantern:"required"`
-	Bound     *bool      `json:"bound"`
-	RatingCap *RatingCap `json:"rating_cap"`
+	Name       *string     `json:"name"`
+	State      string      `json:"state" lantern:"required"`
+	Scopes     []string    `json:"scopes" lantern:"required"`
+	Bound      *bool       `json:"bound"`
+	RatingCap  *RatingCap  `json:"rating_cap"`
+	Suspension *Suspension `json:"suspension"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }

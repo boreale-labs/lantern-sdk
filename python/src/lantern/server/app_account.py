@@ -147,6 +147,13 @@ class AccountRoutes(AppBase):
 
     def h_account_sign_out(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         """Revokes the caller's own token (L-5.8-6), a frozen account's too (L-5.8-7); nothing else goes."""
+        assert self.accounts is not None
+        # A suspended device leaves its key behind, so that pairing again does not lift the suspension (L-5.11-11).
+        hold = getattr(self.accounts, "hold", None)
+        if hold is not None:
+            _, device = self._me(account)
+            if device.suspended:
+                hold(device)
         self.revoke_device(account.device or "")
         return _no_content(request)
 

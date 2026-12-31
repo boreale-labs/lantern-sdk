@@ -240,7 +240,13 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `sign_out` asks the server to revoke the token, then forgets the token and
   the key here whatever the answer; it gives `false` when the access may still
   exist on the server: tell the user, and where to remove it
-  (`about.account_url`). Erasing what the application stored is its own.
+  (`about.account_url`). Erasing what the application stored is its own, but
+  for the device key: the library keeps no store, so keep the key
+  (`DeviceKey::seed_base64`) with the server's `uid`, address and pinned key,
+  and give it (`DeviceKey::from_base64`) to the next `pair` with that server, so
+  that a suspension is not lifted by pairing again (SPEC.md § 5.4). Never give
+  it to another server: the same `uid`, at the same origin or with the pinned
+  key.
 
 - **Messages** (SPEC.md § 5.9, scope `messages`): `messages`, `send_message`,
   `mark_messages_read`, `remove_message`, and for the administrators
@@ -1037,6 +1043,12 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
       holds one device back without unpairing it (`set_suspended`: `403`
       `account_frozen`). Cutting an account's scopes back cuts its devices', for
       good.
+    - The key of a suspended device is not paired again while the suspension
+      lasts, by an approval (`409`) or by an invitation (`403`), even after it
+      signed out: `Tokens` then holds the key (`holds`, `release_hold`; a store
+      of your own adds `hold`, `holds`, `release_hold` and `key_suspended`, or
+      only the devices it lists count). Deleting the account, or revoking a
+      device still paired, ends it.
     - The TypeScript library's file of events has another layout: only Python's
       is read here.
 

@@ -74,7 +74,7 @@ export class DeviceKey {
     this.fingerprint = shortFingerprint(pair.publicKey);
   }
 
-  /** A new key: a device that pairs again makes a new one. */
+  /** A new key, for a server the client keeps none for: pairing again sends the kept one (SPEC.md § 5.4). */
   static async generate(options: { extractable?: boolean } = {}): Promise<DeviceKey> {
     return new DeviceKey(await ed25519.generate(options.extractable ?? false));
   }

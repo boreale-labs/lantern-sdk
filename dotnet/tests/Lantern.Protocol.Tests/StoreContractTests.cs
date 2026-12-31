@@ -115,6 +115,41 @@ public sealed class StoreContractTests
         Assert.Empty(log.Since(5, null));
     }
 
+    // L-5.11-11
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Holds(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var holds = (IDeviceHolds)stores.Accounts;
+        await stores.Admin.CreateUserAsync(new AccountInfo("lea", ["library"]));
+        var device = Whole with { Suspended = true };
+        var key = device.Key!;
+        Assert.False(await holds.KeySuspendedAsync(key));
+        await holds.HoldAsync(Plain); // no key: nothing is held
+        Assert.Empty(await holds.HoldsAsync());
+
+        await holds.HoldAsync(device);
+        await holds.HoldAsync(device with { Id = "d_0" });
+        Assert.True(await holds.KeySuspendedAsync(key));
+        Assert.False(await holds.KeySuspendedAsync(new byte[32]));
+        var held = await holds.HoldsAsync();
+        Assert.Equal(["d_0", "d_1"], held.Select(h => h.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(held.OrderBy(h => h.Created).ThenBy(h => h.Id, StringComparer.Ordinal).Select(h => h.Id), held.Select(h => h.Id));
+        Assert.All(held, h => Assert.Equal((device.Account, device.Device), (h.Account, h.Device)));
+
+        Assert.True(await holds.ReleaseHoldAsync("d_0"));
+        Assert.True(await holds.ReleaseHoldAsync("d_1"));
+        Assert.False(await holds.ReleaseHoldAsync("d_1"));
+        Assert.False(await holds.KeySuspendedAsync(key));
+
+        await holds.HoldAsync(device);
+        Assert.True(await stores.Admin.DeleteUserAsync("lea")); // its holds go with it
+        Assert.Empty(await holds.HoldsAsync());
+        Assert.False(await holds.KeySuspendedAsync(key));
+    }
+
     // L-5.7-7
     [Theory]
     [InlineData(false)]

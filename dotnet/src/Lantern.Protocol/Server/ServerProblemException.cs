@@ -9,7 +9,7 @@ namespace Lantern.Server;
 /// headers it needs. A library throws one to answer with it (<see cref="NotFound"/>, <see cref="Gone"/>…);
 /// anything else it throws is a 500 <c>internal</c>, told to <see cref="ServerOptions.OnError"/>.
 /// </summary>
-public sealed class ServerProblemException : Exception
+public class ServerProblemException : Exception
 {
     private const string TypePrefix = "https://lantern.boreale.dev/errors/";
 

@@ -71,7 +71,8 @@ public sealed partial class LanternClient
     /// Signs this device out: asks the server to revoke its token, then forgets the token and the key here, whatever the
     /// answer and even without one (L-5.8-8). The server is asked whatever <c>features.account</c> says. <c>true</c> when
     /// no access is left on the server; <c>false</c> when it may still exist: tell the user, and where to remove it
-    /// (L-5.8-9). Erase the <see cref="ServerRecord"/> too: the store is the application's own.
+    /// (L-5.8-9). Erase the <see cref="ServerRecord"/> too, with <see cref="IServerStore.ForgetAsync"/>, which keeps the device
+    /// key for the next pairing with this server (SPEC.md § 5.4): the store is the application's own.
     /// </summary>
     public async Task<bool> SignOutAsync(CancellationToken cancellationToken = default)
     {

@@ -167,12 +167,13 @@ extension ClientAccount on Client {
   }
 
   /// Signs this device out: asks the server to revoke its token, then forgets
-  /// the token and the key here, whatever the answer and even without one
-  /// (L-5.8-8). Whatever `features.account` says, the server is asked.
+  /// the token here, whatever the answer and even without one (L-5.8-8). The
+  /// client lets go of the key too. Whatever `features.account` says, the server is asked.
   ///
   /// `true` when no access is left on the server; `false` when it may still
   /// exist: tell the user, and where to remove it (L-5.8-9). Erase the stored
-  /// token and key too: the store is the application's own.
+  /// token too: the store is the application's own. Keep the device key, as a
+  /// [KeptKey], for the next pairing with this server (SPEC.md § 5.4).
   Future<bool> signOut() async {
     try {
       if (_waiting.holds('account') != null) {

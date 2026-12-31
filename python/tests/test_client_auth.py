@@ -20,7 +20,7 @@ from lantern import signatures as sig
 from lantern.client import LanternClient, Request
 from lantern.client.auth import invitation_link
 from lantern.models import Save
-from lantern.pinning import FileServerStore, MemoryServerStore, ServerRecord
+from lantern.pinning import FileServerStore, KeptKey, MemoryServerStore, ServerRecord
 from lantern.store import NewerOnDisk
 
 KEY = sig.DeviceKey(bytes(range(32)))
@@ -636,3 +636,67 @@ def test_an_admin_lists_and_decides_requests() -> None:
         ("POST", "/admin/requests/r_1"),
         ("POST", "/admin/requests/r_1"),
     ]
+
+
+UID = signed_hello()["uid"]
+
+
+def _pairing_server(r: Request) -> Any:
+    if r.url.endswith("/.well-known/lantern"):
+        return doc(body=signed_hello())
+    return doc(body=CODE)
+
+
+def _sent_key(t: FakeTransport) -> str:
+    return str(json.loads(t.requests[-1].body or b"")["key"]["public_key"])
+
+
+@pytest.mark.parametrize("kind", ["memory", "file"])
+def test_a_forgotten_server_keeps_its_key_for_the_next_pairing(kind: str, tmp_path: Path) -> None:
+    """L-5.4-17, L-5.8-8: the key outlives the token, so that a suspension is not lifted by pairing again."""
+    store = MemoryServerStore() if kind == "memory" else FileServerStore(tmp_path / "servers.json")
+    store.save(ServerRecord(uid=UID, url=ROOT + "/", token="et_old", key=KEY.seed_b64(), bound=True))
+    c, t = client(_pairing_server)
+    c.pair("Lea's console", ["library"], store=store)  # still paired: the same key
+    assert _sent_key(t) == KEY.public_b64
+    store.forget(UID)
+    assert store.server(UID) is None and store.servers() == []
+    if kind == "file":
+        store = FileServerStore(tmp_path / "servers.json")
+    c.pair("Lea's console", ["library"], store=store)
+    assert _sent_key(t) == KEY.public_b64
+    # A token no key is bound to does not take the place of the key kept
+    store.save(ServerRecord(uid=UID, url=ROOT + "/", token="et_bearer"))
+    store.forget(UID)
+    c.pair("Lea's console", ["library"], store=store)
+    assert _sent_key(t) == KEY.public_b64
+
+
+@pytest.mark.parametrize(
+    ("uid", "url"),
+    [(UID, "https://192.0.2.10/"), ("0a1b2c3d-0000-4000-8000-000000000000", ROOT + "/")],
+)
+def test_a_key_is_not_used_for_another_server(uid: str, url: str) -> None:
+    """L-5.4-18: the same uid at the same origin or with the pinned key, and nothing else."""
+    store = MemoryServerStore()
+    store.save(ServerRecord(uid=uid, url=url, token="et_old", key=KEY.seed_b64(), bound=True))
+    store.forget(uid)
+    c, t = client(_pairing_server)
+    c.pair("Lea's console", ["library"], store=store)
+    assert _sent_key(t) != KEY.public_b64
+
+
+def test_a_server_that_moved_keeps_its_key_by_its_pinned_one() -> None:
+    kept = KeptKey("https://192.0.2.10/", KEY.seed_b64(), "ab" * 32)
+    assert kept.serves(ROOT + "/", "AB" * 32) and not kept.serves(ROOT + "/", "cd" * 32)
+    assert not kept.serves(ROOT + "/", None)
+
+
+def test_a_store_of_an_apps_own_without_kept_keys_gives_its_records() -> None:
+    class Own:
+        def server(self, uid: str) -> ServerRecord | None:
+            return ServerRecord(uid=uid, url=ROOT + "/", token="et_old", key=KEY.seed_b64())
+
+    c, t = client(_pairing_server)
+    c.pair("Lea's console", ["library"], store=Own())  # type: ignore[arg-type]
+    assert _sent_key(t) == KEY.public_b64

@@ -141,6 +141,29 @@ export interface Invitation {
   created: string;
 }
 
+/**
+ * The device key of a suspended device that signed out (SPEC.md § 5.11): no key held is paired again, until the
+ * hold is released or its account deleted. `id` is the device's former id.
+ */
+export interface Hold {
+  id: string;
+  user: string;
+  device: string;
+  key: Uint8Array;
+  created: string;
+}
+
+/**
+ * Whether `key` is that of a suspended device, signed out or not (L-5.11-11). A store of an app's own without
+ * `keySuspended()` answers from the devices `devices()` gives alone.
+ */
+export async function keySuspended(accounts: Accounts, key: Uint8Array): Promise<boolean> {
+  if (accounts.keySuspended !== undefined) return accounts.keySuspended(key);
+  return (await accounts.devices()).some(
+    (d) => d.suspended === true && d.key !== undefined && Buffer.from(d.key).equals(key),
+  );
+}
+
 export function live(device: Device, now: number = Date.now()): boolean {
   if (device.expires === undefined) return true;
   const until = parseTime(device.expires);
@@ -228,6 +251,17 @@ export interface Accounts {
   used?(deviceId: string, when: string): Maybe<void>;
   /** Revokes a device's token, at once; false when there is none. */
   revoke(deviceId: string): Maybe<boolean>;
+  /**
+   * Holds (SPEC.md § 5.11), optional: without `hold`, a suspended device that signs out is forgotten, and pairs
+   * again as any other. `hold` keeps the key of a suspended device that signs out (nothing without a key).
+   */
+  hold?(device: Device): Maybe<void>;
+  /** The holds, by `created` then `id`. */
+  holds?(): Maybe<Hold[]>;
+  /** False when there is none. */
+  releaseHold?(holdId: string): Maybe<boolean>;
+  /** Whether `key` is held, or is that of a suspended device, an expired one too. */
+  keySuspended?(key: Uint8Array): Maybe<boolean>;
   createInvitation(
     user: string,
     scopes: readonly string[],
@@ -251,6 +285,7 @@ export class MemoryAccounts implements Accounts {
   readonly #users = new Map<string, User>();
   readonly #devices = new Map<string, Device>(); // by token hash
   readonly #invitations = new Map<string, Invitation>();
+  readonly #holds = new Map<string, Hold>();
 
   constructor(users: Iterable<{ name: string; scopes: readonly string[]; state?: "active" | "frozen" }> = []) {
     for (const u of users)
@@ -300,6 +335,7 @@ export class MemoryAccounts implements Accounts {
     if (!this.#users.delete(name)) return false;
     for (const [h, d] of this.#devices) if (d.user === name) this.#devices.delete(h);
     for (const [id, inv] of this.#invitations) if (inv.user === name) this.#invitations.delete(id);
+    for (const [id, held] of this.#holds) if (held.user === name) this.#holds.delete(id);
     return true;
   }
 
@@ -374,6 +410,33 @@ export class MemoryAccounts implements Accounts {
       }
     }
     return found;
+  }
+
+  hold(device: Device): void {
+    if (device.key === undefined) return;
+    this.#holds.set(device.id, {
+      id: device.id,
+      user: device.user,
+      device: device.device,
+      key: device.key,
+      created: utc(),
+    });
+  }
+
+  holds(): Hold[] {
+    return [...this.#holds.values()].sort((a, b) => (a.created + a.id < b.created + b.id ? -1 : 1));
+  }
+
+  releaseHold(holdId: string): boolean {
+    return this.#holds.delete(holdId);
+  }
+
+  keySuspended(key: Uint8Array): boolean {
+    const same = (other: Uint8Array | undefined): boolean => other !== undefined && Buffer.from(other).equals(key);
+    return (
+      [...this.#holds.values()].some((h) => same(h.key)) ||
+      [...this.#devices.values()].some((d) => d.suspended === true && same(d.key))
+    );
   }
 
   createInvitation(

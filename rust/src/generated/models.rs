@@ -732,7 +732,27 @@ pub struct AdminUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub devices: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<Suspension>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Why an access is suspended and until when (SPEC.md § 5.11).
+///
+/// From `common.json#/$defs/suspension`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Suspension {
+    pub of: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -755,7 +775,7 @@ pub struct AdminUserCreate {
     pub extra: Map<String, Value>,
 }
 
-/// PATCH \<base\>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.
+/// PATCH \<base\>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.
 ///
 /// From `admin-user-update`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -767,6 +787,27 @@ pub struct AdminUserUpdate {
     pub state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scopes: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<AdminUserUpdateSuspension>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// With state frozen (SPEC.md § 5.11).
+///
+/// From `admin-user-update/suspension`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AdminUserUpdateSuspension {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<bool>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1293,6 +1334,8 @@ pub struct Account {
     pub bound: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rating_cap: Option<RatingCap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<Suspension>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,

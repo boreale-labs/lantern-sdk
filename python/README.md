@@ -275,7 +275,8 @@ for item in client.iter_account_activity():  # downloads, backups, requests, sig
     ...
 if not client.sign_out():  # the token and the key are forgotten here whatever the answer (L-5.8-8)
     warn("This device may still have access: remove it from the server's page")  # L-5.8-9
-store.forget(record.uid)
+store.forget(record.uid)  # the store keeps the device key, and only it, for the next pairing with this server
+client.pair("Living room", ["library"], store=store)  # the same key: a suspension is not lifted by pairing again
 
 draft_id = new_client_id()  # kept with the draft: after a cut, the same one again gives one message (L-5.9-8)
 client.send_message("Is it coming?", client_id=draft_id, subject=MessageSubject("title", "switch", title_id))
@@ -1225,8 +1226,11 @@ implementation of the interface over your database.
 An account can carry a `rating_cap` of its own (`update_user(name, rating_cap=…)`, `None` removes it): it holds
 for every device of the account, at once, and where a device has a cap too the stricter of the two applies
 (`ratings.stricter`). `update_device()` renames a device, cuts its scopes back, changes its own cap or suspends it
-(`suspended=True`): the device stays paired and is answered as a frozen account until it is lifted. Suspension is
-the toolkit's own, outside the specification; on the wire it reads as `frozen`.
+(`suspended=True`): the device stays paired and is answered as a frozen account until it is lifted. On the wire a suspended
+device reads as `frozen` (SPEC.md § 5.11). Its key is not paired again while the suspension lasts, by an approval
+(`409`) or by an invitation (`403`), even after it signed out: the store then holds the key (`holds()`,
+`release_hold()`; a store of your own adds `hold()`, `holds()`, `release_hold()` and `key_suspended()`). Deleting
+the account, or the administrator revoking a device still paired, ends it.
 
 ```python
 from lantern.server import LanternApp, SqliteAccounts

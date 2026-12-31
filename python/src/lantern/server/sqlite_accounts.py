@@ -35,6 +35,7 @@ from lantern.server.accounts import (
     UNSET,
     AccountError,
     Device,
+    Hold,
     Invitation,
     User,
     _Unset,
@@ -89,6 +90,17 @@ CREATE TABLE invitations (
     note TEXT,
     created TEXT NOT NULL
 );
+"""
+
+#: Created at every open rather than with a new schema: a file of schema 2 gains it, and an older toolkit leaves it be.
+_HOLDS = """
+CREATE TABLE IF NOT EXISTS holds (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    key BLOB NOT NULL,
+    created TEXT NOT NULL
+)
 """
 
 _USER = "name, scopes, state, created, rating_cap"
@@ -215,6 +227,7 @@ class SqliteAccounts:
         # write some. Goes when all of them create it.
         with self._transaction():
             self._add_column("devices", "app", "TEXT")
+            self._db.execute(_HOLDS)
 
     def _add_column(self, table: str, column: str, definition: str) -> None:
         names = {str(r[1]) for r in self._db.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -458,6 +471,34 @@ class SqliteAccounts:
     def revoke(self, device_id: str) -> bool:
         with self._transaction() as db:
             return db.execute("DELETE FROM devices WHERE id = ?", (device_id,)).rowcount > 0
+
+    # Holds.
+
+    def hold(self, device: Device) -> None:
+        if device.key is None:
+            return
+        with self._transaction() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES (?, ?, ?, ?, ?)",
+                (device.id, device.user, device.device, device.key, utc()),
+            )
+
+    def holds(self) -> list[Hold]:
+        with self._lock:
+            rows = self._db.execute("SELECT id, user, device, key, created FROM holds ORDER BY created, id").fetchall()
+        return [Hold(str(r[0]), str(r[1]), str(r[2]), bytes(r[3]), str(r[4])) for r in rows]
+
+    def release_hold(self, hold_id: str) -> bool:
+        with self._transaction() as db:
+            return db.execute("DELETE FROM holds WHERE id = ?", (hold_id,)).rowcount > 0
+
+    def key_suspended(self, key: bytes) -> bool:
+        with self._lock:
+            found = self._db.execute(
+                "SELECT 1 FROM holds WHERE key = ? UNION SELECT 1 FROM devices WHERE key = ? AND suspended <> 0",
+                (key, key),
+            ).fetchone()
+        return found is not None
 
     # Invitations.
 

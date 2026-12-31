@@ -499,6 +499,7 @@ impl Server {
             scopes: account.scopes.clone(),
             devices: Some(i64::try_from(devices).unwrap_or(i64::MAX)),
             created: account.created.map(format_rfc3339),
+            suspension: None,
             extra: Map::new(),
         }
     }
@@ -713,6 +714,12 @@ impl Server {
         for (hash, record) in gate.auth.tokens.list().map_err(failed)? {
             if record.account == name {
                 gate.auth.tokens.revoke(&hash).map_err(failed)?;
+            }
+        }
+        // And the keys held for it (SPEC.md § 5.11).
+        for hold in gate.auth.tokens.holds().map_err(failed)? {
+            if hold.account == name {
+                gate.auth.tokens.release_hold(&hold.id).map_err(failed)?;
             }
         }
         Ok(())

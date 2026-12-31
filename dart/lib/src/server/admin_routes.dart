@@ -720,6 +720,14 @@ extension AccountAdministration on LanternServer {
       }
     }
     await _revokePairingTokensOf(name);
+    final tokens = gate.auth.tokens;
+    if (tokens case final Holds holds) {
+      for (final hold in await holds.holds()) {
+        if (hold.account == name) {
+          await holds.releaseHold(hold.id); // L-5.11-11: it ends with them
+        }
+      }
+    }
     await _forgetSaves(name);
     await _forgetAppBackups(name);
     await _forgetRequests(name);

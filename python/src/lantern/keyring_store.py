@@ -15,13 +15,14 @@ version does not know are kept when it writes again. A headless machine without 
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import threading
 from typing import Any, Protocol
 
 from lantern._base import SCHEMA, JSONObject, JSONValue, LanternError
-from lantern.pinning import ServerRecord
+from lantern.pinning import KeptKey, ServerRecord
 from lantern.store import NewerOnDisk
 
 __all__ = ["KeyringServerStore", "StoreUnavailable"]
@@ -29,6 +30,7 @@ __all__ = ["KeyringServerStore", "StoreUnavailable"]
 SERVICE = "lantern-protocol"
 INDEX = "index"
 PREFIX = "server:"
+KEY_PREFIX = "key:"
 
 
 class StoreUnavailable(LanternError):
@@ -112,9 +114,33 @@ class KeyringServerStore:
         found = [ServerRecord.from_json(d.get("server") if d else None) for d in docs]
         return [r for r in found if r is not None]
 
+    def kept_key(self, uid: str) -> KeptKey | None:
+        with self._lock:
+            kept = self._get(KEY_PREFIX + uid)
+        return KeptKey.of(self.server(uid)) or KeptKey.from_json(kept.get("device_key") if kept else None)
+
+    def _keep_key(self, uid: str) -> None:
+        doc = self._get(PREFIX + uid)
+        former = KeptKey.of(ServerRecord.from_json(doc.get("server") if doc else None))
+        if former is not None:
+            # An entry of a newer schema is left as it is (§ 3.2): the token is erased all the same
+            with contextlib.suppress(NewerOnDisk):
+                self._put(KEY_PREFIX + uid, {"schema": SCHEMA, "device_key": former.to_json()})
+
+    def _delete(self, name: str) -> None:
+        try:
+            self._keyring.delete_password(self.service, name)
+        except Exception as e:
+            if type(e).__name__ != "PasswordDeleteError":
+                raise StoreUnavailable(f"the keyring refused to forget the entry: {e}") from e
+
     def save(self, record: ServerRecord) -> None:
         value: JSONValue = record.to_json()
         with self._lock:
+            if record.key is None:
+                self._keep_key(record.uid)
+            elif self._get(KEY_PREFIX + record.uid) is not None:
+                self._delete(KEY_PREFIX + record.uid)
             self._put(PREFIX + record.uid, {"schema": SCHEMA, "server": value})
             uids = self._uids()
             if record.uid not in uids:
@@ -122,11 +148,8 @@ class KeyringServerStore:
 
     def forget(self, uid: str) -> None:
         with self._lock:
+            self._keep_key(uid)
             uids = self._uids()
             if uid in uids:
                 self._put(INDEX, {"schema": SCHEMA, "uids": [u for u in uids if u != uid]})
-            try:
-                self._keyring.delete_password(self.service, PREFIX + uid)
-            except Exception as e:
-                if type(e).__name__ != "PasswordDeleteError":
-                    raise StoreUnavailable(f"the keyring refused to forget the entry: {e}") from e
+            self._delete(PREFIX + uid)

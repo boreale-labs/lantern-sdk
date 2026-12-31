@@ -2017,6 +2017,7 @@ final class AdminUser {
   final String state;
   final List<String> scopes;
   final int? devices;
+  final Suspension? suspension;
   final String? created;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
@@ -2027,11 +2028,12 @@ final class AdminUser {
     required this.state,
     required this.scopes,
     this.devices,
+    this.suspension,
     this.created,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'name', 'state', 'scopes', 'devices', 'created'};
+  static const Set<String> keys = <String>{'schema', 'name', 'state', 'scopes', 'devices', 'suspension', 'created'};
 
   factory AdminUser.fromJson(Object? data, [String where = 'AdminUser']) {
     final o = asObject(data, where);
@@ -2041,6 +2043,7 @@ final class AdminUser {
       state: req<String>(o, 'state', where, asString),
       scopes: req<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
       devices: opt<int>(o, 'devices', where, asInt),
+      suspension: opt<Suspension>(o, 'suspension', where, Suspension.fromJson),
       created: opt<String>(o, 'created', where, asString),
       extra: extras(o, keys),
     );
@@ -2063,9 +2066,67 @@ final class AdminUser {
     if (f4 != null) {
       out['devices'] = f4;
     }
-    final f5 = created;
+    final f5 = suspension;
     if (f5 != null) {
-      out['created'] = f5;
+      out['suspension'] = f5.toJson();
+    }
+    final f6 = created;
+    if (f6 != null) {
+      out['created'] = f6;
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// Why an access is suspended and until when (SPEC.md § 5.11).
+///
+/// From `common.json#/$defs/suspension`.
+final class Suspension {
+  final String of;
+  final String? reason;
+  final String? language;
+  final String? until;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const Suspension({
+    required this.of,
+    this.reason,
+    this.language,
+    this.until,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'of', 'reason', 'language', 'until'};
+
+  factory Suspension.fromJson(Object? data, [String where = 'Suspension']) {
+    final o = asObject(data, where);
+    return Suspension(
+      of: req<String>(o, 'of', where, asString),
+      reason: opt<String>(o, 'reason', where, asString),
+      language: opt<String>(o, 'language', where, asString),
+      until: opt<String>(o, 'until', where, asString),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = of;
+    out['of'] = f0;
+    final f1 = reason;
+    if (f1 != null) {
+      out['reason'] = f1;
+    }
+    final f2 = language;
+    if (f2 != null) {
+      out['language'] = f2;
+    }
+    final f3 = until;
+    if (f3 != null) {
+      out['until'] = f3;
     }
     out.addAll(extra);
     return out;
@@ -2124,13 +2185,14 @@ final class AdminUserCreate {
   }
 }
 
-/// PATCH \<base\>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.
+/// PATCH \<base\>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.
 ///
 /// From `admin-user-update`.
 final class AdminUserUpdate {
   final int? schema;
   final String? state;
   final List<String>? scopes;
+  final AdminUserUpdateSuspension? suspension;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -2138,10 +2200,11 @@ final class AdminUserUpdate {
     this.schema,
     this.state,
     this.scopes,
+    this.suspension,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'schema', 'state', 'scopes'};
+  static const Set<String> keys = <String>{'schema', 'state', 'scopes', 'suspension'};
 
   factory AdminUserUpdate.fromJson(Object? data, [String where = 'AdminUserUpdate']) {
     final o = asObject(data, where);
@@ -2149,6 +2212,7 @@ final class AdminUserUpdate {
       schema: opt<int>(o, 'schema', where, asInt),
       state: opt<String>(o, 'state', where, asString),
       scopes: opt<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
+      suspension: opt<AdminUserUpdateSuspension>(o, 'suspension', where, AdminUserUpdateSuspension.fromJson),
       extra: extras(o, keys),
     );
   }
@@ -2167,6 +2231,66 @@ final class AdminUserUpdate {
     final f2 = scopes;
     if (f2 != null) {
       out['scopes'] = [for (final e28 in f2) e28];
+    }
+    final f3 = suspension;
+    if (f3 != null) {
+      out['suspension'] = f3.toJson();
+    }
+    out.addAll(extra);
+    return out;
+  }
+}
+
+/// With state frozen (SPEC.md § 5.11).
+///
+/// From `admin-user-update/suspension`.
+final class AdminUserUpdateSuspension {
+  final String? reason;
+  final String? language;
+  final String? until;
+  final bool? messages;
+  /// The fields this version does not know, kept (SPEC.md § 3.2).
+  final Map<String, Object?> extra;
+
+  const AdminUserUpdateSuspension({
+    this.reason,
+    this.language,
+    this.until,
+    this.messages,
+    this.extra = const <String, Object?>{},
+  });
+
+  static const Set<String> keys = <String>{'reason', 'language', 'until', 'messages'};
+
+  factory AdminUserUpdateSuspension.fromJson(Object? data, [String where = 'AdminUserUpdateSuspension']) {
+    final o = asObject(data, where);
+    return AdminUserUpdateSuspension(
+      reason: opt<String>(o, 'reason', where, asString),
+      language: opt<String>(o, 'language', where, asString),
+      until: opt<String>(o, 'until', where, asString),
+      messages: opt<bool>(o, 'messages', where, asBool),
+      extra: extras(o, keys),
+    );
+  }
+
+  /// The document as JSON, with the fields it did not know.
+  Map<String, Object?> toJson() {
+    final out = <String, Object?>{};
+    final f0 = reason;
+    if (f0 != null) {
+      out['reason'] = f0;
+    }
+    final f1 = language;
+    if (f1 != null) {
+      out['language'] = f1;
+    }
+    final f2 = until;
+    if (f2 != null) {
+      out['until'] = f2;
+    }
+    final f3 = messages;
+    if (f3 != null) {
+      out['messages'] = f3;
     }
     out.addAll(extra);
     return out;
@@ -3820,6 +3944,7 @@ final class Account {
   final List<String> scopes;
   final bool? bound;
   final RatingCap? ratingCap;
+  final Suspension? suspension;
   /// The fields this version does not know, kept (SPEC.md § 3.2).
   final Map<String, Object?> extra;
 
@@ -3829,10 +3954,11 @@ final class Account {
     required this.scopes,
     this.bound,
     this.ratingCap,
+    this.suspension,
     this.extra = const <String, Object?>{},
   });
 
-  static const Set<String> keys = <String>{'name', 'state', 'scopes', 'bound', 'rating_cap'};
+  static const Set<String> keys = <String>{'name', 'state', 'scopes', 'bound', 'rating_cap', 'suspension'};
 
   factory Account.fromJson(Object? data, [String where = 'Account']) {
     final o = asObject(data, where);
@@ -3842,6 +3968,7 @@ final class Account {
       scopes: req<List<String>>(o, 'scopes', where, (v, w) => asList<String>(v, w, asString)),
       bound: opt<bool>(o, 'bound', where, asBool),
       ratingCap: opt<RatingCap>(o, 'rating_cap', where, RatingCap.fromJson),
+      suspension: opt<Suspension>(o, 'suspension', where, Suspension.fromJson),
       extra: extras(o, keys),
     );
   }
@@ -3864,6 +3991,10 @@ final class Account {
     final f4 = ratingCap;
     if (f4 != null) {
       out['rating_cap'] = f4.toJson();
+    }
+    final f5 = suspension;
+    if (f5 != null) {
+      out['suspension'] = f5.toJson();
     }
     out.addAll(extra);
     return out;

@@ -20,6 +20,7 @@ extern "C" {
 /* Every type a document holds: opaque, read through the functions below. */
 typedef struct lantern_handshake_software lantern_handshake_software;
 typedef struct lantern_rating_cap lantern_rating_cap;
+typedef struct lantern_handshake_account_suspension lantern_handshake_account_suspension;
 typedef struct lantern_handshake_account lantern_handshake_account;
 typedef struct lantern_handshake_features lantern_handshake_features;
 typedef struct lantern_handshake_limits lantern_handshake_limits;
@@ -88,6 +89,7 @@ typedef struct lantern_pairing_token lantern_pairing_token;
 typedef struct lantern_upload_session lantern_upload_session;
 typedef struct lantern_title_request lantern_title_request;
 typedef struct lantern_title_requests lantern_title_requests;
+typedef struct lantern_admin_user_suspension lantern_admin_user_suspension;
 typedef struct lantern_admin_user lantern_admin_user;
 typedef struct lantern_admin_users lantern_admin_users;
 typedef struct lantern_client_app lantern_client_app;
@@ -163,6 +165,12 @@ LANTERN_API lantern_str lantern_rating_cap_get_system(const lantern_rating_cap* 
 LANTERN_API lantern_str lantern_rating_cap_get_rating(const lantern_rating_cap* value);
 LANTERN_API lantern_str lantern_rating_cap_get_unrated(const lantern_rating_cap* value);
 
+/* HandshakeAccountSuspension: Why an access is suspended and until when. */
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_of(const lantern_handshake_account_suspension* value);
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_reason(const lantern_handshake_account_suspension* value);
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_language(const lantern_handshake_account_suspension* value);
+LANTERN_API lantern_str lantern_handshake_account_suspension_get_until(const lantern_handshake_account_suspension* value);
+
 /* HandshakeAccount. */
 LANTERN_API lantern_str lantern_handshake_account_get_name(const lantern_handshake_account* value);
 LANTERN_API lantern_str lantern_handshake_account_get_state(const lantern_handshake_account* value);
@@ -170,6 +178,7 @@ LANTERN_API size_t lantern_handshake_account_get_scopes_count(const lantern_hand
 LANTERN_API lantern_str lantern_handshake_account_get_scopes_at(const lantern_handshake_account* value, size_t index);
 LANTERN_API bool lantern_handshake_account_get_bound(const lantern_handshake_account* value, bool* out);
 LANTERN_API const lantern_rating_cap* lantern_handshake_account_get_rating_cap(const lantern_handshake_account* value);
+LANTERN_API const lantern_handshake_account_suspension* lantern_handshake_account_get_suspension(const lantern_handshake_account* value);
 
 /* HandshakeFeatures: Per family, the schema the server writes for it, or 0 when not offered to this caller. */
 LANTERN_API bool lantern_handshake_features_get_library(const lantern_handshake_features* value, uint64_t* out);
@@ -758,12 +767,20 @@ LANTERN_API lantern_str lantern_title_request_get_user(const lantern_title_reque
 LANTERN_API size_t lantern_title_requests_get_requests_count(const lantern_title_requests* value);
 LANTERN_API const lantern_title_request* lantern_title_requests_get_requests_at(const lantern_title_requests* value, size_t index);
 
+/* AdminUserSuspension: Why an access is suspended and until when. */
+LANTERN_API lantern_str lantern_admin_user_suspension_get_of(const lantern_admin_user_suspension* value);
+LANTERN_API lantern_str lantern_admin_user_suspension_get_reason(const lantern_admin_user_suspension* value);
+LANTERN_API lantern_str lantern_admin_user_suspension_get_language(const lantern_admin_user_suspension* value);
+LANTERN_API lantern_str lantern_admin_user_suspension_get_until(const lantern_admin_user_suspension* value);
+LANTERN_API bool lantern_admin_user_suspension_get_messages(const lantern_admin_user_suspension* value, bool* out);
+
 /* AdminUser: An account, as the administration API shows it. */
 LANTERN_API lantern_str lantern_admin_user_get_name(const lantern_admin_user* value);
 LANTERN_API lantern_str lantern_admin_user_get_state(const lantern_admin_user* value);
 LANTERN_API size_t lantern_admin_user_get_scopes_count(const lantern_admin_user* value);
 LANTERN_API lantern_str lantern_admin_user_get_scopes_at(const lantern_admin_user* value, size_t index);
 LANTERN_API bool lantern_admin_user_get_devices(const lantern_admin_user* value, uint64_t* out);
+LANTERN_API const lantern_admin_user_suspension* lantern_admin_user_get_suspension(const lantern_admin_user* value);
 LANTERN_API lantern_str lantern_admin_user_get_created(const lantern_admin_user* value);
 
 /* AdminUsers: GET <base>/v1/admin/users. */

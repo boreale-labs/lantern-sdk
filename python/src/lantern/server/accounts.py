@@ -185,6 +185,27 @@ class Invitation:
         return until is not None and until > (now or datetime.now(UTC)) and self.used < self.devices
 
 
+@dataclass(frozen=True)
+class Hold:
+    """The device key of a suspended device that signed out (SPEC.md § 5.11): no key held is paired again, until
+    the hold is released or its account deleted. `id` is the device's former id."""
+
+    id: str
+    user: str
+    device: str
+    key: bytes
+    created: str = field(default_factory=utc)
+
+
+def key_suspended(accounts: Accounts, key: bytes) -> bool:
+    """Whether `key` is that of a suspended device, signed out or not (L-5.11-11). A store of an app's own without
+    `key_suspended()` answers from its live devices alone."""
+    ask = getattr(accounts, "key_suspended", None)
+    if ask is not None:
+        return bool(ask(key))
+    return any(d.suspended and d.key == key for d in accounts.devices())
+
+
 class AccountError(Exception):
     """A change the store refuses: `status` (404, 409…) and why."""
 
@@ -280,6 +301,14 @@ class Accounts(Protocol):
         note: str | None = None,
     ) -> Invitation: ...
 
+    # Holds (SPEC.md § 5.11). A store of an app's own may leave them out: a suspended device that signs out is
+    # then forgotten, and pairs again as any other.
+    #
+    #     def hold(self, device: Device) -> None          keeps the key of a suspended device that signs out
+    #     def holds(self) -> Sequence[Hold]
+    #     def release_hold(self, hold_id: str) -> bool    False when there is none
+    #     def key_suspended(self, key: bytes) -> bool     a suspended device's (expired ones too), or a held one
+
     def invitations(self) -> Sequence[Invitation]:
         """The invitations that can still be redeemed."""
         ...
@@ -298,6 +327,7 @@ class MemoryAccounts:
 
     def __init__(self, users: Iterable[User] = ()) -> None:
         self._lock = threading.RLock()
+        self._holds: dict[str, Hold] = {}
         self._users: dict[str, User] = {u.name: u for u in users}
         self._devices: dict[str, Device] = {}  # by token hash
         self._invitations: dict[str, Invitation] = {}
@@ -355,6 +385,8 @@ class MemoryAccounts:
                 del self._devices[h]
             for i in [i for i, inv in self._invitations.items() if inv.user == name]:
                 del self._invitations[i]
+            for hold in [k for k, held in self._holds.items() if held.user == name]:
+                del self._holds[hold]
 
     # Devices.
 
@@ -466,6 +498,28 @@ class MemoryAccounts:
             for h in found:
                 del self._devices[h]
             return bool(found)
+
+    # Holds.
+
+    def hold(self, device: Device) -> None:
+        if device.key is None:
+            return
+        with self._lock:
+            self._holds[device.id] = Hold(device.id, device.user, device.device, device.key)
+
+    def holds(self) -> list[Hold]:
+        with self._lock:
+            return sorted(self._holds.values(), key=lambda h: (h.created, h.id))
+
+    def release_hold(self, hold_id: str) -> bool:
+        with self._lock:
+            return self._holds.pop(hold_id, None) is not None
+
+    def key_suspended(self, key: bytes) -> bool:
+        with self._lock:
+            return any(h.key == key for h in self._holds.values()) or any(
+                d.suspended and d.key == key for d in self._devices.values()
+            )
 
     # Invitations.
 

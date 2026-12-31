@@ -79,8 +79,10 @@ for (final close in [
   Deleting the account takes its devices and invitations, and cutting its scopes
   back cuts theirs, for good. `setRatingCap` gives an account a rating cap, and
   `setSuspended` holds one device back without unpairing it; one that another
-  library held back stays so. A revocation is on the disk before the call
-  returns.
+  library held back stays so. A held device that signs out leaves its key in
+  the file (`Holds`: `holds()`, `releaseHold()`), which is not paired again
+  until released or the account deleted. A revocation is on the disk before the
+  call returns.
 - **Private**: a file is made readable by its owner alone (on Windows, it takes
   the folder's rights). A link in its place is refused, or replaced in the folders
   of `FileSaves` and `FileAppBackups`, never followed.

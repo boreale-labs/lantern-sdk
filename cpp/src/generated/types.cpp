@@ -70,6 +70,44 @@ bool bind(BindContext& c, RatingCap& out)
     return true;
 }
 
+bool bind(BindContext& c, HandshakeAccountSuspension& out)
+{
+    if (!c.begin_object("HandshakeAccountSuspension"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "of")
+        {
+            if (!c.once(seen, 0, "HandshakeAccountSuspension.of") || !c.string(out.of, 4096, "HandshakeAccountSuspension.of"))
+                return false;
+        }
+        else if (key == "reason")
+        {
+            if (!c.once(seen, 1, "HandshakeAccountSuspension.reason") || !c.string(out.reason, 512, "HandshakeAccountSuspension.reason"))
+                return false;
+        }
+        else if (key == "language")
+        {
+            if (!c.once(seen, 2, "HandshakeAccountSuspension.language") || !c.string(out.language, 35, "HandshakeAccountSuspension.language"))
+                return false;
+        }
+        else if (key == "until")
+        {
+            if (!c.once(seen, 3, "HandshakeAccountSuspension.until") || !c.string(out.until, 4096, "HandshakeAccountSuspension.until"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "HandshakeAccountSuspension.of", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, HandshakeAccount& out)
 {
     if (!c.begin_object("HandshakeAccount"))
@@ -101,6 +139,11 @@ bool bind(BindContext& c, HandshakeAccount& out)
         else if (key == "rating_cap")
         {
             if (!c.once(seen, 4, "HandshakeAccount.rating_cap") || !(out.rating_cap.emplace(c.allocator()), bind(c, *out.rating_cap)))
+                return false;
+        }
+        else if (key == "suspension")
+        {
+            if (!c.once(seen, 5, "HandshakeAccount.suspension") || !(out.suspension.emplace(c.allocator()), bind(c, *out.suspension)))
                 return false;
         }
         else if (!c.skip())
@@ -3425,6 +3468,49 @@ bool bind(BindContext& c, TitleRequests& out)
     return true;
 }
 
+bool bind(BindContext& c, AdminUserSuspension& out)
+{
+    if (!c.begin_object("AdminUserSuspension"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "of")
+        {
+            if (!c.once(seen, 0, "AdminUserSuspension.of") || !c.string(out.of, 4096, "AdminUserSuspension.of"))
+                return false;
+        }
+        else if (key == "reason")
+        {
+            if (!c.once(seen, 1, "AdminUserSuspension.reason") || !c.string(out.reason, 512, "AdminUserSuspension.reason"))
+                return false;
+        }
+        else if (key == "language")
+        {
+            if (!c.once(seen, 2, "AdminUserSuspension.language") || !c.string(out.language, 35, "AdminUserSuspension.language"))
+                return false;
+        }
+        else if (key == "until")
+        {
+            if (!c.once(seen, 3, "AdminUserSuspension.until") || !c.string(out.until, 4096, "AdminUserSuspension.until"))
+                return false;
+        }
+        else if (key == "messages")
+        {
+            if (!c.once(seen, 4, "AdminUserSuspension.messages") || !c.boolean(out.messages, "AdminUserSuspension.messages"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "AdminUserSuspension.of", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, AdminUser& out)
 {
     if (!c.begin_object("AdminUser"))
@@ -3453,9 +3539,14 @@ bool bind(BindContext& c, AdminUser& out)
             if (!c.once(seen, 3, "AdminUser.devices") || !c.u64(out.devices, 0U, 4294967295U, "AdminUser.devices"))
                 return false;
         }
+        else if (key == "suspension")
+        {
+            if (!c.once(seen, 4, "AdminUser.suspension") || !(out.suspension.emplace(c.allocator()), bind(c, *out.suspension)))
+                return false;
+        }
         else if (key == "created")
         {
-            if (!c.once(seen, 4, "AdminUser.created") || !c.string(out.created, 4096, "AdminUser.created"))
+            if (!c.once(seen, 5, "AdminUser.created") || !c.string(out.created, 4096, "AdminUser.created"))
                 return false;
         }
         else if (!c.skip())
@@ -6452,6 +6543,42 @@ bool bind(BindContext& c, AdminUserCreate& out)
     return true;
 }
 
+bool bind(BindContext& c, AdminUserUpdateSuspension& out)
+{
+    if (!c.begin_object("AdminUserUpdateSuspension"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "reason")
+        {
+            if (!c.once(seen, 0, "AdminUserUpdateSuspension.reason") || !c.string(out.reason, 512, "AdminUserUpdateSuspension.reason"))
+                return false;
+        }
+        else if (key == "language")
+        {
+            if (!c.once(seen, 1, "AdminUserUpdateSuspension.language") || !c.string(out.language, 35, "AdminUserUpdateSuspension.language"))
+                return false;
+        }
+        else if (key == "until")
+        {
+            if (!c.once(seen, 2, "AdminUserUpdateSuspension.until") || !c.string(out.until, 4096, "AdminUserUpdateSuspension.until"))
+                return false;
+        }
+        else if (key == "messages")
+        {
+            if (!c.once(seen, 3, "AdminUserUpdateSuspension.messages") || !c.boolean(out.messages, "AdminUserUpdateSuspension.messages"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    return true;
+}
+
 bool bind(BindContext& c, AdminUserUpdate& out)
 {
     if (!c.begin_object("AdminUserUpdate"))
@@ -6468,6 +6595,11 @@ bool bind(BindContext& c, AdminUserUpdate& out)
         else if (key == "scopes")
         {
             if (!c.once(seen, 1, "AdminUserUpdate.scopes") || !(out.scopes.emplace(c.allocator()), c.strings(*out.scopes, SIZE_MAX, 4096, "AdminUserUpdate.scopes")))
+                return false;
+        }
+        else if (key == "suspension")
+        {
+            if (!c.once(seen, 2, "AdminUserUpdate.suspension") || !(out.suspension.emplace(c.allocator()), bind(c, *out.suspension)))
                 return false;
         }
         else if (!c.skip())
@@ -7952,6 +8084,32 @@ void write(json::Writer& w, const AdminUserCreate& value)
     w.end_object();
 }
 
+void write(json::Writer& w, const AdminUserUpdateSuspension& value)
+{
+    w.begin_object();
+    if (!value.reason.empty())
+    {
+        w.key("reason");
+        w.string(value.reason);
+    }
+    if (!value.language.empty())
+    {
+        w.key("language");
+        w.string(value.language);
+    }
+    if (!value.until.empty())
+    {
+        w.key("until");
+        w.string(value.until);
+    }
+    if (value.messages)
+    {
+        w.key("messages");
+        w.boolean(*value.messages);
+    }
+    w.end_object();
+}
+
 void write(json::Writer& w, const AdminUserUpdate& value)
 {
     w.begin_object();
@@ -7971,6 +8129,11 @@ void write(json::Writer& w, const AdminUserUpdate& value)
             w.string(item);
         }
         w.end_array();
+    }
+    if (value.suspension)
+    {
+        w.key("suspension");
+        write(w, *value.suspension);
     }
     w.end_object();
 }

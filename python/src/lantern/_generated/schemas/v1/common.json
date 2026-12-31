@@ -2249,6 +2249,31 @@
       },
       "uniqueItems": true
     },
+    "suspension": {
+      "description": "Why an access is suspended and until when (SPEC.md § 5.11).",
+      "type": "object",
+      "properties": {
+        "of": {
+          "type": "string",
+          "description": "account or device; a reader reads another value as account."
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^[^\\u0000-\\u0009\\u000B-\\u001F\\u007F-\\u009F]*$"
+        },
+        "language": {
+          "$ref": "common.json#/$defs/language"
+        },
+        "until": {
+          "$ref": "common.json#/$defs/time"
+        }
+      },
+      "required": [
+        "of"
+      ]
+    },
     "admin_user": {
       "description": "An account, as the administration API shows it (SPEC.md § 5.7). No password, nor its hash.",
       "type": "object",
@@ -2267,6 +2292,20 @@
         },
         "devices": {
           "$ref": "common.json#/$defs/uint32"
+        },
+        "suspension": {
+          "allOf": [
+            {
+              "$ref": "common.json#/$defs/suspension"
+            },
+            {
+              "properties": {
+                "messages": {
+                  "type": "boolean"
+                }
+              }
+            }
+          ]
         },
         "created": {
           "$ref": "common.json#/$defs/time"

@@ -20,12 +20,14 @@ if (args.Length == 0)
 using var transport = new HttpTransport(verify: false);
 var client = new LanternClient(args[0], transport, new ClientOptions { UserAgent = "Pair/1.0" });
 
-var pairing = await client.PairAsync(args.Length > 1 ? args[1] : "My console", ["library", "saves"]);
+// A file only its owner reads. Given to the pairing too, so that pairing again sends the same device key
+using var store = new FileServerStore("servers.json");
+var pairing = await client.PairAsync(args.Length > 1 ? args[1] : "My console", ["library", "saves"], new PairOptions { Store = store });
 var key = pairing.Fingerprint ?? "(plain HTTP)";
 Console.WriteLine($"Code {pairing.Code}, key {key}");
 Console.WriteLine($"Approve it at {pairing.Verify}");
 
-// Polls until the server answers, then keeps the token and the pinned key in a file only its owner reads
-ServerRecord record = await client.WaitForPairingAsync(pairing, new FileServerStore("servers.json"));
+// Polls until the server answers, then keeps the token and the pinned key
+ServerRecord record = await client.WaitForPairingAsync(pairing, store);
 Console.WriteLine($"{record.Name}: paired, key pinned {record.Spki}");
 return 0;

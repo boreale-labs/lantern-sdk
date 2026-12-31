@@ -134,6 +134,12 @@ export abstract class AppAccount extends AppRequests {
 
   /** Revokes the caller's own token (L-5.8-6), a frozen account's too (L-5.8-7); nothing else goes. */
   async hAccountSignOut(request: ServerRequest, account: Account): Promise<ServerResponse> {
+    // A suspended device leaves its key behind, so that pairing again does not lift the suspension (L-5.11-11).
+    const accounts = this.accounts as Accounts;
+    if (accounts.hold !== undefined) {
+      const [, device] = await this.me(account);
+      if (device.suspended === true) await accounts.hold(device);
+    }
     await this.revokeDevice(account.device ?? "");
     return emptyResponse(request);
   }

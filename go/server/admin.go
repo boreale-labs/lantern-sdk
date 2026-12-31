@@ -501,6 +501,9 @@ func (s *Server) handleAdminPairing(w http.ResponseWriter, r *http.Request) *Pro
 		if errors.Is(err, ErrNoPairing) {
 			return NotFound("No such pairing waiting: approved, refused or expired.")
 		}
+		if errors.Is(err, ErrSuspendedKey) {
+			return NewProblem(409, "conflict", "This device is suspended.")
+		}
 		return s.fail(r, err)
 	}
 	return noContent(w, r)

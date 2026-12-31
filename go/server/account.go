@@ -242,6 +242,18 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) *Problem 
 	if _, p := query(r); p != nil {
 		return p
 	}
+	// A suspended device leaves its key behind, so that pairing again does not lift the suspension (L-5.11-11).
+	if keeper, ok := s.accounts.(HoldKeeper); ok {
+		_, devices, current, p := s.me(r)
+		if p != nil {
+			return p
+		}
+		if device := devices[current]; device.Suspended {
+			if err := keeper.Hold(r.Context(), device); err != nil {
+				return s.fail(r, err)
+			}
+		}
+	}
 	if _, err := s.RevokeDevice(r.Context(), callerOf(r).deviceID); err != nil {
 		return s.fail(r, err)
 	}

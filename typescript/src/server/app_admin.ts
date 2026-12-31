@@ -9,6 +9,7 @@ import {
   type Accounts,
   type Device,
   type Invitation,
+  keySuspended,
   orderedScopes,
   parseTime,
   SCOPES,
@@ -27,7 +28,7 @@ import {
   type ServerResponse,
 } from "./http.ts";
 import type { Account } from "./library.ts";
-import { type PairingDesk, slowDown } from "./pairing.ts";
+import { type PairingDesk, SuspendedKey, slowDown } from "./pairing.ts";
 
 /** The pairing and administration routes (SPEC.md § 5.2, § 5.7). */
 export abstract class AppAdmin extends AppTelemetry {
@@ -74,6 +75,9 @@ export abstract class AppAdmin extends AppTelemetry {
     if (this.telemetry !== undefined && this.telemetry.lacking(doc.agreed).length > 0)
       throw this.agreementRequired("This server only pairs a device whose user agreed to what it requires.");
     const agreed = required.filter((c) => doc.agreed?.includes(c));
+    // Before the invitation is spent (L-5.11-11).
+    if (doc.invitation !== undefined && key !== undefined && (await keySuspended(accounts, key)))
+      throw new HttpProblem(403, "account_frozen", "This device is suspended.", { title: "Account frozen" });
     let invitation: Invitation | undefined;
     if (doc.invitation !== undefined) {
       const attempts = this.attempts.wait(request.remote);
@@ -324,7 +328,12 @@ export abstract class AppAdmin extends AppTelemetry {
     if (name === undefined || (await accounts.user(name)) === undefined)
       throw badRequest(`No account named ${String(name).slice(0, 64)}.`);
     const scopes = doc.scopes === undefined ? undefined : AppAdmin.scopes(doc.scopes);
-    await desk.approve(entry, name, scopes, cap(doc.rating_cap));
+    try {
+      await desk.approve(entry, name, scopes, cap(doc.rating_cap));
+    } catch (e) {
+      if (e instanceof SuspendedKey) throw new HttpProblem(409, "conflict", e.message);
+      throw e;
+    }
     return emptyResponse(request);
   }
 

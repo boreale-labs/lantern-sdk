@@ -106,8 +106,12 @@ func (p *Pairing) read(status int, doc any) {
 
 // PairOptions of Pair.
 type PairOptions struct {
-	// Key is the device key; a new one is made when nil, unless Bearer is set.
+	// Key is the device key; when nil, unless Bearer is set, the one Store keeps for this server, else a new one.
 	Key *lantern.SigningKey
+	// Store is where the app keeps its servers. The key it keeps for this server is sent again, so that a
+	// suspension is not lifted by pairing again (SPEC.md § 5.4, § 5.11): only for the same uid, at the same origin
+	// or with the pinned key (L-5.4-17, L-5.4-18).
+	Store lantern.ServerStore
 	// Bearer asks for a token bound to no key (a server may refuse it).
 	Bearer bool
 	// Invitation is an invitation's code (SPEC.md § 5.5).
@@ -174,7 +178,7 @@ func (c *Client) Pair(ctx context.Context, device string, scopes []string, opts 
 	key := opts.Key
 	if key == nil && !opts.Bearer {
 		var err error
-		if key, err = lantern.GenerateSigningKey(); err != nil {
+		if key, err = c.deviceKeyFor(opts.Store); err != nil {
 			return nil, err
 		}
 	}
@@ -211,6 +215,23 @@ func (c *Client) Pair(ctx context.Context, device string, scopes []string, opts 
 	}
 	return &Pairing{Document: code, Key: key, SPKI: spki, PollURL: poll, Interval: time.Duration(code.Interval) * time.Second, Started: time.Now(),
 		State: "waiting"}, nil
+}
+
+// deviceKeyFor is the key to pair with after the handshake: the one store keeps for this server when it was made
+// for it, a new one otherwise, or when the kept one cannot be read.
+func (c *Client) deviceKeyFor(store lantern.ServerStore) (*lantern.SigningKey, error) {
+	if hello := c.Hello(); store != nil && hello != nil {
+		kept, err := lantern.KeptKeyOf(store, hello.UID)
+		if err != nil {
+			return nil, err
+		}
+		if kept != nil && kept.Serves(c.root+"/", c.LastSPKI()) {
+			if key, err := lantern.SigningKeyFromBase64(kept.Key); err == nil {
+				return key, nil
+			}
+		}
+	}
+	return lantern.GenerateSigningKey()
 }
 
 func dedupe(in []string) []string {

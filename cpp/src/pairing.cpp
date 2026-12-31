@@ -91,9 +91,21 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
     {
         if (random_ == nullptr)
             return fail(Category::usage, "a device key needs a RandomSource (ClientConfig::random)");
-        auto key = DeviceKey::generate(*random_);
+        std::optional<DeviceKey> key;
+        if (options.store != nullptr)
+        {
+            auto kept = kept_device_key(*options.store);
+            if (!kept)
+                return std::unexpected(kept.error());
+            key = std::move(*kept);
+        }
         if (!key)
-            return std::unexpected(key.error());
+        {
+            auto made = DeviceKey::generate(*random_);
+            if (!made)
+                return std::unexpected(made.error());
+            key.emplace(std::move(*made));
+        }
         PublicKeyInfo info(allocator_);
         info.alg.assign("ed25519");
         base64_encode(key->public_key(), info.public_key);
@@ -260,10 +272,14 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
     {
         Credentials credentials(allocator_);
         credentials.token.assign(token.token);
+        credentials.origin = origin_text_;
         if (bound)
             credentials.key = pairing.key->seed();
         if (trust_ != nullptr && trust_->mode() == ServerTrust::Mode::pinned)
             credentials.spki = trust_->pinned();
+        // A record without a key takes the place of one with: its key is kept apart (L-5.4-17)
+        if (!credentials.key)
+            keep_former_key(*store, uid);
         if (auto kept = store->store(uid, credentials); !kept)
             return std::unexpected(kept.error());
     }

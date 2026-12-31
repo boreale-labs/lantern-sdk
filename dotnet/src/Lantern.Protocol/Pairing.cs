@@ -126,8 +126,18 @@ public sealed class Pairing
 /// <summary>Options of <see cref="LanternClient.PairAsync"/>.</summary>
 public sealed record PairOptions
 {
-    /// <summary>The device key; a new one is made when <c>null</c>, unless <see cref="Bearer"/> is set.</summary>
+    /// <summary>
+    /// The device key. When <c>null</c>, unless <see cref="Bearer"/> is set, the key <see cref="Store"/> keeps for this
+    /// server is used, and a new one is made when there is none.
+    /// </summary>
     public SigningKey? Key { get; init; }
+
+    /// <summary>
+    /// Where the app keeps its servers. The key it keeps for this server is sent again, so that a suspension is not lifted
+    /// by pairing again (SPEC.md § 5.4, § 5.11): only for the same <c>uid</c>, at the same origin or with the key pinned
+    /// there (L-5.4-17, L-5.4-18). Give <see cref="LanternClient.WaitForPairingAsync"/> the same one.
+    /// </summary>
+    public IServerStore? Store { get; init; }
 
     /// <summary>Asks for a token bound to no key (a server may refuse it).</summary>
     public bool Bearer { get; init; }
@@ -182,7 +192,7 @@ public sealed partial class LanternClient
         }
 
         var agreed = AgreedFor(options.Agreed);
-        var key = options.Key ?? (options.Bearer ? null : SigningKey.Generate(_options.Entropy));
+        var key = options.Key ?? (options.Bearer ? null : await DeviceKeyAsync(options.Store, cancellationToken).ConfigureAwait(false));
         var request = new PairingRequest
         {
             Schema = Documents.Schema,
@@ -211,6 +221,29 @@ public sealed partial class LanternClient
 
         var poll = OnOriginUrl(code.Poll, "pairing poll");
         return new Pairing(code, key, spki, poll, DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>
+    /// The key to pair with: the one <paramref name="store"/> keeps for this server when it was made for it (same
+    /// <c>uid</c>, then the same origin or pinned key: L-5.4-17, L-5.4-18), a new one otherwise.
+    /// </summary>
+    private async Task<SigningKey> DeviceKeyAsync(IServerStore? store, CancellationToken cancellationToken)
+    {
+        if (store is not null && Hello is { } hello
+            && await store.GetKeptKeyAsync(hello.Uid, cancellationToken).ConfigureAwait(false) is { } kept
+            && kept.Serves(_root + "/", LastSpki))
+        {
+            try
+            {
+                return SigningKey.FromSeedBase64(kept.Key);
+            }
+            catch (DocumentException)
+            {
+                // not a seed: a new key
+            }
+        }
+
+        return SigningKey.Generate(_options.Entropy);
     }
 
     /// <summary>

@@ -23,6 +23,8 @@ type AccountStore interface {
 	server.Accounts
 	server.AccountAdmin
 	server.DeviceKeeper
+	server.HoldKeeper
+	SetSuspended(ctx context.Context, deviceID string, suspended bool) (bool, error)
 	AddToken(token, user, device string, scopes []string, opts server.IssueOptions) (*server.Device, error)
 }
 
@@ -182,6 +184,37 @@ func Accounts(t *testing.T, store AccountStore) {
 		t.Error("not revoked once")
 	}
 
+	// the key of a suspended device, held after it signs out until released (L-5.11-11)
+	held, other := []byte(strings.Repeat("h", 32)), []byte(strings.Repeat("x", 32))
+	suspended := func(key []byte) bool { return done(store.KeySuspended(ctx, key)) }
+	_, console, err := store.Issue(ctx, "lea", "console", []string{"library"}, server.IssueOptions{Key: held, Lifetime: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if suspended(held) || !done(store.SetSuspended(ctx, console.ID, true)) || done(store.SetSuspended(ctx, "d_unknown", true)) {
+		t.Error("not suspended once")
+	}
+	if !suspended(held) || suspended(other) {
+		t.Error("a suspended device's key")
+	}
+	holds := func() []server.Hold { return must[[]server.Hold](t)(store.Holds(ctx)) }
+	if err := errors.Join(store.Hold(ctx, server.Device{ID: "d_bearer", User: "lea", Name: "no key"}), store.Hold(ctx, *console)); err != nil {
+		t.Fatal(err)
+	}
+	if !done(store.Revoke(ctx, console.ID)) || !suspended(held) {
+		t.Error("not held once signed out")
+	}
+	if got := holds(); len(got) != 1 || got[0].ID != console.ID || got[0].User != "lea" || got[0].Name != "console" ||
+		!slices.Equal(got[0].Key, held) || got[0].Created.IsZero() {
+		t.Errorf("holds: %+v", got)
+	}
+	if !done(store.ReleaseHold(ctx, console.ID)) || done(store.ReleaseHold(ctx, console.ID)) || suspended(held) || len(holds()) != 0 {
+		t.Error("not released once")
+	}
+	if err := store.Hold(ctx, *console); err != nil { // its account's deletion takes it
+		t.Fatal(err)
+	}
+
 	// an account deleted takes its devices and invitations with it, and one made again has none of them
 	fourth := invite(server.Invitation{User: "lea", Expires: later, Devices: 1})
 	if !done(store.DeleteUser(ctx, "lea")) || done(store.DeleteUser(ctx, "lea")) {
@@ -192,6 +225,9 @@ func Accounts(t *testing.T, store AccountStore) {
 	}
 	if len(names("")) != 0 || device(store.DeviceOf(ctx, token)) != nil || redeem(fourth.Code) != nil {
 		t.Error("an account made again finds what was the former's")
+	}
+	if len(holds()) != 0 || suspended(held) {
+		t.Error("a deleted account's holds")
 	}
 }
 

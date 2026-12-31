@@ -104,6 +104,8 @@ struct lantern_clock final : lantern::Clock, CallbackHolder<lantern_clock_callba
     [[nodiscard]] std::int64_t unix_seconds() override;
 };
 
+// CredentialStore is an interface whose two defaults (the kept key) are overridden below
+// NOLINTNEXTLINE(misc-multiple-inheritance)
 struct lantern_credential_store final : lantern::CredentialStore, CallbackHolder<lantern_credential_callbacks>
 {
     using CallbackHolder::CallbackHolder;
@@ -112,6 +114,9 @@ struct lantern_credential_store final : lantern::CredentialStore, CallbackHolder
     [[nodiscard]] lantern::Result<void> store(
         std::string_view uid, const lantern::Credentials& credentials) override;
     [[nodiscard]] lantern::Result<void> erase(std::string_view uid) override;
+    [[nodiscard]] lantern::Result<std::optional<lantern::KeptKey>> kept_key(
+        std::string_view uid, lantern::Allocator allocator) override;
+    [[nodiscard]] lantern::Result<void> keep_key(std::string_view uid, const lantern::KeptKey& key) override;
 };
 
 struct lantern_pin_store final : lantern::KeyPinStore, CallbackHolder<lantern_pin_callbacks>
@@ -273,6 +278,12 @@ struct lantern_response
 struct lantern_credentials_sink
 {
     std::optional<lantern::Credentials>* out;
+    lantern::Allocator allocator;
+};
+
+struct lantern_kept_key_sink
+{
+    std::optional<lantern::KeptKey>* out;
     lantern::Allocator allocator;
 };
 

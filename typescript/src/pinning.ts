@@ -9,6 +9,7 @@
 import { isObject, type JSONObject } from "./base.ts";
 import type { Homebrew } from "./generated/models.ts";
 import { keyChange, keyFingerprint } from "./homebrew.ts";
+import { origin, sameOrigin } from "./http.ts";
 import type { PeerPin } from "./peers.ts";
 
 /** Where a client keeps the key it pinned per homebrew id and platform. */
@@ -112,12 +113,64 @@ export interface ServerStore {
   servers(): Promise<ServerRecord[]> | ServerRecord[];
   /** Keep `record` (a new pairing replaces the server's former one). */
   save(record: ServerRecord): Promise<void> | void;
+  /**
+   * Forget the server's token. A store keeps the device key it was bound to (`keptKey()`), for the next pairing with
+   * that server (SPEC.md § 5.4, L-5.8-8): only erasing the app's data erases it.
+   */
   forget(uid: string): Promise<void> | void;
+  /**
+   * The device key kept for the server: its record's, else the one kept when it was forgotten. Optional: a store of
+   * an app's own without it gives the key of its record alone, so it is lost with `forget()`.
+   */
+  keptKey?(uid: string): Promise<KeptKey | undefined> | KeptKey | undefined;
+}
+
+/**
+ * The device key a client made for a server, kept after the token is gone (SPEC.md § 5.4): its secret seed (`key`,
+ * base64), with the address (`url`) and the pinned key (`spki`) of the server it was made for.
+ */
+export interface KeptKey {
+  url: string;
+  key: string;
+  spki?: string;
+}
+
+/** A kept key read from a store, or undefined when it is not one. */
+export function readKeptKey(data: unknown): KeptKey | undefined {
+  if (!isObject(data)) return undefined;
+  const { url, key, spki } = data;
+  if (typeof url !== "string" || typeof key !== "string") return undefined;
+  return typeof spki === "string" ? { url, key, spki } : { url, key };
+}
+
+/** What a store keeps of `record`'s device key; undefined when the record has none. */
+export function keyOfRecord(record: ServerRecord | undefined): KeptKey | undefined {
+  return readKeptKey(record);
+}
+
+/**
+ * Whether this is the server the key was made for, reached at the same origin or with the key pinned there
+ * (L-5.4-18). The `uid` is what it was found by.
+ */
+export function keptKeyServes(kept: KeptKey, url: string, spki: string | undefined): boolean {
+  if (kept.spki !== undefined && spki !== undefined && kept.spki.toLowerCase() === spki.toLowerCase()) return true;
+  try {
+    return sameOrigin(origin(kept.url), origin(url));
+  } catch {
+    return false;
+  }
+}
+
+/** The key `store` keeps for the server of `uid`, a store without `keptKey()` answering from its record. */
+export async function keptKey(store: ServerStore, uid: string): Promise<KeptKey | undefined> {
+  if (store.keptKey !== undefined) return store.keptKey(uid);
+  return keyOfRecord(await store.server(uid));
 }
 
 /** Servers kept in memory. */
 export class MemoryServerStore implements ServerStore {
   #servers = new Map<string, ServerRecord>();
+  #keys = new Map<string, KeptKey>();
   server(uid: string): ServerRecord | undefined {
     return this.#servers.get(uid);
   }
@@ -125,10 +178,20 @@ export class MemoryServerStore implements ServerStore {
     return [...this.#servers.values()];
   }
   save(record: ServerRecord): void {
+    if (record.key !== undefined) this.#keys.delete(record.uid);
+    else this.#keep(record.uid);
     this.#servers.set(record.uid, record);
   }
   forget(uid: string): void {
+    this.#keep(uid);
     this.#servers.delete(uid);
+  }
+  keptKey(uid: string): KeptKey | undefined {
+    return keyOfRecord(this.#servers.get(uid)) ?? this.#keys.get(uid);
+  }
+  #keep(uid: string): void {
+    const former = keyOfRecord(this.#servers.get(uid));
+    if (former !== undefined) this.#keys.set(uid, former);
   }
 }
 

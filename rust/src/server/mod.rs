@@ -141,8 +141,8 @@ pub use app_backups::{
 };
 pub use asks::{GRACE, chosen, held, lacking, meets};
 pub use auth::{
-    AccountInfo, Accounts, Approver, Auth, MemoryAccounts, MemoryTokens, StoreError, TokenRecord,
-    Tokens, token_hash,
+    AccountInfo, Accounts, Approver, Auth, Hold, MemoryAccounts, MemoryTokens, StoreError,
+    TokenRecord, Tokens, token_hash,
 };
 pub use change_log::{ChangeKind, ChangeLog, LoggedChange, MemoryJournal};
 pub use discovery::Discovery;

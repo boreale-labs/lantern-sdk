@@ -215,9 +215,27 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `accountDevices` and `accountActivity` (with their `all…` forms) and
   `eraseActivity`. `updateCurrentDevice` renames this device or says which app
   it runs (`pair` says it too, `app:`). `signOut` asks the server, forgets the
-  token and the key on this client whatever the answer, and gives `false` when
-  the device may still have access: say so (L-5.8-9), and forget what the app
-  kept. The scope `messages` gives `messages`, `allMessages`, `sendMessage`,
+  token on this client whatever the answer, and gives `false` when the device
+  may still have access: say so (L-5.8-9), and forget the token the app kept.
+  Keep the device key: a suspended console is recognised when it pairs again,
+  if the app sends the same one (SPEC.md §§ 5.4, 5.11). Keep it with the
+  server's `uid` and address, as a `KeptKey`; `reusableKey` gives it back for
+  that server alone (the same `uid`, then the same origin or pinned key):
+
+  ```dart
+  final kept = KeptKey(
+    uid: client.hello!.uid,
+    url: url,
+    seed: deviceKey.seedBase64,
+    spki: client.lastSpki,
+  );
+  // signed out; later, to pair with that server again
+  final key = await client.reusableKey(kept) ??
+      await SigningKey.fromSeed(newSeed); // 32 bytes drawn at random
+  await client.pair("Lea's console", ['library'], key: key);
+  ```
+
+  Erasing the app's data erases the key. The scope `messages` gives `messages`, `allMessages`, `sendMessage`,
   `markMessagesRead` (it and every older one, on every device) and
   `removeMessage` (from the account's view alone); `newClientId` gives the
   `clientId` to keep with a draft, so that sending it again after a cut makes
@@ -856,6 +874,11 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   its app, when it last came), which must not bring back a token revoked
   meanwhile. A `TokenRecord` that is `suspended` is a device its server's owner
   holds back: it stays paired, and is answered as a frozen account's would be.
+  Its key is not paired again while that lasts, by an approval (`409`
+  `conflict`) or by an invitation (`403` `account_frozen`, the invitation not
+  spent), even after it signed out: a `Tokens` that also implements `Holds`, as
+  `MemoryTokens` does, then holds the key (`holds()`, `releaseHold()`).
+  Deleting the account, or revoking a device still paired, ends it.
   `ServerOptions.about` (`ServerAbout`: who runs the server, a text in
   one or several languages, an icon, a site, the account's page) is given to
   every caller, with or without a token: put in it only what may be public;

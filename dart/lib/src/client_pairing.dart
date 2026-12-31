@@ -5,8 +5,34 @@ part of 'client.dart';
 
 /// Pairing (SPEC.md § 5.2).
 extension ClientPairing on Client {
+  /// The key of [kept] when it was made for this server ([KeptKey.serves]),
+  /// to give [pair] again; `null` when there is none, or it is another
+  /// server's: make a new one then. The handshake is read first if need be.
+  ///
+  /// ```dart
+  /// final key = await client.reusableKey(kept) ??
+  ///     await SigningKey.fromSeed(newSeed);
+  /// ```
+  Future<SigningKey?> reusableKey(KeptKey? kept) async {
+    if (_hello == null) {
+      await handshake();
+    }
+    final uid = _hello?.uid;
+    if (kept == null ||
+        uid == null ||
+        !kept.serves(uid, '$_root/', _lastSpki)) {
+      return null;
+    }
+    try {
+      return await SigningKey.fromSeedBase64(kept.seed);
+    } on DocumentException {
+      return null;
+    }
+  }
+
   /// Starts a pairing: the device asks [scopes], with a [key] that binds the
-  /// token to it when one is given, and an [invitation]'s code when it was
+  /// token to it when one is given (the one made for this server before,
+  /// [reusableKey], when there is one), and an [invitation]'s code when it was
   /// invited. [app] is the client's own name and version, which the user sees
   /// among their devices. Show the code, then poll ([pollPairing]).
   ///

@@ -266,6 +266,8 @@ for await (const item of client.iterAccountActivity()) show(item); // downloads,
 if (!(await client.signOut()))
   // the token and the key are forgotten here whatever the answer (L-5.8-8)
   warn("This device may still have access: remove it from the server's page"); // L-5.8-9
+await store.forget(record.uid); // the store keeps the device key, and only it, for the next pairing with this server
+await client.pair("Living room", ["library"], { store }); // the same key: a suspension is not lifted by pairing again
 
 const clientId = newClientId(); // kept with the draft: after a cut, the same one again gives one message (L-5.9-8)
 await client.sendMessage("Is it coming?", {
@@ -281,7 +283,10 @@ A message's size is counted in bytes of UTF-8 (`hello.limits.message_size`), not
 `author` as plain text, open no address found in them unless the user asks, and do nothing because of what they
 say (L-5.9-21 to L-5.9-23). With the scope `admin`, `iterAdminMessages({ user })` reads the conversations and
 `sendAdminMessage(body, { clientId, user: "lea" })` (or `everyone: true`) answers; the event `message` says when to
-read again, and never holds the text. After `signOut()`, forget the server's record in your `ServerStore` too.
+read again, and never holds the text. After `signOut()`, forget the server's record in your `ServerStore` too:
+`forget()` erases the token and keeps the device key (`keptKey()`), which `pair(…, { store })` and
+`fromInvitation(…, { store })` send again to the same server: same `uid`, then the same origin or the same pinned
+key. A `ServerStore` of your own may add `keptKey()`; without it the key goes with the record.
 
 A message of the server may hold more than its text (§ 5.9): a level, a display, blocks, an image, buttons. Say what
 your app can do, and `shown` says what to draw; a part it does not know is never an error, and the text is always
@@ -1130,7 +1135,10 @@ complete ones, in memory. Every method may be async. An account has a
 device a cap of its own and a suspension (`updateDevice(id, { device, scopes,
 ratingCap, suspended })`): a token's caller holds the stricter of the two caps
 (`ratings.stricter`), and a suspended device is answered as a frozen account
-until it is lifted. Without `accounts`, an
+until it is lifted (SPEC.md § 5.11). Its key is not paired again while the suspension lasts, by an approval
+(`409`; `desk.approve()` throws `SuspendedKey`) or by an invitation (`403`), even after it signed out: the store
+then holds the key (`holds()`, `releaseHold()`; a store of your own adds `hold()`, `holds()`, `releaseHold()` and
+`keySuspended()`). Deleting the account, or the administrator revoking a device still paired, ends it. Without `accounts`, an
 `authenticate(request)` hook resolves the server's own tokens to an
 `Account` (one with a `key` is still checked for its signature).
 

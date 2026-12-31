@@ -138,14 +138,91 @@ type ServerStore interface {
 	Servers() ([]*ServerRecord, error)
 	// Save keeps a record (a new pairing replaces the server's former one).
 	Save(record *ServerRecord) error
-	// Forget removes a record.
+	// Forget forgets the server's token. A store that is a KeyKeeper keeps the device key it was bound to, for the
+	// next pairing with that server (SPEC.md § 5.4, L-5.8-8): only erasing the app's data erases it.
 	Forget(uid string) error
+}
+
+// KeyKeeper is what a ServerStore also implements to keep a server's device key after its token is forgotten
+// (SPEC.md § 5.4, L-5.4-17). The stores of this package do. Without it, KeptKeyOf gives the key of the record
+// alone, so it is lost with Forget.
+type KeyKeeper interface {
+	// KeptKey is the key of the server's record, else the one kept when the record was forgotten or replaced by
+	// one without a key; nil when there is none.
+	KeptKey(uid string) (*KeptKey, error)
+}
+
+// KeptKey is the device key a client made for a server, kept after the token is gone (SPEC.md § 5.4): its secret
+// seed (Key, base64), with the address and the pinned key (SPKI, "" without one) of the server it was made for.
+type KeptKey struct {
+	URL  string `json:"url"`
+	Key  string `json:"key"`
+	SPKI string `json:"spki,omitempty"`
+}
+
+// String does not show the key.
+func (k KeptKey) String() string { return fmt.Sprintf("KeptKey(url=%s spki=%s)", k.URL, k.SPKI) }
+
+// Serves reports whether this is the server the key was made for, reached at the same origin as url or with the key
+// pinned there, spki being that of the connection ("" without one) (L-5.4-18). The uid is what it was found by.
+func (k KeptKey) Serves(url, spki string) bool {
+	if k.SPKI != "" && strings.EqualFold(k.SPKI, spki) {
+		return true
+	}
+	a, err1 := OriginOf(k.URL)
+	b, err2 := OriginOf(url)
+	return err1 == nil && err2 == nil && a == b
+}
+
+// KeptKeyOf is the key store keeps for the server of uid; nil when there is none. A store that is not a KeyKeeper
+// gives the key of its record.
+func KeptKeyOf(store ServerStore, uid string) (*KeptKey, error) {
+	if keeper, ok := store.(KeyKeeper); ok {
+		return keeper.KeptKey(uid)
+	}
+	r, err := store.Server(uid)
+	if err != nil {
+		return nil, err
+	}
+	return keyOf(r), nil
+}
+
+// keyOf is the key of a record; nil without a record or a key.
+func keyOf(r *ServerRecord) *KeptKey {
+	if r == nil || r.Key == "" {
+		return nil
+	}
+	return &KeptKey{URL: r.URL, Key: r.Key, SPKI: r.SPKI}
 }
 
 // MemoryServerStore keeps servers in memory.
 type MemoryServerStore struct {
 	mu      sync.Mutex
 	servers map[string]*ServerRecord
+	keys    map[string]KeptKey // of the records that no longer hold theirs
+}
+
+// keep sets aside the key of the record of uid, before it is replaced or forgotten; under the lock.
+func (s *MemoryServerStore) keep(uid string) {
+	if former := keyOf(s.servers[uid]); former != nil {
+		if s.keys == nil {
+			s.keys = map[string]KeptKey{}
+		}
+		s.keys[uid] = *former
+	}
+}
+
+// KeptKey implements KeyKeeper.
+func (s *MemoryServerStore) KeptKey(uid string) (*KeptKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if k := keyOf(s.servers[uid]); k != nil {
+		return k, nil
+	}
+	if k, ok := s.keys[uid]; ok {
+		return &k, nil
+	}
+	return nil, nil
 }
 
 // Server implements ServerStore.
@@ -174,6 +251,11 @@ func (s *MemoryServerStore) Save(record *ServerRecord) error {
 	if s.servers == nil {
 		s.servers = map[string]*ServerRecord{}
 	}
+	if record.Key != "" {
+		delete(s.keys, record.UID)
+	} else {
+		s.keep(record.UID)
+	}
 	s.servers[record.UID] = record
 	return nil
 }
@@ -182,12 +264,14 @@ func (s *MemoryServerStore) Save(record *ServerRecord) error {
 func (s *MemoryServerStore) Forget(uid string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.keep(uid)
 	delete(s.servers, uid)
 	return nil
 }
 
 // FileServerStore keeps servers in a JSON file, readable by its owner alone:
-// {"schema": 1, "servers": {"<uid>": {…}}}. A file of a newer schema is read as absent and never
+// {"schema": 1, "servers": {"<uid>": {…}}, "keys": {"<uid>": {"url", "key", "spki"}}}, keys being the device keys
+// of the servers forgotten. A file of a newer schema is read as absent and never
 // written over (Save gives ErrNewerOnDisk); the keys this library does not know, the file's and
 // each record's, are kept.
 type FileServerStore struct {
@@ -261,6 +345,42 @@ func (s *FileServerStore) Servers() ([]*ServerRecord, error) {
 	return out, nil
 }
 
+// KeptKey implements KeyKeeper.
+func (s *FileServerStore) KeptKey(uid string) (*KeptKey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	servers, _, doc, err := s.records()
+	if err != nil {
+		return nil, err
+	}
+	var r ServerRecord
+	if v, ok := servers[uid]; ok && json.Unmarshal(v, &r) == nil {
+		if k := keyOf(&r); k != nil {
+			return k, nil
+		}
+	}
+	var entry map[string]any
+	if json.Unmarshal(keptKeys(doc)[uid], &entry) != nil {
+		return nil, nil
+	}
+	address, ok1 := entry["url"].(string)
+	key, ok2 := entry["key"].(string)
+	if !ok1 || !ok2 {
+		return nil, nil
+	}
+	pin, _ := entry["spki"].(string)
+	return &KeptKey{URL: address, Key: key, SPKI: pin}, nil
+}
+
+// keptKeys are the entries of the file's `keys`, never nil.
+func keptKeys(doc map[string]json.RawMessage) map[string]json.RawMessage {
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(doc["keys"], &keys) != nil || keys == nil {
+		return map[string]json.RawMessage{}
+	}
+	return keys
+}
+
 func (s *FileServerStore) update(uid string, record *ServerRecord) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -270,6 +390,18 @@ func (s *FileServerStore) update(uid string, record *ServerRecord) error {
 	}
 	if !ok {
 		return ErrNewerOnDisk
+	}
+	keys := keptKeys(doc)
+	var former ServerRecord
+	if record != nil && record.Key != "" {
+		delete(keys, uid)
+	} else if v, has := servers[uid]; has && json.Unmarshal(v, &former) == nil {
+		if k := keyOf(&former); k != nil {
+			keys[uid], _ = json.Marshal(k)
+		}
+	}
+	if _, has := doc["keys"]; has || len(keys) > 0 {
+		doc["keys"], _ = json.Marshal(keys)
 	}
 	if record == nil {
 		delete(servers, uid)

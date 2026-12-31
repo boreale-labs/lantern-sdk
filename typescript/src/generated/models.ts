@@ -846,6 +846,7 @@ export interface AdminUser {
   state: string;
   scopes: string[];
   devices?: number;
+  suspension?: Suspension;
   created?: string;
 }
 
@@ -856,8 +857,30 @@ export function readAdminUser(value: unknown, where = "AdminUser"): AdminUser {
   m.req(o, "state", where, m.str);
   m.req(o, "scopes", where, m.list(m.str));
   m.opt(o, "devices", where, m.int);
+  m.opt(o, "suspension", where, readSuspension);
   m.opt(o, "created", where, m.str);
   return o as unknown as AdminUser;
+}
+
+/**
+ * Why an access is suspended and until when (SPEC.md § 5.11).
+ *
+ * From common.json#/$defs/suspension.
+ */
+export interface Suspension {
+  of: string;
+  reason?: string;
+  language?: string;
+  until?: string;
+}
+
+export function readSuspension(value: unknown, where = "Suspension"): Suspension {
+  const o = m.obj(value, where);
+  m.req(o, "of", where, m.str);
+  m.opt(o, "reason", where, m.str);
+  m.opt(o, "language", where, m.str);
+  m.opt(o, "until", where, m.str);
+  return o as unknown as Suspension;
 }
 
 /**
@@ -882,7 +905,7 @@ export function readAdminUserCreate(value: unknown, where = "AdminUserCreate"): 
 }
 
 /**
- * PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, or its scopes.
+ * PATCH <base>/v1/admin/users/{name} (SPEC.md § 5.7): its state, with why it is suspended, or its scopes.
  *
  * From admin-user-update.
  */
@@ -890,6 +913,7 @@ export interface AdminUserUpdate {
   schema?: number;
   state?: string;
   scopes?: string[];
+  suspension?: AdminUserUpdateSuspension;
 }
 
 export function readAdminUserUpdate(value: unknown, where = "AdminUserUpdate"): AdminUserUpdate {
@@ -897,7 +921,29 @@ export function readAdminUserUpdate(value: unknown, where = "AdminUserUpdate"): 
   m.opt(o, "schema", where, m.int);
   m.opt(o, "state", where, m.str);
   m.opt(o, "scopes", where, m.list(m.str));
+  m.opt(o, "suspension", where, readAdminUserUpdateSuspension);
   return o as unknown as AdminUserUpdate;
+}
+
+/**
+ * With state frozen (SPEC.md § 5.11).
+ *
+ * From admin-user-update/suspension.
+ */
+export interface AdminUserUpdateSuspension {
+  reason?: string;
+  language?: string;
+  until?: string;
+  messages?: boolean;
+}
+
+export function readAdminUserUpdateSuspension(value: unknown, where = "AdminUserUpdateSuspension"): AdminUserUpdateSuspension {
+  const o = m.obj(value, where);
+  m.opt(o, "reason", where, m.str);
+  m.opt(o, "language", where, m.str);
+  m.opt(o, "until", where, m.str);
+  m.opt(o, "messages", where, m.bool);
+  return o as unknown as AdminUserUpdateSuspension;
 }
 
 /**
@@ -1579,6 +1625,7 @@ export interface Account {
   scopes: string[];
   bound?: boolean;
   rating_cap?: RatingCap;
+  suspension?: Suspension;
 }
 
 export function readAccount(value: unknown, where = "Account"): Account {
@@ -1588,6 +1635,7 @@ export function readAccount(value: unknown, where = "Account"): Account {
   m.req(o, "scopes", where, m.list(m.str));
   m.opt(o, "bound", where, m.bool);
   m.opt(o, "rating_cap", where, readRatingCap);
+  m.opt(o, "suspension", where, readSuspension);
   return o as unknown as Account;
 }
 

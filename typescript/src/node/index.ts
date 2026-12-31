@@ -37,7 +37,15 @@ import type { App, Package, Save } from "../generated/models.ts";
 import type { FileHashes } from "../homebrew.ts";
 import { DATAGRAM, loadJson } from "../limits.ts";
 import type { Peer } from "../peers.ts";
-import { type KeyPins, readServerRecord, type ServerRecord, type ServerStore } from "../pinning.ts";
+import {
+  type KeptKey,
+  type KeyPins,
+  keyOfRecord,
+  readKeptKey,
+  readServerRecord,
+  type ServerRecord,
+  type ServerStore,
+} from "../pinning.ts";
 import { commitPart, openPart, writeFileAtomic } from "./fsafe.ts";
 import { nodeSha256 } from "./hash.ts";
 import { families, linkLocalZones, openSocket, sendTo } from "./multicast.ts";
@@ -361,7 +369,8 @@ export async function saveDocument(
 
 /**
  * Servers kept in a JSON file, readable by its owner alone: {"schema": 1,
- * "servers": {"<uid>": {…}}}. A file of a newer schema is read as absent and
+ * "servers": {"<uid>": {…}}, "keys": {"<uid>": {"url", "key", "spki"?}}}, `keys`
+ * being the device keys of the servers forgotten. A file of a newer schema is read as absent and
  * never written over (save() throws NewerOnDisk); keys this library does not
  * know, the file's and each record's, are kept.
  */
@@ -388,13 +397,29 @@ export class FileServerStore implements ServerStore {
       .filter((r): r is ServerRecord => r !== undefined);
   }
 
+  async keptKey(uid: string): Promise<KeptKey | undefined> {
+    const doc = await loadDocument(this.path);
+    const servers = doc?.["servers"];
+    const keys = doc?.["keys"];
+    return (
+      keyOfRecord(readServerRecord(isObject(servers) ? servers[uid] : undefined)) ??
+      readKeptKey(isObject(keys) ? keys[uid] : undefined)
+    );
+  }
+
   #update(uid: string, value: ServerRecord | undefined): Promise<void> {
     const run = this.#queue.then(async () => {
-      const doc = (await loadDocument(this.path)) ?? { schema: SCHEMA, servers: {} };
+      const doc: JSONObject = (await loadDocument(this.path)) ?? { schema: SCHEMA, servers: {} };
       const servers = isObject(doc["servers"]) ? { ...(doc["servers"] as JSONObject) } : {};
+      const keys = isObject(doc["keys"]) ? { ...(doc["keys"] as JSONObject) } : {};
+      const former = keyOfRecord(readServerRecord(servers[uid]));
+      if (value?.key !== undefined) delete keys[uid];
+      else if (former !== undefined) keys[uid] = { ...former };
       if (value === undefined) delete servers[uid];
       else servers[uid] = value as unknown as JSONObject;
-      await saveDocument(this.path, { ...doc, servers });
+      const out: JSONObject = { ...doc, servers };
+      if (Object.keys(keys).length > 0 || "keys" in doc) out["keys"] = keys;
+      await saveDocument(this.path, out);
       await chmod(this.path, 0o600).catch(() => undefined);
     });
     this.#queue = run.catch(() => undefined);

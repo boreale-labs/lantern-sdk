@@ -382,8 +382,9 @@ abstract interface class Tokens {
 }
 
 /// Tokens held in memory, for tests, demos and small servers.
-final class MemoryTokens implements Tokens {
+final class MemoryTokens implements Tokens, Holds {
   final Map<String, TokenRecord> _table = <String, TokenRecord>{};
+  final Map<String, Hold> _holds = <String, Hold>{};
 
   /// Tokens held in memory.
   MemoryTokens();
@@ -403,6 +404,38 @@ final class MemoryTokens implements Tokens {
   bool revoke(String hash) => _table.remove(hash) != null;
 
   @override
+  void hold(TokenRecord device) {
+    final key = device.key;
+    if (key != null) {
+      _holds[device.id] = Hold(
+        id: device.id,
+        account: device.account,
+        device: device.device,
+        key: key,
+        created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      );
+    }
+  }
+
+  @override
+  List<Hold> holds() => _holds.values.toList()
+    ..sort((a, b) {
+      final c = a.created.compareTo(b.created);
+      return c != 0 ? c : a.id.compareTo(b.id);
+    });
+
+  @override
+  bool releaseHold(String id) => _holds.remove(id) != null;
+
+  @override
+  bool keySuspended(Uint8List key) =>
+      _holds.values.any((h) => sameBytes(h.key, key)) ||
+      _table.values.any((r) {
+        final bound = r.key;
+        return r.suspended && bound != null && sameBytes(bound, key);
+      });
+
+  @override
   TokenRecord? update(
     String hash, {
     String? device,
@@ -418,6 +451,53 @@ final class MemoryTokens implements Tokens {
             lastUsed: lastUsed,
           );
   }
+}
+
+/// The device key of a suspended device that signed out (SPEC.md § 5.11): no
+/// key held is paired again, until the hold is released or its account deleted.
+final class Hold {
+  /// The device's former id (`d_…`).
+  final String id;
+
+  /// The account it belonged to.
+  final String account;
+
+  /// The device's name.
+  final String device;
+
+  /// The 32 bytes of its device key.
+  final Uint8List key;
+
+  /// When it was held, Unix seconds.
+  final int created;
+
+  /// A hold.
+  const Hold({
+    required this.id,
+    required this.account,
+    required this.device,
+    required this.key,
+    required this.created,
+  });
+}
+
+/// What a [Tokens] also implements so that signing out does not lift a
+/// suspension (SPEC.md § 5.11, L-5.11-11). [MemoryTokens] does. Without it the
+/// server asks [Tokens.list] alone: a suspended device that signs out is then
+/// forgotten, and pairs again as any other.
+abstract interface class Holds {
+  /// Keeps the key of the suspended [device] that signs out; nothing for one
+  /// without a key.
+  FutureOr<void> hold(TokenRecord device);
+
+  /// The keys held, the oldest first.
+  FutureOr<List<Hold>> holds();
+
+  /// Releases the hold [id]; `false` when there is none.
+  FutureOr<bool> releaseHold(String id);
+
+  /// Whether [key] is held, or is that of a suspended device, expired or not.
+  FutureOr<bool> keySuspended(Uint8List key);
 }
 
 /// How a token is kept: the SHA-256 of its text, in hex.
