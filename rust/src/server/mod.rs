@@ -142,7 +142,7 @@ pub use app_backups::{
 pub use asks::{GRACE, chosen, held, lacking, meets};
 pub use auth::{
     AccountInfo, Accounts, Approver, Auth, Hold, MemoryAccounts, MemoryTokens, StoreError,
-    TokenRecord, Tokens, token_hash,
+    Suspension, TokenRecord, Tokens, token_hash,
 };
 pub use change_log::{ChangeKind, ChangeLog, LoggedChange, MemoryJournal};
 pub use discovery::Discovery;
@@ -1220,6 +1220,11 @@ impl Server {
                 scopes: caller.scopes.clone(),
                 bound: caller.name.is_some().then_some(caller.bound),
                 rating_cap: caller.rating_cap.clone(),
+                // To who it suspends alone (L-5.11-1).
+                suspension: caller
+                    .suspension
+                    .as_ref()
+                    .map(|(of, s)| admin::said_suspension(of, s)),
                 ..Account::default()
             },
             auth: self.gate.as_ref().map(|gate| HandshakeAuth {

@@ -4,12 +4,15 @@
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde_json::{Map, Value};
 
 use super::admin::{AccountAdmin, AdminError, Invitation};
-use super::auth::{AccountInfo, Accounts, Hold, StoreError, TokenRecord, Tokens};
+use super::auth::{
+    AccountInfo, Accounts, Hold, StoreError, Suspension, TokenRecord, Tokens, system_now,
+};
 use super::pairing::{same, typed};
 use super::sqlite::{SqliteFile, from_json, seconds, seconds_or_none, to_json};
-use super::time::format_rfc3339;
+use super::time::{format_rfc3339, parse_rfc3339};
 use crate::generated::models::{ClientApp, RatingCap};
 
 const SCHEMA: i64 = 2;
@@ -64,10 +67,11 @@ CREATE TABLE IF NOT EXISTS holds (
 )
 ";
 
-const USERS: &str = "SELECT name, scopes, state, created, rating_cap FROM users";
+const USERS: &str = "SELECT name, scopes, state, created, rating_cap, suspension FROM users";
 
 const DEVICES: &str = "SELECT id, user, device, scopes, created, key, rating_cap, invitation, \
-                       expires, last_used, suspended, app, token_hash FROM devices";
+                       expires, last_used, suspended, app, token_hash, suspension \
+                       FROM devices";
 
 const INVITATIONS: &str = "SELECT id, code, user, scopes, expires, devices, used, rating_cap, \
                            note, created FROM invitations";
@@ -114,7 +118,11 @@ impl SqliteAccounts {
                 db.execute_batch(HOLDS)?;
                 // A file of schema 2 from before a device had an `app`, or of another language's
                 // version that has none. Goes when all of them make it.
-                add_column(db, "devices", "app", "TEXT")
+                add_column(db, "devices", "app", "TEXT")?;
+                // The same for why an access is suspended and until when (SPEC.md § 5.11).
+                add_column(db, "users", "suspension", "TEXT")?;
+                add_column(db, "devices", "suspension", "TEXT")?;
+                add_column(db, "holds", "until", "TEXT")
             })?;
         // A token revoked or an account deleted stays so, even after a power cut.
         file.lock().execute_batch("PRAGMA synchronous = FULL")?;
@@ -136,15 +144,28 @@ impl SqliteAccounts {
     }
 
     /// Holds back the device `id` alone, or lets it go on: suspended, it may do nothing and
-    /// keeps its token; false for an unknown id.
+    /// keeps its token; false for an unknown id. It says nothing of why, and erases what a
+    /// suspension before said; [`suspend_device`](Self::suspend_device) says it.
     ///
     /// # Errors
     ///
     /// When the store fails.
     pub fn set_suspended(&self, id: &str, suspended: bool) -> Result<bool, StoreError> {
         self.changed(
-            "UPDATE devices SET suspended = ? WHERE id = ?",
+            "UPDATE devices SET suspended = ?, suspension = NULL WHERE id = ?",
             params![suspended, id],
+        )
+    }
+
+    /// Suspends the device `id` alone, saying why (SPEC.md § 5.11); false for an unknown id.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    pub fn suspend_device(&self, id: &str, suspension: &Suspension) -> Result<bool, StoreError> {
+        self.changed(
+            "UPDATE devices SET suspended = 1, suspension = ? WHERE id = ?",
+            params![suspension_text(Some(suspension))?, id],
         )
     }
 
@@ -171,6 +192,43 @@ fn state(frozen: bool) -> &'static str {
     if frozen { "frozen" } else { "active" }
 }
 
+/// A suspension as every toolkit keeps it: what says nothing is left out, `messages` is
+/// there only when `false`.
+fn suspension_text(kept: Option<&Suspension>) -> Result<Option<String>, StoreError> {
+    let Some(kept) = kept else {
+        return Ok(None);
+    };
+    let mut doc = Map::new();
+    let until = kept.until.map(format_rfc3339);
+    for (name, value) in [
+        ("reason", &kept.reason),
+        ("language", &kept.language),
+        ("until", &until),
+    ] {
+        if let Some(value) = value {
+            doc.insert(name.to_owned(), Value::from(value.as_str()));
+        }
+    }
+    if !kept.messages {
+        doc.insert("messages".to_owned(), Value::from(false));
+    }
+    Ok(Some(serde_json::to_string(&doc)?))
+}
+
+fn suspension_of_row(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<Suspension>> {
+    let doc: Option<Value> = from_json(row, at)?;
+    Ok(doc.map(|doc| {
+        let text = |name: &str| doc.get(name).and_then(Value::as_str);
+        let mut kept = Suspension::new();
+        kept.reason = text("reason").map(str::to_owned);
+        kept.language = text("language").map(str::to_owned);
+        // An end this cannot read is none: the access stays suspended.
+        kept.until = text("until").and_then(parse_rfc3339);
+        kept.messages = doc.get("messages") != Some(&Value::Bool(false));
+        kept
+    }))
+}
+
 fn account_of(row: &Row<'_>) -> rusqlite::Result<AccountInfo> {
     let state: String = row.get(2)?;
     Ok(AccountInfo {
@@ -180,6 +238,7 @@ fn account_of(row: &Row<'_>) -> rusqlite::Result<AccountInfo> {
         frozen: state != "active",
         created: seconds_or_none(row, 3)?,
         rating_cap: from_json(row, 4)?,
+        suspension: suspension_of_row(row, 5)?,
     })
 }
 
@@ -197,6 +256,7 @@ fn device_of(row: &Row<'_>) -> rusqlite::Result<TokenRecord> {
         last_used: seconds_or_none(row, 9)?,
         suspended: row.get(10)?,
         app: from_json(row, 11)?,
+        suspension: suspension_of_row(row, 13)?,
     })
 }
 
@@ -226,6 +286,26 @@ fn all_invitations(db: &Connection) -> rusqlite::Result<Vec<Invitation>> {
         .collect()
 }
 
+/// Gives the account `name` these scopes, and cuts back what its devices hold, for good.
+fn change_scopes(db: &Connection, name: &str, scopes: &[String]) -> Result<(), StoreError> {
+    db.execute(
+        "UPDATE users SET scopes = ? WHERE name = ?",
+        [&serde_json::to_string(scopes)?, name],
+    )?;
+    let devices: Vec<TokenRecord> = db
+        .prepare(&format!("{DEVICES} WHERE user = ?"))?
+        .query_map([name], device_of)?
+        .collect::<rusqlite::Result<_>>()?;
+    for mut device in devices {
+        device.scopes.retain(|scope| scopes.contains(scope));
+        db.execute(
+            "UPDATE devices SET scopes = ? WHERE id = ?",
+            [&serde_json::to_string(&device.scopes)?, &device.id],
+        )?;
+    }
+    Ok(())
+}
+
 impl Accounts for SqliteAccounts {
     fn account(&self, name: &str) -> Result<Option<AccountInfo>, StoreError> {
         Ok(account(&self.file.lock(), name)?)
@@ -236,8 +316,8 @@ impl Tokens for SqliteAccounts {
     fn insert(&self, hash: &str, record: TokenRecord) -> Result<(), StoreError> {
         self.changed(
             "INSERT OR REPLACE INTO devices (id, token_hash, user, device, scopes, created, key, \
-             rating_cap, invitation, expires, last_used, suspended, app) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             rating_cap, invitation, expires, last_used, suspended, app, suspension) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 record.id,
                 hash,
@@ -251,7 +331,8 @@ impl Tokens for SqliteAccounts {
                 record.expires.map(format_rfc3339),
                 record.last_used.map(format_rfc3339),
                 record.suspended,
-                to_json(record.app.as_ref())?
+                to_json(record.app.as_ref())?,
+                suspension_text(record.suspension.as_ref())?
             ],
         )?;
         Ok(())
@@ -307,14 +388,19 @@ impl Tokens for SqliteAccounts {
     fn hold(&self, record: &TokenRecord, when: i64) -> Result<(), StoreError> {
         if let Some(key) = &record.key {
             self.changed(
-                "INSERT OR REPLACE INTO holds (id, user, device, key, created) \
-                 VALUES (?, ?, ?, ?, ?)",
+                "INSERT OR REPLACE INTO holds (id, user, device, key, created, until) \
+                 VALUES (?, ?, ?, ?, ?, ?)",
                 params![
                     record.id,
                     record.account,
                     record.device,
                     key,
-                    format_rfc3339(when)
+                    format_rfc3339(when),
+                    record
+                        .suspension
+                        .as_ref()
+                        .and_then(|s| s.until)
+                        .map(format_rfc3339)
                 ],
             )?;
         }
@@ -323,8 +409,9 @@ impl Tokens for SqliteAccounts {
 
     fn holds(&self) -> Result<Vec<Hold>, StoreError> {
         let db = self.file.lock();
-        let mut found =
-            db.prepare("SELECT id, user, device, key, created FROM holds ORDER BY created, id")?;
+        let mut found = db.prepare(
+            "SELECT id, user, device, key, created, until FROM holds ORDER BY created, id",
+        )?;
         let holds = found.query_map([], |row| {
             Ok(Hold {
                 id: row.get(0)?,
@@ -332,6 +419,7 @@ impl Tokens for SqliteAccounts {
                 device: row.get(2)?,
                 key: row.get(3)?,
                 created: seconds(row, 4)?,
+                until: seconds_or_none(row, 5)?,
             })
         })?;
         Ok(holds.collect::<rusqlite::Result<_>>()?)
@@ -342,12 +430,25 @@ impl Tokens for SqliteAccounts {
     }
 
     fn key_suspended(&self, key: &[u8]) -> Result<bool, StoreError> {
-        Ok(self.file.lock().query_row(
-            "SELECT EXISTS (SELECT 1 FROM holds WHERE key = ?1) \
-             OR EXISTS (SELECT 1 FROM devices WHERE key = ?1 AND suspended <> 0)",
-            [key],
-            |row| row.get(0),
-        )?)
+        self.key_suspended_at(key, system_now())
+    }
+
+    fn key_suspended_at(&self, key: &[u8], now: i64) -> Result<bool, StoreError> {
+        let db = self.file.lock();
+        let holds = db
+            .prepare("SELECT until FROM holds WHERE key = ?")?
+            .query_map([key], |row| seconds_or_none(row, 0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if holds.iter().any(|until| until.is_none_or(|end| now < end)) {
+            return Ok(true);
+        }
+        let devices = db
+            .prepare("SELECT suspension FROM devices WHERE key = ? AND suspended <> 0")?
+            .query_map([key], |row| suspension_of_row(row, 0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(devices
+            .iter()
+            .any(|kept| !kept.as_ref().is_some_and(|s| s.over(now))))
     }
 }
 
@@ -393,28 +494,33 @@ impl AccountAdmin for SqliteAccounts {
     ) -> Result<Option<AccountInfo>, StoreError> {
         self.file.write(|db| {
             if let Some(frozen) = frozen {
+                // What a suspension before said goes with it (L-5.11-13).
                 db.execute(
-                    "UPDATE users SET state = ? WHERE name = ?",
+                    "UPDATE users SET state = ?, suspension = NULL WHERE name = ?",
                     [state(frozen), name],
                 )?;
             }
             if let Some(scopes) = scopes {
-                db.execute(
-                    "UPDATE users SET scopes = ? WHERE name = ?",
-                    [&serde_json::to_string(&scopes)?, name],
-                )?;
-                // What its devices hold is cut back with it, for good.
-                let devices: Vec<TokenRecord> = db
-                    .prepare(&format!("{DEVICES} WHERE user = ?"))?
-                    .query_map([name], device_of)?
-                    .collect::<rusqlite::Result<_>>()?;
-                for mut device in devices {
-                    device.scopes.retain(|scope| scopes.contains(scope));
-                    db.execute(
-                        "UPDATE devices SET scopes = ? WHERE id = ?",
-                        [&serde_json::to_string(&device.scopes)?, &device.id],
-                    )?;
-                }
+                change_scopes(db, name, &scopes)?;
+            }
+            Ok(account(db, name)?)
+        })
+    }
+
+    fn suspend_user(
+        &self,
+        name: &str,
+        scopes: Option<Vec<String>>,
+        suspension: &Suspension,
+    ) -> Result<Option<AccountInfo>, StoreError> {
+        let kept = suspension_text(Some(suspension))?;
+        self.file.write(|db| {
+            db.execute(
+                "UPDATE users SET state = ?, suspension = ? WHERE name = ?",
+                params![state(true), kept, name],
+            )?;
+            if let Some(scopes) = scopes {
+                change_scopes(db, name, &scopes)?;
             }
             Ok(account(db, name)?)
         })

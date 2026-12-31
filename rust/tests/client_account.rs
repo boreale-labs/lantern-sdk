@@ -450,3 +450,25 @@ fn messages_are_said_seen_a_hundred_at_once() {
     assert!(!client(&fake).say_seen(&ids).unwrap());
     assert!(fake.calls().iter().all(|r| r.method == "GET"));
 }
+
+#[test]
+fn a_suspended_account_says_why_and_reads_its_messages() {
+    // L-5.11-1, L-5.11-8: an `of` of a later version is kept, and nothing is refused here
+    let mut features = example("handshake")["features"].clone();
+    features["messages"] = json!(1);
+    let account = json!({"state": "frozen", "name": "lea", "scopes": ["library", "messages"],
+        "suspension": {"of": "household", "reason": "Back on Monday.", "language": "en",
+                       "until": "2999-01-01T00:00:00Z"}});
+    let fake = Fake::new(json!({"account": account, "features": features}), |_| {
+        Ok(problem(500, "internal"))
+    });
+    let mut client = client(&fake);
+    let said = client.handshake().unwrap().account;
+    let suspension = said.suspension.unwrap();
+    assert_eq!(suspension.of, "household");
+    assert_eq!(suspension.reason.as_deref(), Some("Back on Monday."));
+    assert_eq!(suspension.language.as_deref(), Some("en"));
+    assert_eq!(suspension.until.as_deref(), Some("2999-01-01T00:00:00Z"));
+    assert!(client.messages(&AdminList::default()).is_err());
+    assert!(fake.calls().iter().any(|r| r.url.ends_with("/v1/messages")));
+}

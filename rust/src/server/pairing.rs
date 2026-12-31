@@ -464,7 +464,7 @@ impl Server {
             .account(account)
             .map_err(|e| self.store_error(&Request::internal(), &e))?
             .ok_or_else(|| Problem::not_found("No such account."))?;
-        if holder.frozen {
+        if holder.frozen_at(now) {
             return Err(Problem::new(
                 403,
                 "account_frozen",
@@ -517,7 +517,7 @@ impl Server {
     fn key_suspended(&self, gate: &super::auth::Gate, key: &[u8]) -> Result<bool, Problem> {
         gate.auth
             .tokens
-            .key_suspended(key)
+            .key_suspended_at(key, self.now())
             .map_err(|e| self.store_error(&Request::internal(), &e))
     }
 
@@ -557,6 +557,7 @@ impl Server {
             app,
             last_used: None,
             suspended: false,
+            suspension: None,
         };
         let id = record.id.clone();
         gate.auth

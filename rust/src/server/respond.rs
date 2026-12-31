@@ -200,7 +200,10 @@ pub(crate) fn problem_reply(request: &Request, problem: &Problem) -> Reply {
         headers.set(name, value.as_str());
     }
     headers.set("Content-Type", "application/problem+json");
-    headers.set("Content-Language", problem.language());
+    match problem.language() {
+        "" => headers.remove("Content-Language"),
+        language => headers.set("Content-Language", language),
+    }
     headers.set("Content-Length", body.len().to_string());
     Reply {
         status: problem.status,

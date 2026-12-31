@@ -2154,6 +2154,33 @@ mod sqlite {
             } else {
                 assert_ne!(what, "accounts");
             }
+            // The accounts' columns added at an open: `_LATER = (("table", "column"), …)`.
+            if what == "accounts" {
+                let later = source.split("\n_LATER = (").nth(1).unwrap();
+                let names: Vec<&str> = later
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .collect();
+                for pair in names.chunks_exact(2) {
+                    let (table, column) = (pair[0], pair[1]);
+                    let there: bool = theirs
+                        .query_row(
+                            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?) WHERE name = ?)",
+                            [table, column],
+                            |row| row.get(0),
+                        )
+                        .unwrap();
+                    if !there {
+                        theirs
+                            .execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))
+                            .unwrap();
+                    }
+                }
+            }
             // The rankings', a tuple of statements, each on its line.
             if let Some(added) = source.split("\n_RANKINGS = (\n").nth(1) {
                 for line in added.split("\n)\n").next().unwrap().lines() {
