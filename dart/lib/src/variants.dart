@@ -191,24 +191,12 @@ final RegExp _nupForbidden = RegExp(r'[/\\:"*?<>|\x00-\x1f\x7f]');
 String _trimDotsAndSpaces(String text) =>
     text.replaceAll(RegExp(r'^[ .]+|[ .]+$'), '');
 
-/// Where a client writes a `nup` and in which parts (Annex A.1): one file
-/// `/Games/<name> [<app_id>][v<version_code>].nup`, or on FAT32 ([fat32]) a
-/// file over [nupPart] bytes in parts of at most that many bytes, `….nup.001`,
-/// `….nup.002` and so on, in order (L-A.1-2, L-A.1-4). `<name>` is [title]
-/// without the characters the file systems forbid, the spaces and dots at its
-/// ends trimmed, and cut so that every name stays under 255 bytes (`game` when
-/// nothing is left). The file is written as `<path>.part` first and renamed
-/// once its SHA-256 is checked (L-A.1-3, not in this list).
-List<NupFile> nupFiles(
-  String title,
-  String appId,
-  int versionCode,
-  int size, {
-  required bool fat32,
-}) {
-  final suffix = ' [$appId][v$versionCode].nup';
-  final split = fat32 && size > nupPart;
-  final budget = 255 - utf8.encode(suffix).length - (split ? 4 : 0);
+/// The formats a client may place for a launcher (L-A.1-7).
+const List<String> launcherFormats = <String>['nsp', 'nsz', 'xci', 'xcz'];
+
+// [title] as a file name of [budget] bytes at most (L-A.1-2): `game` when
+// nothing is left.
+String _fileName(String title, int budget) {
   final name = _trimDotsAndSpaces(
     title.replaceAll(_nupForbidden, ''),
   ).runes.toList();
@@ -217,14 +205,89 @@ List<NupFile> nupFiles(
     name.removeLast();
   }
   final clean = _trimDotsAndSpaces(String.fromCharCodes(name));
-  final base = '/Games/${clean.isEmpty ? 'game' : clean}$suffix';
+  return clean.isEmpty ? 'game' : clean;
+}
+
+// [base], or when [split] its parts: `base.001`, `.002`…, or `base/00`, `01`…
+// ([asFolder]).
+List<NupFile> _placed(String base, int size, bool split, bool asFolder) {
   if (!split) return [NupFile(base, size)];
   final parts = <NupFile>[];
   var left = size;
-  for (var n = 1; left > 0; n++) {
+  for (var n = 0; left > 0; n++) {
     final take = left < nupPart ? left : nupPart;
-    parts.add(NupFile('$base.${n.toString().padLeft(3, '0')}', take));
+    final path = asFolder
+        ? '$base/${n.toString().padLeft(2, '0')}'
+        : '$base.${(n + 1).toString().padLeft(3, '0')}';
+    parts.add(NupFile(path, take));
     left -= take;
   }
   return parts;
+}
+
+/// Where a client writes a `nup` and in which parts (Annex A.1): one file
+/// `/Games/<name> [<app_id>][v<version_code>].nup`, or on FAT32 ([fat32]) a
+/// file over [nupPart] bytes in parts of at most that many bytes, `….nup.001`,
+/// `….nup.002` and so on, in order (L-A.1-2, L-A.1-4). With [asFolder] the
+/// parts are `….nup/00`, `01` and so on, in a folder of that name, for a
+/// launcher that reads no `.001`. `<name>` is [title] without the characters
+/// the file systems forbid, the spaces and dots at its ends trimmed, and cut so
+/// that every name stays under 255 bytes (`game` when nothing is left). The
+/// file is written as `<path>.part` first (the folder itself, in that form) and
+/// renamed once its SHA-256 is checked (L-A.1-3, not in this list).
+List<NupFile> nupFiles(
+  String title,
+  String appId,
+  int versionCode,
+  int size, {
+  required bool fat32,
+  bool asFolder = false,
+}) {
+  final suffix = ' [$appId][v$versionCode].nup';
+  final split = fat32 && size > nupPart;
+  final extra = split ? (asFolder ? '.part' : '.001').length : 0;
+  final name = _fileName(title, 255 - utf8.encode(suffix).length - extra);
+  return _placed('/Games/$name$suffix', size, split, asFolder);
+}
+
+/// Whether a client may place [app] in a launcher's folder instead of
+/// installing it (Annex A.1, L-A.1-7): only where it cannot install
+/// ([canInstall] false), an `nsp`, `nsz`, `xci` or `xcz` of the first Switch
+/// with no `requires`.
+bool launcherPlaceable(App app, {required bool canInstall}) {
+  final consoles = app.consoles;
+  return !canInstall &&
+      launcherFormats.contains(app.format) &&
+      (app.requires?.isEmpty ?? true) &&
+      app.appId.startsWith('01') &&
+      (consoles == null || consoles.isEmpty || consoles.contains('switch1'));
+}
+
+/// Where a client places a package for a launcher (Annex A.1, L-A.1-8 to
+/// L-A.1-11): one file `<folder>/<name> [<app_id>][v<version_code>].<format>`,
+/// or on FAT32 a file over [nupPart] bytes in parts, `….001`, `….002` and so
+/// on, or with [asFolder] `00`, `01`… in a folder of that name, whichever the
+/// launcher reads. [folder] is the one the user agreed to, [title] the base
+/// game's, for its updates and add-ons too. What is written keeps `.part` until
+/// the SHA-256 of the whole file is checked, which these paths do not show.
+List<NupFile> launcherFiles({
+  required String folder,
+  required String title,
+  required String appId,
+  required int versionCode,
+  required String format,
+  required int size,
+  required bool fat32,
+  bool asFolder = false,
+}) {
+  final suffix = ' [$appId][v$versionCode].$format';
+  final split = fat32 && size > nupPart;
+  final extra = '.part'.length + (split && !asFolder ? '.001'.length : 0);
+  final name = _fileName(title, 255 - utf8.encode(suffix).length - extra);
+  var end = folder.length;
+  while (end > 0 && folder[end - 1] == '/') {
+    end--;
+  }
+  final base = '${folder.substring(0, end)}/$name$suffix';
+  return _placed(base, size, split, asFolder);
 }

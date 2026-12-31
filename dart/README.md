@@ -92,7 +92,9 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   - the platform profiles of Annex A (`package:lantern_protocol/profiles.dart`):
     id forms, version codes, cheat and homebrew paths; whether a client installs
     an app and which variant it prefers, and where a `nup` is placed, in which parts
-    (`nupFiles`, Annex A.1; `package:lantern_protocol/variants.dart`);
+    (`nupFiles`, `asFolder` for parts in a folder; `launcherPlaceable` and
+    `launcherFiles` for a package placed for a launcher by a client that
+    cannot install; Annex A.1; `package:lantern_protocol/variants.dart`);
     rating caps (`hiddenByCap`, `stricterCap`, SPEC.md § 5.6).
 - **Device keys and signed requests** (SPEC.md § 5.4, RFC 9421):
   `SigningKey` (from a seed the caller drew; `signRequest` gives

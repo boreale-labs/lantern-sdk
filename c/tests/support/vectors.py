@@ -853,6 +853,52 @@ def main():
                      f"nup_files_{n}, {len(case['files'])}U }},")
     lines.append("};")
     lines.append("")
+    # Annex A.1: what is placed for a launcher, and where (launcher-placement.json)
+    launcher = json.loads((vectors / "launcher-placement.json").read_text(encoding="utf-8"))
+    lines.append("typedef struct launcher_eligibility")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* app; /* its document, the fields the vectors leave out filled in */")
+    lines.append("    bool can_install;")
+    lines.append("    bool place;")
+    lines.append("} launcher_eligibility;")
+    lines.append("static const launcher_eligibility launcher_eligibilities[] = {")
+    filled = {"id": "a", "platform": "switch", "title_id": "t", "type": "game", "name": "x", "version_code": 0,
+              "size": 1, "sha256": "0" * 64, "file": "v1/blobs/sha256/" + "0" * 64}
+    for case in launcher["eligibility"]:
+        one = {"schema": 1, "items": [{**filled, **case["app"]}], "total": 1, "next": None}
+        lines.append(f"    {{ {c_string(case['name'])}, {c_string(json.dumps(one))}, "
+                     f"{'true' if case['can_install'] else 'false'}, {'true' if case['place'] else 'false'} }},")
+    lines.append("};")
+    lines.append("typedef struct launcher_case")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    const char* folder; /* NULL: a nup's parts as a folder */")
+    lines.append("    const char* title;")
+    lines.append("    const char* app_id;")
+    lines.append("    int64_t version_code;")
+    lines.append("    const char* format;")
+    lines.append("    uint64_t size;")
+    lines.append("    bool fat32;")
+    lines.append("    bool as_folder;")
+    lines.append("    const nup_file_vector* files;")
+    lines.append("    size_t file_count;")
+    lines.append("} launcher_case;")
+    placements = launcher["cases"] + launcher["nup_folder"]
+    for n, case in enumerate(placements):
+        lines.append(f"static const nup_file_vector launcher_files_{n}[] = {{")
+        for f in case["files"]:
+            lines.append(f"    {{ {c_string(f['path'])}, {int(f['size'])}ULL }},")
+        lines.append("};")
+    lines.append("static const launcher_case launcher_cases[] = {")
+    for n, case in enumerate(placements):
+        folder = c_string(case["folder"]) if "folder" in case else "NULL"
+        lines.append(f"    {{ {c_string(case['name'])}, {folder}, {c_string(case['title'])}, "
+                     f"{c_string(case['app_id'])}, {int(case['version_code'])}, {c_string(case.get('format', 'nup'))}, "
+                     f"{int(case['size'])}ULL, {'true' if case['fat32'] else 'false'}, "
+                     f"{'true' if case.get('as_folder', True) else 'false'}, launcher_files_{n}, {len(case['files'])}U }},")
+    lines.append("};")
+    lines.append("")
     # § 19.5, § 19.6: who a peer is, and the state of its connection (peer-pinning.json). The
     # fingerprints as 'a' and 'b', the vectors' two keys: the tests give keys of their own
     pinning = json.loads((vectors / "peer-pinning.json").read_text(encoding="utf-8"))

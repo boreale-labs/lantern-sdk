@@ -778,6 +778,14 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
+- **Since API 66.** `lantern_nup_folder_files_create()` gives a `nup`'s parts
+  as a folder (`….nup/00`, `01`), for a launcher that reads no `.001`. A
+  client that cannot install may place an `nsp`, `nsz`, `xci` or `xcz` of the
+  first Switch with no `requires` for a launcher:
+  `lantern_app_launcher_placeable()` says whether, and
+  `lantern_launcher_files_create()` where and in which parts, under the folder
+  the user agreed to (L-A.1-7 to L-A.1-11). Both file lists are read with the
+  `lantern_nup_files_*` functions.
 
 Version 56 of the API only added to version 55, for a fuller sheet of a game (SPEC.md § 7.1): the members `scores`,
 `popularity_score`, `popularity_trend`, `similar`, `also_on` and `credits` of `lantern_title_entry`, with

@@ -120,22 +120,72 @@ public static class Variants
     /// <summary>A file on FAT32 holds 4 GiB - 1 bytes at most (Annex A.1, L-A.1-4).</summary>
     public const long NupPart = 4_294_967_295;
 
+    /// <summary>The formats a client may place for a launcher (L-A.1-7).</summary>
+    public static IReadOnlyList<string> LauncherFormats { get; } = ["nsp", "nsz", "xci", "xcz"];
+
     /// <summary>
     /// Where a client writes a <c>nup</c> and in which parts (Annex A.1): one file
     /// <c>/Games/&lt;name&gt; [&lt;app_id&gt;][v&lt;version_code&gt;].nup</c>, or on FAT32 (<paramref name="fat32"/>) a file over
     /// <see cref="NupPart"/> bytes in parts of at most that many bytes, <c>….nup.001</c>, <c>….nup.002</c> and so on, in
-    /// order (L-A.1-2, L-A.1-4). The name is <paramref name="title"/> without the characters the file systems forbid
-    /// (<c>/ \ : " * ? &lt; &gt; |</c> and control characters), the spaces and dots at its ends trimmed, and cut so that every
-    /// name stays under 255 bytes (<c>game</c> when nothing is left). The file is written as <c>&lt;path&gt;.part</c> first and
-    /// renamed once its SHA-256 is checked (L-A.1-3, not in this list).
+    /// order (L-A.1-2, L-A.1-4). With <paramref name="asFolder"/> the parts are <c>….nup/00</c>, <c>01</c> and so on, in a
+    /// folder of that name, for a launcher that reads no <c>.001</c>. The name is <paramref name="title"/> without the
+    /// characters the file systems forbid (<c>/ \ : " * ? &lt; &gt; |</c> and control characters), the spaces and dots at its
+    /// ends trimmed, and cut so that every name stays under 255 bytes (<c>game</c> when nothing is left). The file is
+    /// written as <c>&lt;path&gt;.part</c> first (the folder itself, in that form) and renamed once its SHA-256 is checked
+    /// (L-A.1-3, not in this list).
     /// </summary>
-    public static IReadOnlyList<NupFile> NupFiles(string title, string appId, long versionCode, long size, bool fat32)
+    public static IReadOnlyList<NupFile> NupFiles(string title, string appId, long versionCode, long size, bool fat32, bool asFolder = false)
     {
         ArgumentNullException.ThrowIfNull(title);
         ArgumentNullException.ThrowIfNull(appId);
         var suffix = $" [{appId}][v{versionCode}].nup";
         var split = fat32 && size > NupPart;
-        var budget = 255 - Encoding.UTF8.GetByteCount(suffix) - (split ? 4 : 0);
+        var extra = split ? (asFolder ? ".part" : ".001").Length : 0;
+        var name = FileName(title, 255 - Encoding.UTF8.GetByteCount(suffix) - extra);
+        return Placed($"/Games/{name}{suffix}", size, split, asFolder);
+    }
+
+    /// <summary>
+    /// Whether a client may place <paramref name="app"/> in a launcher's folder instead of installing it (Annex A.1,
+    /// L-A.1-7): only where it cannot install (<paramref name="canInstall"/> false), an <c>nsp</c>, <c>nsz</c>,
+    /// <c>xci</c> or <c>xcz</c> of the first Switch with no <c>requires</c>.
+    /// </summary>
+    public static bool LauncherPlaceable(App app, bool canInstall)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+        return !canInstall
+            && LauncherFormats.Contains(app.Format)
+            && app.Requires is not { Count: > 0 }
+            && app.AppId.StartsWith("01", StringComparison.Ordinal)
+            && (app.Consoles is not { Count: > 0 } || app.Consoles.Contains("switch1"));
+    }
+
+    /// <summary>
+    /// Where a client places a package for a launcher (Annex A.1, L-A.1-8 to L-A.1-11): one file
+    /// <c>&lt;folder&gt;/&lt;name&gt; [&lt;app_id&gt;][v&lt;version_code&gt;].&lt;format&gt;</c>, or on FAT32 a file over
+    /// <see cref="NupPart"/> bytes in parts, <c>….001</c>, <c>….002</c> and so on, or with
+    /// <paramref name="asFolder"/> <c>00</c>, <c>01</c>… in a folder of that name, whichever the launcher reads.
+    /// <paramref name="folder"/> is the one the user agreed to, <paramref name="title"/> the base game's, for its
+    /// updates and add-ons too. What is written keeps <c>.part</c> until the SHA-256 of the whole file is checked,
+    /// which these paths do not show.
+    /// </summary>
+    public static IReadOnlyList<NupFile> LauncherFiles(
+        string folder, string title, string appId, long versionCode, string format, long size, bool fat32, bool asFolder = false)
+    {
+        ArgumentNullException.ThrowIfNull(folder);
+        ArgumentNullException.ThrowIfNull(title);
+        ArgumentNullException.ThrowIfNull(appId);
+        ArgumentNullException.ThrowIfNull(format);
+        var suffix = $" [{appId}][v{versionCode}].{format}";
+        var split = fat32 && size > NupPart;
+        var extra = ".part".Length + (split && !asFolder ? ".001".Length : 0);
+        var name = FileName(title, 255 - Encoding.UTF8.GetByteCount(suffix) - extra);
+        return Placed($"{folder.TrimEnd('/')}/{name}{suffix}", size, split, asFolder);
+    }
+
+    // title as a file name of budget bytes at most (L-A.1-2): "game" when nothing is left
+    private static string FileName(string title, int budget)
+    {
         var name = new List<Rune>(title.EnumerateRunes().Where(r => !IsForbiddenInName(r)));
         while (name.Count > 0 && (name[0].Value is ' ' or '.'))
         {
@@ -147,8 +197,12 @@ public static class Variants
             name.RemoveAt(name.Count - 1);
         }
 
-        var clean = name.Count == 0 ? "game" : string.Concat(name.Select(r => r.ToString()));
-        var path = $"/Games/{clean}{suffix}";
+        return name.Count == 0 ? "game" : string.Concat(name.Select(r => r.ToString()));
+    }
+
+    // path, or when split its parts: path.001, .002…, or path/00, 01… (asFolder)
+    private static List<NupFile> Placed(string path, long size, bool split, bool asFolder)
+    {
         if (!split)
         {
             return [new NupFile(path, size)];
@@ -156,10 +210,10 @@ public static class Variants
 
         var parts = new List<NupFile>();
         var left = size;
-        for (var n = 1; left > 0; n++)
+        for (var n = 0; left > 0; n++)
         {
             var take = Math.Min(left, NupPart);
-            parts.Add(new NupFile($"{path}.{n:D3}", take));
+            parts.Add(new NupFile(asFolder ? $"{path}/{n:D2}" : $"{path}.{n + 1:D3}", take));
             left -= take;
         }
 

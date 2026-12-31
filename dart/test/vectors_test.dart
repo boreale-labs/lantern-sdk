@@ -108,6 +108,59 @@ void main() {
     }
   });
 
+  test('launcher placement vectors', () {
+    // [L-A.1-4] [L-A.1-7] [L-A.1-8] [L-A.1-9] [L-A.1-11] What is placed for a
+    // launcher, and where.
+    final file = vectors('launcher-placement');
+    List<NupFile> want(Map<String, Object?> c) => [
+      for (final f in list(c['files']).map(map))
+        NupFile(f['path']! as String, f['size']! as int),
+    ];
+    for (final c in list(file['eligibility']).map(map)) {
+      final app = App.fromJson({
+        'id': 'a',
+        'platform': 'switch',
+        'title_id': 't',
+        'type': 'game',
+        'name': 'x',
+        'version_code': 0,
+        'size': 1,
+        'sha256': '0' * 64,
+        'file': 'file',
+        ...map(c['app']),
+      });
+      expect(
+        launcherPlaceable(app, canInstall: c['can_install']! as bool),
+        c['place'],
+        reason: '${c['name']}',
+      );
+    }
+    for (final c in list(file['cases']).map(map)) {
+      final got = launcherFiles(
+        folder: c['folder']! as String,
+        title: c['title']! as String,
+        appId: c['app_id']! as String,
+        versionCode: c['version_code']! as int,
+        format: c['format']! as String,
+        size: c['size']! as int,
+        fat32: c['fat32']! as bool,
+        asFolder: c['as_folder']! as bool,
+      );
+      expect(got, want(c), reason: '${c['name']}');
+    }
+    for (final c in list(file['nup_folder']).map(map)) {
+      final got = nupFiles(
+        c['title']! as String,
+        c['app_id']! as String,
+        c['version_code']! as int,
+        c['size']! as int,
+        fat32: c['fat32']! as bool,
+        asFolder: true,
+      );
+      expect(got, want(c), reason: '${c['name']}');
+    }
+  });
+
   test('app install vectors', () {
     // The vectors give an app's decisive fields only: the others are filled in
     App appOf(Object? value) =>

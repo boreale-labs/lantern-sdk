@@ -23,6 +23,8 @@ export const SWITCH_LZ4_REQUIRES: readonly string[] = ["fs-compression", "sigpat
 
 /** A file on FAT32 holds 4 GiB - 1 bytes at most (Annex A.1, L-A.1-4). */
 export const NUP_PART = 4294967295;
+/** The formats a client may place for a launcher (L-A.1-7). */
+export const LAUNCHER_FORMATS: readonly string[] = ["nsp", "nsz", "xci", "xcz"];
 
 /** What a file system forbids in a name: `/ \\ : " * ? < > |` and control characters (L-A.1-2). */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the control characters are what is taken out
@@ -122,31 +124,102 @@ export function uniqueTokens(tokens: readonly string[]): string[] {
   return [...new Set(tokens)];
 }
 
+const bytes = (text: string): number => new TextEncoder().encode(text).length;
+
+/** The spaces and dots at both ends of `text`, in one linear pass (a regex on a title of spaces backtracks). */
+function trimName(text: string): string {
+  let from = 0;
+  let to = text.length;
+  while (from < to && (text[from] === " " || text[from] === ".")) from++;
+  while (to > from && (text[to - 1] === " " || text[to - 1] === ".")) to--;
+  return text.slice(from, to);
+}
+
+/** `title` as a file name of `budget` bytes at most (L-A.1-2): `game` when nothing is left. */
+function fileName(title: string, budget: number): string {
+  let name = [...trimName(title.replace(NUP_FORBIDDEN, ""))];
+  while (name.length > 0 && bytes(name.join("")) > budget) name = name.slice(0, -1);
+  return trimName(name.join("")) || "game";
+}
+
+/** The parts of a file over {@link NUP_PART} bytes: `base.001`, `.002`…, or `base/00`, `01`… (`asFolder`). */
+function parts(base: string, size: number, asFolder: boolean): NupFile[] {
+  const files: NupFile[] = [];
+  for (let left = size, n = 0; left > 0; left -= NUP_PART, n += 1) {
+    const path = asFolder ? `${base}/${String(n).padStart(2, "0")}` : `${base}.${String(n + 1).padStart(3, "0")}`;
+    files.push({ path, size: Math.min(left, NUP_PART) });
+  }
+  return files;
+}
+
 /**
  * Where a client writes a `nup` and in which parts (Annex A.1): one file `/Games/<name> [<app_id>][v<version_code>].nup`,
  * or on FAT32 (`fat32`) a file over {@link NUP_PART} bytes in parts of at most that many bytes, `….nup.001`, `….nup.002`
- * and so on, in order (L-A.1-2, L-A.1-4). `<name>` is `title` without the characters the file systems forbid, the
- * spaces and dots at its ends trimmed, and cut so that every name stays under 255 bytes (`game` when nothing is
- * left). The file is written as `<path>.part` first and renamed once its SHA-256 is checked (L-A.1-3, not in this list).
+ * and so on, in order (L-A.1-2, L-A.1-4). With `asFolder` the parts are `….nup/00`, `01` and so on, in a folder of that
+ * name, for a launcher that reads no `.001`. `<name>` is `title` without the characters the file systems forbid, the
+ * spaces and dots at its ends trimmed, and cut so that every name stays under 255 bytes (`game` when nothing is left).
+ * The file is written as `<path>.part` first (the folder itself, in that form) and renamed once its SHA-256 is checked
+ * (L-A.1-3, not in this list).
  */
-export function nupFiles(title: string, appId: string, versionCode: number, size: number, fat32: boolean): NupFile[] {
+export function nupFiles(
+  title: string,
+  appId: string,
+  versionCode: number,
+  size: number,
+  fat32: boolean,
+  asFolder = false,
+): NupFile[] {
   const suffix = ` [${appId}][v${versionCode}].nup`;
-  const bytes = (text: string): number => new TextEncoder().encode(text).length;
-  const budget = 255 - bytes(suffix) - (fat32 && size > NUP_PART ? 4 : 0);
-  const trim = (text: string): string => {
-    // the spaces and dots at both ends, one linear pass (a regex on a title of spaces backtracks)
-    let from = 0;
-    let to = text.length;
-    while (from < to && (text[from] === " " || text[from] === ".")) from++;
-    while (to > from && (text[to - 1] === " " || text[to - 1] === ".")) to--;
-    return text.slice(from, to);
-  };
-  let name = [...trim(title.replace(NUP_FORBIDDEN, ""))];
-  while (name.length > 0 && bytes(name.join("")) > budget) name = name.slice(0, -1);
-  const base = `/Games/${trim(name.join("")) || "game"}${suffix}`;
-  if (!fat32 || size <= NUP_PART) return [{ path: base, size }];
-  const parts: NupFile[] = [];
-  for (let left = size, n = 1; left > 0; left -= NUP_PART, n += 1)
-    parts.push({ path: `${base}.${String(n).padStart(3, "0")}`, size: Math.min(left, NUP_PART) });
-  return parts;
+  const split = fat32 && size > NUP_PART;
+  const extra = split ? (asFolder ? ".part" : ".001").length : 0;
+  const base = `/Games/${fileName(title, 255 - bytes(suffix) - extra)}${suffix}`;
+  return split ? parts(base, size, asFolder) : [{ path: base, size }];
+}
+
+/**
+ * Whether a client may place `app` in a launcher's folder instead of installing it (Annex A.1, L-A.1-7): only where it
+ * cannot install (`canInstall` false), an `nsp`, `nsz`, `xci` or `xcz` of the first Switch with no `requires`.
+ */
+export function launcherPlaceable(app: VariantApp, canInstall: boolean): boolean {
+  return (
+    !canInstall &&
+    app.format !== undefined &&
+    LAUNCHER_FORMATS.includes(app.format) &&
+    !app.requires?.length &&
+    app.app_id.startsWith("01") &&
+    (!app.consoles?.length || app.consoles.includes("switch1"))
+  );
+}
+
+/** What {@link launcherFiles} places: a package, and where. */
+export interface LauncherPackage {
+  /** The folder the launcher reads, which the user agreed to (L-A.1-8). */
+  folder: string;
+  /** The title of the base game, for its updates and add-ons too (L-A.1-9). */
+  title: string;
+  appId: string;
+  versionCode: number;
+  format: string;
+  size: number;
+  /** Whether the card is in FAT32. */
+  fat32: boolean;
+  /** Whether the launcher reads a folder of parts (`00`, `01`…) rather than `.001`, `.002`… */
+  asFolder?: boolean;
+}
+
+/**
+ * Where a client places a package for a launcher (Annex A.1, L-A.1-8 to L-A.1-11): one file
+ * `<folder>/<name> [<app_id>][v<version_code>].<format>`, or on FAT32 a file over {@link NUP_PART} bytes in parts,
+ * `….001`, `….002` and so on, or with `asFolder` `00`, `01`… in a folder of that name. What is written keeps `.part`
+ * until the SHA-256 of the whole file is checked, which these paths do not show (L-A.1-10, L-A.1-11).
+ */
+export function launcherFiles(pkg: LauncherPackage): NupFile[] {
+  const { folder, title, appId, versionCode, format, size, fat32, asFolder = false } = pkg;
+  const suffix = ` [${appId}][v${versionCode}].${format}`;
+  const split = fat32 && size > NUP_PART;
+  const extra = ".part".length + (split && !asFolder ? ".001".length : 0);
+  let end = folder.length;
+  while (end > 0 && folder[end - 1] === "/") end--;
+  const base = `${folder.slice(0, end)}/${fileName(title, 255 - bytes(suffix) - extra)}${suffix}`;
+  return split ? parts(base, size, asFolder) : [{ path: base, size }];
 }

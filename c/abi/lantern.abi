@@ -265,7 +265,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 65
+define LANTERN_C_API_VERSION: 66
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -500,6 +500,7 @@ function lantern_app_include_get_app_id: lantern_str lantern_app_include_get_app
 function lantern_app_include_get_version_code: bool lantern_app_include_get_version_code(const lantern_app_include*value, uint64_t*out)
 function lantern_app_included: bool lantern_app_included(const lantern_app*app, const lantern_app*const*installed, size_t installed_count)
 function lantern_app_install_decision: lantern_status lantern_app_install_decision(const lantern_app*app, const char*const*formats, size_t formats_count, const char*const*satisfies, size_t satisfies_count, const lantern_app*const*installed, size_t installed_count, const lantern_allocator*allocator, lantern_install_decision**out, lantern_error*error)
+function lantern_app_launcher_placeable: bool lantern_app_launcher_placeable(const lantern_app*app, bool can_install)
 function lantern_app_list_at: const lantern_app*lantern_app_list_at(const lantern_app_list*list, size_t index)
 function lantern_app_list_count: size_t lantern_app_list_count(const lantern_app_list*list)
 function lantern_app_list_free: void lantern_app_list_free(lantern_app_list*list)
@@ -1090,6 +1091,7 @@ function lantern_launch_check_get_issue_count: size_t lantern_launch_check_get_i
 function lantern_launch_check_get_ready: bool lantern_launch_check_get_ready(const lantern_launch_check*check)
 function lantern_launch_check_get_unverified: bool lantern_launch_check_get_unverified(const lantern_launch_check*check)
 function lantern_launch_check_run: lantern_status lantern_launch_check_run(const lantern_port*port, lantern_data_probe*probe, const lantern_allocator*allocator, lantern_launch_check**out, lantern_error*error)
+function lantern_launcher_files_create: lantern_status lantern_launcher_files_create(const char*folder, const char*title, const char*app_id, int64_t version_code, const char*format, uint64_t size, bool fat32, bool as_folder, const lantern_allocator*allocator, lantern_nup_files**out, lantern_error*error)
 function lantern_library_create: lantern_status lantern_library_create(const lantern_library_callbacks*callbacks, const lantern_allocator*allocator, lantern_library**out, lantern_error*error)
 function lantern_library_event_free: void lantern_library_event_free(lantern_library_event*event)
 function lantern_library_event_get_families_at: lantern_str lantern_library_event_get_families_at(const lantern_library_event*event, size_t index)
@@ -1237,6 +1239,7 @@ function lantern_nup_files_free: void lantern_nup_files_free(lantern_nup_files*f
 function lantern_nup_files_get_count: size_t lantern_nup_files_get_count(const lantern_nup_files*files)
 function lantern_nup_files_get_path_at: lantern_str lantern_nup_files_get_path_at(const lantern_nup_files*files, size_t index)
 function lantern_nup_files_get_size_at: uint64_t lantern_nup_files_get_size_at(const lantern_nup_files*files, size_t index)
+function lantern_nup_folder_files_create: lantern_status lantern_nup_folder_files_create(const char*title, const char*app_id, int64_t version_code, uint64_t size, bool fat32, const lantern_allocator*allocator, lantern_nup_files**out, lantern_error*error)
 function lantern_offline_app_create: lantern_status lantern_offline_app_create(const lantern_offline_app_callbacks*callbacks, const lantern_allocator*allocator, lantern_offline_app**out, lantern_error*error)
 function lantern_offline_app_free: void lantern_offline_app_free(lantern_offline_app*app)
 function lantern_offline_erases: bool lantern_offline_erases(const lantern_error*error)

@@ -17,7 +17,7 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/chunks.json ${LANTERN_SPEC_DIR}/vectors/app-requires.json
         ${LANTERN_SPEC_DIR}/vectors/app-backups.json
         ${LANTERN_SPEC_DIR}/vectors/save-lineage.json
-        ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
+        ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/launcher-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
         ${LANTERN_SPEC_DIR}/vectors/peer-links.json
         ${LANTERN_SPEC_DIR}/vectors/min-system.json
         ${LANTERN_SPEC_DIR}/vectors/consoles.json ${LANTERN_SPEC_DIR}/vectors/server-icon.json

@@ -131,4 +131,44 @@ struct NupFile
 [[nodiscard]] Vector<NupFile> nup_files(std::string_view title, std::string_view app_id,
     std::int64_t version_code, std::uint64_t size, bool fat32, const Allocator& allocator = {});
 
+// The form of the parts of a file over `nup_part` bytes: `....001`, `....002`
+// and so on, or a folder of that name holding `00`, `01` and so on, for a
+// launcher that reads no `.001` (L-A.1-4, L-A.1-11).
+enum class PartsForm : std::uint8_t
+{
+    numbered,
+    folder,
+};
+
+// nup_files() with the form of the parts. In the folder form, what keeps the
+// `.part` suffix until it is checked is the folder.
+[[nodiscard]] Vector<NupFile> nup_files(std::string_view title, std::string_view app_id,
+    std::int64_t version_code, std::uint64_t size, bool fat32, PartsForm form,
+    const Allocator& allocator = {});
+
+// Annex A.1, L-A.1-7: whether a client may place `app` in a launcher's folder
+// instead of installing it: only where it cannot install (`can_install` false),
+// an `nsp`, `nsz`, `xci` or `xcz` of the first Switch with no `requires`.
+[[nodiscard]] bool launcher_placeable(const App& app, bool can_install) noexcept;
+
+// What launcher_files() places, and where. The views are read during the call.
+struct LauncherPackage
+{
+    std::string_view folder; // the folder the launcher reads, which the user agreed to (L-A.1-8)
+    std::string_view title;  // the base game's, for its updates and add-ons too (L-A.1-9)
+    std::string_view app_id;
+    std::int64_t version_code = 0;
+    std::string_view format;
+    std::uint64_t size = 0;
+    bool fat32         = false;               // the card is in FAT32
+    PartsForm form     = PartsForm::numbered; // as the launcher reads them
+};
+
+// Annex A.1, L-A.1-8 to L-A.1-11: where a client places a package for a
+// launcher. One file `<folder>/<name> [<app_id>][v<version_code>].<format>`, or
+// on FAT32 a file over `nup_part` bytes in parts. What is written keeps `.part`
+// until the SHA-256 of the whole file is checked, which these paths do not show.
+[[nodiscard]] Vector<NupFile> launcher_files(
+    const LauncherPackage& package, const Allocator& allocator = {});
+
 } // namespace lantern
