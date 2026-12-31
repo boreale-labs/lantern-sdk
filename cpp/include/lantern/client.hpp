@@ -76,7 +76,8 @@ class DeprecationLog
 struct ClientConfig
 {
     // The server's origin: "https://shelf.example.org" or
-    // "https://192.0.2.10:8443"; plain HTTP only on loopback (SPEC.md § 2).
+    // "https://192.0.2.10:8443"; plain HTTP only on loopback (SPEC.md § 2),
+    // or with `plain_http`.
     std::string_view origin;
     // "Name/version" (§ 2, required).
     std::string_view user_agent;
@@ -136,6 +137,16 @@ struct ClientConfig
     // transfer its user chose (L-19.8-3; Client::set_peer_links()); a peer that answers plain HTTP there is
     // refused either way, without a question (L-19.8-2).
     bool peer_links = false;
+    // § 2.6: the person typed this address and chose plain HTTP for this host
+    // and port, after the warning (plain_http_decision(), url.hpp): set it for
+    // nothing else, and never because HTTPS failed (L-2.6-10). `origin` is then
+    // "http://…" of a local network. The client checks the address of every
+    // connection (Transport::checks_addresses() is required), pairs with a
+    // device key only, never sends a token without its signature, and uses no
+    // credential that was not got at this origin. What passes can be read and
+    // changed on the way: show that the connection is not encrypted. Ignored
+    // for "https://".
+    bool plain_http = false;
 };
 
 // § 5.2: how a device asks to pair.
@@ -172,6 +183,9 @@ struct Pairing
     // its short form is shown next to the code and the QR code (§ 5.3).
     std::optional<Digest> spki;
     std::array<char, 19> fingerprint {};
+    // Over plain HTTP (§ 2.6) there is no key of the server: `fingerprint` is
+    // then the device's own, to compare with the one the server shows (L-2.6-15).
+    bool own_key = false;
     // Seconds to wait before the next poll (`interval`, more after a 429).
     std::uint32_t wait = 5;
     // `wait` as it was before a maintenance made it longer (§ 4.4), and will be again.
@@ -195,7 +209,8 @@ struct Pairing
     }
     [[nodiscard]] std::string_view fingerprint_view() const noexcept
     {
-        return spki ? std::string_view(fingerprint.data(), fingerprint.size()) : std::string_view {};
+        return spki || own_key ? std::string_view(fingerprint.data(), fingerprint.size())
+                               : std::string_view {};
     }
 };
 
@@ -391,7 +406,10 @@ class AppBackupReader; // encrypted_save.hpp
 class Client
 {
   public:
-    // Checks the configuration: an origin of HTTPS (or HTTP on loopback)
+    // Whether this client speaks plain HTTP as § 2.6 allows (ClientConfig::plain_http).
+    [[nodiscard]] bool plain_http() const noexcept { return plain_; }
+    // Checks the configuration: an origin of HTTPS (or HTTP on loopback, or of
+    // a local network with `plain_http`)
     // with no path, a User-Agent of the form Name/version, a platform name.
     [[nodiscard]] static Result<Client> create(Transport& transport, const ClientConfig& config);
 
@@ -1102,7 +1120,8 @@ class Client
     std::shared_ptr<ServerMaintenance> own_maintenance_; // what copies of this client share too
     ServerMaintenance* maintenance_ = nullptr;
     ServerLine* line_               = nullptr;
-    bool peer_links_                = false; // § 19.8, L-19.8-3
+    bool peer_links_                = false;
+    bool plain_                     = false; // § 19.8, L-19.8-3
     String accept_language_;
     void wipe_token() noexcept; // overwrites the token before it is dropped
     String token_;

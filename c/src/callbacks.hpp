@@ -226,6 +226,7 @@ class CallbackTransport final : public lantern::Transport, public CallbackHolder
     using CallbackHolder::CallbackHolder;
     [[nodiscard]] lantern::Result<void> send(
         const lantern::Request& request, lantern::ResponseHandler& handler) override;
+    [[nodiscard]] bool checks_addresses() const noexcept override { return callbacks().checks_addresses; }
 };
 
 // Any transport: the app's, or one of the library's. `destroy` frees
@@ -266,13 +267,25 @@ struct lantern_connection_check
     bool accepted                   = false;
 };
 
+// A plain HTTP connection's address (§ 2.6), judged for the call to send().
+struct lantern_address_check
+{
+    lantern::AddressCheck* check = nullptr;
+    bool accepted                = false;
+};
+
 struct lantern_response
 {
     lantern::ResponseHandler* handler = nullptr;
     // A peer over HTTPS: no answer is taken before its key was accepted
     const lantern_connection_check* check = nullptr;
+    // Plain HTTP on a local network: nor before its address was accepted
+    const lantern_address_check* address = nullptr;
 
-    [[nodiscard]] bool open() const noexcept { return check == nullptr || check->accepted; }
+    [[nodiscard]] bool open() const noexcept
+    {
+        return (check == nullptr || check->accepted) && (address == nullptr || address->accepted);
+    }
 };
 
 struct lantern_credentials_sink

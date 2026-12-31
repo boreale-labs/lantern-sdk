@@ -65,6 +65,7 @@ public static partial class Vocabulary
     public static IReadOnlyList<string> ErrorCodes { get; } = [
         "bad_request",
         "key_required",
+        "https_required",
         "unauthorized",
         "signature_required",
         "signature_invalid",

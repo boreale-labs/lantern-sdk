@@ -1188,7 +1188,7 @@ fn the_suite_passes_over_the_static_library_the_generator_writes() {
             .unwrap_or_else(|| panic!("no count in:\n{}", tail(&report, 20)));
         assert_eq!(&count[2], "0", "failed checks:\n{}", tail(&report, 60));
         assert!(
-            report.contains("Levels reached (SPEC.md § 17, draft 0.11): Lantern Static\n"),
+            report.contains("Levels reached (SPEC.md § 17, draft 0.12): Lantern Static\n"),
             "{}",
             tail(&report, 6)
         );

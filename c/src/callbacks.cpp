@@ -502,12 +502,18 @@ lantern::Result<void> CallbackTransport::send(
         std::clamp<std::int64_t>(request.patience.count(), 0, std::numeric_limits<std::uint32_t>::max()));
     out.within_ms = static_cast<std::uint32_t>(
         std::clamp<std::int64_t>(request.within.count(), 0, std::numeric_limits<std::uint32_t>::max()));
-    lantern_response response { &handler, out.check != nullptr ? out.check : out.witness };
+    lantern_address_check address { request.plain };
+    if (request.plain != nullptr)
+        out.address_check = &address;
+    lantern_response response { &handler, out.check != nullptr ? out.check : out.witness, out.address_check };
     lantern_error error         = fresh_error();
     const lantern_status status = callbacks().send(callbacks().user, &out, &response, &error);
     if (status != LANTERN_OK)
         return std::unexpected(
             callback_error(status, error, lantern::Category::transport, "the app's transport failed"));
+    if (out.address_check != nullptr && !address.accepted)
+        return lantern::fail(
+            lantern::Category::refused, "the connection's address was not accepted (SPEC.md 2.6)");
     if (!response.open())
         return lantern::fail(
             lantern::Category::refused, "the peer's certificate was not accepted (SPEC.md 19.6)");
@@ -785,6 +791,14 @@ LANTERN_API void lantern_transport_free(lantern_transport* transport)
         return;
     transport->destroy(transport->object);
     unbox(transport);
+}
+
+LANTERN_API bool lantern_address_check_accept(lantern_address_check* check, const char* address, size_t size)
+{
+    if (check == nullptr)
+        return false;
+    check->accepted = address != nullptr && check->check->accept(std::string_view(address, size));
+    return check->accepted;
 }
 
 LANTERN_API bool lantern_connection_check_accept(

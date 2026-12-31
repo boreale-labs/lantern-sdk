@@ -1260,6 +1260,30 @@ roadmap, not released), so a connection through it keeps a classical exchange
 the peer, but a recorder of that traffic could read it once a quantum computer
 exists. Where that matters, build with `LANTERN_CURL` over a recent OpenSSL.
 
+## Plain HTTP on a local network
+
+A server at home often has no certificate. SPEC.md § 2.6 lets a person choose
+plain HTTP for it, on the local network only, and the client refuses it
+otherwise. Whoever is on that network can read what passes and change what the
+device downloads and installs, so the app asks first:
+
+- `plain_http_decision(address, source, choice, signatures)` (url.hpp) says
+  `refuse`, `ask` (warn, and let the person refuse) or `connect`. `address` is
+  what the name resolved to; only an address that the person typed counts.
+  `is_local_network_address()` says which addresses are local.
+- `ClientConfig::plain_http` is set only for the host and port that the person
+  chose. The app keeps that choice and lets them withdraw it.
+- The transport must check addresses (`Transport::checks_addresses()`): the
+  libcurl and mbedTLS adapters do, before anything is sent, on every
+  connection, without a proxy. A transport of the app's own gives
+  `Request::plain` the numeric address it connects to.
+- The client then pairs with a device key only, never sends a token without its
+  signature, and uses no credential that was not got at that origin over plain
+  HTTP. `Pairing::fingerprint_view()` is the device's own key's, to compare
+  with the one the server shows.
+
+Show that such a connection is not encrypted wherever the server is shown.
+
 ## Pairing and signed requests
 
 `examples/pair_device.cpp`, in short:

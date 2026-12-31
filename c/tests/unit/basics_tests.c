@@ -73,6 +73,48 @@ static void statuses_and_codes(void)
     CHECK(lantern_code_for_status(429) == LANTERN_CODE_SLOW_DOWN);
 }
 
+static void plain_http(void)
+{
+    bool local = false;
+    CHECK(lantern_local_network_address("192.168.1.20", &local) && local);
+    CHECK(lantern_local_network_address("203.0.113.9", &local) && !local);
+    CHECK(!lantern_local_network_address("shelf.local", &local));
+    CHECK(!lantern_local_network_address(NULL, &local));
+    CHECK(lantern_plain_http_decision_of(
+              "10.0.0.7", LANTERN_ADDRESS_SOURCE_TYPED, LANTERN_PLAIN_CHOICE_NONE, true)
+        == LANTERN_PLAIN_DECISION_ASK);
+    CHECK(lantern_plain_http_decision_of(
+              "10.0.0.7", LANTERN_ADDRESS_SOURCE_TYPED, LANTERN_PLAIN_CHOICE_KEPT, true)
+        == LANTERN_PLAIN_DECISION_CONNECT);
+    CHECK(lantern_plain_http_decision_of(
+              "10.0.0.7", LANTERN_ADDRESS_SOURCE_DISCOVERY, LANTERN_PLAIN_CHOICE_KEPT, true)
+        == LANTERN_PLAIN_DECISION_REFUSE);
+    CHECK(lantern_plain_http_decision_of("10.0.0.7", 99, LANTERN_PLAIN_CHOICE_KEPT, true)
+        == LANTERN_PLAIN_DECISION_REFUSE);
+
+    /* A transport that does not check addresses makes no client of plain HTTP */
+    lantern_transport_callbacks callbacks = LANTERN_INIT(lantern_transport_callbacks);
+    callbacks.send                        = null_send;
+    lantern_transport* transport          = NULL;
+    CHECK_STATUS(lantern_transport_create(&callbacks, NULL, &transport, NULL), LANTERN_OK);
+    lantern_client_config config = LANTERN_INIT(lantern_client_config);
+    config.origin                = "http://192.168.1.20:8080";
+    config.user_agent            = "LanternTests/1.0";
+    config.transport             = transport;
+    config.plain_http            = true;
+    lantern_client* client       = NULL;
+    CHECK_STATUS(lantern_client_create(&config, &client, NULL), LANTERN_ERROR_UNSUPPORTED);
+    lantern_transport_free(transport);
+    callbacks.checks_addresses = true;
+    CHECK_STATUS(lantern_transport_create(&callbacks, NULL, &transport, NULL), LANTERN_OK);
+    config.transport = transport;
+    CHECK_STATUS(lantern_client_create(&config, &client, NULL), LANTERN_OK);
+    lantern_client_free(client);
+    config.origin = "http://203.0.113.9";
+    CHECK_STATUS(lantern_client_create(&config, &client, NULL), LANTERN_ERROR_REFUSED);
+    lantern_transport_free(transport);
+}
+
 static void errors(void)
 {
     lantern_error error;
@@ -392,6 +434,7 @@ static void null_arguments(void)
 const test_case basics_tests[] = {
     { "basics: versions", versions },
     { "basics: statuses and codes", statuses_and_codes },
+    { "basics: plain HTTP on a local network", plain_http },
     { "basics: errors, struct_size included", errors },
     { "basics: digests and fingerprints", digests },
     { "basics: strings the library makes", strings_owned },

@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 63
+#define LANTERN_C_API_VERSION 64
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -169,7 +169,9 @@ enum
     LANTERN_CODE_QUEUED = 22,
     /* 403: the server requires a choice of telemetry that this device's user did not agree to, or no longer
      * shares (§ 5.10): lantern_client_get_asks() says which; since API 59 */
-    LANTERN_CODE_AGREEMENT_REQUIRED = 23
+    LANTERN_CODE_AGREEMENT_REQUIRED = 23,
+    /* 403: the server does not take plain HTTP from here (§ 2.6); since API 64 */
+    LANTERN_CODE_HTTPS_REQUIRED = 24
 };
 /* The code's name as § 12 writes it ("account_frozen"); "" for none. */
 LANTERN_API const char* lantern_code_name(lantern_code code);
@@ -533,6 +535,16 @@ LANTERN_API bool lantern_connection_check_accept(
 LANTERN_API bool lantern_connection_check_accept_certificate(
     lantern_connection_check* check, const uint8_t* certificate_der, size_t size);
 
+/* Since API 64. What a transport asks about a plain HTTP connection to a
+ * server of a local network (§ 2.6): before it sends anything, on every
+ * connection, a kept one included, it gives the check the numeric address the
+ * connection is made to ("192.168.1.20", "fe80::1%wlan0", not necessarily
+ * NUL-terminated), and connects to that very address: true to go on, false to
+ * close it. It goes through no proxy.
+ * Lifetime: valid only inside the send() that received it. */
+typedef struct lantern_address_check lantern_address_check;
+LANTERN_API bool lantern_address_check_accept(lantern_address_check* check, const char* address, size_t size);
+
 /* One request, borrowed for the call to send(). */
 typedef struct lantern_request
 {
@@ -566,6 +578,9 @@ typedef struct lantern_request
     /* Since API 47. Give up once the whole exchange, its connection included,
      * took this long; 0 for no limit. */
     uint32_t within_ms;
+    /* Since API 64. Not NULL: plain HTTP on a local network, asked of this
+     * check. Only given to a transport that says `checks_addresses`. */
+    lantern_address_check* address_check;
 } lantern_request;
 
 /* Where a transport hands the answer as it comes: the status, each header
@@ -602,6 +617,10 @@ typedef struct lantern_transport_callbacks
      * default): no request marked so goes through this transport, and a file
      * is not read from the mirrors its grant names without an `spki`. */
     bool judges_mirrors;
+    /* Since API 64. True: send() asks lantern_request.address_check when
+     * there is one. False (the default): no client of plain HTTP on a local
+     * network is made with this transport. */
+    bool checks_addresses;
 } lantern_transport_callbacks;
 typedef struct lantern_transport lantern_transport;
 LANTERN_API lantern_status lantern_transport_create(const lantern_transport_callbacks* callbacks,
@@ -977,7 +996,7 @@ typedef struct lantern_client_config
 {
     size_t struct_size;
     /* "https://shelf.example.org" or "https://192.0.2.10:8443"; plain HTTP
-     * on loopback only (§ 2). Required. */
+     * on loopback (§ 2), or with `plain_http`. Required. */
     const char* origin;
     /* "Name/version" (§ 2). Required. */
     const char* user_agent;
@@ -1032,6 +1051,14 @@ typedef struct lantern_client_config
      * not told that this client can wait, and the files of a server that sends
      * as many as it can come slowly. Borrowed, and must outlive the client. */
     lantern_server_line* line;
+    /* Since API 64. § 2.6: the person typed `origin` and chose plain HTTP for
+     * this host and port, after the warning (lantern_plain_http_decision_of()):
+     * set it for nothing else, and never because HTTPS failed. `origin` is then
+     * "http://…" of a local network, and the transport must check addresses.
+     * The client pairs with a device key only, never sends a token without its
+     * signature, and uses no credential that was not got at this origin; the
+     * pairing's fingerprint is the device's own key's. */
+    bool plain_http;
 } lantern_client_config;
 
 LANTERN_API lantern_status lantern_client_create(
@@ -2663,6 +2690,44 @@ enum
     LANTERN_PEER_ADDRESS_ELSEWHERE = 4
 };
 LANTERN_API lantern_peer_address lantern_peer_address_of(const char* host);
+
+/* Since API 64. § 2.6: false when `address` is no address (a name included);
+ * otherwise *local says whether it is a local network address. */
+LANTERN_API bool lantern_local_network_address(const char* address, bool* local);
+
+/* Since API 64. Who gave a server's address. */
+typedef int32_t lantern_address_source;
+enum
+{
+    LANTERN_ADDRESS_SOURCE_TYPED      = 0,
+    LANTERN_ADDRESS_SOURCE_DISCOVERY  = 1,
+    LANTERN_ADDRESS_SOURCE_INVITATION = 2,
+    LANTERN_ADDRESS_SOURCE_COMPANION  = 3,
+    LANTERN_ADDRESS_SOURCE_DOCUMENT   = 4,
+    LANTERN_ADDRESS_SOURCE_REDIRECT   = 5
+};
+/* Since API 64. What the person chose of plain HTTP to a server; OTHER: kept
+ * for another host or port. */
+typedef int32_t lantern_plain_choice;
+enum
+{
+    LANTERN_PLAIN_CHOICE_NONE  = 0,
+    LANTERN_PLAIN_CHOICE_ONCE  = 1,
+    LANTERN_PLAIN_CHOICE_KEPT  = 2,
+    LANTERN_PLAIN_CHOICE_OTHER = 3
+};
+typedef int32_t lantern_plain_decision;
+enum
+{
+    LANTERN_PLAIN_DECISION_REFUSE  = 0,
+    LANTERN_PLAIN_DECISION_ASK     = 1, /* warn, and let the person refuse */
+    LANTERN_PLAIN_DECISION_CONNECT = 2
+};
+/* Since API 64. § 2.6: what to do of a server in plain HTTP at `address`, the
+ * one its name resolved to. `signatures`: the handshake's feature, true before
+ * it is read. */
+LANTERN_API lantern_plain_decision lantern_plain_http_decision_of(
+    const char* address, lantern_address_source source, lantern_plain_choice choice, bool signatures);
 /* An address of a link between two devices (169.254.0.0/16). */
 LANTERN_API bool lantern_is_link_host(const char* host);
 /* What a client does of a peer at `address` before § 19.6's states. */

@@ -65,6 +65,7 @@ export const GPU_NAMES = [
 export const ERROR_CODES = [
   "bad_request",
   "key_required",
+  "https_required",
   "unauthorized",
   "signature_required",
   "signature_invalid",

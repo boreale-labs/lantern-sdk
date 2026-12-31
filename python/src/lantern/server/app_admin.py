@@ -83,7 +83,7 @@ class AdminRoutes(AppBase):
         key = None
         if doc.key is not None:
             key = _device_key(doc.key.alg, doc.key.public_key)
-        elif self.bound_only:
+        elif self.binds(request):
             raise ProblemError(
                 400,
                 "key_required",

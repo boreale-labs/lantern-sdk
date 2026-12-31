@@ -228,6 +228,50 @@ class TlsStream final : public http1::Stream
     mbedtls_ssl_context& ssl_;
 };
 
+// The socket alone, with the same timeouts: plain HTTP on a local network (SPEC.md § 2.6).
+class PlainStream final : public http1::Stream
+{
+  public:
+    PlainStream(Bio& bio, std::uint32_t timeout_ms) noexcept
+        : bio_(bio)
+        , timeout_ms_(timeout_ms)
+    {
+    }
+
+    Result<void> write(std::span<const char> bytes) override
+    {
+        while (!bytes.empty())
+        {
+            const int sent
+                = bio_send(&bio_, reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
+            if (sent == MBEDTLS_ERR_SSL_WANT_WRITE)
+                continue;
+            if (sent <= 0)
+                return fail(Category::transport, "the connection broke while sending");
+            bytes = bytes.subspan(static_cast<std::size_t>(sent));
+        }
+        return {};
+    }
+
+    Result<std::size_t> read(std::span<char> buffer) override
+    {
+        for (;;)
+        {
+            const int got = bio_receive(
+                &bio_, reinterpret_cast<unsigned char*>(buffer.data()), buffer.size(), timeout_ms_);
+            if (got == MBEDTLS_ERR_SSL_WANT_READ)
+                continue;
+            if (got < 0)
+                return fail(Category::transport, "the connection broke, or timed out");
+            return static_cast<std::size_t>(got);
+        }
+    }
+
+  private:
+    Bio& bio_;
+    std::uint32_t timeout_ms_;
+};
+
 class Session
 {
   public:
@@ -526,8 +570,28 @@ Result<void> MbedTlsTransport::send(const Request& request, ResponseHandler& han
     const auto url = split_url(request.url);
     if (!url)
         return std::unexpected(url.error());
+    if (url->scheme == "http" && request.plain != nullptr)
+    {
+        // Plain HTTP on a local network (SPEC.md § 2.6): a connection of its own each time
+        const auto read_timeout
+            = static_cast<std::uint32_t>(std::max<std::int64_t>(1, state_->options.timeout.count()));
+        Bio bio;
+        bio.patience = static_cast<std::uint32_t>(request.patience.count());
+        if (request.within.count() > 0)
+            bio.until = Steady::now() + request.within;
+        auto timeout = request.patience.count() > 0 ? std::min(request.patience, state_->options.timeout)
+                                                    : state_->options.timeout;
+        if (request.within.count() > 0)
+            timeout = std::min(timeout, request.within);
+        auto socket = http1::TcpSocket::connect(url->host, url->port, timeout, false, request.plain);
+        if (!socket)
+            return std::unexpected(socket.error());
+        bio.socket = &*socket;
+        PlainStream stream(bio, read_timeout);
+        return http1::exchange(stream, *url, request, handler);
+    }
     if (url->scheme != "https")
-        return fail(Category::usage, "the mbedTLS adapter speaks HTTPS only");
+        return fail(Category::usage, "the mbedTLS adapter speaks HTTPS, and plain HTTP where asked only");
     State& state = *state_;
     Use use      = use_of(*url, request, state.options.trust);
     std::optional<Steady::time_point> until;

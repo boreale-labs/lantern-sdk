@@ -125,7 +125,7 @@ static void codes_and_families(void)
     CHECK(lantern_code_from_name("maintenance") == LANTERN_CODE_MAINTENANCE);
     CHECK(strcmp(lantern_code_name(LANTERN_CODE_QUEUED), "queued") == 0);
     CHECK(lantern_code_from_name("queued") == LANTERN_CODE_QUEUED);
-    CHECK(strcmp(lantern_code_name(LANTERN_CODE_AGREEMENT_REQUIRED + 1), "") == 0);
+    CHECK(strcmp(lantern_code_name(LANTERN_CODE_HTTPS_REQUIRED + 1), "") == 0);
     CHECK(lantern_code_for_status(412) == LANTERN_CODE_PRECONDITION_FAILED);
     CHECK(lantern_code_for_status(410) == LANTERN_CODE_GONE);
 

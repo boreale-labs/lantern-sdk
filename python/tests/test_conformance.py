@@ -435,7 +435,7 @@ def test_the_suite_passes(framework: str, token: bool, tmp_path: Path) -> None:
     expected = ["transport.https"] + ([] if zstd_available() else ["compression.json"])
     assert warnings == expected, report
     if token:
-        assert f"Levels reached (SPEC.md § 17, draft 0.11): {LEVELS}" in report, report
+        assert f"Levels reached (SPEC.md § 17, draft 0.12): {LEVELS}" in report, report
 
 
 def test_the_generators_static_library(tmp_path: Path) -> None:
@@ -459,7 +459,7 @@ def test_the_generators_static_library(tmp_path: Path) -> None:
         "chunks",
     ):
         assert re.search(rf"^PASS\s+§ \S+\s+static\.{re.escape(check)}\s", report, re.M), f"{check}\n{report}"
-    assert "Levels reached (SPEC.md § 17, draft 0.11): Lantern Static" in report
+    assert "Levels reached (SPEC.md § 17, draft 0.12): Lantern Static" in report
 
 
 def test_the_generator_orders_names_as_the_text_does(tmp_path: Path) -> None:

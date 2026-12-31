@@ -39,8 +39,8 @@ TcpSocket::~TcpSocket()
         ::close(fd_);
 }
 
-Result<TcpSocket> TcpSocket::connect(
-    std::string_view host, std::uint16_t port, std::chrono::milliseconds timeout, bool numeric_only)
+Result<TcpSocket> TcpSocket::connect(std::string_view host, std::uint16_t port,
+    std::chrono::milliseconds timeout, bool numeric_only, AddressCheck* check)
 {
     addrinfo hints {};
     hints.ai_family   = AF_UNSPEC;
@@ -59,8 +59,22 @@ Result<TcpSocket> TcpSocket::connect(
     tv.tv_sec  = static_cast<decltype(tv.tv_sec)>(timeout.count() / 1000);
     tv.tv_usec = static_cast<decltype(tv.tv_usec)>((timeout.count() % 1000) * 1000);
     TcpSocket out;
+    bool refused = false;
     for (const addrinfo* at = found; at != nullptr; at = at->ai_next)
     {
+        // § 2.6: the address connected to is the one that was checked
+        if (check != nullptr)
+        {
+            std::array<char, 64> numeric {};
+            if (::getnameinfo(
+                    at->ai_addr, at->ai_addrlen, numeric.data(), numeric.size(), nullptr, 0, NI_NUMERICHOST)
+                    != 0
+                || !check->accept(numeric.data()))
+            {
+                refused = true;
+                continue;
+            }
+        }
         TcpSocket socket(::socket(at->ai_family, at->ai_socktype, at->ai_protocol));
         if (socket.fd_ < 0)
             continue;
@@ -85,6 +99,9 @@ Result<TcpSocket> TcpSocket::connect(
         }
     }
     ::freeaddrinfo(found);
+    if (out.fd_ < 0 && refused)
+        return fail(
+            Category::refused, "plain HTTP to an address that is not on a local network (SPEC.md 2.6)");
     if (out.fd_ < 0)
         return fail(Category::transport, "the server does not answer");
     return out;

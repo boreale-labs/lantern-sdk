@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 63).
+specification's **draft 0.11** (C API version 64).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -442,6 +442,16 @@ A transport of the app's that does TLS itself checks the server's key with
 `lantern_trust_accept_certificate(trust, leaf_der, size, ca_verified)` once
 per connection, and shows `lantern_pairing_get_fingerprint()` (or
 `lantern_short_form()` of a pinned SPKI) next to a pairing code.
+
+## Plain HTTP on a local network
+
+SPEC.md § 2.6, since API 64. Ask with `lantern_plain_http_decision_of()`, warn,
+and set `lantern_client_config.plain_http` only for the host and port that the
+person chose. The library's own transports check the address of every
+connection; a transport of the app's says `checks_addresses` and gives
+`lantern_address_check_accept()` the numeric address before it sends a byte.
+The C++ library's [README](../cpp/README.md#plain-http-on-a-local-network) says
+what the client then does and does not do.
 
 ## A server
 

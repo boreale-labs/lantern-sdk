@@ -191,6 +191,7 @@ LANTERN_API lantern_status lantern_client_create(
         settings.longest_wait = std::chrono::seconds(c.longest_wait_s);
     settings.maintenance = c.maintenance == nullptr ? nullptr : &c.maintenance->shared;
     settings.line        = c.line == nullptr ? nullptr : &c.line->shared;
+    settings.plain_http  = c.plain_http;
     auto made            = lantern::Client::create(*c.transport->impl, settings);
     if (!made)
         return fail(error, made.error());

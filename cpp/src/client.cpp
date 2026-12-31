@@ -473,6 +473,7 @@ Client::Client(Transport& transport, const ClientConfig& config)
     , maintenance_(config.maintenance != nullptr ? config.maintenance : own_maintenance_.get())
     , line_(config.line)
     , peer_links_(config.peer_links)
+    , plain_(config.plain_http && config.origin.starts_with("http://"))
     , accept_language_(config.accept_language, allocator_)
     , token_(allocator_)
     , base_(allocator_)
@@ -487,7 +488,17 @@ Result<Client> Client::create(Transport& transport, const ClientConfig& config)
     const auto origin = split_url(config.origin);
     if (!origin)
         return std::unexpected(origin.error());
-    if (auto scheme = check_scheme(*origin); !scheme)
+    if (config.plain_http && origin->scheme == "http")
+    {
+        // § 2.6: an address says here whether it is local; a name, at each connection
+        const std::string_view host = origin->host.substr(0, origin->host.find("%25"));
+        if (!is_local_network_address(host).value_or(true))
+            return fail(Category::refused, "plain HTTP goes to a local network address only (SPEC.md 2.6)");
+        if (!transport.checks_addresses())
+            return fail(Category::unsupported,
+                "this transport cannot check the address of a plain HTTP connection (SPEC.md 2.6)");
+    }
+    else if (auto scheme = check_scheme(*origin); !scheme)
         return std::unexpected(scheme.error());
     if (origin->target != "/" || config.origin.ends_with('/'))
         return fail(Category::usage, "the origin is a scheme, a host and a port, without a path");
@@ -574,6 +585,13 @@ Result<bool> Client::sign_in(CredentialStore& store)
     if (!*kept)
         return false;
     const Credentials& credentials = **kept;
+    if (plain_)
+    {
+        // L-2.6-11: only what was got over plain HTTP, at this origin, with a key
+        const auto there = split_url(credentials.origin);
+        if (!credentials.key || credentials.spki || !there || !same_origin(*there, origin()))
+            return false;
+    }
     if (credentials.key)
     {
         if (auto set = set_credentials(credentials.token, DeviceKey::from_seed(*credentials.key)); !set)
@@ -600,7 +618,8 @@ Result<std::optional<DeviceKey>> Client::kept_device_key(CredentialStore& store)
 {
     if (!handshake_)
         return fail(Category::usage, "no handshake yet: the keys are kept by the server's uid");
-    const std::optional<Digest> spki = trust_ != nullptr ? trust_->seen() : std::nullopt;
+    // Over plain HTTP no key of the server's was seen: the origin alone says whose a key is
+    const std::optional<Digest> spki = trust_ != nullptr && !plain_ ? trust_->seen() : std::nullopt;
     auto record                      = store.load(handshake_->uid, allocator_);
     if (!record)
         return std::unexpected(record.error());
@@ -740,9 +759,11 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
         request.within   = call.within;
         return transport_->send(request, handler);
     }
-    if (auto scheme = check_scheme(*target); !scheme)
-        return std::unexpected(scheme.error());
     const bool to_origin = same_origin(*target, origin());
+    const bool plain     = plain_ && to_origin;
+    if (!plain)
+        if (auto scheme = check_scheme(*target); !scheme)
+            return std::unexpected(scheme.error());
     Vector<Header> headers(allocator_);
     headers.reserve(20 + call.extra.size());
     headers.push_back({ "User-Agent", user_agent_ });
@@ -758,7 +779,10 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
     // § 2: the token and the signatures go to the server's origin alone;
     // § 5.3: never over a connection whose key nobody verified
     const bool with_token = !token_.empty() && !call.anonymous && to_origin;
-    if ((with_token || call.poll_signer != nullptr) && trust_ != nullptr
+    // § 2.6: a token that no key signs for is anyone's who reads it (L-2.6-13)
+    if (plain && with_token && !signer_)
+        return fail(Category::refused, "no bearer-only token over plain HTTP (SPEC.md 2.6)");
+    if (!plain && (with_token || call.poll_signer != nullptr) && trust_ != nullptr
         && trust_->mode() == ServerTrust::Mode::unverified)
         return fail(Category::refused,
             "the server's key is not verified: pin it before sending a secret (SPEC.md 5.3)");
@@ -847,7 +871,23 @@ Result<void> Client::send_once(const Call& call, ResponseHandler& handler)
     request.source_size = call.source_size;
     request.patience    = call.patience;
     request.within      = call.within;
-    return transport_->send(request, handler);
+    struct LocalOnly final : AddressCheck
+    {
+        bool refused = false;
+        bool accept(std::string_view address) override
+        {
+            const bool local = is_local_network_address(address).value_or(false);
+            refused          = refused || !local;
+            return local;
+        }
+    } local_only;
+    if (plain)
+        request.plain = &local_only;
+    auto sent = transport_->send(request, handler);
+    if (local_only.refused && !sent)
+        return fail(Category::refused,
+            "the server's address is not on a local network: nothing was sent (SPEC.md 2.6)");
+    return sent;
 }
 
 Result<void> Client::exchange(const Call& call, ResponseHandler& handler)

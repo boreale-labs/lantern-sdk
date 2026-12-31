@@ -535,7 +535,9 @@ class AppBase:
                 raise method_not_allowed(["GET", "HEAD"])
             self._device_used(account)
             self._sweep_pickups()  # here too: what is kept goes in time, the family off or on
-            return json_response(request, self.handshake(account, request.languages, request.remote))
+            return json_response(
+                request, self.handshake(account, request.languages, request.remote, self.is_plain_lan(request))
+            )
         prefix = self.base + "/v1/"
         if not path.startswith(prefix):
             raise not_found("No such route on this server.")
@@ -747,10 +749,21 @@ class AppBase:
         if request.body:
             check_content_digest(request)
 
+    def is_plain_lan(self, request: ServerRequest) -> bool:
+        """Whether `request` came in plain HTTP on a local network (SPEC.md § 2.6): its tokens are then bound to a
+        device key, whatever `bound_only` says (L-2.6-19, L-2.6-20). Never, unless the server overrides it: one that
+        serves such requests also answers 403 `https_required` while its owner has not turned that on, or to an address
+        that is not a local network address (L-2.6-16 to L-2.6-18), and takes no password there (L-2.6-21)."""
+        return False
+
+    def binds(self, request: ServerRequest) -> bool:
+        """Whether this request takes tokens bound to a device key alone."""
+        return self.bound_only or self.is_plain_lan(request)
+
     def check_signature(self, request: ServerRequest, account: Account) -> None:
         if account.key is not None:
             self.verify_signature(request, account.key, with_token=True)
-        elif self.bound_only and account.state != "anonymous":
+        elif self.binds(request) and account.state != "anonymous":
             raise self.signature_problem(
                 request,
                 "signature_required",
@@ -931,9 +944,12 @@ class AppBase:
             found |= {c.platform for c in lib.cheats()}
         return sorted(p for p in found if served(p))
 
-    def handshake(self, account: Account, languages: Sequence[str] = (), address: str | None = None) -> JSONObject:
+    def handshake(
+        self, account: Account, languages: Sequence[str] = (), address: str | None = None, bound: bool = False
+    ) -> JSONObject:
         """The handshake document (SPEC.md § 4.2) for `account`, its texts in the best of `languages` they have.
-        `address`, the caller's: a companion of a private network is named only there (L-26.1-5)."""
+        `address`, the caller's: a companion of a private network is named only there (L-26.1-5). `bound`: this caller
+        gets no bearer-only token, though `bound_only` is off (§ 2.6)."""
         scopes: list[JSONValue] = [*sorted(account.scopes)]
         acc: JSONObject = {"state": account.state, "scopes": scopes}
         if account.name:
@@ -967,7 +983,7 @@ class AppBase:
         features: JSONObject = dict(self.features(account, address))
         doc.update({"account": acc, "features": features})
         if features["signatures"]:
-            doc["auth"] = {"bearer_only": not self.bound_only, "skew": self.skew}
+            doc["auth"] = {"bearer_only": not (self.bound_only or bound), "skew": self.skew}
         if self.grant_public is not None and self.offered("peers"):  # the same for every caller (L-19.3-3)
             doc["peers"] = {"key": base64.b64encode(self.grant_public).decode(), "grant_lifetime": self.grant_lifetime}
         limits: JSONObject = {"page_size": self.page_limit}

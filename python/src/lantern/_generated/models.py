@@ -71,6 +71,7 @@ GPU_NAMES: tuple[str, ...] = (
 ERROR_CODES: tuple[str, ...] = (
     "bad_request",
     "key_required",
+    "https_required",
     "unauthorized",
     "signature_required",
     "signature_invalid",

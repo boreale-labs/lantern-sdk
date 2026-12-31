@@ -68,6 +68,7 @@ pub const GPU_NAMES: &[&str] = &[
 pub const ERROR_CODES: &[&str] = &[
     "bad_request",
     "key_required",
+    "https_required",
     "unauthorized",
     "signature_required",
     "signature_invalid",
