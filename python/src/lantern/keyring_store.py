@@ -15,6 +15,7 @@ version does not know are kept when it writes again. A headless machine without 
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import threading
@@ -122,7 +123,9 @@ class KeyringServerStore:
         doc = self._get(PREFIX + uid)
         former = KeptKey.of(ServerRecord.from_json(doc.get("server") if doc else None))
         if former is not None:
-            self._put(KEY_PREFIX + uid, {"schema": SCHEMA, "device_key": former.to_json()})
+            # An entry of a newer schema is left as it is (§ 3.2): the token is erased all the same
+            with contextlib.suppress(NewerOnDisk):
+                self._put(KEY_PREFIX + uid, {"schema": SCHEMA, "device_key": former.to_json()})
 
     def _delete(self, name: str) -> None:
         try:

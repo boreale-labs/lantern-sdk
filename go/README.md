@@ -114,7 +114,7 @@ _, err = static.Export("out/", src, static.ExportOptions{UID: uid, Name: "Living
 
 An encrypted backup sent in resumable chunks (`UploadEncryptedSaveResumable`) reads its archive (an `io.ReaderAt`) more than once, for the digest, the sending and each resumption, and the archive must stay the same, byte for byte (SPEC.md § 9.4, L-9.4-10: a snapshot, or a file nothing writes), as a chunk's nonce is its index alone. A `SaveBackup` keeps each chunk's 16-byte tag from its first sealing, and `EncryptedReaderAt` fails with `lantern.ErrArchiveChanged` when a chunk seals to another (L-9.4-11): stop the upload and start another backup, with a new file key.
 
-The token and the key are secrets: `lantern.FileServerStore` keeps them in a file only its owner reads; an application with a keychain implements `lantern.ServerStore` on it. Plain HTTP is spoken to a loopback address only, and the client never follows a redirect.
+The token and the key are secrets: `lantern.FileServerStore` keeps them in a file only its owner reads; an application with a keychain implements `lantern.ServerStore` on it, and `lantern.KeyKeeper` to keep a server's device key after `Forget`. Give the store to `Pair` (`PairOptions.Store`): the kept key is then sent again to the same server (same `uid`, at the same origin or with the pinned key). Plain HTTP is spoken to a loopback address only, and the client never follows a redirect.
 
 ```go
 raw := []byte(`{"schema": 1, "uid": "…", …}`)
@@ -151,6 +151,8 @@ for item, err := range c.AccountActivity(ctx) { /* downloads, backups, requests,
 if !c.SignOut(ctx) { // the token and the key are forgotten here whatever the answer (L-5.8-8)
 	warn("This device may still have access: remove it from the server's page") // L-5.8-9
 }
+_ = store.Forget(record.UID) // the store keeps the device key, and only it, for the next pairing with this server
+again, _ := c.Pair(ctx, "Living room", []string{"library"}, client.PairOptions{Store: store}) // the same key: a suspension is not lifted by pairing again
 
 draft := client.NewClientID() // kept with the draft: after a cut, the same one again gives one message (L-5.9-8)
 sent, err := c.SendMessage(ctx, draft, "Is it coming?", client.MessageOptions{})
@@ -254,7 +256,7 @@ srv, err := server.New(lib, server.Options{
 
 - A SQLite file is made readable by its owner alone (on Unix). A link in its place is refused, and so is a file written by a newer version (`*sqlitestore.SchemaError`), which is left as it is. Several processes may open the same one. `Close` it once the server has stopped.
 - A folder is for one process at a time. An `index.json` of a newer schema is read as empty and never written over: every write then gets `503`.
-- `OpenAccounts` also gives an account a rating cap (`SetRatingCap`) and holds one device back without unpairing it (`SetSuspended`). Cutting an account's scopes back cuts its devices', for good. A revocation is on the disk before the call returns.
+- `OpenAccounts` also gives an account a rating cap (`SetRatingCap`) and holds one device back without unpairing it (`SetSuspended`, on `MemoryAccounts` too). The key of a suspended device is not paired again while the suspension lasts, by an approval (`server.ErrSuspendedKey`, `409` in the administration API) or by an invitation (`403`), even after it signed out: the store then holds the key (`Holds`, `ReleaseHold`; a store of your own implements `server.HoldKeeper`). Deleting the account, or the administrator revoking a device still paired, ends it. Cutting an account's scopes back cuts its devices', for good. A revocation is on the disk before the call returns.
 - A file from an earlier version gains what it lacks when it is opened: one of accounts of schema 1 becomes one of schema 2; those of messages from before their parts, and of telemetry from before the rankings, keep their schema.
 - The package registers the `database/sql` driver `sqlite`: a program cannot also import another driver of that name.
 

@@ -111,3 +111,14 @@ def test_a_forgotten_server_keeps_its_device_key() -> None:
     assert store.server(first.uid) is None and store.servers() == []
     store.save(record(key="b3RoZXI=", bound=True))  # a new key takes its place
     assert (SERVICE, f"key:{first.uid}") not in ring.entries
+
+
+def test_a_newer_kept_key_does_not_keep_the_token_from_being_erased() -> None:
+    ring = FakeKeyring()
+    store = KeyringServerStore(keyring=ring)
+    first = record(key="c2VlZA==", bound=True)
+    store.save(first)
+    newer = json.dumps({"schema": 2, "device_key": "?"})
+    ring.entries[(SERVICE, f"key:{first.uid}")] = newer
+    store.forget(first.uid)
+    assert store.server(first.uid) is None and ring.entries[(SERVICE, f"key:{first.uid}")] == newer

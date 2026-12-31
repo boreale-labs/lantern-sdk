@@ -132,8 +132,11 @@ impl<T: Transport> Client<T> {
     ///
     /// True when no access is left on the server. False when one may still
     /// exist: tell the user so, and where to remove it (`about.account_url`,
-    /// L-5.8-9). What the application stored of the token and the key is its
-    /// own to erase too.
+    /// L-5.8-9). What the application stored of the token is its own to erase
+    /// too. It keeps the device key, with the server's `uid`, address and
+    /// pinned key: a later [`pair`](Self::pair) with that server is given the
+    /// same one, so that a suspension is not lifted by pairing again
+    /// (SPEC.md § 5.4).
     #[must_use = "false says that the access may still exist on the server"]
     pub fn sign_out(&mut self) -> bool {
         if self.holds(Some("account")).is_some() {

@@ -153,6 +153,11 @@ struct PairingOptions
     // the screen that asks.hpp describes. Needed for a server whose `asks` requires something, and sent to
     // such a server alone (L-5.10-72).
     std::optional<TelemetryChoices> agreed;
+    // Where the app keeps its credentials. With `bind_key`, the device key it has for this server is sent
+    // again, so that a suspension is not lifted by pairing again (§ 5.4, § 5.11, L-5.4-17): the key of
+    // load(uid), else of kept_key(uid), when KeptKey::serves() this server. A new key is made for a server it
+    // has none for. An error of the store is start_pairing()'s. Null: always a new key.
+    CredentialStore* store = nullptr;
 };
 
 // A pairing in progress, kept by the app while it polls.
@@ -394,10 +399,12 @@ class Client
     // the token, the key, the pin (given to the ServerTrust). False when it
     // kept nothing: the device pairs.
     [[nodiscard]] Result<bool> sign_in(CredentialStore& store);
-    // Forgets this server's credentials, here and in the store.
+    // Forgets this server's credentials, here and in the store. The device key is kept first
+    // (CredentialStore::keep_key, L-5.8-8), for the next pairing; a store that cannot keep it still erases.
     [[nodiscard]] Result<void> forget(CredentialStore& store);
 
-    // § 5.2: asks for a code, with a new device key unless told otherwise.
+    // § 5.2: asks for a code, with the device key PairingOptions::store has for this server, a new one
+    // otherwise.
     // Over a certificate no CA vouches for, the ServerTrust's key is taken
     // (it sends nothing secret yet), shown in Pairing::fingerprint and
     // pinned for the polls (§ 5.3). Needs the handshake.
@@ -578,7 +585,8 @@ class Client
     // Renames this device, says which app it runs now, or both; its token stays.
     [[nodiscard]] Read<AccountDevice> update_current_device(const AccountDeviceUpdate& change);
     // Signs this device out: asks the server to revoke its token, whatever `features.account` says, then
-    // forgets the token and the key here and in `store`, whatever the answer and even without one (L-5.8-8).
+    // forgets the token and the key here, and the token in `store`, whatever the answer and even without one
+    // (L-5.8-8); `store` keeps the key, as forget() does.
     // True when no access is left on the server; false when it may still exist: tell the user, and where to
     // remove it (L-5.8-9). An error only when the store could not forget them, or before any handshake.
     [[nodiscard]] Result<bool> sign_out(CredentialStore* store = nullptr);
@@ -959,6 +967,8 @@ class Client
     void take_server_date(std::string_view date);
     void update_accept_schema();
     [[nodiscard]] UrlParts origin() const noexcept;
+    [[nodiscard]] Result<std::optional<DeviceKey>> kept_device_key(CredentialStore& store) const;
+    void keep_former_key(CredentialStore& store, std::string_view uid) const;
     [[nodiscard]] Result<void> use_key(const DeviceKey& key);
     [[nodiscard]] Result<void> sync_ready(std::string_view collection, bool writing) const;
     [[nodiscard]] Result<void> sync_generation_seen(std::string_view generation);

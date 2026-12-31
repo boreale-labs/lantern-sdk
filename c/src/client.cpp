@@ -358,6 +358,7 @@ LANTERN_API lantern_status lantern_client_start_pairing(lantern_client* client,
     settings.bind_key                           = !o.bearer_only;
     const std::optional<lantern::ClientApp> app = client_app_of(o.app, allocator);
     settings.app                                = app ? &*app : nullptr;
+    settings.store                              = o.store;
     if (o.agreed != nullptr)
     {
         const auto sections = sections_of(o.agreed->sections);

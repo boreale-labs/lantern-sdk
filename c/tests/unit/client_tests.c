@@ -630,6 +630,11 @@ typedef struct memory_store
     uint8_t seed[32];
     int stores;
     int erases;
+    char origin[128];
+    /* What keep_key() kept */
+    char kept_origin[128];
+    uint8_t kept_seed[32];
+    int keeps;
 } memory_store;
 
 static lantern_status store_load(void* user, lantern_str uid, lantern_credentials_sink* sink)
@@ -642,6 +647,8 @@ static lantern_status store_load(void* user, lantern_str uid, lantern_credential
     kept.token.size          = strlen(store->token);
     kept.has_key             = store->has_key;
     memcpy(kept.key_seed, store->seed, 32);
+    kept.origin.data = store->origin;
+    kept.origin.size = strlen(store->origin);
     return lantern_credentials_sink_set(sink, &kept);
 }
 
@@ -652,6 +659,7 @@ static lantern_status store_store(void* user, lantern_str uid, const lantern_cre
     snprintf(store->token, sizeof(store->token), "%s", credentials->token.data);
     store->has_key = credentials->has_key;
     memcpy(store->seed, credentials->key_seed, 32);
+    snprintf(store->origin, sizeof(store->origin), "%s", credentials->origin.data);
     ++store->stores;
     return LANTERN_OK;
 }
@@ -665,6 +673,28 @@ static lantern_status store_erase(void* user, lantern_str uid)
     return LANTERN_OK;
 }
 
+static lantern_status store_kept_key(void* user, lantern_str uid, lantern_kept_key_sink* sink)
+{
+    memory_store* store = user;
+    if (store->keeps == 0 || strcmp(store->uid, uid.data) != 0)
+        return LANTERN_OK;
+    lantern_kept_key kept = LANTERN_INIT(lantern_kept_key);
+    kept.origin.data      = store->kept_origin;
+    kept.origin.size      = strlen(store->kept_origin);
+    memcpy(kept.key_seed, store->kept_seed, 32);
+    return lantern_kept_key_sink_set(sink, &kept);
+}
+
+static lantern_status store_keep_key(void* user, lantern_str uid, const lantern_kept_key* key)
+{
+    (void)uid;
+    memory_store* store = user;
+    snprintf(store->kept_origin, sizeof(store->kept_origin), "%s", key->origin.data);
+    memcpy(store->kept_seed, key->key_seed, 32);
+    ++store->keeps;
+    return LANTERN_OK;
+}
+
 static lantern_credential_store* make_store(memory_store* memory)
 {
     memset(memory, 0, sizeof(*memory));
@@ -673,12 +703,14 @@ static lantern_credential_store* make_store(memory_store* memory)
     callbacks.load                         = store_load;
     callbacks.store                        = store_store;
     callbacks.erase                        = store_erase;
+    callbacks.kept_key                     = store_kept_key;
+    callbacks.keep_key                     = store_keep_key;
     lantern_credential_store* store        = NULL;
     lantern_credential_store_create(&callbacks, NULL, &store, NULL);
     return store;
 }
 
-/* L-5.4-2, L-5.4-3 */
+/* L-5.4-2, L-5.4-3, L-5.4-17 */
 static void pairing_with_a_key(void)
 {
     fixture f;
@@ -771,6 +803,17 @@ static void pairing_with_a_key(void)
     REQUIRE_CALL(lantern_client_forget(later, store, &error), LANTERN_OK, &error);
     CHECK(memory.erases == 1);
     CHECK(!lantern_client_has_token(later));
+    /* The key was kept before the record went, and is sent again (L-5.4-17) */
+    CHECK(memory.keeps == 1);
+    CHECK(strcmp(memory.kept_origin, ORIGIN) == 0);
+    CHECK(memcmp(seed, memory.kept_seed, 32) == 0);
+    options.store          = store;
+    lantern_pairing* again = NULL;
+    REQUIRE_CALL(lantern_client_start_pairing(later, &options, &again, &error), LANTERN_OK, &error);
+    uint8_t sent[32];
+    lantern_device_key_seed(lantern_pairing_get_key(again), sent);
+    CHECK(memcmp(seed, sent, 32) == 0);
+    lantern_pairing_free(again);
     lantern_client_clear_token(f.client);
     CHECK(!lantern_client_has_token(f.client));
     lantern_handshake_free(shake);

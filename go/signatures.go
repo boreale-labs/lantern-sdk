@@ -87,7 +87,8 @@ func NewSigningKey(seed []byte) (*SigningKey, error) {
 	return k, nil
 }
 
-// GenerateSigningKey is a new key: a device that pairs again makes a new one.
+// GenerateSigningKey is a new key: a device pairs with the one it kept for the server,
+// when it has one (SPEC.md § 5.4, L-5.4-17).
 func GenerateSigningKey() (*SigningKey, error) {
 	seed := make([]byte, ed25519.SeedSize)
 	if _, err := rand.Read(seed); err != nil {

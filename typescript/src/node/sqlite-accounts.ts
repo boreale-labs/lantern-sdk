@@ -24,6 +24,7 @@ import {
   type Accounts,
   type Device,
   type DeviceChange,
+  type Hold,
   INVITATION_SYMBOLS,
   type Invitation,
   type IssueOptions,
@@ -80,6 +81,16 @@ CREATE TABLE invitations (
     used INTEGER NOT NULL,
     rating_cap TEXT,
     note TEXT,
+    created TEXT NOT NULL
+)`;
+
+// Created at every open rather than with a new schema: a file of schema 2 gains it, and an older toolkit leaves it be.
+const HOLDS = `
+CREATE TABLE IF NOT EXISTS holds (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    key BLOB NOT NULL,
     created TEXT NOT NULL
 )`;
 
@@ -173,7 +184,10 @@ export class SqliteAccounts implements Accounts {
     });
     // A file of schema 2 without `app`: written before 0.6.0, or by another language's toolkit, which may still
     // write some. Goes when all of them create it.
-    this.#file.transaction((db) => addColumn(db, "devices", "app", "TEXT"));
+    this.#file.transaction((db) => {
+      addColumn(db, "devices", "app", "TEXT");
+      db.exec(HOLDS);
+    });
   }
 
   close(): void {
@@ -240,7 +254,7 @@ export class SqliteAccounts implements Accounts {
   }
 
   deleteUser(name: string): boolean {
-    // Its devices and invitations go with it (ON DELETE CASCADE).
+    // Its devices, invitations and holds go with it (ON DELETE CASCADE).
     return this.#file.transaction((db) => Number(db.prepare("DELETE FROM users WHERE name = ?").run(name).changes) > 0);
   }
 
@@ -353,6 +367,40 @@ export class SqliteAccounts implements Accounts {
     return this.#file.transaction(
       (db) => Number(db.prepare("DELETE FROM devices WHERE id = ?").run(deviceId).changes) > 0,
     );
+  }
+
+  // Holds.
+
+  hold(device: Device): void {
+    const key = device.key;
+    if (key === undefined) return;
+    this.#file.transaction((db) =>
+      db
+        .prepare("INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES (?, ?, ?, ?, ?)")
+        .run(device.id, device.user, device.device, key, utc()),
+    );
+  }
+
+  holds(): Hold[] {
+    return this.#file.db
+      .prepare("SELECT id, user, device, key, created FROM holds ORDER BY created, id")
+      .all()
+      .map((row) => ({
+        id: String(row["id"]),
+        user: String(row["user"]),
+        device: String(row["device"]),
+        key: new Uint8Array(row["key"] as Uint8Array),
+        created: String(row["created"]),
+      }));
+  }
+
+  releaseHold(holdId: string): boolean {
+    return this.#file.transaction((db) => Number(db.prepare("DELETE FROM holds WHERE id = ?").run(holdId).changes) > 0);
+  }
+
+  keySuspended(key: Uint8Array): boolean {
+    const sql = "SELECT 1 FROM holds WHERE key = ? UNION SELECT 1 FROM devices WHERE key = ? AND suspended <> 0";
+    return this.#file.db.prepare(sql).get(key, key) !== undefined;
   }
 
   // Invitations.

@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -661,4 +662,146 @@ TEST_CASE("discovery: the request, the replies kept and those dropped")
     CHECK(
         found.origins == std::vector<std::string> { "https://192.168.1.20:443", "https://192.168.1.22:443" });
     CHECK(socket.sent == 2);
+}
+
+namespace
+{
+
+// An app's own store that leaves out kept_key() and keep_key()
+class PlainStore : public CredentialStore
+{
+  public:
+    std::map<std::string, Credentials, std::less<>> records;
+
+    Result<std::optional<Credentials>> load(std::string_view uid, Allocator) override
+    {
+        const auto found = records.find(uid);
+        return found == records.end() ? std::optional<Credentials> {} : std::optional(found->second);
+    }
+    Result<void> store(std::string_view uid, const Credentials& credentials) override
+    {
+        records.insert_or_assign(std::string(uid), credentials);
+        return {};
+    }
+    Result<void> erase(std::string_view uid) override
+    {
+        records.erase(std::string(uid));
+        return {};
+    }
+};
+
+class KeepingStore final : public PlainStore
+{
+  public:
+    std::map<std::string, KeptKey, std::less<>> keys;
+
+    Result<std::optional<KeptKey>> kept_key(std::string_view uid, Allocator) override
+    {
+        const auto found = keys.find(uid);
+        return found == keys.end() ? std::optional<KeptKey> {} : std::optional(found->second);
+    }
+    Result<void> keep_key(std::string_view uid, const KeptKey& key) override
+    {
+        keys.insert_or_assign(std::string(uid), key);
+        return {};
+    }
+};
+
+constexpr std::string_view lea_uid = "6f1c2a8e-0000-4000-8000-000000000001";
+
+// Asks for a code with `store`, and gives the key sent
+PublicKey pair_key(Setup& s, CredentialStore& store, bool poll, bool bound = true)
+{
+    s.transport.respond = [](const Recorded&)
+    {
+        return json_answer(R"({"schema":1,"code":"KQ4M-7TXD","verify":"https://shelf.example.org/pair",
+            "verify_complete":"https://shelf.example.org/pair?code=KQ4M-7TXD",
+            "poll":"/api/lantern/v1/pairing/p_1","interval":5,"expires":600})");
+    };
+    const std::array<std::string_view, 1> scopes { "library" };
+    PairingOptions options;
+    options.device = "Lea's Switch";
+    options.scopes = scopes;
+    options.store  = &store;
+    auto pairing   = s.client->start_pairing(options);
+    REQUIRE(pairing);
+    REQUIRE(pairing->key);
+    const PublicKey sent = pairing->key->public_key();
+    if (poll)
+    {
+        s.transport.respond = [bound](const Recorded&)
+        {
+            return json_answer(std::string(R"({"schema":1,"token":"et_Lea-fictional-token",)")
+                + R"("scopes":["library"],"bound":)" + (bound ? "true}" : "false}"));
+        };
+        REQUIRE(s.client->poll_pairing(*pairing, &store) == PollState::paired);
+    }
+    return sent;
+}
+
+} // namespace
+
+TEST_CASE("pairing again: the key outlives forget() and sign_out(), for the same server (L-5.4-17)")
+{
+    Setup s;
+    s.shake();
+    KeepingStore store;
+    const PublicKey first = pair_key(s, store, true);
+    CHECK(store.records.find(lea_uid)->second.origin == "https://shelf.example.org");
+    // Without forget(), the record's key
+    CHECK(pair_key(s, store, false) == first);
+
+    REQUIRE(s.client->forget(store));
+    CHECK(store.records.empty());
+    REQUIRE(store.keys.size() == 1);
+    CHECK(store.keys.find(lea_uid)->second.origin == "https://shelf.example.org");
+    CHECK(pair_key(s, store, true) == first);
+
+    s.transport.respond = [](const Recorded&) { return status_answer(204); };
+    CHECK(s.client->sign_out(&store).value());
+    CHECK(store.records.empty());
+    CHECK(pair_key(s, store, false) == first);
+
+    // A token the server did not bind: the key is kept apart before the record that has none
+    CHECK(pair_key(s, store, true) == first);
+    store.keys.clear();
+    CHECK(pair_key(s, store, true, false) == first);
+    CHECK_FALSE(store.records.find(lea_uid)->second.key);
+    CHECK(store.keys.size() == 1);
+    CHECK(pair_key(s, store, false) == first);
+}
+
+TEST_CASE("pairing again: no key for another uid or origin, the pinned key excepted (L-5.4-18)")
+{
+    Setup s(true);
+    s.shake();
+    KeepingStore store;
+    KeptKey kept;
+    kept.seed   = lea_key().seed();
+    kept.origin = "https://shelf.example.org";
+    store.keys.insert_or_assign("6f1c2a8e-0000-4000-8000-000000000002", kept);
+    CHECK(pair_key(s, store, false) != lea_key().public_key());
+
+    kept.origin = "https://elsewhere.example.org";
+    store.keys.insert_or_assign(std::string(lea_uid), kept);
+    CHECK(pair_key(s, store, false) != lea_key().public_key());
+
+    const std::string_view seen = "the server's SubjectPublicKeyInfo";
+    static_cast<void>(
+        s.trust.accept(std::span(reinterpret_cast<const std::uint8_t*>(seen.data()), seen.size()), true));
+    store.keys.find(lea_uid)->second.spki = Sha256::of(std::string_view("another key"));
+    CHECK(pair_key(s, store, false) != lea_key().public_key());
+    store.keys.find(lea_uid)->second.spki = Sha256::of(seen);
+    CHECK(pair_key(s, store, false) == lea_key().public_key());
+}
+
+TEST_CASE("pairing again: a store of the app's own without kept_key() (L-5.4-17)")
+{
+    Setup s;
+    s.shake();
+    PlainStore store;
+    const PublicKey first = pair_key(s, store, true);
+    CHECK(pair_key(s, store, false) == first);
+    REQUIRE(s.client->forget(store));
+    CHECK(pair_key(s, store, false) != first);
 }

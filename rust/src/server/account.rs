@@ -232,7 +232,16 @@ impl Server {
         caller: &Caller,
     ) -> Result<Reply, Problem> {
         query(request)?;
-        self.revoke_device(caller.device_id.as_deref().unwrap_or(""))?;
+        let id = caller.device_id.as_deref().unwrap_or("");
+        // A suspended device leaves its key behind, so that pairing again does not lift the
+        // suspension (L-5.11-11).
+        let tokens = &self.pairing_gate()?.auth.tokens;
+        let failed = |e| self.store_error(request, &e);
+        let devices = tokens.list().map_err(failed)?;
+        if let Some((_, record)) = devices.iter().find(|(_, r)| r.id == id && r.suspended) {
+            tokens.hold(record, self.now()).map_err(failed)?;
+        }
+        self.revoke_device(id)?;
         Ok(no_content(request))
     }
 

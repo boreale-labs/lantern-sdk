@@ -73,6 +73,40 @@ public sealed record AccountInvitation
     }
 }
 
+/// <summary>
+/// The device key of a suspended device that signed out (SPEC.md § 5.11): no key held is paired again, until the hold is
+/// released or its account deleted.
+/// </summary>
+/// <param name="Id">The device's former id.</param>
+/// <param name="Account">Its account.</param>
+/// <param name="Device">Its name.</param>
+/// <param name="Key">The 32 bytes of its device key.</param>
+/// <param name="Created">When it was held, Unix seconds.</param>
+public sealed record DeviceHold(string Id, string Account, string Device, byte[] Key, long Created);
+
+/// <summary>
+/// What a store of accounts or of tokens also implements so that a suspended device that signs out is not paired again
+/// (SPEC.md § 5.11, L-5.11-11). It is optional: without it nothing is held, and only the devices still paired are refused.
+/// Deleting an account deletes its holds. <see cref="MemoryAccounts"/> implements it.
+/// </summary>
+public interface IDeviceHolds
+{
+    /// <summary>Keeps the key of a suspended device that signs out; nothing for one without a key.</summary>
+    ValueTask HoldAsync(TokenRecord device, CancellationToken cancellationToken = default);
+
+    /// <summary>The holds, by when they were made, then by id.</summary>
+    ValueTask<IReadOnlyList<DeviceHold>> HoldsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Releases a hold; <c>false</c> when there is none of that id.</summary>
+    ValueTask<bool> ReleaseHoldAsync(string id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Whether <paramref name="key"/> is held, or is that of a suspended device this store keeps, expired or not. A store
+    /// that does not keep the tokens answers for its holds alone: the server looks at the devices itself.
+    /// </summary>
+    ValueTask<bool> KeySuspendedAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Why an administration of accounts refuses.</summary>
 public enum AdminFailure
 {
@@ -137,9 +171,10 @@ public interface IAccountAdmin
 }
 
 /// <summary>Accounts held in memory, for tests, demos and small servers.</summary>
-public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin
+public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHolds
 {
     private readonly object _lock = new();
+    private readonly Dictionary<string, DeviceHold> _holds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AccountInfo> _table = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AccountInvitation> _invitations = new(StringComparer.Ordinal);
 
@@ -173,7 +208,59 @@ public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin
     {
         lock (_lock)
         {
-            return _table.Remove(name);
+            return Delete(name);
+        }
+    }
+
+    private bool Delete(string name)
+    {
+        foreach (var id in _holds.Values.Where(h => h.Account == name).Select(h => h.Id).ToList())
+        {
+            _holds.Remove(id);
+        }
+
+        return _table.Remove(name);
+    }
+
+    /// <inheritdoc />
+    public ValueTask HoldAsync(TokenRecord device, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (device.Key is { } key)
+        {
+            lock (_lock)
+            {
+                _holds[device.Id] = new DeviceHold(device.Id, device.Account, device.Device, [.. key], DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<DeviceHold>> HoldsAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult<IReadOnlyList<DeviceHold>>([.. _holds.Values.OrderBy(h => h.Created).ThenBy(h => h.Id, StringComparer.Ordinal)]);
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<bool> ReleaseHoldAsync(string id, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult(_holds.Remove(id));
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<bool> KeySuspendedAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult(_holds.Values.Any(h => key.Span.SequenceEqual(h.Key)));
         }
     }
 
@@ -231,7 +318,7 @@ public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin
     {
         lock (_lock)
         {
-            return ValueTask.FromResult(_table.Remove(name));
+            return ValueTask.FromResult(Delete(name));
         }
     }
 

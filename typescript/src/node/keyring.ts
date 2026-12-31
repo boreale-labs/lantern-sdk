@@ -9,19 +9,28 @@
  *     const client = await LanternClient.pair(link, "My console", ["library"], { store });
  *
  * Each server is one entry (its record as JSON, token and device key included, `schema` 1); an entry of the same
- * service named `index` lists their uids, since a keyring cannot list its entries. The `schema` rule of the other
+ * service named `index` lists their uids, since a keyring cannot list its entries. The device key of a server
+ * forgotten stays, in an entry `key:<uid>` (SPEC.md § 5.4). The `schema` rule of the other
  * stores holds: an entry of a newer schema reads as absent and is never written over (NewerOnDisk), and the keys
  * this version does not know are kept when it writes again. A machine without a backend makes the keyring throw;
  * it is thrown from here as `StoreUnavailable`, and nothing falls back to a file silently.
  */
 
 import { isObject, type JSONObject, LanternError, SCHEMA } from "../base.ts";
-import { readServerRecord, type ServerRecord, type ServerStore } from "../pinning.ts";
+import {
+  type KeptKey,
+  keyOfRecord,
+  readKeptKey,
+  readServerRecord,
+  type ServerRecord,
+  type ServerStore,
+} from "../pinning.ts";
 import { NewerOnDisk } from "./index.ts";
 
 export const KEYRING_SERVICE = "lantern-protocol";
 const INDEX = "index";
 const PREFIX = "server:";
+const KEY_PREFIX = "key:";
 
 /** The system has no keyring to keep the servers in (no backend, a locked or missing one, the package absent). */
 export class StoreUnavailable extends LanternError {
@@ -151,9 +160,34 @@ export class KeyringServerStore implements ServerStore {
     return found;
   }
 
+  async keptKey(uid: string): Promise<KeptKey | undefined> {
+    return keyOfRecord(await this.server(uid)) ?? readKeptKey((await this.#get(KEY_PREFIX + uid))?.["device_key"]);
+  }
+
+  /** Puts aside the key of the server's record, before the record goes. A newer entry there is left as it is. */
+  async #keepKey(uid: string): Promise<void> {
+    const former = keyOfRecord(await this.server(uid));
+    if (former === undefined) return;
+    const schema = (await this.#read(KEY_PREFIX + uid))?.["schema"];
+    if (typeof schema === "number" && schema > SCHEMA) return; // never written over, and the token is still erased
+    await this.#put(KEY_PREFIX + uid, { schema: SCHEMA, device_key: { ...former } });
+  }
+
+  async #delete(name: string): Promise<void> {
+    try {
+      await this.#keyring.deletePassword(this.service, name);
+    } catch (e) {
+      throw new StoreUnavailable(`the keyring refused to forget the entry: ${(e as Error).message}`, { cause: e });
+    }
+  }
+
   save(record: ServerRecord): Promise<void> {
     return this.#serial(async () => {
+      if (record.key === undefined) await this.#keepKey(record.uid);
       await this.#put(PREFIX + record.uid, { schema: SCHEMA, server: record as unknown as JSONObject });
+      // The record holds the new key: the one put aside goes (never an entry of a newer schema).
+      if (record.key !== undefined && (await this.#get(KEY_PREFIX + record.uid)) !== undefined)
+        await this.#delete(KEY_PREFIX + record.uid);
       const uids = await this.#uids();
       if (!uids.includes(record.uid)) await this.#put(INDEX, { schema: SCHEMA, uids: [...uids, record.uid] });
     });
@@ -161,13 +195,10 @@ export class KeyringServerStore implements ServerStore {
 
   forget(uid: string): Promise<void> {
     return this.#serial(async () => {
+      await this.#keepKey(uid);
       const uids = await this.#uids();
       if (uids.includes(uid)) await this.#put(INDEX, { schema: SCHEMA, uids: uids.filter((u) => u !== uid) });
-      try {
-        await this.#keyring.deletePassword(this.service, PREFIX + uid);
-      } catch (e) {
-        throw new StoreUnavailable(`the keyring refused to forget the entry: ${(e as Error).message}`, { cause: e });
-      }
+      await this.#delete(PREFIX + uid);
     });
   }
 }

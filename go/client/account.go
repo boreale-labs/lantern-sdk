@@ -99,7 +99,8 @@ func (c *Client) UpdateCurrentDevice(ctx context.Context, device string, app *la
 // SignOut signs this device out: it asks the server to revoke its token, then forgets the token and the key here,
 // whatever the answer and even without one (L-5.8-8). Whatever `features.account` says, the server is asked. True
 // when no access is left on the server; false when it may still exist: tell the user, and where to remove it
-// (L-5.8-9). Erase the ServerRecord too: the store is the app's own.
+// (L-5.8-9). Forget the ServerRecord too (ServerStore.Forget): the store is the app's own, and keeps the device key
+// alone for the next pairing with this server.
 func (c *Client) SignOut(ctx context.Context) bool {
 	defer c.SetToken("", nil)
 	var err error

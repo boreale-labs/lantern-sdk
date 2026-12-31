@@ -28,8 +28,10 @@ export {
   type Accounts,
   CODE_ALPHABET,
   type Device,
+  type Hold,
   type Invitation,
   type IssueOptions,
+  keySuspended,
   MemoryAccounts,
   newCode,
   newToken,
@@ -144,7 +146,7 @@ export {
 } from "./offline.ts";
 export type { PaceQuery, Pacer } from "./pace.ts";
 export { Cursors, compareKeys, type Page, pageSize, Sealer, SinceTokens, type SortKey } from "./paging.ts";
-export { approvalPage, Limiter, PairingDesk, type Pending, slowDown } from "./pairing.ts";
+export { approvalPage, Limiter, PairingDesk, type Pending, SuspendedKey, slowDown } from "./pairing.ts";
 export { OfflineLink, type PeerOptions, PeerServer, peerFiles } from "./peer.ts";
 export { type Caller, TrustedProxies } from "./proxies.ts";
 export {

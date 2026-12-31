@@ -138,6 +138,67 @@ public sealed class ServerRecord
 }
 
 /// <summary>
+/// The device key a client made for a server, kept after the token is gone (SPEC.md § 5.4): its secret seed
+/// (<see cref="Key"/>, base64), with the address (<see cref="Url"/>) and the pinned key (<see cref="Spki"/>, or empty)
+/// of the server it was made for. <see cref="ToString"/> does not show the seed.
+/// </summary>
+/// <param name="Url">The server's origin.</param>
+/// <param name="Key">The seed of the device key (base64).</param>
+/// <param name="Spki">The pinned key (SHA-256 hex), or empty.</param>
+public sealed record KeptKey(string Url, string Key, string Spki = "")
+{
+    /// <summary>The key of <paramref name="record"/>, or <c>null</c> when it has none.</summary>
+    public static KeptKey? Of(ServerRecord? record) =>
+        record is { Key.Length: > 0 } ? new KeptKey(record.Url, record.Key, record.Spki) : null;
+
+    internal static KeptKey? FromJson(JsonNode? data)
+    {
+        static string? Str(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
+        return data is JsonObject o && Str(o["url"]) is { } url && Str(o["key"]) is { } key
+            ? new KeptKey(url, key, Str(o["spki"]) ?? string.Empty)
+            : null;
+    }
+
+    internal JsonObject ToJson()
+    {
+        var o = new JsonObject { ["url"] = Url, ["key"] = Key };
+        if (Spki.Length > 0)
+        {
+            o["spki"] = Spki;
+        }
+
+        return o;
+    }
+
+    /// <summary>
+    /// Whether this is the server the key was made for, reached at the same origin or with the key pinned there
+    /// (L-5.4-17, L-5.4-18). The <c>uid</c> is what it was found by.
+    /// </summary>
+    internal bool Serves(string url, string? spki)
+    {
+        if (Spki.Length > 0 && spki is not null && string.Equals(Spki, spki, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        try
+        {
+            return Origins.OriginOf(Url) == Origins.OriginOf(url);
+        }
+        catch (DocumentException)
+        {
+            return false;
+        }
+    }
+
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append(System.Globalization.CultureInfo.InvariantCulture, $"Url = {Url}, Spki = {Spki}");
+        return true;
+    }
+}
+
+/// <summary>
 /// Where a client keeps the servers it paired with: their tokens and device keys are secrets, so a store keeps them
 /// where the system protects them (a keychain, a file only its owner reads).
 /// </summary>
@@ -152,14 +213,26 @@ public interface IServerStore
     /// <summary>Keeps a server, replacing the one of the same <c>uid</c>.</summary>
     Task SaveAsync(ServerRecord record, CancellationToken cancellationToken = default);
 
-    /// <summary>Forgets a server.</summary>
+    /// <summary>
+    /// Forgets the server's token. A store keeps the device key it was bound to (<see cref="GetKeptKeyAsync"/>), for the
+    /// next pairing with that server (SPEC.md § 5.4, L-5.8-8): only erasing the app's data erases it.
+    /// </summary>
     Task ForgetAsync(string uid, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The device key made for the server of <paramref name="uid"/>: its record's, else the one kept when it was forgotten;
+    /// <c>null</c> when there is none. A store of an app's own that does not implement it gives the key of its record
+    /// alone, so the key is lost with <see cref="ForgetAsync"/>.
+    /// </summary>
+    async Task<KeptKey?> GetKeptKeyAsync(string uid, CancellationToken cancellationToken = default) =>
+        KeptKey.Of(await GetAsync(uid, cancellationToken).ConfigureAwait(false));
 }
 
 /// <summary>Keeps servers in memory.</summary>
 public sealed class MemoryServerStore : IServerStore
 {
     private readonly Dictionary<string, ServerRecord> _servers = [];
+    private readonly Dictionary<string, KeptKey> _keys = [];
     private readonly Lock _lock = new();
 
     /// <inheritdoc />
@@ -186,6 +259,15 @@ public sealed class MemoryServerStore : IServerStore
         ArgumentNullException.ThrowIfNull(record);
         lock (_lock)
         {
+            if (record.Key.Length > 0)
+            {
+                _keys.Remove(record.Uid);
+            }
+            else if (KeptKey.Of(_servers.GetValueOrDefault(record.Uid)) is { } former)
+            {
+                _keys[record.Uid] = former;
+            }
+
             _servers[record.Uid] = record;
         }
 
@@ -197,10 +279,22 @@ public sealed class MemoryServerStore : IServerStore
     {
         lock (_lock)
         {
-            _servers.Remove(uid);
+            if (_servers.Remove(uid, out var record) && KeptKey.Of(record) is { } former)
+            {
+                _keys[uid] = former;
+            }
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public Task<KeptKey?> GetKeptKeyAsync(string uid, CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            return Task.FromResult(KeptKey.Of(_servers.GetValueOrDefault(uid)) ?? _keys.GetValueOrDefault(uid));
+        }
     }
 }
 
@@ -215,7 +309,9 @@ public sealed class NewerOnDiskException : LanternException
 }
 
 /// <summary>
-/// Keeps servers in a JSON file, readable by its owner alone: <c>{"schema": 1, "servers": {"&lt;uid&gt;": {…}}}</c>.
+/// Keeps servers in a JSON file, readable by its owner alone:
+/// <c>{"schema": 1, "servers": {"&lt;uid&gt;": {…}}, "keys": {"&lt;uid&gt;": {"url", "key", "spki"}}}</c>,
+/// <c>keys</c> being the device keys of the servers forgotten.
 /// A file of a newer schema is read as absent and never written over (<see cref="NewerOnDiskException"/>); the keys
 /// this library does not know, the file's and each record's, are kept.
 /// </summary>
@@ -319,6 +415,21 @@ public sealed class FileServerStore(string path) : IServerStore, IDisposable
                 throw new NewerOnDiskException();
             }
 
+            var keys = document["keys"] as JsonObject;
+            if (record is { Key.Length: > 0 })
+            {
+                keys?.Remove(uid);
+            }
+            else if (servers[uid] is JsonObject held && KeptKey.Of(TryRead(held)) is { } former)
+            {
+                if (keys is null)
+                {
+                    document["keys"] = keys = [];
+                }
+
+                keys[uid] = former.ToJson();
+            }
+
             if (record is null)
             {
                 servers.Remove(uid);
@@ -347,6 +458,27 @@ public sealed class FileServerStore(string path) : IServerStore, IDisposable
 
     /// <inheritdoc />
     public Task ForgetAsync(string uid, CancellationToken cancellationToken = default) => UpdateAsync(uid, null, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<KeptKey?> GetKeptKeyAsync(string uid, CancellationToken cancellationToken = default)
+    {
+        await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var (document, servers, readable) = await ReadAsync(cancellationToken).ConfigureAwait(false);
+            if (!readable)
+            {
+                return null;
+            }
+
+            return KeptKey.Of(servers[uid] is JsonObject o ? TryRead(o) : null)
+                ?? KeptKey.FromJson((document["keys"] as JsonObject)?[uid]);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
 
     /// <summary>Writes through a temporary file, readable by its owner alone.</summary>
     private async Task WriteAtomicAsync(string text, CancellationToken cancellationToken)

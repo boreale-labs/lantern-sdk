@@ -57,6 +57,17 @@ CREATE TABLE invitations (
 )
 `
 
+// accountsHolds are the keys of the suspended devices that signed out (SPEC.md § 5.11), made at each open rather than
+// with a new schema: a file of schema 2 gains it, and an older library leaves it be.
+const accountsHolds = `
+CREATE TABLE IF NOT EXISTS holds (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    key BLOB NOT NULL,
+    created TEXT NOT NULL
+)`
+
 // accountsLater is what a file of another library may lack: the first two in one of schema 1, the last in one of
 // schema 2 from before 0.6.0. It goes when no such file is left to open, as in the Python library.
 var accountsLater = []struct{ table, column, definition string }{
@@ -78,8 +89,8 @@ var (
 )
 
 // Accounts are the accounts of a server, their devices and their invitations in a SQLite file, safe from several
-// goroutines and processes: give it to server.Options.Accounts. It is also the server.AccountAdmin and the
-// server.DeviceKeeper, as server.MemoryAccounts is.
+// goroutines and processes: give it to server.Options.Accounts. It is also the server.AccountAdmin, the
+// server.DeviceKeeper and the server.HoldKeeper, as server.MemoryAccounts is.
 //
 // Of a token, its hash alone is kept. An invitation's code is kept as it was shown, for the administration shows it
 // again: hence a file for its owner's eyes only. Times are kept to the second.
@@ -89,6 +100,7 @@ var (
 	_ server.Accounts     = (*Accounts)(nil)
 	_ server.AccountAdmin = (*Accounts)(nil)
 	_ server.DeviceKeeper = (*Accounts)(nil)
+	_ server.HoldKeeper   = (*Accounts)(nil)
 )
 
 // OpenAccounts opens the file at path, made when it is not there. It fails for a link, and for a file of a newer
@@ -99,7 +111,11 @@ func OpenAccounts(path string) (*Accounts, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := addAccountsLater(f); err != nil {
+	holds := func(tx *sql.Tx) error {
+		_, err := tx.Exec(accountsHolds)
+		return err
+	}
+	if err := errors.Join(addAccountsLater(f), f.write(holds)); err != nil {
 		return nil, errors.Join(err, f.db.Close())
 	}
 	return &Accounts{f}, nil
@@ -433,6 +449,42 @@ func (a *Accounts) Used(_ context.Context, deviceID string, when time.Time) erro
 // Revoke implements server.Accounts.
 func (a *Accounts) Revoke(_ context.Context, deviceID string) (bool, error) {
 	return a.file.changed("DELETE FROM devices WHERE id = ?", deviceID)
+}
+
+// Hold implements server.HoldKeeper.
+func (a *Accounts) Hold(_ context.Context, device server.Device) error {
+	if len(device.Key) == 0 {
+		return nil
+	}
+	return a.file.exec("INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES (?, ?, ?, ?, ?)",
+		device.ID, device.User, device.Name, device.Key, stamp(time.Now()))
+}
+
+func readHold(rows *sql.Rows) (h server.Hold, err error) {
+	var created sql.NullString
+	if err := rows.Scan(&h.ID, &h.User, &h.Name, &h.Key, &created); err != nil {
+		return h, err
+	}
+	h.Created, err = moment(created)
+	return h, err
+}
+
+// Holds implements server.HoldKeeper.
+func (a *Accounts) Holds(context.Context) ([]server.Hold, error) {
+	return all(a.file.db, readHold, "SELECT id, user, device, key, created FROM holds ORDER BY created, id")
+}
+
+// ReleaseHold implements server.HoldKeeper.
+func (a *Accounts) ReleaseHold(_ context.Context, id string) (bool, error) {
+	return a.file.changed("DELETE FROM holds WHERE id = ?", id)
+}
+
+// KeySuspended implements server.HoldKeeper.
+func (a *Accounts) KeySuspended(_ context.Context, key []byte) (bool, error) {
+	var found bool
+	err := a.file.db.QueryRow("SELECT EXISTS (SELECT 1 FROM holds WHERE key = ?1) OR "+
+		"EXISTS (SELECT 1 FROM devices WHERE key = ?1 AND suspended <> 0)", key).Scan(&found)
+	return found, err
 }
 
 // CreateInvitation implements server.AccountAdmin.

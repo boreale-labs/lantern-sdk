@@ -149,6 +149,11 @@ func (m *MemoryAccounts) DeleteUser(_ context.Context, name string) (bool, error
 			delete(m.invitations, id)
 		}
 	}
+	for id, h := range m.holds {
+		if h.User == name {
+			delete(m.holds, id)
+		}
+	}
 	return true, nil
 }
 

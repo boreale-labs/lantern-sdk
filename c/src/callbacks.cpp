@@ -124,6 +124,7 @@ lantern::Result<void> lantern_credential_store::store(
     lantern_credentials out {};
     out.struct_size = sizeof(out);
     out.token       = str(credentials.token);
+    out.origin      = str(credentials.origin);
     if (credentials.key)
     {
         out.has_key = true;
@@ -150,6 +151,44 @@ lantern::Result<void> lantern_credential_store::erase(std::string_view uid)
     if (status != LANTERN_OK)
         return std::unexpected(from_callback(
             status, nullptr, lantern::Category::storage, "the app's credential store failed to erase"));
+    return {};
+}
+
+lantern::Result<std::optional<lantern::KeptKey>> lantern_credential_store::kept_key(
+    std::string_view uid, lantern::Allocator allocator)
+{
+    std::optional<lantern::KeptKey> kept;
+    if (callbacks().kept_key == nullptr)
+        return kept;
+    const lantern::String key = terminated(uid, resource());
+    lantern_kept_key_sink sink { &kept, allocator };
+    const lantern_status status = callbacks().kept_key(callbacks().user, str(key), &sink);
+    if (status != LANTERN_OK)
+        return std::unexpected(from_callback(
+            status, nullptr, lantern::Category::storage, "the app's credential store failed to load a key"));
+    return kept;
+}
+
+lantern::Result<void> lantern_credential_store::keep_key(std::string_view uid, const lantern::KeptKey& key)
+{
+    if (callbacks().keep_key == nullptr)
+        return {};
+    const lantern::String name = terminated(uid, resource());
+    lantern_kept_key out {};
+    out.struct_size = sizeof(out);
+    out.origin      = str(key.origin);
+    std::memcpy(out.key_seed, key.seed.data(), key.seed.size());
+    if (key.spki)
+    {
+        out.has_spki = true;
+        copy_digest(*key.spki, out.spki);
+    }
+    const lantern_status status = callbacks().keep_key(callbacks().user, str(name), &out);
+    // The seed was copied here: wipe it
+    lantern::secure_wipe(std::span<std::uint8_t>(out.key_seed, sizeof out.key_seed));
+    if (status != LANTERN_OK)
+        return std::unexpected(from_callback(
+            status, nullptr, lantern::Category::storage, "the app's credential store failed to keep a key"));
     return {};
 }
 
@@ -538,7 +577,8 @@ LANTERN_API lantern_status lantern_credentials_sink_set(
         return LANTERN_ERROR_USAGE;
     lantern_credentials copy = copy_struct(credentials);
     lantern::Credentials kept(sink->allocator);
-    kept.token = to_string(copy.token, sink->allocator);
+    kept.token  = to_string(copy.token, sink->allocator);
+    kept.origin = to_string(copy.origin, sink->allocator);
     if (copy.has_key)
     {
         lantern::KeySeed seed {};
@@ -551,6 +591,21 @@ LANTERN_API lantern_status lantern_credentials_sink_set(
     if (copy.has_spki)
         kept.spki = digest_of(copy.spki);
     sink->out->emplace(std::move(kept));
+    return LANTERN_OK;
+}
+
+LANTERN_API lantern_status lantern_kept_key_sink_set(lantern_kept_key_sink* sink, const lantern_kept_key* key)
+{
+    if (sink == nullptr || key == nullptr)
+        return LANTERN_ERROR_USAGE;
+    lantern_kept_key copy = copy_struct(key);
+    lantern::KeptKey kept(sink->allocator);
+    kept.origin = to_string(copy.origin, sink->allocator);
+    std::memcpy(kept.seed.data(), copy.key_seed, kept.seed.size());
+    if (copy.has_spki)
+        kept.spki = digest_of(copy.spki);
+    sink->out->emplace(std::move(kept));
+    lantern::secure_wipe(std::span<std::uint8_t>(copy.key_seed, sizeof copy.key_seed));
     return LANTERN_OK;
 }
 

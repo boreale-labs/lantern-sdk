@@ -974,6 +974,8 @@ void main() {
           _pythonTables(source, 'ADDED'),
           _pythonTables(source, 'TARGETS'),
         ],
+        // The keys of suspended devices, made at each open
+        if (what == 'accounts') _pythonTables(source, 'HOLDS'),
         // What the rankings add, one statement a line
         if (what == 'telemetry')
           for (final m in RegExp(
@@ -1046,6 +1048,36 @@ void main() {
     final db = sqlite3.open(path);
     expect(db.userVersion, 2);
     db.close();
+  });
+
+  test('a key held stays in the file, and goes with its account', () {
+    final path = '${folder.path}/accounts';
+    SqliteAccounts.open(path).close();
+    // A file of before the table gains it at its next open
+    sqlite3.open(path)
+      ..execute('DROP TABLE holds')
+      ..close();
+    final key = Uint8List(32)..fillRange(0, 32, 7);
+    final first = SqliteAccounts.open(path)
+      ..createUser(const AccountInfo('lea', ['library']))
+      ..hold(
+        TokenRecord(
+          id: 'd_1',
+          account: 'lea',
+          device: 'console',
+          scopes: const ['library'],
+          created: 0,
+          key: key,
+        ),
+      );
+    first.close();
+    final again = SqliteAccounts.open(path);
+    addTearDown(again.close);
+    expect(again.keySuspended(key), isTrue); // L-5.11-11
+    expect(again.holds().single.key, key);
+    again.deleteUser('lea');
+    expect(again.holds(), isEmpty);
+    expect(again.keySuspended(key), isFalse);
   });
 
   group('the folder of the apps\' own backups', () {

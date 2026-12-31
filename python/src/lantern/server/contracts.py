@@ -22,7 +22,7 @@ import functools
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from lantern import sync as syncing
 from lantern._base import JSONObject
@@ -150,20 +150,21 @@ def a_suspended_key_is_held_until_released(accounts: Accounts) -> None:
     """For a store that keeps holds (SPEC.md § 5.11, L-5.11-11); a store without them is left alone."""
     if not hasattr(accounts, "hold"):
         return
+    keeper: Any = accounts  # the holds are not of the Accounts protocol: a store may leave them out
     accounts.create_user("lea", ["library"])
     _, device = accounts.issue("lea", "console", ["library"], key=b"h" * 32)
     assert key_suspended(accounts, b"h" * 32) is False
     device = accounts.update_device(device.id, suspended=True)
     assert key_suspended(accounts, b"h" * 32) is True and key_suspended(accounts, b"x" * 32) is False
-    accounts.hold(device)
+    keeper.hold(device)
     assert accounts.revoke(device.id) is True
     assert key_suspended(accounts, b"h" * 32) is True
-    assert [(h.id, h.user, h.device, h.key) for h in accounts.holds()] == [(device.id, "lea", "console", b"h" * 32)]
-    assert accounts.release_hold(device.id) is True and accounts.release_hold(device.id) is False
-    assert key_suspended(accounts, b"h" * 32) is False and accounts.holds() == []
-    accounts.hold(device)
+    assert [(h.id, h.user, h.device, h.key) for h in keeper.holds()] == [(device.id, "lea", "console", b"h" * 32)]
+    assert keeper.release_hold(device.id) is True and keeper.release_hold(device.id) is False
+    assert key_suspended(accounts, b"h" * 32) is False and keeper.holds() == []
+    keeper.hold(device)
     accounts.delete_user("lea")  # its holds go with it
-    assert accounts.holds() == [] and key_suspended(accounts, b"h" * 32) is False
+    assert keeper.holds() == [] and key_suspended(accounts, b"h" * 32) is False
 
 
 def tokens(accounts: Accounts) -> None:

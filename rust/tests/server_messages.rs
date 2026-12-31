@@ -2146,6 +2146,14 @@ mod sqlite {
                     assert_ne!(what, "messages");
                 }
             }
+            // The accounts' holds, made at each open.
+            if let Some(added) = source.split("_HOLDS = \"\"\"").nth(1) {
+                theirs
+                    .execute_batch(added.split("\"\"\"").next().unwrap())
+                    .unwrap();
+            } else {
+                assert_ne!(what, "accounts");
+            }
             // The rankings', a tuple of statements, each on its line.
             if let Some(added) = source.split("\n_RANKINGS = (\n").nth(1) {
                 for line in added.split("\n)\n").next().unwrap().lines() {

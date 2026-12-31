@@ -468,7 +468,9 @@ def test_a_suspended_device_is_recognised_when_it_pairs_again() -> None:
     code_doc = start(app)  # a code is still shown: whoever approves is told
     entry = app.desk.by_code(code_doc["code"])
     assert entry is not None
-    r = mira(app, "POST", f"{BASE}/admin/pairings/{entry.id}", body={"schema": 1, "decision": "approve", "user": "noor"})
+    r = mira(
+        app, "POST", f"{BASE}/admin/pairings/{entry.id}", body={"schema": 1, "decision": "approve", "user": "noor"}
+    )
     assert r.status == 409 and code(r) == "conflict"
 
     invitation = accounts.create_invitation("noor", ["library"], utc_in(3600), 1)

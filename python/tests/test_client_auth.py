@@ -673,7 +673,7 @@ def test_a_forgotten_server_keeps_its_key_for_the_next_pairing(kind: str, tmp_pa
 
 
 @pytest.mark.parametrize(
-    "uid, url",
+    ("uid", "url"),
     [(UID, "https://192.0.2.10/"), ("0a1b2c3d-0000-4000-8000-000000000000", ROOT + "/")],
 )
 def test_a_key_is_not_used_for_another_server(uid: str, url: str) -> None:

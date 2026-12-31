@@ -176,6 +176,7 @@ public sealed partial class LanternServer
     /// the account's own scopes narrow it too. Returns the scopes granted.
     /// </summary>
     /// <exception cref="ServerProblemException">There is no such account or pairing, the account is frozen or holds none of the scopes, or the token could not be kept.</exception>
+    /// <exception cref="SuspendedKeyException">The device's key is that of a suspended device (L-5.11-11): the pairing waits still.</exception>
     public async Task<IReadOnlyList<string>> ApprovePairingAsync(
         string id,
         string account,
@@ -191,6 +192,18 @@ public sealed partial class LanternServer
         if (holder.Frozen)
         {
             throw new ServerProblemException(403, "account_frozen", "This account may do nothing for now.");
+        }
+
+        byte[]? asked;
+        lock (gate.Table)
+        {
+            gate.Table.Purge(Now());
+            asked = gate.Table.Entries.Values.FirstOrDefault(e => e.Id == id && e.Phase is Waiting)?.Key;
+        }
+
+        if (asked is not null && await KeySuspendedAsync(gate, asked, cancellationToken).ConfigureAwait(false))
+        {
+            throw new SuspendedKeyException();
         }
 
         var stored = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -365,6 +378,25 @@ public sealed partial class LanternServer
         .Replace("\"", "&quot;", StringComparison.Ordinal)
         .Replace("'", "&#39;", StringComparison.Ordinal);
 
+    /// <summary>The store that keeps the keys of suspended devices that signed out, when the application has one.</summary>
+    private static IDeviceHolds? Holds(ServerAuth auth) =>
+        auth.Accounts as IDeviceHolds ?? auth.Tokens as IDeviceHolds ?? auth.Admin as IDeviceHolds;
+
+    /// <summary>Whether <paramref name="key"/> is that of a suspended device, signed out or not (L-5.11-11).</summary>
+    private static async Task<bool> KeySuspendedAsync(Gate gate, byte[] key, CancellationToken ct)
+    {
+        var holds = Holds(gate.Auth);
+        if (holds is not null && await holds.KeySuspendedAsync(key, ct).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        // A store of holds that keeps the tokens too has already looked at them
+        return !ReferenceEquals(holds, gate.Auth.Tokens)
+            && (await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false))
+                .Any(e => e.Record.Suspended && e.Record.Key is { } held && held.AsSpan().SequenceEqual(key));
+    }
+
     /// <summary><c>POST &lt;base&gt;/v1/pairing</c> (SPEC.md § 5.2): a device asks for a code.</summary>
     private async Task<ServerReply> PairStartAsync(ServerRequest request, CancellationToken ct)
     {
@@ -443,6 +475,12 @@ public sealed partial class LanternServer
             if (invitation.ValueKind != JsonValueKind.String)
             {
                 throw ServerProblemException.BadRequest("invitation is the code an admin gave (SPEC.md § 5.5).");
+            }
+
+            // Before the invitation is spent (L-5.11-11)
+            if (key is not null && await KeySuspendedAsync(gate, key, ct).ConfigureAwait(false))
+            {
+                throw new ServerProblemException(403, "account_frozen", "This device is suspended.", "Account frozen");
             }
 
             int attempt;

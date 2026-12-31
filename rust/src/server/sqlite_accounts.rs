@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::admin::{AccountAdmin, AdminError, Invitation};
-use super::auth::{AccountInfo, Accounts, StoreError, TokenRecord, Tokens};
+use super::auth::{AccountInfo, Accounts, Hold, StoreError, TokenRecord, Tokens};
 use super::pairing::{same, typed};
 use super::sqlite::{SqliteFile, from_json, seconds, seconds_or_none, to_json};
 use super::time::format_rfc3339;
@@ -50,6 +50,18 @@ CREATE TABLE invitations (
     note TEXT,
     created TEXT NOT NULL
 );
+";
+
+/// Created at every open rather than with a new schema: a file of schema 2 gains it, and an
+/// older version leaves it be.
+const HOLDS: &str = "
+CREATE TABLE IF NOT EXISTS holds (
+    id TEXT PRIMARY KEY,
+    user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+    device TEXT NOT NULL,
+    key BLOB NOT NULL,
+    created TEXT NOT NULL
+)
 ";
 
 const USERS: &str = "SELECT name, scopes, state, created, rating_cap FROM users";
@@ -99,6 +111,7 @@ impl SqliteAccounts {
                     add_column(db, "users", "rating_cap", "TEXT")?;
                     add_column(db, "devices", "suspended", "INTEGER NOT NULL DEFAULT 0")?;
                 }
+                db.execute_batch(HOLDS)?;
                 // A file of schema 2 from before a device had an `app`, or of another language's
                 // version that has none. Goes when all of them make it.
                 add_column(db, "devices", "app", "TEXT")
@@ -289,6 +302,52 @@ impl Tokens for SqliteAccounts {
             params![format_rfc3339(when), id],
         )?;
         Ok(())
+    }
+
+    fn hold(&self, record: &TokenRecord, when: i64) -> Result<(), StoreError> {
+        if let Some(key) = &record.key {
+            self.changed(
+                "INSERT OR REPLACE INTO holds (id, user, device, key, created) \
+                 VALUES (?, ?, ?, ?, ?)",
+                params![
+                    record.id,
+                    record.account,
+                    record.device,
+                    key,
+                    format_rfc3339(when)
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    fn holds(&self) -> Result<Vec<Hold>, StoreError> {
+        let db = self.file.lock();
+        let mut found =
+            db.prepare("SELECT id, user, device, key, created FROM holds ORDER BY created, id")?;
+        let holds = found.query_map([], |row| {
+            Ok(Hold {
+                id: row.get(0)?,
+                account: row.get(1)?,
+                device: row.get(2)?,
+                key: row.get(3)?,
+                created: seconds(row, 4)?,
+            })
+        })?;
+        Ok(holds.collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn release_hold(&self, id: &str) -> Result<bool, StoreError> {
+        self.changed("DELETE FROM holds WHERE id = ?", params![id])
+    }
+
+    fn key_suspended(&self, key: &[u8]) -> Result<bool, StoreError> {
+        Ok(self.file.lock().query_row(
+            "SELECT EXISTS (SELECT 1 FROM holds WHERE key = ?1) \
+             OR EXISTS (SELECT 1 FROM devices WHERE key = ?1 AND suspended <> 0)",
+            [key],
+            |row| row.get(0),
+        )?)
     }
 }
 

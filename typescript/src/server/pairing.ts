@@ -9,7 +9,17 @@
  */
 
 import type { ClientApp, RatingCap } from "../generated/models.ts";
-import { type Accounts, type Device, newCode, newId, orderedScopes, sameCode, typedCode, utc } from "./accounts.ts";
+import {
+  type Accounts,
+  type Device,
+  keySuspended,
+  newCode,
+  newId,
+  orderedScopes,
+  sameCode,
+  typedCode,
+  utc,
+} from "./accounts.ts";
 import { HttpProblem } from "./http.ts";
 
 const CODE_SYMBOLS = 8; // 40 bits (SPEC.md § 5.2)
@@ -128,6 +138,11 @@ export interface Pending {
   agreed: readonly string[];
   /** Whether someone gave its code on the server's side, and decides: the state `seen` of its polls (L-5.2-19). */
   seen: boolean;
+}
+
+/** An approval of a device whose key is suspended (SPEC.md § 5.11): nothing is issued. */
+export class SuspendedKey extends RangeError {
+  override name = "SuspendedKey";
 }
 
 /** The pairings waiting, and their approval. `accounts` issues the tokens. */
@@ -261,7 +276,8 @@ export class PairingDesk {
   /**
    * Approves `entry` for the account `user`: the scopes it asked for (or those of
    * `scopes` among them) that the account holds (SPEC.md § 5.2, § 5.7). Gives the
-   * scopes granted; the token waits for the next poll.
+   * scopes granted; the token waits for the next poll. SuspendedKey when the device's key is that of a suspended
+   * one (L-5.11-11).
    */
   async approve(
     entry: Pending,
@@ -272,6 +288,8 @@ export class PairingDesk {
   ): Promise<string[]> {
     const account = await this.accounts.user(user);
     if (account === undefined) throw new RangeError(`no account named ${user}`);
+    if (entry.key !== undefined && (await keySuspended(this.accounts, entry.key)))
+      throw new SuspendedKey("This device is suspended.");
     const wanted = scopes === undefined ? entry.scopes : entry.scopes.filter((s) => scopes.includes(s));
     const granted = wanted.filter((s) => account.scopes.includes(s));
     const options: Parameters<Accounts["issue"]>[3] = {};

@@ -172,6 +172,38 @@ impl TokenRecord {
     }
 }
 
+/// The device key of a suspended device that signed out (SPEC.md § 5.11): no
+/// key held is paired again, until the hold is released or its account
+/// deleted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Hold {
+    /// The device's former id.
+    pub id: String,
+    /// The account it belonged to.
+    pub account: String,
+    /// The device's name.
+    pub device: String,
+    /// Its public key (32 bytes).
+    pub key: Vec<u8>,
+    /// When it was held, Unix seconds.
+    pub created: i64,
+}
+
+impl Hold {
+    /// A hold, for a [`Tokens`] of the application's own to build again what it kept.
+    #[must_use]
+    pub fn new(id: &str, account: &str, device: &str, key: Vec<u8>, created: i64) -> Self {
+        Self {
+            id: id.to_owned(),
+            account: account.to_owned(),
+            device: device.to_owned(),
+            key,
+            created,
+        }
+    }
+}
+
 /// The tokens of a server, kept by the SHA-256 (lower-case hex) of the token
 /// (SPEC.md § 5.1: the server keeps only a hash). The application's to
 /// persist; [`MemoryTokens`] keeps them in memory.
@@ -235,12 +267,57 @@ pub trait Tokens: Send + Sync {
     /// When the store fails: the server tells
     /// [`Options::on_error`](super::Options::on_error) and answers the request all the same.
     fn used(&self, id: &str, when: i64) -> Result<(), StoreError>;
+
+    // Holds (SPEC.md § 5.11). A store of an application's own may leave them out: a suspended
+    // device that signs out is then forgotten, and pairs again as any other.
+
+    /// Keeps the key of `record`, a suspended device that signs out at `when` (Unix seconds);
+    /// nothing without a key. By default nothing is held.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: the device is then not signed out.
+    fn hold(&self, record: &TokenRecord, when: i64) -> Result<(), StoreError> {
+        let _ = (record, when);
+        Ok(())
+    }
+    /// The keys held, by `created`, then `id`; none by default.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn holds(&self) -> Result<Vec<Hold>, StoreError> {
+        Ok(Vec::new())
+    }
+    /// Releases the hold `id`; false when there is none.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn release_hold(&self, id: &str) -> Result<bool, StoreError> {
+        let _ = id;
+        Ok(false)
+    }
+    /// Whether `key` is that of a suspended device (an expired one too), or a held one: such a
+    /// key is not paired again (L-5.11-11). By default the devices of [`list`](Self::list)
+    /// alone answer.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: nothing is then paired.
+    fn key_suspended(&self, key: &[u8]) -> Result<bool, StoreError> {
+        let devices = self.list()?;
+        Ok(devices
+            .iter()
+            .any(|(_, r)| r.suspended && r.key.as_deref() == Some(key)))
+    }
 }
 
 /// Tokens in memory, for tests, demos and small servers.
 #[derive(Debug, Default)]
 pub struct MemoryTokens {
     table: Mutex<BTreeMap<String, TokenRecord>>,
+    holds: Mutex<BTreeMap<String, Hold>>,
 }
 
 impl MemoryTokens {
@@ -312,6 +389,51 @@ impl Tokens for MemoryTokens {
             record.last_used = Some(when);
         }
         Ok(())
+    }
+
+    fn hold(&self, record: &TokenRecord, when: i64) -> Result<(), StoreError> {
+        if let Some(key) = &record.key {
+            let hold = Hold::new(
+                &record.id,
+                &record.account,
+                &record.device,
+                key.clone(),
+                when,
+            );
+            self.holds
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(hold.id.clone(), hold);
+        }
+        Ok(())
+    }
+
+    fn holds(&self) -> Result<Vec<Hold>, StoreError> {
+        let holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all: Vec<Hold> = holds.values().cloned().collect();
+        all.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        Ok(all)
+    }
+
+    fn release_hold(&self, id: &str) -> Result<bool, StoreError> {
+        let mut holds = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(holds.remove(id).is_some())
+    }
+
+    fn key_suspended(&self, key: &[u8]) -> Result<bool, StoreError> {
+        let held = self
+            .holds
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .any(|h| h.key == key);
+        Ok(held
+            || self
+                .table
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .values()
+                .any(|r| r.suspended && r.key.as_deref() == Some(key)))
     }
 }
 

@@ -446,6 +446,7 @@ impl Server {
     /// # Errors
     ///
     /// [`Problem`] 404 for no such waiting pairing or account, 403 `account_frozen`,
+    /// 409 `conflict` when the device's key is that of a suspended device (L-5.11-11),
     /// 400 when none of the scopes asked for can be given, 500 when the tokens
     /// cannot be kept.
     pub fn approve_pairing(
@@ -477,6 +478,11 @@ impl Server {
             .values_mut()
             .find(|e| e.id == id && matches!(e.phase, Phase::Waiting))
             .ok_or_else(|| Problem::not_found("No such pairing is waiting."))?;
+        if let Some(key) = &entry.key
+            && self.key_suspended(gate, key)?
+        {
+            return Err(Problem::new(409, "conflict", "This device is suspended."));
+        }
         let granted: Vec<String> = entry
             .scopes
             .iter()
@@ -505,6 +511,14 @@ impl Server {
             rating_cap,
         };
         Ok(granted)
+    }
+
+    /// Whether `key` is that of a suspended device, signed out or not (L-5.11-11).
+    fn key_suspended(&self, gate: &super::auth::Gate, key: &[u8]) -> Result<bool, Problem> {
+        gate.auth
+            .tokens
+            .key_suspended(key)
+            .map_err(|e| self.store_error(&Request::internal(), &e))
     }
 
     /// Makes the token of a device approved for `account` (SPEC.md § 5.1) and
@@ -697,7 +711,17 @@ impl Server {
             .filter(|c| said.contains(&c.as_str()))
             .collect();
         let mut invited: Option<super::admin::Redeemed> = None;
-        if let Some(code) = raw.get("invitation").filter(|v| !v.is_null()) {
+        let invitation = raw.get("invitation").filter(|v| !v.is_null());
+        // Before the invitation is spent (L-5.11-11).
+        if invitation.is_some()
+            && let Some(key) = &key
+            && self.key_suspended(gate, key)?
+        {
+            let mut problem = Problem::new(403, "account_frozen", "This device is suspended.");
+            problem.title = Some("Account frozen".into());
+            return Err(problem);
+        }
+        if let Some(code) = invitation {
             let code = typed(code.as_str().ok_or_else(|| {
                 Problem::bad_request("invitation is the code an admin gave (SPEC.md § 5.5).")
             })?);

@@ -26,8 +26,8 @@ use lantern_protocol::generated::models::{Handshake, PairingCode, PairingToken};
 use lantern_protocol::server::Discovery;
 use lantern_protocol::server::mdns::{Destination, Responder};
 use lantern_protocol::server::{
-    AccountInfo, Auth, MemoryAccounts, MemoryTokens, Options, Reply, Request, Server, TokenRecord,
-    Tokens, token_hash,
+    AccountAdmin, AccountInfo, Auth, Invitation, MemoryAccounts, MemoryTokens, Options, Reply,
+    Request, Server, TokenRecord, Tokens, token_hash,
 };
 use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
@@ -62,6 +62,11 @@ struct Rig {
 }
 
 fn rig_with(tune: impl FnOnce(&mut Auth)) -> Rig {
+    rig_of(false, tune)
+}
+
+/// With `admin`, the accounts are also their own administration: they keep invitations.
+fn rig_of(admin: bool, tune: impl FnOnce(&mut Auth)) -> Rig {
     let clock = Arc::new(AtomicI64::new(NOW));
     let accounts = Arc::new(MemoryAccounts::new());
     accounts.insert(AccountInfo::new("lea", &["library", "saves"]));
@@ -73,6 +78,9 @@ fn rig_with(tune: impl FnOnce(&mut Auth)) -> Rig {
         Arc::new(Counter),
     );
     auth.fingerprint = Some("3F9A 1C07 B2E4 55D0".to_owned());
+    if admin {
+        auth.admin = Some(Arc::clone(&accounts) as _);
+    }
     tune(&mut auth);
     let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
     options.base = demo::BASE.to_owned();
@@ -906,6 +914,135 @@ fn a_frozen_account_may_do_nothing_but_see_the_handshake() {
             .code,
         "account_frozen"
     );
+}
+
+impl Rig {
+    /// Holds back, or lets go on, the device of `token`.
+    fn suspend(&self, token: &str, suspended: bool) {
+        let hash = token_hash(token);
+        let mut record = self.tokens.find(&hash).unwrap().unwrap();
+        record.suspended = suspended;
+        self.tokens.insert(&hash, record).unwrap();
+    }
+
+    fn sign_out(&self, token: &str, key: &DeviceKey) {
+        let reply = self.signed(
+            "DELETE",
+            "/api/lantern/v1/account/devices/current",
+            Some(token),
+            key,
+            &[],
+            self.clock.load(Ordering::SeqCst),
+            &nonce(),
+        );
+        assert_eq!(reply.status, 204);
+    }
+
+    /// The problem an approval for `account` of a new pairing with `key` gives.
+    fn refused_approval(&self, account: &str, key: &DeviceKey) -> (u16, String) {
+        let code = self.started("Lea's Switch", Some(key));
+        let pairing = self.server.pairing_by_code(&code.code, None).unwrap();
+        let problem = self
+            .server
+            .approve_pairing(&pairing.unwrap().id, account, None, None)
+            .unwrap_err();
+        (problem.status, problem.code)
+    }
+}
+
+/// L-5.11-11: no key of a suspended device is approved again, whatever the account, even once it signed out.
+#[test]
+fn a_suspended_key_is_not_approved_again_even_after_sign_out_l_5_11_11() {
+    let r = rig();
+    let device = key();
+    let token = r.token_for(&device);
+    r.suspend(&token, true);
+    let refused = (409, "conflict".to_owned());
+    assert_eq!(r.refused_approval("kid", &device), refused);
+    assert!(r.tokens.holds().unwrap().is_empty(), "still paired");
+
+    r.sign_out(&token, &device);
+    let holds = r.tokens.holds().unwrap();
+    assert_eq!(holds.len(), 1);
+    assert_eq!(
+        (holds[0].account.as_str(), holds[0].device.as_str()),
+        ("lea", "Lea's Switch")
+    );
+    assert_eq!(holds[0].key, device.public_key());
+    assert_eq!(holds[0].created, NOW);
+    assert_eq!(r.refused_approval("lea", &device), refused);
+    r.token_for(&key()); // another key pairs
+
+    assert!(r.tokens.release_hold(&holds[0].id).unwrap());
+    assert!(!r.tokens.release_hold(&holds[0].id).unwrap());
+    r.token_for(&device);
+}
+
+/// Signing out a device that is not suspended holds nothing, nor does revoking a suspended one.
+#[test]
+fn only_a_suspended_device_that_signs_out_is_held_l_5_11_11() {
+    let r = rig();
+    let device = key();
+    let token = r.token_for(&device);
+    r.sign_out(&token, &device);
+    assert!(r.tokens.holds().unwrap().is_empty());
+
+    let token = r.token_for(&device);
+    r.suspend(&token, true);
+    let id = r.tokens.find(&token_hash(&token)).unwrap().unwrap().id;
+    assert!(r.server.revoke_device(&id).unwrap());
+    assert!(r.tokens.holds().unwrap().is_empty());
+    r.token_for(&device);
+}
+
+/// L-5.11-11: an invitation is refused to a suspended key, and keeps its uses.
+#[test]
+fn a_suspended_key_spends_no_invitation_l_5_11_11() {
+    let r = rig_of(true, |_| {});
+    let device = key();
+    let token = r.token_for(&device);
+    r.suspend(&token, true);
+    let invitation = Invitation::new(
+        "i_1",
+        "ABCD-EFGH-JKMN-PQRS",
+        "kid",
+        vec!["library".to_owned()],
+        NOW + 600,
+        NOW,
+    );
+    r.accounts.create_invitation(invitation).unwrap();
+    let redeem = |key: &DeviceKey| {
+        let body = json!({"schema": 1, "device": "Lea's Switch", "scopes": ["library"],
+            "invitation": "ABCD-EFGH-JKMN-PQRS", "key": key.document()});
+        r.send(
+            "POST",
+            "/api/lantern/v1/pairing",
+            &[("Content-Type", "application/json")],
+            &serde_json::to_vec(&body).unwrap(),
+        )
+    };
+    for signed_out in [false, true] {
+        if signed_out {
+            r.sign_out(&token, &device);
+        }
+        let (status, code, ..) = problem(redeem(&device));
+        assert_eq!((status, code.as_str()), (403, "account_frozen"));
+        assert_eq!(r.accounts.invitations().unwrap()[0].used, 0);
+    }
+    assert_eq!(redeem(&key()).status, 200);
+}
+
+/// Deleting an account releases what was held for it.
+#[test]
+fn deleting_an_account_releases_its_holds() {
+    let r = rig_of(true, |_| {});
+    let device = key();
+    let token = r.token_for(&device);
+    r.suspend(&token, true);
+    r.sign_out(&token, &device);
+    r.server.delete_account("lea").unwrap();
+    assert!(r.tokens.holds().unwrap().is_empty());
+    assert!(!r.tokens.key_suspended(device.public_key()).unwrap());
 }
 
 #[test]

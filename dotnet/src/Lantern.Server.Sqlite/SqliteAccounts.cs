@@ -19,7 +19,7 @@ namespace Lantern.Server;
 /// again (SPEC.md § 5.7): the file is readable by its owner alone (on Unix). A device goes with its account, and so do the
 /// account's invitations; an account's scopes cut back are cut back on its devices too, for good.
 /// </remarks>
-public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDisposable
+public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceHolds, IDisposable
 {
     private const long Schema = 2;
 
@@ -61,6 +61,17 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDisposa
         )
         """;
 
+    // Made at every open rather than with a new schema: a file of schema 2 gains it, and an older library leaves it be.
+    private const string HoldsTable = """
+        CREATE TABLE IF NOT EXISTS holds (
+            id TEXT PRIMARY KEY,
+            user TEXT NOT NULL REFERENCES users(name) ON DELETE CASCADE,
+            device TEXT NOT NULL,
+            key BLOB NOT NULL,
+            created TEXT NOT NULL
+        )
+        """;
+
     private const string User = "name, scopes, state, created, rating_cap";
 
     private const string Device = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app";
@@ -90,6 +101,8 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDisposa
                     return 0;
                 });
             }
+
+            _file.Execute(HoldsTable);
         }
         catch
         {
@@ -316,6 +329,42 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDisposa
     /// </summary>
     public bool SetSuspended(string id, bool suspended) =>
         _file.Execute("UPDATE devices SET suspended = $suspended WHERE id = $id", ("$suspended", suspended ? 1 : 0), ("$id", id)) > 0;
+
+    // The holds.
+
+    /// <inheritdoc />
+    public ValueTask HoldAsync(TokenRecord device, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        if (device.Key is { } key)
+        {
+            _file.Execute(
+                "INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES ($id, $user, $device, $key, $created)",
+                ("$id", device.Id),
+                ("$user", device.Account),
+                ("$device", device.Device),
+                ("$key", key),
+                ("$created", ServerTime.FormatRfc3339(DateTimeOffset.UtcNow.ToUnixTimeSeconds())));
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<DeviceHold>> HoldsAsync(CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult<IReadOnlyList<DeviceHold>>(_file.All(
+            row => new DeviceHold(row.GetString(0), row.GetString(1), row.GetString(2), row.GetFieldValue<byte[]>(3), SqliteFile.Time(row, 4)),
+            "SELECT id, user, device, key, created FROM holds ORDER BY created, id"));
+
+    /// <inheritdoc />
+    public ValueTask<bool> ReleaseHoldAsync(string id, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_file.Execute("DELETE FROM holds WHERE id = $id", ("$id", id)) > 0);
+
+    /// <inheritdoc />
+    public ValueTask<bool> KeySuspendedAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_file.Scalar<long>(
+            "SELECT EXISTS (SELECT 1 FROM holds WHERE key = $key) OR EXISTS (SELECT 1 FROM devices WHERE key = $key AND suspended <> 0)",
+            ("$key", key.ToArray())) != 0);
 
     // The invitations.
 

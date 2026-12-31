@@ -22,6 +22,7 @@ import {
   type Accounts,
   EventHub,
   HttpProblem,
+  keySuspended,
   type LanternApp,
   MemoryAccounts,
   MemoryJournal,
@@ -182,6 +183,33 @@ for (const [kind, make] of accountStores) {
       await assert.rejects(async () => accounts.updateDevice(device.id, { suspended: true }), { status: 404 });
     });
 
+    test("a suspended key is held until released (L-5.11-11)", async () => {
+      const accounts = make();
+      const key = new Uint8Array(32).fill(104);
+      const other = new Uint8Array(32).fill(120);
+      await accounts.createUser("lea", ["library"]);
+      const [, device] = await accounts.issue("lea", "console", ["library"], { key });
+      assert.equal(await keySuspended(accounts, key), false);
+      const suspended = await accounts.updateDevice(device.id, { suspended: true });
+      assert.equal(await keySuspended(accounts, key), true);
+      assert.equal(await keySuspended(accounts, other), false);
+      await accounts.hold?.(suspended);
+      assert.equal(await accounts.revoke(device.id), true);
+      assert.equal(await keySuspended(accounts, key), true);
+      assert.deepEqual(
+        (await accounts.holds?.())?.map((h) => [h.id, h.user, h.device, [...h.key]]),
+        [[device.id, "lea", "console", [...key]]],
+      );
+      assert.equal(await accounts.releaseHold?.(device.id), true);
+      assert.equal(await accounts.releaseHold?.(device.id), false);
+      assert.equal(await keySuspended(accounts, key), false);
+      assert.deepEqual(await accounts.holds?.(), []);
+      await accounts.hold?.(suspended);
+      await accounts.deleteUser?.("lea"); // its holds go with it
+      assert.deepEqual(await accounts.holds?.(), []);
+      assert.equal(await keySuspended(accounts, key), false);
+    });
+
     test("deleting an account takes its devices and invitations", async () => {
       const accounts = make();
       await accounts.createUser("lea", ["library"]);
@@ -281,6 +309,24 @@ for (const [kind, make] of accountStores) {
 }
 
 describe("SqliteAccounts, what a file adds", () => {
+  test("a hold survives a restart, in a file that had no table for it (L-5.11-11)", () => {
+    const path = file("accounts");
+    const first = new SqliteAccounts(path);
+    first.createUser("lea", ["library"]);
+    const key = new Uint8Array(32).fill(7);
+    const [, device] = first.issue("lea", "console", ["library"], { key });
+    first.close();
+    raw(path, (db) => db.exec("DROP TABLE holds")); // as a toolkit that knows no hold wrote it
+    const second = new SqliteAccounts(path);
+    second.hold(second.updateDevice(device.id, { suspended: true }));
+    second.revoke(device.id);
+    second.close();
+    const third = new SqliteAccounts(path);
+    assert.equal(third.keySuspended(key), true);
+    assert.equal(third.holds()[0]?.id, device.id);
+    third.close();
+  });
+
   test("it survives a restart", async () => {
     const path = file("accounts");
     const first = new SqliteAccounts(path);

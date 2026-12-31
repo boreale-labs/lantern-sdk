@@ -27,12 +27,12 @@ use lantern_protocol::digest::{format_digest, sha256_hex};
 use lantern_protocol::generated::models::{App, AppBackup, ClientApp, RatingCap, Save, SyncItem};
 use lantern_protocol::server::{
     AccountAdmin, AccountInfo, Accounts, AdminError, AppBackupStore, AppBackupsMode, Auth,
-    ChangeKind, ChangeLog, EventOptions, EventStore, File, FileAppBackups, FileSaves, Invitation,
-    Library, LibraryChange, LoggedChange, MemoryAccounts, MemoryAppBackups, MemoryEvents,
-    MemoryJournal, MemoryLibrary, MemoryRequests, MemorySaves, MemorySync, MemoryTokens, Options,
-    Problem, Request, RequestStore, SaveOptions, SaveStore, Server, StoreError, StoredEvent,
-    StoredRequest, SyncError, SyncStore, SyncWriteRequest, TokenRecord, Tokens, UploadSession,
-    token_hash,
+    ChangeKind, ChangeLog, EventOptions, EventStore, File, FileAppBackups, FileSaves, Hold,
+    Invitation, Library, LibraryChange, LoggedChange, MemoryAccounts, MemoryAppBackups,
+    MemoryEvents, MemoryJournal, MemoryLibrary, MemoryRequests, MemorySaves, MemorySync,
+    MemoryTokens, Options, Problem, Request, RequestStore, SaveOptions, SaveStore, Server,
+    StoreError, StoredEvent, StoredRequest, SyncError, SyncStore, SyncWriteRequest, TokenRecord,
+    Tokens, UploadSession, token_hash,
 };
 use lantern_protocol::sync::{format_sync_time, sync_value};
 use lantern_protocol::transport::Headers;
@@ -536,9 +536,44 @@ fn the_accounts<A: Accounts + AccountAdmin>(accounts: &A, tokens: &dyn Tokens) {
     assert!(accounts.revoke_invitation("i_1").unwrap());
     assert!(!accounts.revoke_invitation("i_1").unwrap());
 
+    a_suspended_key_is_held_until_released(tokens);
+
     assert!(accounts.delete_user("lea").unwrap());
     assert!(!accounts.delete_user("lea").unwrap());
     assert_eq!(accounts.account("lea").unwrap(), None);
+}
+
+/// L-5.11-11, for a store that keeps holds; the account `lea` is there.
+fn a_suspended_key_is_held_until_released(tokens: &dyn Tokens) {
+    let key = [b'h'; 32];
+    let mut device = TokenRecord::new("d_h", "lea", "console", scopes(&["library"]), NOW);
+    device.key = Some(key.to_vec());
+    let hash = token_hash("held");
+    tokens.insert(&hash, device.clone()).unwrap();
+    assert!(!tokens.key_suspended(&key).unwrap());
+    device.suspended = true;
+    device.expires = Some(NOW - 1);
+    tokens.insert(&hash, device.clone()).unwrap();
+    assert!(tokens.key_suspended(&key).unwrap(), "expired ones too");
+    assert!(!tokens.key_suspended(&[b'x'; 32]).unwrap());
+    tokens.hold(&device, NOW + 1).unwrap();
+    assert!(tokens.revoke(&hash).unwrap());
+    assert!(tokens.key_suspended(&key).unwrap());
+    let held = Hold::new("d_h", "lea", "console", key.to_vec(), NOW + 1);
+    let mut earlier = device.clone();
+    "d_a".clone_into(&mut earlier.id);
+    tokens.hold(&earlier, NOW).unwrap();
+    let ids: Vec<String> = tokens.holds().unwrap().into_iter().map(|h| h.id).collect();
+    assert_eq!(ids, ["d_a", "d_h"], "by created, then id");
+    assert_eq!(tokens.holds().unwrap().pop(), Some(held));
+    for id in ["d_a", "d_h"] {
+        assert!(tokens.release_hold(id).unwrap());
+        assert!(!tokens.release_hold(id).unwrap());
+    }
+    assert!(!tokens.key_suspended(&key).unwrap());
+    let keyless = TokenRecord::new("d_n", "lea", "tablet", Vec::new(), NOW);
+    tokens.hold(&keyless, NOW).unwrap();
+    assert!(tokens.holds().unwrap().is_empty());
 }
 
 #[test]
@@ -1466,6 +1501,31 @@ mod sqlite {
         assert!(store.set_rating_cap("lea", None).unwrap());
         assert_eq!(store.account("lea").unwrap().unwrap().rating_cap, None);
         assert!(!store.set_rating_cap("noa", None).unwrap());
+    }
+
+    /// L-5.11-11: a hold stays in the file, and goes with its account.
+    #[test]
+    fn a_hold_stays_in_the_file_until_its_account_goes() {
+        let folder = Folder::new();
+        let path = folder.path();
+        let store = SqliteAccounts::open(&path).unwrap();
+        store.create_user(AccountInfo::new("lea", ALL)).unwrap();
+        let mut device = TokenRecord::new("d_1", "lea", "console", scopes(ALL), NOW);
+        device.key = Some(vec![7; 32]);
+        store.hold(&device, NOW).unwrap();
+        drop(store);
+        // A file from before the holds gains the table when opened.
+        let store = SqliteAccounts::open(&path).unwrap();
+        assert_eq!(store.holds().unwrap().len(), 1);
+        assert!(store.key_suspended(&[7; 32]).unwrap());
+        assert!(store.delete_user("lea").unwrap());
+        assert!(store.holds().unwrap().is_empty());
+        assert!(!store.key_suspended(&[7; 32]).unwrap());
+        drop(store);
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("DROP TABLE holds").unwrap();
+        let store = SqliteAccounts::open(&path).unwrap();
+        assert!(store.holds().unwrap().is_empty());
     }
 
     /// Files of before: of schema 1, and of schema 2 without the devices' `app`.

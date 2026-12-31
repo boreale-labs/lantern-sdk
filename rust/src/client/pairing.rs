@@ -14,6 +14,12 @@ impl<T: Transport> Client<T> {
     /// token to it when `key` is given, and says which `app` it runs (§ 5.2),
     /// which whoever approves is shown. Show the code, then poll.
     ///
+    /// Give the `key` this device made for this server before, when it kept one
+    /// (SPEC.md § 5.4), even after [`sign_out`](Self::sign_out); only for the
+    /// same `uid`, reached at the same origin or with the key pinned there
+    /// (L-5.4-17). A new one is made for any other server, and once the app's
+    /// data was erased (L-5.4-18).
+    ///
     /// # Errors
     ///
     /// When the request is not one the specification allows, or the server's

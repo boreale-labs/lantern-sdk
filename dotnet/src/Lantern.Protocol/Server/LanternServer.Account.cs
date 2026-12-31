@@ -423,6 +423,16 @@ public sealed partial class LanternServer
     private async Task<ServerReply> SignOutAsync(ServerRequest request, Caller caller, CancellationToken ct)
     {
         Query(request);
+        // A suspended device leaves its key behind, so that pairing again does not lift the suspension (L-5.11-11).
+        var gate = PairingGate();
+        if (Holds(gate.Auth) is { } holds)
+        {
+            foreach (var (_, device) in (await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false)).Where(e => e.Record.Id == caller.DeviceId && e.Record.Suspended))
+            {
+                await holds.HoldAsync(device, ct).ConfigureAwait(false);
+            }
+        }
+
         await RevokeDeviceAsync(caller.DeviceId ?? string.Empty, ct).ConfigureAwait(false);
         return NoContent(request);
     }

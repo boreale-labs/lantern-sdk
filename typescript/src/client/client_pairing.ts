@@ -4,7 +4,7 @@ import { Gone, InMaintenance, NotAgreed, SlowDown } from "../errors.ts";
 import type { ClientApp, PairingCode, PairingToken } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { loadJson } from "../limits.ts";
-import type { ServerRecord, ServerStore } from "../pinning.ts";
+import { keptKey, keptKeyServes, type ServerRecord, type ServerStore } from "../pinning.ts";
 import { DeviceKey } from "../signatures.ts";
 import { USES } from "../telemetry.ts";
 import { type Call, type ClientOptions, deviceText } from "./client_common.ts";
@@ -48,6 +48,10 @@ export abstract class ClientPairing extends ClientTitles {
    * that its user accepted on the screen shown first, `asks.pairingPlan().agreed`. It is sent only to such a server;
    * NotAgreed, and nothing sent, when a required use is not in it, or when the server requires a choice that this
    * version does not know.
+   *
+   * `store`: where the app keeps its servers. With `key: true`, the key it keeps for this server is sent again, so
+   * that a suspension is not lifted by pairing again (SPEC.md § 5.4, § 5.11); a new one is made for a server it has
+   * none for.
    */
   async pair(
     device: string,
@@ -57,6 +61,7 @@ export abstract class ClientPairing extends ClientTitles {
       invitation?: string;
       app?: ClientApp;
       agreed?: readonly string[] | undefined;
+      store?: ServerStore;
     } = {},
   ): Promise<Pairing> {
     if (this.hello === undefined) await this.handshake();
@@ -64,8 +69,7 @@ export abstract class ClientPairing extends ClientTitles {
     if (scopes.length === 0) throw new RangeError("ask for one scope at least");
     const agreed = this.agreedFor(options.agreed);
     const want = options.key ?? true;
-    const key =
-      want === true ? await DeviceKey.generate({ extractable: this.extractable }) : want === false ? undefined : want;
+    const key = want === true ? await this.deviceKeyFor(options.store) : want === false ? undefined : want;
     const body: Record<string, unknown> = { schema: SCHEMA, device, scopes: [...new Set(scopes)] };
     if (key !== undefined) body["key"] = key.document();
     if (options.invitation !== undefined) body["invitation"] = options.invitation;
@@ -83,6 +87,25 @@ export abstract class ClientPairing extends ClientTitles {
     const spki = this.lastSpki;
     if (spki !== undefined) this.transport.pinSeen?.(spki);
     return new Pairing(doc, key, spki, this.onOrigin(doc.poll, "pairing poll"));
+  }
+
+  /**
+   * The key to pair with: the one `store` keeps for this server when it was made for it (same `uid`, then the same
+   * origin or pinned key: L-5.4-17, L-5.4-18), a new one otherwise.
+   */
+  private async deviceKeyFor(store: ServerStore | undefined): Promise<DeviceKey> {
+    const options = { extractable: this.extractable };
+    if (store !== undefined && this.hello !== undefined) {
+      const kept = await keptKey(store, this.hello.uid);
+      if (kept !== undefined && keptKeyServes(kept, this.serverUrl(), this.lastSpki)) {
+        try {
+          return await DeviceKey.fromBase64(kept.key, options);
+        } catch (e) {
+          if (!(e instanceof RangeError)) throw e; // a seed that cannot be read: a new key
+        }
+      }
+    }
+    return DeviceKey.generate(options);
   }
 
   /**
@@ -215,6 +238,7 @@ export abstract class ClientPairing extends ClientTitles {
     );
     const pairing = await client.pair(device, scopes, {
       invitation: found.code,
+      ...(store !== undefined ? { store } : {}),
       ...(app !== undefined ? { app } : {}),
       ...(agreed !== undefined ? { agreed } : {}),
     });

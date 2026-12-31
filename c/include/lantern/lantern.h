@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 59
+#define LANTERN_C_API_VERSION 60
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -383,6 +383,9 @@ typedef struct lantern_credentials
     uint8_t key_seed[32];
     bool has_spki;
     uint8_t spki[32];
+    /* Since API 60. The origin it was paired at, set by lantern_client_poll_pairing(): keep it with the rest,
+     * it says which server the key may be sent to again (L-5.4-18). Empty for what was kept without it. */
+    lantern_str origin;
 } lantern_credentials;
 /* Where a store's load() puts what it kept (copied at once). */
 typedef struct lantern_credentials_sink lantern_credentials_sink;
@@ -392,6 +395,21 @@ typedef struct lantern_credentials_sink lantern_credentials_sink;
  * lantern_response and lantern_header_sink below. */
 LANTERN_API lantern_status lantern_credentials_sink_set(
     lantern_credentials_sink* sink, const lantern_credentials* credentials);
+/* Since API 60. The device key made for a server, kept after its token is forgotten (§ 5.4 "Pairing again",
+ * L-5.8-8), so that pairing again does not lift a suspension: the seed, a secret like the token, with the
+ * origin and the pinned key of the server it was made for. */
+typedef struct lantern_kept_key
+{
+    size_t struct_size;
+    lantern_str origin;
+    uint8_t key_seed[32];
+    bool has_spki;
+    uint8_t spki[32];
+} lantern_kept_key;
+/* Where a store's kept_key() puts what it kept (copied at once). Valid only inside that call. */
+typedef struct lantern_kept_key_sink lantern_kept_key_sink;
+LANTERN_API lantern_status lantern_kept_key_sink_set(
+    lantern_kept_key_sink* sink, const lantern_kept_key* key);
 typedef struct lantern_credential_callbacks
 {
     size_t struct_size;
@@ -400,8 +418,15 @@ typedef struct lantern_credential_callbacks
      * `uid`; returns LANTERN_OK either way. */
     lantern_status (*load)(void* user, lantern_str uid, lantern_credentials_sink* sink);
     lantern_status (*store)(void* user, lantern_str uid, const lantern_credentials* credentials);
+    /* Forgets what load() gives for `uid`; it leaves what keep_key() kept. */
     lantern_status (*erase)(void* user, lantern_str uid);
     void (*release)(void* user);
+    /* Since API 60, both may be NULL: the device key is then lost with erase(), and a new one is made at the
+     * next pairing. kept_key() calls lantern_kept_key_sink_set() when keep_key() kept something for `uid`,
+     * and returns LANTERN_OK either way. keep_key() replaces any former one, apart from what erase() removes;
+     * the library calls it before what holds the key goes (L-5.4-17). */
+    lantern_status (*kept_key)(void* user, lantern_str uid, lantern_kept_key_sink* sink);
+    lantern_status (*keep_key)(void* user, lantern_str uid, const lantern_kept_key* key);
 } lantern_credential_callbacks;
 typedef struct lantern_credential_store lantern_credential_store;
 LANTERN_API lantern_status lantern_credential_store_create(const lantern_credential_callbacks* callbacks,
@@ -1169,6 +1194,11 @@ typedef struct lantern_pairing_options
      * lantern_pairing_plan.agreed, once they answered the screen. NULL: nothing. Needed
      * for a server that requires something, and sent to such a server alone (L-5.10-72). */
     const lantern_telemetry_choices* agreed;
+    /* Since API 60. Where the app keeps its credentials. Unless bearer_only, the device key it has for this
+     * server is sent again, so that a suspension is not lifted by pairing again (§ 5.4, § 5.11): that of
+     * load(), else of kept_key(), when made at this origin or for this pinned key. A new key otherwise. NULL:
+     * always a new key. */
+    lantern_credential_store* store;
 } lantern_pairing_options;
 
 typedef struct lantern_pairing lantern_pairing;

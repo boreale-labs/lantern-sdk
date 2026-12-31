@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 59).
+specification's **draft 0.11** (C API version 60).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -410,7 +410,7 @@ where it is given a `lantern_error`.
 | `lantern_random` | Cryptographic bytes: a device key and a nonce per signed request; `lantern_random_create_system()` takes the system's |
 | `lantern_clock` | The time a signature says, corrected by the server's `Date` |
 | `lantern_request_signer` | The app's own signer of requests (§ 5.4), for a key the library cannot read: `sign()` sees each request and adds its headers with `lantern_header_sink_add()`; given as `signer` in the client's configuration (rarely needed: the client signs with the device key by itself) |
-| `lantern_credential_store` | The token, the device key's seed and the pinned server key, by server uid: the keychain, the keystore |
+| `lantern_credential_store` | The token, the device key's seed, the pinned server key and the origin, by server uid, and the key kept after them (`kept_key`, `keep_key`): the keychain, the keystore |
 | `lantern_pin_store` | Homebrew authors' keys (§ 8.4) |
 | `lantern_peer_trust` | The peers' pins, by peer uid, and the user's choice for a peer that is not known (§ 19.6); without one, every peer is refused |
 | `lantern_system_decider` | Told that the device's system is older than an app's `min_system` (§ 6.1), before its download |
@@ -784,6 +784,12 @@ Version 58 of the API only added to version 57 the members of `asks` that came w
 specification, kept as they were written: `lantern_handshake_asks_get_extra_count()` and `_get_extra_at()`, and the same
 of a `lantern_problem_asks`. A client that reads there a `required` that is not empty cannot agree to it for its user,
 and does not pair (L-5.10-71).
+
+Version 60 of the API added to version 59 what keeps a device's key after its token, so that pairing again does not lift
+a suspension (SPEC.md § 5.4, § 5.11): `lantern_pairing_options.store`, `lantern_credentials.origin`, the `kept_key` and
+`keep_key` members of `lantern_credential_callbacks`, both optional, `lantern_kept_key` and
+`lantern_kept_key_sink_set()`; and the accessors of the account's `suspension`. A program built for version 59 makes a
+new key at each pairing.
 
 Version 59 of the API added to version 58 the client's and the server's own calls for what a server asks for (SPEC.md
 § 5.10) and for where a pairing stands (§ 5.2), [below](#what-a-server-asks-for): `LANTERN_CODE_AGREEMENT_REQUIRED`,
@@ -1420,6 +1426,10 @@ Since version 27.
   app it runs; `lantern_pairing_options.app` says it at the pairing. `lantern_client_sign_out()` revokes the token on
   the server, then forgets it here and in the credential store whatever the answer; when `*revoked` is false, tell the
   user that the access may still exist, and where to remove it.
+- **Pairing again (§ 5.4, § 5.11).** Set `lantern_pairing_options.store`, so that the device sends the key it had and a
+  suspension is not lifted by pairing again. In the store, keep `lantern_credentials.origin` with the rest, and give
+  `kept_key` and `keep_key` in `lantern_credential_callbacks`: `lantern_client_forget()` and
+  `lantern_client_sign_out()` then keep the key, apart from the token they erase. `erase` leaves it.
 - **Messages (§ 5.9).** `lantern_client_messages()` is the conversation with the administrators and their
   announcements, with the count of those not read. To write, draw a `client_id` once per message with
   `lantern_client_new_client_id()`, keep it with the draft, and send again with the same one after a cut: the server

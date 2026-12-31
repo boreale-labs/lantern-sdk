@@ -785,10 +785,29 @@ mixin _PairingPart on _AuthPart {
     return null;
   }
 
+  /// Whether [key] is that of a suspended device, signed out or not
+  /// (L-5.11-11). A [Tokens] without [Holds] answers from its devices alone.
+  Future<bool> _keySuspended(_Gate gate, Uint8List key) async {
+    final tokens = gate.auth.tokens;
+    if (tokens case final Holds holds) {
+      return holds.keySuspended(key);
+    }
+    for (final (_, record) in await tokens.list()) {
+      final bound = record.key;
+      if (record.suspended && bound != null && sameBytes(bound, key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Approves the pairing [id] for the account [account] (SPEC.md § 5.2): the
   /// device gets a token at its next poll. [scopes], when given, narrows what
   /// the device asked; the account's own scopes narrow it too. Returns the
   /// scopes granted.
+  ///
+  /// Throws a [ServerProblem]: 409 `conflict`, and nothing issued, when the
+  /// device's key is that of a suspended device (L-5.11-11).
   Future<List<String>> approvePairing(
     String id,
     String account, {
@@ -815,6 +834,14 @@ mixin _PairingPart on _AuthPart {
       }
     }
     if (entry == null) {
+      throw ServerProblem.notFound('No such pairing is waiting.');
+    }
+    final bound = entry.key;
+    if (bound != null && await _keySuspended(gate, bound)) {
+      throw ServerProblem(409, 'conflict', 'This device is suspended.');
+    }
+    if (entry.phase is! _Waiting) {
+      // Decided while the store was asked
       throw ServerProblem.notFound('No such pairing is waiting.');
     }
     final granted = [
@@ -993,8 +1020,17 @@ mixin _PairingPart on _AuthPart {
       for (final c in required)
         if (said is List<Object?> && said.contains(c)) c,
     ];
-    _Redeemed? invited;
     final invitation = raw['invitation'];
+    if (invitation != null && key != null && await _keySuspended(gate, key)) {
+      // Before the invitation is spent (L-5.11-11)
+      throw ServerProblem(
+        403,
+        'account_frozen',
+        'This device is suspended.',
+        title: 'Account frozen',
+      );
+    }
+    _Redeemed? invited;
     if (invitation != null) {
       if (invitation is! String) {
         throw ServerProblem.badRequest(

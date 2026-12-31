@@ -34,6 +34,10 @@ const (
 // refused or decided already.
 var ErrNoPairing = errors.New("lantern: no pairing waits with this code")
 
+// ErrSuspendedKey is what the approval of a device whose key is suspended answers (SPEC.md § 5.11, L-5.11-11):
+// nothing is issued, and the pairing still waits.
+var ErrSuspendedKey = errors.New("lantern: this device is suspended")
+
 // limiter allows count events per window per key (an address).
 type limiter struct {
 	mu     sync.Mutex
@@ -315,6 +319,15 @@ func (d *PairingDesk) approve(ctx context.Context, find func() *entry, user stri
 	e := find()
 	if e == nil {
 		return nil, ErrNoPairing
+	}
+	if e.key != nil {
+		suspended, err := keySuspended(ctx, d.accounts, e.key)
+		if err != nil {
+			return nil, err
+		}
+		if suspended {
+			return nil, ErrSuspendedKey
+		}
 	}
 	return d.approveEntry(e, account, opts), nil
 }
@@ -639,6 +652,17 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 			return s.agreementRequired("This server only pairs a device whose user agreed to what it requires.")
 		}
 		agreed = common(s.telemetry.Settings().Required, req.Agreed)
+	}
+	if req.Invitation != nil && key != nil { // before the invitation is spent (L-5.11-11)
+		suspended, err := keySuspended(r.Context(), s.accounts, key)
+		if err != nil {
+			return s.fail(r, err)
+		}
+		if suspended {
+			p := NewProblem(403, "account_frozen", "This device is suspended.")
+			p.Title = "Account frozen"
+			return p
+		}
 	}
 	var inv *Invitation
 	if req.Invitation != nil { // a device with an invitation is approved at once (SPEC.md § 5.5)

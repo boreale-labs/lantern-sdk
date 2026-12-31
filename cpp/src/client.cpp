@@ -586,11 +586,65 @@ Result<bool> Client::sign_in(CredentialStore& store)
     return true;
 }
 
+bool KeptKey::serves(std::string_view server_origin, const std::optional<Digest>& server_spki) const noexcept
+{
+    if (spki && server_spki && same_digest(*spki, *server_spki))
+        return true;
+    const auto mine   = split_url(origin);
+    const auto theirs = split_url(server_origin);
+    return mine && theirs && same_origin(*mine, *theirs);
+}
+
+// The key `store` has for this server, when it was made for it (L-5.4-17, L-5.4-18). After the handshake.
+Result<std::optional<DeviceKey>> Client::kept_device_key(CredentialStore& store) const
+{
+    if (!handshake_)
+        return fail(Category::usage, "no handshake yet: the keys are kept by the server's uid");
+    const std::optional<Digest> spki = trust_ != nullptr ? trust_->seen() : std::nullopt;
+    auto record                      = store.load(handshake_->uid, allocator_);
+    if (!record)
+        return std::unexpected(record.error());
+    const std::optional<Credentials>& found = *record;
+    if (found && found->key)
+    {
+        KeptKey kept(allocator_);
+        kept.origin = found->origin;
+        kept.spki   = found->spki;
+        if (kept.serves(origin_text_, spki))
+            return std::optional<DeviceKey>(DeviceKey::from_seed(*found->key));
+    }
+    auto kept = store.kept_key(handshake_->uid, allocator_);
+    if (!kept)
+        return std::unexpected(kept.error());
+    if (*kept && (*kept)->serves(origin_text_, spki))
+        return std::optional<DeviceKey>(DeviceKey::from_seed((*kept)->seed));
+    return std::optional<DeviceKey> {};
+}
+
+// Before what holds the key goes. What cannot be read or kept is lost: the token goes whatever happens
+void Client::keep_former_key(CredentialStore& store, std::string_view uid) const
+{
+    const auto record = store.load(uid, allocator_);
+    if (!record)
+        return;
+    const std::optional<Credentials>& found = *record;
+    if (!found || !found->key)
+        return;
+    KeptKey kept(allocator_);
+    // What was kept without its origin was used at this one
+    kept.origin            = found->origin.empty() ? origin_text_ : found->origin;
+    kept.seed              = *found->key;
+    kept.spki              = found->spki;
+    const auto kept_anyway = store.keep_key(uid, kept); // nothing to do with a failure: see above
+    static_cast<void>(kept_anyway);
+}
+
 Result<void> Client::forget(CredentialStore& store)
 {
     clear_bearer_token();
     if (!handshake_)
         return fail(Category::usage, "no handshake yet: the credentials are kept by the server's uid");
+    keep_former_key(store, handshake_->uid);
     return store.erase(handshake_->uid);
 }
 

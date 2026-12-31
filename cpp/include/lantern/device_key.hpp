@@ -45,7 +45,8 @@ using KeySeed = std::array<std::uint8_t, 32>;
 class DeviceKey
 {
   public:
-    // A new key, for one server (§ 5.4: a device that pairs again makes a new one).
+    // A new key, for one server (§ 5.4: a device that pairs with it again uses the same one, see
+    // PairingOptions::store).
     [[nodiscard]] static Result<DeviceKey> generate(RandomSource& random);
     // The key of a seed the app kept (seed()).
     [[nodiscard]] static DeviceKey from_seed(const KeySeed& seed) noexcept;

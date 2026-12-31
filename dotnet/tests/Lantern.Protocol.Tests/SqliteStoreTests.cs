@@ -814,6 +814,11 @@ public sealed class SqliteStoreTests
         string ours = folder.File("dotnet"), theirs = folder.File("python");
         Open(kind, ours);
         Raw(theirs, Tables("_TABLES"));
+        if (kind == "accounts")
+        {
+            Raw(theirs, Tables("_HOLDS"));
+        }
+
         if (kind == "messages")
         {
             Raw(theirs, Tables("_ADDED"));

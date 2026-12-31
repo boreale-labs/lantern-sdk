@@ -653,7 +653,7 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 				tables += ";" + strings.Trim(strings.TrimSpace(line), `",`)
 			}
 		}
-		for _, later := range []string{`_ADDED = """`, `_TARGETS = """`} {
+		for _, later := range []string{`_ADDED = """`, `_TARGETS = """`, `_HOLDS = """`} {
 			if _, after, more := strings.Cut(text, later); more {
 				added, _, _ := strings.Cut(after, `"""`)
 				tables += ";" + added
