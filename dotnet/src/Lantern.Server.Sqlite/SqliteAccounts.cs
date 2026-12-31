@@ -102,7 +102,8 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
                 });
             }
 
-            _file.Execute(HoldsTable);
+            // One text in the file, however git wrote the source out
+            _file.Execute(HoldsTable.ReplaceLineEndings("\n"));
         }
         catch
         {
