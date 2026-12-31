@@ -45,6 +45,7 @@ from lantern.server.app_base import AppBase
 from lantern.server.app_cheats import CheatRoutes
 from lantern.server.app_common import ROUTES, SCOPE_OF, Route, check_content_digest
 from lantern.server.app_companions import CompanionRoutes
+from lantern.server.app_groups import GroupRoutes
 from lantern.server.app_messages import MessageRoutes
 from lantern.server.app_offline import OfflineRoutes
 from lantern.server.app_pickups import PickupRoutes
@@ -72,6 +73,7 @@ class LanternApp(
     QueueRoutes,
     CompanionRoutes,
     OfflineRoutes,
+    GroupRoutes,
     AdminRoutes,
     AppBase,
 ):

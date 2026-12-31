@@ -54,6 +54,7 @@ from lantern._generated.models import (
     Companion,
     CompanionInvitation,
     Grant,
+    GroupExchange,
     Handshake,
     HandshakeOffline,
     HomebrewPage,
@@ -138,6 +139,7 @@ from lantern.errors import (
 )
 from lantern.events import ServerEvent, event_of
 from lantern.grants import grant_key, read_grant
+from lantern.groups import NAMES_LIMIT, SEALED_LEAST, SEALED_LIMIT, SEQ_LIMIT, SealedDocument, is_name, key_id_of
 from lantern.http import JSON, PLATFORM_HEADER, Headers, media_type, origin, plain_http_allowed
 from lantern.icon import ICON_LIMIT, image_shape
 from lantern.limits import CHEAT_SET, JSON_DOCUMENT, NAME, NOTE, PROFILE, TITLES_AT_ONCE, WORDS, load_json, printable
@@ -1186,6 +1188,48 @@ class ClientCore:
             empty_statuses=(204,),
             empty=_none,
         )
+
+    # One account's devices together (SPEC.md § 28): lantern.groups seals and reads what is exchanged.
+
+    @staticmethod
+    def group_path(homebrew: str, rest: str = "") -> str:
+        if not HOMEBREW_ID.match(homebrew):
+            raise ValueError("a group is named by its homebrew's id")
+        return "/groups/" + quote(homebrew, safe="") + rest
+
+    def _needs_groups(self) -> None:
+        if not self.offers("groups"):  # L-28-2
+            raise LanternError("the server does not offer this account its devices' groups")
+
+    def group_exchange(
+        self, homebrew: str, documents: Sequence[SealedDocument], since: str | None = None
+    ) -> Call[GroupExchange]:
+        path = self.group_path(homebrew)
+        self._needs_groups()
+        if len(documents) > NAMES_LIMIT or len({d.name for d in documents}) != len(documents):
+            raise ValueError(f"an exchange sends at most {NAMES_LIMIT} documents, each name once")
+        for d in documents:  # nothing in clear leaves (L-28-9)
+            if not (is_name(d.name) and 1 <= d.seq <= SEQ_LIMIT and SEALED_LEAST <= len(d.sealed) <= SEALED_LIMIT):
+                raise ValueError(f"not a document of a group: {d.name[:40]!r}")
+            if key_id_of(d.sealed) is None:
+                raise ValueError(f"{d.name}: not sealed (GroupKey.seal)")
+        body: JSONObject = {"schema": SCHEMA, "documents": [d.to_json() for d in documents]}
+        if since is not None:
+            body["since"] = since
+        return Call("POST", path, _model(GroupExchange), "group exchange", body=body)
+
+    def group_erase(self, homebrew: str, *, every_device: bool) -> Call[None]:
+        """What this device keeps in a group, or what every device of the account keeps there."""
+        path = self.group_path(homebrew, "" if every_device else "/devices/current")
+        self._needs_groups()
+        return Call("DELETE", path, _reject, "group", statuses=(), empty_statuses=(204,), empty=_none)
+
+    def groups_open(self) -> bool:
+        """Whether the server takes a device that keeps nothing in a group yet (L-28-5)."""
+        if not self.offers("groups"):
+            return False
+        limits = self.hello.limits if self.hello is not None else None
+        return limits is None or limits.groups_new is not False
 
     # Cheats, written (SPEC.md § 10).
 

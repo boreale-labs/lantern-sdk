@@ -60,6 +60,7 @@ SCOPE_OF = {
     "queue": "library",
     "companions": "library",
     "offline": "library",
+    "groups": "groups",
 }
 
 
@@ -181,6 +182,7 @@ ACCOUNT_FAMILIES = (
     "telemetry",
     "pickups",
     "offline",
+    "groups",
 )
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
 
@@ -277,6 +279,9 @@ ROUTES = (
     Route(("pickups", "consoles", "current"), ("PUT",), "pickups", "pickup_accept"),
     Route(("pickups", "{}"), ("DELETE",), "pickups", "pickup_withdraw"),
     Route(("pickups", "{}", "state"), ("PUT",), "pickups", "pickup_state"),
+    Route(("groups", "{}"), ("POST",), "groups", "group_exchange"),
+    Route(("groups", "{}"), ("DELETE",), "groups", "group_erase"),
+    Route(("groups", "{}", "devices", "current"), ("DELETE",), "groups", "group_leave"),
     Route(("offline",), ("GET", "HEAD"), "offline", "offline"),
     Route(("offline", "files", "{}"), ("GET", "HEAD"), "offline", "offline_files"),
     Route(("offline", "withdrawn"), ("GET", "HEAD"), "offline", "offline_withdrawn"),

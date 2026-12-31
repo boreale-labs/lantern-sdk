@@ -80,6 +80,7 @@ from lantern.server import (
     LineFile,
     MemoryActivity,
     MemoryAppBackups,
+    MemoryGroups,
     MemoryLibrary,
     MemoryMessages,
     MemoryOffline,
@@ -633,6 +634,7 @@ def make_lantern(library: MemoryLibrary | None = None, **options: Any) -> Lanter
         options.setdefault("message_parts", MessageParts())
         options.setdefault("app_backups", MemoryAppBackups())
         options.setdefault("pickups", MemoryPickups())
+        options.setdefault("groups", MemoryGroups())
         if options["grant_seed"] is not None:
             options.setdefault("offline", MemoryOffline())
             options.setdefault("offline_settings", OfflineSettings(peers=True))

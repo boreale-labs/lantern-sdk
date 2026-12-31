@@ -48,6 +48,7 @@ from lantern._generated.models import (
     CompanionInvitation,
     Encryption,
     Grant,
+    GroupExchange,
     Handshake,
     HomebrewPage,
     InstalledApp,
@@ -181,6 +182,7 @@ from lantern.errors import (
     UnexpectedResponse,
 )
 from lantern.events import ServerEvent
+from lantern.groups import SealedDocument
 from lantern.http import Headers
 from lantern.icon import icon_problem
 from lantern.limits import CHEAT_SET, load_json
@@ -1551,6 +1553,24 @@ class AsyncLanternClient:
     async def withdraw_pickup(self, pickup_id: str) -> None:
         """LanternClient.withdraw_pickup(), awaited."""
         await self._send(self.core.pickup_withdraw(pickup_id))
+
+    # One account's devices together (SPEC.md § 28): lantern.groups seals what is sent and reads what comes.
+
+    async def group_exchange(
+        self, homebrew: str, documents: Sequence[SealedDocument] = (), *, since: str | None = None
+    ) -> GroupExchange:
+        """Sends what changed of this device's documents and takes the others' (scope groups). Not before its user
+        turned it on for this server (L-28-3), and `since` is what an earlier answer gave. An error says whether
+        the service is withdrawn or the server out of reach: lantern.groups.read_answer()."""
+        return await self._send(self.core.group_exchange(homebrew, documents, since))
+
+    async def group_leave(self, homebrew: str) -> None:
+        """Erases what this device keeps in the group, as when its user turns the service off (L-28-38)."""
+        await self._send(self.core.group_erase(homebrew, every_device=False))
+
+    async def group_erase(self, homebrew: str) -> None:
+        """Erases what every device of the account keeps in the group."""
+        await self._send(self.core.group_erase(homebrew, every_device=True))
 
     # Permits, for when the server is away (SPEC.md § 27).
 

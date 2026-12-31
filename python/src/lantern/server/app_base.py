@@ -27,7 +27,6 @@ from lantern._generated.models import (
     Section,
     SectionsSectionsPeriod,
 )
-from lantern.asks import SERVICES_REQUIRABLE
 from lantern.digest import sha256_hex
 from lantern.grants import LIFETIME_LIMIT, make_grant
 from lantern.homebrew import packages_of
@@ -78,6 +77,7 @@ from lantern.server.companions import PER_HOUR, CompanionBook, named
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
 from lantern.server.events import EVENT_SCOPES, EventHub, EventStreamBody, LibraryChange, NewEvent, Recorded, once
 from lantern.server.files import FileRef, file_response
+from lantern.server.groups import GroupStore
 from lantern.server.http import (
     BODY_LIMIT,
     ProblemError,
@@ -219,6 +219,9 @@ class AppBase:
         offline_mirrors: MirrorNamer | None = None,
         offline_away: Callable[[], Collection[str] | None] | None = None,
         view: Viewer | None = None,
+        groups: GroupStore | None = None,
+        groups_on: bool = True,
+        groups_new: bool = True,
     ) -> None:
         check_uid(uid)
         if not hsts_max_age >= HSTS_MIN:
@@ -239,9 +242,11 @@ class AppBase:
             raise ValueError("grant_seed is an Ed25519 seed of 32 bytes")
         if not 1 <= grant_lifetime <= LIFETIME_LIMIT:
             raise ValueError("grant_lifetime is 1 to 900 seconds (SPEC.md § 19.3)")
-        if accounts is None and any(s is not None for s in (activity, messages, app_backups, telemetry, pickups)):
+        if accounts is None and any(
+            s is not None for s in (activity, messages, app_backups, telemetry, pickups, groups)
+        ):
             raise ValueError(
-                "activity, messages, app_backups, telemetry and pickups are an account's: give accounts too"
+                "activity, messages, app_backups, telemetry, pickups and groups are an account's: give accounts too"
             )
         if bad := sorted(set(pages) - set(PAGES)):
             raise ValueError(f"pages are {', '.join(PAGES)}, not {bad[0]!r} (SPEC.md § 24)")
@@ -306,6 +311,11 @@ class AppBase:
         self.app_backups, self.app_backup_limits = app_backups, app_backup_limits or AppBackupLimits()
         self.app_backups_mode = app_backups_mode
         self.app_backup_parts = app_backup_parts
+        #: `groups_new` False: closed to devices that keep nothing yet (L-28-5). It may be set while running.
+        self.groups, self.groups_new, self._groups_on = groups, groups_new, groups_on
+        self._groups_lock = threading.RLock()
+        if groups is not None and not groups_on:
+            groups.clear()
         self.services = services or {}
         #: The telemetry of the accounts (SPEC.md § 5.10), for this server's own pages too; None without a store.
         self.telemetry = (
@@ -403,16 +413,41 @@ class AppBase:
 
     @services.setter
     def services(self, levels: Mapping[str, str]) -> None:
-        stores = {"app_backups": self.app_backups, "saves": self.saves}
+        stores = {"app_backups": self.app_backups, "saves": self.saves, "groups": self.groups}
         for name, level in levels.items():
-            if name not in SERVICES_REQUIRABLE or level not in SERVICE_LEVELS:
+            if name not in stores or level not in SERVICE_LEVELS or (name == "groups" and level == "required"):
                 raise ValueError(
-                    f"services maps {', '.join(SERVICES_REQUIRABLE)} to {', '.join(SERVICE_LEVELS)}: "
+                    f"services maps {', '.join(stores)} to {', '.join(SERVICE_LEVELS)}, groups never required: "
                     "telemetry says its own in telemetry_settings, and messages admit no level"
                 )
             if level != "optional" and stores[name] is None:
                 raise ValueError(f"services: {name} is {level} and has no store")
         self._services = {name: level for name, level in levels.items() if level != "optional"}
+
+    @property
+    def groups_on(self) -> bool:
+        """The owner's switch of one account's devices together (SPEC.md § 28). Turned off, everything they left is
+        erased (L-28-12). It may be set while the server runs."""
+        return self._groups_on
+
+    @groups_on.setter
+    def groups_on(self, on: bool) -> None:
+        with self._groups_lock:
+            self._groups_on = on
+            if not on and self.groups is not None:
+                self.groups.clear()
+
+    def _sweep_groups(self, user: str | None = None) -> None:
+        """Erases what devices without an access left (L-28-12): a token revoked, expired or signed out. For one
+        account at once, or for all of them, once a minute at most."""
+        if self.groups is None or self.accounts is None or (user is None and not self._due("groups")):
+            return
+        for name in (user,) if user is not None else tuple(self.groups.users()):
+            with self._groups_lock:
+                devices = {d.device for d in self.groups.documents(name)}
+                live = {d.id for d in self.accounts.devices(name)}  # read last: a device just paired is there
+                for gone in devices - live:
+                    self.groups.erase(name, device=gone)
 
     def services_asked(self) -> tuple[list[str], list[str]]:
         """(required, proposed) as `asks.services` says them now: what the owner set, of the services that are
@@ -420,8 +455,9 @@ class AppBase:
         taking = {
             "app_backups": self.app_backups_mode == "open",
             "saves": self.saves is not None and self.saves_new,
+            "groups": self.offered("groups") and self.groups_new,
         }
-        said = [(n, self._services.get(n)) for n in SERVICES_REQUIRABLE if taking[n]]
+        said = [(n, self._services.get(n)) for n in taking if taking[n]]
         return [n for n, level in said if level == "required"], [n for n, level in said if level == "proposed"]
 
     def asks(self) -> JSONObject | None:
@@ -584,6 +620,7 @@ class AppBase:
             if request.method not in ("GET", "HEAD"):
                 raise method_not_allowed(["GET", "HEAD"])
             self._device_used(account)
+            self._sweep_groups()
             self._sweep_pickups()  # here too: what is kept goes in time, the family off or on
             return json_response(
                 request, self.handshake(account, request.languages, request.remote, self.is_plain_lan(request))
@@ -837,6 +874,8 @@ class AppBase:
             return self.telemetry is not None and self.telemetry.offered()
         if family == "pickups":
             return self.pickups is not None and self.pickups_on and "library" in self.library.families
+        if family == "groups":  # its documents are sealed from the save key (L-28-2)
+            return self.groups is not None and self.groups_on and self.offered("encrypted_saves")
         if family == "queue":
             return self.queue is not None and "library" in self.library.families
         if family == "companions":
@@ -945,6 +984,8 @@ class AppBase:
             raise ProblemError(403, "forbidden", "This account lacks the scope library.")
         if family == "offline" and (not account.bound or account.device is None):  # L-27-1, L-27.1-2
             raise ProblemError(403, "forbidden", "A permit is for a device whose token is bound to its key.")
+        if family == "groups" and (not account.bound or account.device is None):  # L-28-2
+            raise ProblemError(403, "forbidden", "A group is for a device whose token is bound to its key.")
         if family == "companions" and not self.companions_of(account, address):  # no list, rather than an empty one
             raise not_found("This server does not offer it.")
 
@@ -1076,6 +1117,8 @@ class AppBase:
         asks = self.asks() if self.desk is not None else None
         if asks is not None:  # the same for every caller, before any token (L-4.2-19)
             doc["asks"] = asks
+        if features["groups"] and not self.groups_new:
+            limits["groups_new"] = False  # closed to new ones (§ 28)
         if features["pickups"]:
             limits.update(self.pickup_limits.document())
         doc["limits"] = limits
@@ -1266,6 +1309,9 @@ class AppBase:
             if self.telemetry is not None:
                 self.telemetry.device_gone(device.user, device.id)
             self._settle_pickups(device.user)
+            if self.groups is not None:
+                with self._groups_lock:
+                    self.groups.erase(device.user, device=device.id)
         if self.hub is not None:
             self.hub.wake()
         return True

@@ -268,6 +268,9 @@ class AdminRoutes(AppBase):
         if self.pickups is not None:
             with self._pickups_lock:
                 self.pickups.forget(name)
+        if self.groups is not None:
+            with self._groups_lock:
+                self.groups.erase(name)
         if self.permits is not None:
             self.permits.forget(name)
         if self.activity is not None:

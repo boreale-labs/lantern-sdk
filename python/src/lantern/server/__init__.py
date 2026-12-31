@@ -41,6 +41,7 @@ from lantern.server.companions import CompanionAsk, CompanionAway, CompanionBook
 from lantern.server.deprecation import Deprecated
 from lantern.server.discovery import DiscoveryResponder, advertise_dnssd, discovery_reply
 from lantern.server.files import FileRef, file_response, parse_range
+from lantern.server.groups import GroupStore, MemoryGroups, StoredGroupDocument
 from lantern.server.http import (
     ProblemError,
     ServerRequest,
@@ -115,6 +116,7 @@ from lantern.server.sources import SourceNamer, SourceQuery, spread
 from lantern.server.sqlite_accounts import AccountsSchemaError, SqliteAccounts
 from lantern.server.sqlite_activity import SqliteActivity
 from lantern.server.sqlite_events import SqliteEventHub
+from lantern.server.sqlite_groups import SqliteGroups
 from lantern.server.sqlite_journal import SqliteJournal
 from lantern.server.sqlite_messages import SqliteMessages
 from lantern.server.sqlite_pickups import SqlitePickups
@@ -165,6 +167,7 @@ __all__ = [
     "FileLine",
     "FileRef",
     "FileSaveStore",
+    "GroupStore",
     "Invitation",
     "Journal",
     "LanternApp",
@@ -179,6 +182,7 @@ __all__ = [
     "MemoryAccounts",
     "MemoryActivity",
     "MemoryAppBackups",
+    "MemoryGroups",
     "MemoryLibrary",
     "MemoryMessages",
     "MemoryOffline",
@@ -224,6 +228,7 @@ __all__ = [
     "SqliteAccounts",
     "SqliteActivity",
     "SqliteEventHub",
+    "SqliteGroups",
     "SqliteJournal",
     "SqliteMessages",
     "SqliteOffline",
@@ -234,6 +239,7 @@ __all__ = [
     "StoredActivity",
     "StoredAppBackup",
     "StoredConsole",
+    "StoredGroupDocument",
     "StoredImage",
     "StoredMessage",
     "StoredPickup",
