@@ -100,7 +100,7 @@ void write_block(String& out, const SaveBlock& block, std::optional<std::size_t>
         w.key("copy");
         w.string(block.copy);
     }
-    if (kept)
+    if (kept && block.copy_parents)
     {
         w.key("copy_parents");
         w.begin_array();

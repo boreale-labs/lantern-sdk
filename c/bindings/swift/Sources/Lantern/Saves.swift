@@ -183,7 +183,7 @@ extension SaveKey {
         }
         var out = [CChar](repeating: 0, count: Int(LANTERN_SAVE_SEALED_MAX) + 1)
         try withTexts(block.parents ?? []) { parents in
-            let sealed: Result<Void, Error> = try withTexts(block.copyParents ?? []) { copyParents in
+            let sealed: Result<Void, Error> = withTexts(block.copyParents ?? []) { copyParents in
                 withCStrings([block.person, block.name, block.copy]) { texts in
                     info.has_parents = block.parents != nil
                     info.parents = parents.baseAddress
