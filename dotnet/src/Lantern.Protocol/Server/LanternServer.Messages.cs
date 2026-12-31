@@ -538,7 +538,8 @@ public sealed partial class LanternServer
             Platform = subject.Platform,
             TitleId = title ? subject.Id : null,
             Homebrew = title ? null : subject.Id,
-            Name = caller.Scopes.Contains("library") ? name : null,
+            // A suspended access reads its messages as one without the scope library (L-5.11-10)
+            Name = caller.Scopes.Contains("library") && caller.State != CallerState.Frozen ? name : null,
         };
     }
 
@@ -570,7 +571,8 @@ public sealed partial class LanternServer
     {
         var offered = MessageParts.Actions;
         var actions = new List<MessageAction>();
-        foreach (var action in (m.Actions ?? []).Where(a => offered.Contains(a.Kind)))
+        foreach (var action in (m.Actions ?? []).Where(a =>
+            offered.Contains(a.Kind) && (caller.State != CallerState.Frozen || a.Kind is "answer" or "link"))) // L-5.11-10
         {
             if (await ActionForAsync(caller, action, chosen, ct).ConfigureAwait(false) is { } shown)
             {
@@ -762,7 +764,7 @@ public sealed partial class LanternServer
         Query(request);
         var found = await _messagesLock.RunAsync(async () =>
         {
-            var seen = caller.Scopes.Contains("admin")
+            var seen = (caller.Scopes.Contains("admin") && caller.State != CallerState.Frozen)
                 || (await ViewHeldAsync(store, Owner(caller), ct).ConfigureAwait(false)).Exists(m => m.Image == sha256);
             return seen && await store.ImageAsync(sha256, ct).ConfigureAwait(false) is { } image
                 && await store.ImageDataAsync(sha256, ct).ConfigureAwait(false) is { } data

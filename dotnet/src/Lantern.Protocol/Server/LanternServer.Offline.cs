@@ -89,7 +89,7 @@ public sealed partial class LanternServer
         var accounts = new Dictionary<string, AccountInfo?>();
         foreach (var (_, record) in await auth.Tokens.ListAsync(ct).ConfigureAwait(false))
         {
-            if (record.Key is not { } key || record.Suspended || record.Expires <= now || !devices.Contains(record.Id))
+            if (record.Key is not { } key || record.SuspendedAt(now) || record.Expires <= now || !devices.Contains(record.Id))
             {
                 continue;
             }
@@ -100,7 +100,7 @@ public sealed partial class LanternServer
                 accounts[record.Account] = account;
             }
 
-            if (account is null || account.Frozen || !record.Scopes.Contains("library") || !account.Scopes.Contains("library"))
+            if (account is null || account.FrozenAt(now) || !record.Scopes.Contains("library") || !account.Scopes.Contains("library"))
             {
                 continue;
             }

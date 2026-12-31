@@ -11,8 +11,14 @@ namespace Lantern.Server;
 /// <param name="Scopes">The scopes it holds.</param>
 public sealed record AccountInfo(string Name, IReadOnlyList<string> Scopes)
 {
-    /// <summary>Whether it is frozen: it may do nothing for now.</summary>
+    /// <summary>Whether it is frozen: it may do nothing for now. Ask <see cref="FrozenAt"/> for one whose suspension may be over.</summary>
     public bool Frozen { get; init; }
+
+    /// <summary>Why, and until when, while <see cref="Frozen"/> (SPEC.md § 5.11).</summary>
+    public KeptSuspension? Suspension { get; init; }
+
+    /// <summary>Whether it is suspended at <paramref name="now"/> (Unix seconds): frozen, and its suspension not over.</summary>
+    public bool FrozenAt(long now) => Frozen && Suspension?.Over(now) != true;
 
     /// <summary>When it was made, Unix seconds.</summary>
     public long? Created { get; init; }
@@ -82,7 +88,11 @@ public sealed record AccountInvitation
 /// <param name="Device">Its name.</param>
 /// <param name="Key">The 32 bytes of its device key.</param>
 /// <param name="Created">When it was held, Unix seconds.</param>
-public sealed record DeviceHold(string Id, string Account, string Device, byte[] Key, long Created);
+public sealed record DeviceHold(string Id, string Account, string Device, byte[] Key, long Created)
+{
+    /// <summary>When the suspension it keeps ends by itself, Unix seconds; <c>null</c> when it is released (SPEC.md § 5.11).</summary>
+    public long? Until { get; init; }
+}
 
 /// <summary>
 /// What a store of accounts or of tokens also implements so that a suspended device that signs out is not paired again
@@ -171,7 +181,7 @@ public interface IAccountAdmin
 }
 
 /// <summary>Accounts held in memory, for tests, demos and small servers.</summary>
-public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHolds
+public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHolds, IAccountSuspensions
 {
     private readonly object _lock = new();
     private readonly Dictionary<string, DeviceHold> _holds = new(StringComparer.Ordinal);
@@ -198,7 +208,7 @@ public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHo
                 return false;
             }
 
-            _table[name] = found with { Frozen = frozen };
+            _table[name] = found with { Frozen = frozen, Suspension = null };
             return true;
         }
     }
@@ -230,7 +240,10 @@ public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHo
         {
             lock (_lock)
             {
-                _holds[device.Id] = new DeviceHold(device.Id, device.Account, device.Device, [.. key], DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                _holds[device.Id] = new DeviceHold(device.Id, device.Account, device.Device, [.. key], DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                {
+                    Until = device.Suspension?.Until,
+                };
             }
         }
 
@@ -260,7 +273,8 @@ public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHo
     {
         lock (_lock)
         {
-            return ValueTask.FromResult(_holds.Values.Any(h => key.Span.SequenceEqual(h.Key)));
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            return ValueTask.FromResult(_holds.Values.Any(h => !(h.Until <= now) && key.Span.SequenceEqual(h.Key)));
         }
     }
 
@@ -307,7 +321,29 @@ public sealed partial class MemoryAccounts : IAccounts, IAccountAdmin, IDeviceHo
                 return ValueTask.FromResult<AccountInfo?>(null);
             }
 
-            var changed = found with { Scopes = scopes ?? found.Scopes, Frozen = frozen ?? found.Frozen };
+            var changed = found with
+            {
+                Scopes = scopes ?? found.Scopes,
+                Frozen = frozen ?? found.Frozen,
+                Suspension = frozen is null ? found.Suspension : null,
+            };
+            _table[name] = changed;
+            return ValueTask.FromResult<AccountInfo?>(changed);
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<AccountInfo?> SuspendUserAsync(string name, KeptSuspension suspension, IReadOnlyList<string>? scopes = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(suspension);
+        lock (_lock)
+        {
+            if (!_table.TryGetValue(name, out var found))
+            {
+                return ValueTask.FromResult<AccountInfo?>(null);
+            }
+
+            var changed = found with { Scopes = scopes ?? found.Scopes, Frozen = true, Suspension = suspension };
             _table[name] = changed;
             return ValueTask.FromResult<AccountInfo?>(changed);
         }
@@ -420,6 +456,12 @@ public sealed record TokenRecord
     /// account is.
     /// </summary>
     public bool Suspended { get; init; }
+
+    /// <summary>Why, and until when, while <see cref="Suspended"/> (SPEC.md § 5.11).</summary>
+    public KeptSuspension? Suspension { get; init; }
+
+    /// <summary>Whether this device is suspended at <paramref name="now"/> (Unix seconds): held back, and its suspension not over.</summary>
+    public bool SuspendedAt(long now) => Suspended && Suspension?.Over(now) != true;
 
     /// <summary>The id of the invitation (<c>i_…</c>) the device paired with, or <c>null</c> when someone approved it (SPEC.md § 5.5, § 5.7).</summary>
     public string? Invitation { get; init; }

@@ -35,6 +35,12 @@ public sealed record Caller(CallerState State, IReadOnlyList<string> Scopes)
     /// <summary>The cap on what is rated.</summary>
     public RatingCap? RatingCap { get; init; }
 
+    /// <summary>Why the access is suspended, with <see cref="CallerState.Frozen"/> (SPEC.md § 5.11): the account's, or else the device's.</summary>
+    public KeptSuspension? Suspension { get; init; }
+
+    /// <summary>With <see cref="CallerState.Frozen"/>, what is suspended: <c>account</c> or <c>device</c>.</summary>
+    public string? SuspensionOf { get; init; }
+
     /// <summary>The device's name, when there is a token.</summary>
     public string? Device { get; init; }
 
@@ -627,7 +633,13 @@ public sealed partial class LanternServer
 
         if (caller.State == CallerState.Frozen)
         {
-            throw new ServerProblemException(403, "account_frozen", "This account may do nothing for now.");
+            // Its own messages, unless its operator closed them (L-5.11-8), and nothing else (L-5.11-9)
+            if (family is ("messages" or MessagesOrAdmin) && caller.Scopes.Contains("messages") && caller.Suspension?.Messages != false)
+            {
+                return;
+            }
+
+            throw Frozen(caller);
         }
 
         if (family == AnyDevice)
@@ -656,6 +668,11 @@ public sealed partial class LanternServer
             throw new ServerProblemException(403, "forbidden", Text.Format($"This account lacks the scope {family}."));
         }
     }
+
+    /// <summary>What a suspended access is answered: the operator's own words when they wrote some (L-5.11-7).</summary>
+    private static ServerProblemException Frozen(Caller caller) => caller.Suspension is { Reason: { } reason } said
+        ? new ServerProblemException(403, "account_frozen", reason) { DetailLanguage = said.Language ?? string.Empty }
+        : new ServerProblemException(403, "account_frozen", "This account may do nothing for now.");
 
     private static bool Allows(Caller caller, string family)
     {
@@ -739,6 +756,7 @@ public sealed partial class LanternServer
                 Scopes = caller.Scopes,
                 Bound = caller.Name is null ? null : caller.Bound,
                 RatingCap = caller.RatingCap,
+                Suspension = caller.State == CallerState.Frozen ? SuspensionDocument(caller) : null, // to who it suspends alone (L-5.11-1)
             },
             Auth = _gate is null ? null : new HandshakeAuth { BearerOnly = _gate.Auth.BearerOnly, Skew = _gate.Auth.Skew },
             Features = features,
@@ -791,6 +809,17 @@ public sealed partial class LanternServer
 
         return reply;
     }
+
+    /// <summary><c>suspension</c> as it is read: what the operator wrote for the one suspended, and no more.</summary>
+    private static Suspension SuspensionDocument(Caller caller) => SuspensionDocument(caller.SuspensionOf ?? "account", caller.Suspension);
+
+    private static Suspension SuspensionDocument(string of, KeptSuspension? kept) => new()
+    {
+        Of = of,
+        Reason = kept?.Reason,
+        Language = kept?.Language,
+        Until = kept?.Until is { } until ? ServerTime.FormatRfc3339(until) : null,
+    };
 
     private async Task<ServerReply> AppsPageAsync(ServerRequest request, Dictionary<string, string> q, IReadOnlyList<App> apps, string scope, SortOrder sort, CancellationToken ct)
     {

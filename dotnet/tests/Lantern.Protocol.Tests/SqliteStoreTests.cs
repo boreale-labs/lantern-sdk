@@ -817,6 +817,16 @@ public sealed class SqliteStoreTests
         if (kind == "accounts")
         {
             Raw(theirs, Tables("_HOLDS"));
+            var later = source[source.IndexOf("\n_LATER = (", StringComparison.Ordinal)..];
+            var added = Regex.Matches(later[..later.IndexOf('\n', 1)], "\\(\"(\\w+)\", \"(\\w+)\"\\)");
+            Assert.Equal(4, added.Count);
+            foreach (var (table, column) in added.Select(m => (m.Groups[1].Value, m.Groups[2].Value)))
+            {
+                if (Raw(theirs, $"SELECT name FROM pragma_table_info('{table}') WHERE name = '{column}'").Count == 0)
+                {
+                    Raw(theirs, $"ALTER TABLE {table} ADD COLUMN {column} TEXT");
+                }
+            }
         }
 
         if (kind == "messages")

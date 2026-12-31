@@ -189,7 +189,7 @@ public sealed partial class LanternServer
         var gate = PairingGate();
         var holder = await gate.Auth.Accounts.AccountAsync(account, cancellationToken).ConfigureAwait(false)
             ?? throw ServerProblemException.NotFound("No such account.");
-        if (holder.Frozen)
+        if (holder.FrozenAt(Now()))
         {
             throw new ServerProblemException(403, "account_frozen", "This account may do nothing for now.");
         }
@@ -201,7 +201,7 @@ public sealed partial class LanternServer
             asked = gate.Table.Entries.Values.FirstOrDefault(e => e.Id == id && e.Phase is Waiting)?.Key;
         }
 
-        if (asked is not null && await KeySuspendedAsync(gate, asked, cancellationToken).ConfigureAwait(false))
+        if (asked is not null && await KeySuspendedAsync(gate, asked, Now(), cancellationToken).ConfigureAwait(false))
         {
             throw new SuspendedKeyException();
         }
@@ -383,7 +383,7 @@ public sealed partial class LanternServer
         auth.Accounts as IDeviceHolds ?? auth.Tokens as IDeviceHolds ?? auth.Admin as IDeviceHolds;
 
     /// <summary>Whether <paramref name="key"/> is that of a suspended device, signed out or not (L-5.11-11).</summary>
-    private static async Task<bool> KeySuspendedAsync(Gate gate, byte[] key, CancellationToken ct)
+    private static async Task<bool> KeySuspendedAsync(Gate gate, byte[] key, long now, CancellationToken ct)
     {
         var holds = Holds(gate.Auth);
         if (holds is not null && await holds.KeySuspendedAsync(key, ct).ConfigureAwait(false))
@@ -394,7 +394,7 @@ public sealed partial class LanternServer
         // A store of holds that keeps the tokens too has already looked at them
         return !ReferenceEquals(holds, gate.Auth.Tokens)
             && (await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false))
-                .Any(e => e.Record.Suspended && e.Record.Key is { } held && held.AsSpan().SequenceEqual(key));
+                .Any(e => e.Record.SuspendedAt(now) && e.Record.Key is { } held && held.AsSpan().SequenceEqual(key));
     }
 
     /// <summary><c>POST &lt;base&gt;/v1/pairing</c> (SPEC.md § 5.2): a device asks for a code.</summary>
@@ -478,7 +478,7 @@ public sealed partial class LanternServer
             }
 
             // Before the invitation is spent (L-5.11-11)
-            if (key is not null && await KeySuspendedAsync(gate, key, ct).ConfigureAwait(false))
+            if (key is not null && await KeySuspendedAsync(gate, key, Now(), ct).ConfigureAwait(false))
             {
                 throw new ServerProblemException(403, "account_frozen", "This device is suspended.", "Account frozen");
             }

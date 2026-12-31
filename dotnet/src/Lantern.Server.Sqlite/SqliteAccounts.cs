@@ -19,7 +19,7 @@ namespace Lantern.Server;
 /// again (SPEC.md § 5.7): the file is readable by its owner alone (on Unix). A device goes with its account, and so do the
 /// account's invitations; an account's scopes cut back are cut back on its devices too, for good.
 /// </remarks>
-public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceHolds, IDisposable
+public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceHolds, IAccountSuspensions, IDisposable
 {
     private const long Schema = 2;
 
@@ -72,9 +72,9 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
         )
         """;
 
-    private const string User = "name, scopes, state, created, rating_cap";
+    private const string User = "name, scopes, state, created, rating_cap, suspension";
 
-    private const string Device = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app";
+    private const string Device = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app, suspension";
 
     private const string Invitation = "id, code, user, scopes, expires, devices, used, rating_cap, note, created";
 
@@ -92,6 +92,8 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
         {
             // Each write is on the disk when it is answered: a token that was revoked does not come back after a power cut
             _file.Execute("PRAGMA synchronous = FULL");
+            // One text in the file, however git wrote the source out. Before the columns a file may lack are looked at
+            _file.Execute(HoldsTable.ReplaceLineEndings("\n"));
             if (Behind())
             {
                 _file.Write(() =>
@@ -101,9 +103,6 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
                     return 0;
                 });
             }
-
-            // One text in the file, however git wrote the source out
-            _file.Execute(HoldsTable.ReplaceLineEndings("\n"));
         }
         catch
         {
@@ -116,19 +115,23 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
     public void Dispose() => _file.Dispose();
 
     // A file of schema 1, from before an account had a rating cap and a device could be held back, and one of schema 2 from
-    // before a device had an app, which the library of another language may still write: this goes when none is left to open.
+    // before some column, which an older version or the library of another language may still write: each goes when none is
+    // left to open. Added without a new schema: whoever does not know one reads the rest as before.
+
+    private static readonly (string Table, string Column, string Type)[] Later =
+    [
+        ("users", "rating_cap", "TEXT"), ("devices", "suspended", "INTEGER NOT NULL DEFAULT 0"), ("devices", "app", "TEXT"),
+        ("users", "suspension", "TEXT"), ("devices", "suspension", "TEXT"), ("holds", "until", "TEXT"),
+    ];
 
     private bool Has(string table, string column) =>
         _file.Scalar<long>("SELECT 1 FROM pragma_table_info($table) WHERE name = $column", ("$table", table), ("$column", column)) == 1;
 
-    private bool Behind() => _file.Scalar<long>("PRAGMA user_version") < Schema || !Has("devices", "app");
+    private bool Behind() => _file.Scalar<long>("PRAGMA user_version") < Schema || Later.Any(c => !Has(c.Table, c.Column));
 
     private void TakeUp()
     {
-        foreach (var (table, column, type) in new[]
-                 {
-                     ("users", "rating_cap", "TEXT"), ("devices", "suspended", "INTEGER NOT NULL DEFAULT 0"), ("devices", "app", "TEXT"),
-                 })
+        foreach (var (table, column, type) in Later)
         {
             if (!Has(table, column))
             {
@@ -159,11 +162,64 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
         return read(document.RootElement, "a store's file");
     }
 
+    // A suspension as every language keeps it: absent keys are left out, and `messages` is there when false alone.
+
+    private static string? Json(KeptSuspension? kept)
+    {
+        if (kept is null)
+        {
+            return null;
+        }
+
+        var o = new JsonObject();
+        if (kept.Reason is { } reason)
+        {
+            o["reason"] = reason;
+        }
+
+        if (kept.Language is { } language)
+        {
+            o["language"] = language;
+        }
+
+        if (kept.Until is { } until)
+        {
+            o["until"] = ServerTime.FormatRfc3339(until);
+        }
+
+        if (!kept.Messages)
+        {
+            o["messages"] = false;
+        }
+
+        return Json(o);
+    }
+
+    private static KeptSuspension? SuspensionOf(SqliteDataReader row, int column)
+    {
+        if (SqliteFile.Text(row, column) is not { } text)
+        {
+            return null;
+        }
+
+        using var document = JsonDocument.Parse(text);
+        var root = document.RootElement;
+        string? Member(string name) => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        return new KeptSuspension
+        {
+            Reason = Member("reason"),
+            Language = Member("language"),
+            Until = Member("until") is { } until ? ServerTime.ParseRfc3339(until) : null,
+            Messages = !(root.TryGetProperty("messages", out var messages) && messages.ValueKind == JsonValueKind.False),
+        };
+    }
+
     private static AccountInfo UserOf(SqliteDataReader row) => new(row.GetString(0), Scopes(row, 1))
     {
         Frozen = row.GetString(2) == "frozen",
         Created = SqliteFile.Time(row, 3),
         RatingCap = Document(row, 4, RatingCap.FromJson),
+        Suspension = row.GetString(2) == "frozen" ? SuspensionOf(row, 5) : null,
     };
 
     private static (string Hash, TokenRecord Record) DeviceOf(SqliteDataReader row) => (row.GetString(1), new TokenRecord
@@ -180,6 +236,7 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
         LastUsed = SqliteFile.OptionalTime(row, 10),
         Suspended = row.GetInt64(11) != 0,
         App = Document(row, 12, ClientApp.FromJson),
+        Suspension = row.GetInt64(11) != 0 ? SuspensionOf(row, 13) : null,
     });
 
     private static AccountInvitation InvitationOf(SqliteDataReader row) => new()
@@ -213,12 +270,13 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
     {
         ArgumentNullException.ThrowIfNull(account);
         var made = _file.Execute(
-            $"INSERT INTO users ({User}) VALUES ($name, $scopes, $state, $created, $cap) ON CONFLICT (name) DO NOTHING",
+            $"INSERT INTO users ({User}) VALUES ($name, $scopes, $state, $created, $cap, $suspension) ON CONFLICT (name) DO NOTHING",
             ("$name", account.Name),
             ("$scopes", Json(account.Scopes)),
             ("$state", State(account.Frozen)),
             ("$created", ServerTime.FormatRfc3339(account.Created ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds())),
-            ("$cap", Json(account.RatingCap?.ToJson())));
+            ("$cap", Json(account.RatingCap?.ToJson())),
+            ("$suspension", account.Frozen ? Json(account.Suspension) : null));
         return made > 0 ? ValueTask.CompletedTask : throw new AdminException(AdminFailure.Exists);
     }
 
@@ -229,11 +287,28 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
     /// which cut back those of its devices; <c>null</c> for an unknown name.
     /// </summary>
     public ValueTask<AccountInfo?> UpdateUserAsync(string name, bool? frozen = null, IReadOnlyList<string>? scopes = null, CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult(_file.Write(() =>
+        ValueTask.FromResult(Update(name, frozen, null, scopes));
+
+    /// <summary>
+    /// Freezes the account with <paramref name="suspension"/>, which replaces the one it had, and gives it
+    /// <paramref name="scopes"/> (when given); <c>null</c> for an unknown name.
+    /// </summary>
+    public ValueTask<AccountInfo?> SuspendUserAsync(string name, KeptSuspension suspension, IReadOnlyList<string>? scopes = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(suspension);
+        return ValueTask.FromResult(Update(name, true, suspension, scopes));
+    }
+
+    private AccountInfo? Update(string name, bool? frozen, KeptSuspension? suspension, IReadOnlyList<string>? scopes) =>
+        _file.Write(() =>
         {
             if (frozen is { } state)
             {
-                _file.Execute("UPDATE users SET state = $state WHERE name = $name", ("$state", State(state)), ("$name", name));
+                _file.Execute(
+                    "UPDATE users SET state = $state, suspension = $suspension WHERE name = $name",
+                    ("$state", State(state)),
+                    ("$suspension", Json(suspension)),
+                    ("$name", name));
             }
 
             if (scopes is not null)
@@ -246,7 +321,7 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
             }
 
             return Account(name);
-        }));
+        });
 
     /// <summary>
     /// Gives the account <paramref name="name"/> the most it may see of what is rated (SPEC.md § 5.6), or lifts that with
@@ -271,11 +346,11 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
         _file.Execute(
             $"""
             INSERT INTO devices ({Device})
-            VALUES ($id, $hash, $user, $device, $scopes, $created, $key, $cap, $invitation, $expires, $last_used, $suspended, $app)
+            VALUES ($id, $hash, $user, $device, $scopes, $created, $key, $cap, $invitation, $expires, $last_used, $suspended, $app, $suspension)
             ON CONFLICT (token_hash) DO UPDATE SET id = excluded.id, user = excluded.user, device = excluded.device,
             scopes = excluded.scopes, created = excluded.created, key = excluded.key, rating_cap = excluded.rating_cap,
             invitation = excluded.invitation, expires = excluded.expires, last_used = excluded.last_used,
-            suspended = excluded.suspended, app = excluded.app
+            suspended = excluded.suspended, app = excluded.app, suspension = excluded.suspension
             """,
             ("$id", record.Id),
             ("$hash", hash),
@@ -289,7 +364,8 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
             ("$expires", SqliteFile.TimeText(record.Expires)),
             ("$last_used", SqliteFile.TimeText(record.LastUsed)),
             ("$suspended", record.Suspended ? 1 : 0),
-            ("$app", Json(record.App?.ToJson())));
+            ("$app", Json(record.App?.ToJson())),
+            ("$suspension", record.Suspended ? Json(record.Suspension) : null));
         return ValueTask.CompletedTask;
     }
 
@@ -325,11 +401,20 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
     }
 
     /// <summary>
-    /// Holds back the device <paramref name="id"/> (<see cref="TokenRecord.Id"/>), or lifts that: its
+    /// Holds back the device <paramref name="id"/> (<see cref="TokenRecord.Id"/>), with no reason, or lifts that: its
     /// <see cref="TokenRecord.Suspended"/>. <c>false</c> for an unknown device.
     /// </summary>
-    public bool SetSuspended(string id, bool suspended) =>
-        _file.Execute("UPDATE devices SET suspended = $suspended WHERE id = $id", ("$suspended", suspended ? 1 : 0), ("$id", id)) > 0;
+    public bool SetSuspended(string id, bool suspended) => SetSuspended(id, suspended, null);
+
+    /// <summary>
+    /// The same, with why (SPEC.md § 5.11): <paramref name="suspension"/> replaces the one the device had, and lifting erases
+    /// it (L-5.11-13).
+    /// </summary>
+    public bool SetSuspended(string id, bool suspended, KeptSuspension? suspension) => _file.Execute(
+        "UPDATE devices SET suspended = $suspended, suspension = $suspension WHERE id = $id",
+        ("$suspended", suspended ? 1 : 0),
+        ("$suspension", suspended ? Json(suspension) : null),
+        ("$id", id)) > 0;
 
     // The holds.
 
@@ -340,12 +425,13 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
         if (device.Key is { } key)
         {
             _file.Execute(
-                "INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES ($id, $user, $device, $key, $created)",
+                "INSERT OR REPLACE INTO holds (id, user, device, key, created, until) VALUES ($id, $user, $device, $key, $created, $until)",
                 ("$id", device.Id),
                 ("$user", device.Account),
                 ("$device", device.Device),
                 ("$key", key),
-                ("$created", ServerTime.FormatRfc3339(DateTimeOffset.UtcNow.ToUnixTimeSeconds())));
+                ("$created", ServerTime.FormatRfc3339(DateTimeOffset.UtcNow.ToUnixTimeSeconds())),
+                ("$until", SqliteFile.TimeText(device.Suspension?.Until)));
         }
 
         return ValueTask.CompletedTask;
@@ -354,18 +440,26 @@ public sealed class SqliteAccounts : IAccounts, IAccountAdmin, ITokens, IDeviceH
     /// <inheritdoc />
     public ValueTask<IReadOnlyList<DeviceHold>> HoldsAsync(CancellationToken cancellationToken = default) =>
         ValueTask.FromResult<IReadOnlyList<DeviceHold>>(_file.All(
-            row => new DeviceHold(row.GetString(0), row.GetString(1), row.GetString(2), row.GetFieldValue<byte[]>(3), SqliteFile.Time(row, 4)),
-            "SELECT id, user, device, key, created FROM holds ORDER BY created, id"));
+            row => new DeviceHold(row.GetString(0), row.GetString(1), row.GetString(2), row.GetFieldValue<byte[]>(3), SqliteFile.Time(row, 4))
+            {
+                Until = SqliteFile.OptionalTime(row, 5),
+            },
+            "SELECT id, user, device, key, created, until FROM holds ORDER BY created, id"));
 
     /// <inheritdoc />
     public ValueTask<bool> ReleaseHoldAsync(string id, CancellationToken cancellationToken = default) =>
         ValueTask.FromResult(_file.Execute("DELETE FROM holds WHERE id = $id", ("$id", id)) > 0);
 
     /// <inheritdoc />
-    public ValueTask<bool> KeySuspendedAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default) =>
-        ValueTask.FromResult(_file.Scalar<long>(
-            "SELECT EXISTS (SELECT 1 FROM holds WHERE key = $key) OR EXISTS (SELECT 1 FROM devices WHERE key = $key AND suspended <> 0)",
-            ("$key", key.ToArray())) != 0);
+    public ValueTask<bool> KeySuspendedAsync(ReadOnlyMemory<byte> key, CancellationToken cancellationToken = default)
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var sought = key.ToArray();
+        return ValueTask.FromResult(
+            _file.All(row => SqliteFile.OptionalTime(row, 0), "SELECT until FROM holds WHERE key = $key", ("$key", sought)).Any(until => !(until <= now))
+            || _file.All(row => SuspensionOf(row, 0), "SELECT suspension FROM devices WHERE key = $key AND suspended <> 0", ("$key", sought))
+                .Any(kept => kept?.Over(now) != true));
+    }
 
     // The invitations.
 
