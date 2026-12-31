@@ -28,7 +28,7 @@ from typing import Any, TypeVar
 from lantern import sync as syncing
 from lantern._base import JSONObject
 from lantern.digest import sha256_hex
-from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap
+from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap, Save
 from lantern.offline import Withdrawn
 from lantern.server.accounts import AccountError, Accounts, Suspension, key_suspended, token_hash, typed_code
 from lantern.server.activity import ACTIVITY_LIMIT, ActivityStore, StoredActivity
@@ -39,6 +39,7 @@ from lantern.server.library import ChangeLog
 from lantern.server.messages import MessageStore, Recipient, StoredImage, StoredMessage, Subject, Target
 from lantern.server.offline import OfflineStore, StoredCard, StoredPermit
 from lantern.server.pickups import PickupRefusal, PickupStore, SentPickups, StoredConsole, StoredPickup
+from lantern.server.saves import LineageSaveStore, UploadSession
 from lantern.server.sync import SyncStore
 from lantern.server.telemetry import StoredTelemetry, TelemetryHistory, TelemetryStore
 from lantern.server.title_requests import RequestDecider, RequestStore, StoredRequest
@@ -891,6 +892,47 @@ APP_BACKUPS_CONTRACT: tuple[Callable[[AppBackupStore], None], ...] = (
 )
 
 
+# Save backups with their lineage (SPEC.md § 9.6).
+
+
+def _lined(save_id: str, parents: list[str] | None) -> Save:
+    return Save(
+        platform="switch",
+        title_id="0100ABCD00010000",
+        save_id=save_id,
+        created="2026-01-01T00:00:00Z",
+        size=4,
+        sha256=sha256_hex(b"save"),
+        parents=parents,
+    )
+
+
+def a_save_keeps_its_line_and_its_device(store: LineageSaveStore) -> None:
+    """L-9.6-1, L-9.6-3"""
+    store.keep("lea", dataclasses.replace(_lined("s_1", []), sealed="c2VhbGVk"), b"save")
+    store.keep_device("lea", "s_1", "d_1")
+    store.keep("lea", _lined("s_2", None), b"save")
+    store.keep("lea", _lined("s_3", ["s_1", "s_gone"]), b"save")
+    kept = store.saves("lea")
+    assert [(s.parents, s.sealed) for s in kept] == [([], "c2VhbGVk"), (None, None), (["s_1", "s_gone"], None)]
+    assert dict(store.devices("lea")) == {"s_1": "d_1"} and dict(store.devices("noa")) == {}
+    store.drop("lea", "s_1")
+    assert dict(store.devices("lea")) == {}
+
+
+def an_upload_keeps_its_line_and_its_device(store: LineageSaveStore) -> None:
+    """L-9.6-1"""
+    store.open_upload(UploadSession("u_1", "lea", _lined("s_1", ["s_0"]), "2099-01-01T00:00:00Z", device_id="d_1"))
+    session = store.upload("u_1")
+    assert session is not None and session.device_id == "d_1" and session.save.parents == ["s_0"]
+
+
+SAVE_LINEAGE_CONTRACT: tuple[Callable[[LineageSaveStore], None], ...] = (
+    a_save_keeps_its_line_and_its_device,
+    an_upload_keeps_its_line_and_its_device,
+)
+
+
 # Telemetry (SPEC.md § 5.10).
 
 _TELEMETRY = StoredTelemetry(
@@ -1181,6 +1223,7 @@ __all__ = [
     "OFFLINE_CONTRACT",
     "PICKUPS_CONTRACT",
     "REQUESTS_CONTRACT",
+    "SAVE_LINEAGE_CONTRACT",
     "SYNC_CONTRACT",
     "TELEMETRY_CONTRACT",
     "run_contract",

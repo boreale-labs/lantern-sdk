@@ -48,13 +48,14 @@ type FileSaves struct {
 	writable bool
 }
 
-var _ SaveStore = (*FileSaves)(nil)
+var _ LineageSaveStore = (*FileSaves)(nil)
 
 // fileSession is an upload as the index has it, under its id.
 type fileSession struct {
 	User    string       `json:"user"`
 	Save    lantern.Save `json:"save"`
 	Expires string       `json:"expires"`
+	Device  string       `json:"device_id,omitempty"`
 }
 
 // OpenFileSaves opens the folder, which is made at the first backup. An error for an index that is not one.
@@ -213,6 +214,52 @@ func (f *FileSaves) adding(user string, save lantern.Save) ([]json.RawMessage, e
 	return f.with(user, save)
 }
 
+// KeepSender implements LineageSaveStore: the entry's `device_id`, as Python's store has it.
+func (f *FileSaves) KeepSender(_ context.Context, user, saveID, device string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.checkWritable(); err != nil {
+		return err
+	}
+	at, found := f.mine(user)
+	i := slices.IndexFunc(found, func(s lantern.Save) bool { return s.SaveID == saveID })
+	if i < 0 {
+		return nil
+	}
+	var line map[string]json.RawMessage
+	if err := json.Unmarshal(f.entries[at[i]], &line); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(device)
+	if err != nil {
+		return err
+	}
+	line["device_id"] = raw
+	if raw, err = json.Marshal(line); err != nil {
+		return err
+	}
+	entries := slices.Clone(f.entries)
+	entries[at[i]] = raw
+	return f.commit(entries, f.sessions)
+}
+
+// Senders implements LineageSaveStore.
+func (f *FileSaves) Senders(_ context.Context, user string) (map[string]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]string{}
+	at, found := f.mine(user)
+	for i, save := range found {
+		var line struct {
+			Device string `json:"device_id"`
+		}
+		if json.Unmarshal(f.entries[at[i]], &line) == nil && line.Device != "" {
+			out[save.SaveID] = line.Device
+		}
+	}
+	return out, nil
+}
+
 // Drop implements SaveStore.
 func (f *FileSaves) Drop(_ context.Context, user, saveID string) (bool, error) {
 	f.mu.Lock()
@@ -269,7 +316,7 @@ func (f *FileSaves) session(id string) (*UploadSession, error) {
 	if err != nil {
 		return nil, nil
 	}
-	session := &UploadSession{ID: id, User: kept.User, Save: publicSave(kept.Save), Expires: expires.UTC()}
+	session := &UploadSession{ID: id, User: kept.User, Save: publicSave(kept.Save), Expires: expires.UTC(), Device: kept.Device}
 	switch info, err := os.Lstat(f.part(id)); {
 	case err == nil:
 		session.Offset = info.Size()
@@ -289,7 +336,7 @@ func (f *FileSaves) OpenUpload(_ context.Context, session UploadSession) error {
 	if !uploadIDForm.MatchString(session.ID) {
 		return fmt.Errorf("lantern: %q is not an upload id", lantern.Clip(session.ID, 40))
 	}
-	raw, err := json.Marshal(fileSession{session.User, publicSave(session.Save), utc(session.Expires)})
+	raw, err := json.Marshal(fileSession{session.User, publicSave(session.Save), utc(session.Expires), session.Device})
 	if err != nil {
 		return err
 	}

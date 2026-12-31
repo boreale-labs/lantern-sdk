@@ -18,7 +18,13 @@ public sealed partial class LanternClient
     {
         ArgumentNullException.ThrowIfNull(key);
         var sealedBytes = E2e.Encrypt(key, archive.ToArray(), E2e.NewHeader(key, _options.Entropy));
-        return SaveUploadCoreAsync(titleId, sealedBytes, meta ?? new SaveMeta(), platform, key.KeyId, cancellationToken);
+        var said = meta ?? new SaveMeta();
+        if (said.Block is not null)
+        {
+            said = SealedMeta(said, key, titleId, platform, Digests.Sha256Hex(sealedBytes));
+        }
+
+        return SaveUploadCoreAsync(titleId, sealedBytes, said, platform, key.KeyId, cancellationToken);
     }
 
     /// <summary>The same, in chunks that resume after a cut connection (SPEC.md § 9.3).</summary>
@@ -52,12 +58,13 @@ public sealed partial class LanternClient
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(archive);
         var sealedSource = new E2e.SealedSource(key, E2e.NewHeader(key, _options.Entropy), archive);
+        var sha256 = sealedSource.Sha256Hex();
         return SaveUploadResumableCoreAsync(
             titleId,
             sealedSource.Size,
-            sealedSource.Sha256Hex(),
+            sha256,
             sealedSource.ReadAt,
-            meta ?? new SaveMeta(),
+            SealedMeta(meta ?? new SaveMeta(), key, titleId, platform, sha256),
             platform,
             retries,
             key.KeyId,

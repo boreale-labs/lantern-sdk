@@ -18,7 +18,7 @@ import (
 // goes to it: of the key, only its id leaves the device (L-9.4-2).
 
 // UploadEncryptedSave encrypts an archive with key and sends it in one request (SPEC.md § 9.2).
-// meta.Encryption is set from the key. As the server cannot read the backup, a client SHOULD leave
+// meta.Encryption is set from the key, and meta.Sealed from meta.Block when it is given (SPEC.md § 9.6). As the server cannot read the backup, a client SHOULD leave
 // the profile and the note out unless its user wants them shown (L-9.4-6).
 func (c *Client) UploadEncryptedSave(ctx context.Context, titleID string, meta SaveMeta, key *lantern.SaveKey, archive []byte) (*lantern.Save, error) {
 	enc, err := key.Encryption()
@@ -30,6 +30,10 @@ func (c *Client) UploadEncryptedSave(ctx context.Context, titleID string, meta S
 		return nil, err
 	}
 	meta.Encryption = enc
+	sum := sha256.Sum256(sealed)
+	if err := c.sealBlock(&meta, titleID, key, fmt.Sprintf("%x", sum)); err != nil {
+		return nil, err
+	}
 	return c.UploadSave(ctx, titleID, meta, sealed)
 }
 
@@ -52,7 +56,12 @@ func (c *Client) UploadEncryptedSaveResumable(ctx context.Context, titleID strin
 		return nil, err
 	}
 	meta.Encryption = backup.Encryption()
-	up, err := c.StartSaveUpload(ctx, titleID, meta, total, fmt.Sprintf("%x", h.Sum(nil)))
+	digest := fmt.Sprintf("%x", h.Sum(nil))
+	if err := c.sealBlock(&meta, titleID, key, digest); err != nil {
+		backup.Wipe()
+		return nil, err
+	}
+	up, err := c.StartSaveUpload(ctx, titleID, meta, total, digest)
 	if err != nil {
 		backup.Wipe()
 		return nil, err
@@ -63,6 +72,28 @@ func (c *Client) UploadEncryptedSaveResumable(ctx context.Context, titleID strin
 	}
 	backup.Wipe()
 	return save, nil
+}
+
+// sealBlock turns meta.Block, if any, into meta.Sealed for the backup of that SHA-256.
+func (c *Client) sealBlock(meta *SaveMeta, titleID string, key *lantern.SaveKey, sha256Hex string) error {
+	if meta.Block == nil {
+		return nil
+	}
+	if meta.Sealed != "" {
+		return fmt.Errorf("lantern: give SaveMeta.Block or SaveMeta.Sealed, not both")
+	}
+	platform := meta.Platform
+	if platform == "" {
+		platform = c.platform
+	}
+	block := *meta.Block
+	block.SHA256, block.Parents = sha256Hex, meta.Parents
+	sealed, err := lantern.SealSaveBlock(key, platform, titleID, block)
+	if err != nil {
+		return err
+	}
+	meta.Sealed, meta.Block = sealed, nil
+	return nil
 }
 
 func checkKey(key *lantern.SaveKey, save *lantern.Save) error {

@@ -10,7 +10,7 @@ from typing import NamedTuple
 
 from lantern._generated.models import App, Encryption, Grant, Handshake, Package, Upload, UploadRequest
 from lantern.chunks import Piece, Refused
-from lantern.client.core import RESUME_CHUNK, UploadState
+from lantern.client.core import RESUME_CHUNK, UploadState, save_parents
 from lantern.client.delta import DeltaReport, range_headers
 from lantern.client.tls import fetch_certificate
 from lantern.client.transport import Request
@@ -175,6 +175,8 @@ def upload_request(
     profile: str | None,
     note: str | None,
     encryption: Encryption | None = None,
+    parents: Sequence[str] | None = None,
+    sealed: str | None = None,
 ) -> UploadRequest:
     """The body that opens a resumable upload of a save (SPEC.md § 9.3)."""
     return UploadRequest(
@@ -187,6 +189,8 @@ def upload_request(
         profile=profile,
         note=note,
         encryption=encryption,
+        parents=None if parents is None else save_parents(parents),
+        sealed=sealed,
     )
 
 

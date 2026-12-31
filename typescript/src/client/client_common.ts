@@ -1,9 +1,11 @@
 import { SCHEMA } from "../base.ts";
 import { utf8Length } from "../bytes.ts";
 import type * as chunks from "../chunks.ts";
+import type { SealedBlock } from "../e2e.ts";
 import { UnexpectedResponse } from "../errors.ts";
 import type { App, ChunksRef, Encryption, Maintenance, MinSystem, QueuePlace } from "../generated/models.ts";
 import { quote } from "../http.ts";
+import { PARENTS_MAX, SEALED_CHARS } from "../limits.ts";
 import type { Check } from "../model.ts";
 import type { Peer, PeerChoice, PeerPin, PeerState } from "../peers.ts";
 import type { PeerPins } from "../pinning.ts";
@@ -12,7 +14,7 @@ import type { DeviceKey } from "../signatures.ts";
 import type { SystemCheck } from "../system.ts";
 import type { Heard } from "../transfers.ts";
 import { WORDS_MAX } from "../variants.ts";
-import { FAMILIES, isPlatform } from "../vocabulary.ts";
+import { CORE_ID, FAMILIES, isPlatform } from "../vocabulary.ts";
 import type { DeltaReport } from "./delta.ts";
 import type { MirrorMemory, OriginKind, SourceFailure } from "./route.ts";
 import type { Credentials, RequestSigner, Transport } from "./transport.ts";
@@ -227,6 +229,13 @@ export interface SaveOptions {
   profile?: string;
   note?: string;
   platform?: string;
+  /**
+   * The `save_id`s of the backups this one was made from, 8 at most (SPEC.md § 9.6). An empty list says that it starts
+   * a line of its own; absent, the backup says nothing of its line.
+   */
+  parents?: readonly string[];
+  /** e2e.sealBlock()'s: what the backup says of itself, which the server cannot read. Only with `encryption`. */
+  sealed?: string;
 }
 
 /** Where else a file may come from (SPEC.md § 19): mirrors its grant names, peers that hold it, its mirrors; the server last. */
@@ -273,6 +282,14 @@ export interface UploadOptions extends SaveOptions {
   /** The address of an upload opened before: it goes on from where HEAD says. */
   resume?: string;
   progress?: (done: number, total: number) => void;
+}
+
+export interface EncryptedUploadOptions extends UploadOptions {
+  /**
+   * What the backup says of itself (SPEC.md § 9.6), sealed by the upload with the encrypted bytes' `sha256` and
+   * `parents` above. In place of `sealed`, not beside it.
+   */
+  block?: Pick<SealedBlock, "person" | "name" | "content_sha256">;
 }
 
 export function platformQuery(platform: string | undefined): [string, string][] {
@@ -335,6 +352,14 @@ export function headerText(value: string, limit: number, what: string): string {
 export function asciiWord(value: string, what: string): string {
   if (!/^[A-Za-z0-9._-]{1,64}$/.test(value)) throw new RangeError(`${what}: 1 to 64 letters, digits, '.', '_' and '-'`);
   return value;
+}
+
+/** A save's `parents` and `sealed` (SPEC.md § 9.6), of the form a header and a document take, or a RangeError. */
+export function checkLineage(parents: readonly string[] | undefined, sealed: string | undefined): void {
+  if (parents !== undefined && (parents.length > PARENTS_MAX || parents.some((p) => !CORE_ID.test(p) || p === "none")))
+    throw new RangeError(`parents is ${PARENTS_MAX} save_ids at most`);
+  if (sealed !== undefined && (sealed.length > SEALED_CHARS || !/^[A-Za-z0-9+/]+={0,2}$/.test(sealed)))
+    throw new RangeError(`sealed is Base64, ${SEALED_CHARS} characters at most`);
 }
 
 export function uploadOffset(status: number, headers: Headers): number {

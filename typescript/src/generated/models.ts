@@ -1653,6 +1653,8 @@ export interface Limits {
   save_body?: number;
   save_size?: number;
   saves_kept_per_title?: number;
+  save_lineage?: boolean;
+  saves_total_size?: number;
   heartbeat?: number;
   event_streams?: number;
   wait?: number;
@@ -1688,6 +1690,8 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "save_body", where, m.int);
   m.opt(o, "save_size", where, m.int);
   m.opt(o, "saves_kept_per_title", where, m.int);
+  m.opt(o, "save_lineage", where, m.bool);
+  m.opt(o, "saves_total_size", where, m.int);
   m.opt(o, "heartbeat", where, m.int);
   m.opt(o, "event_streams", where, m.int);
   m.opt(o, "wait", where, m.int);
@@ -3168,6 +3172,8 @@ export interface Save {
   note?: string;
   device?: string;
   encryption?: Encryption;
+  parents?: string[];
+  sealed?: string;
 }
 
 export function readSave(value: unknown, where = "Save"): Save {
@@ -3186,6 +3192,8 @@ export function readSave(value: unknown, where = "Save"): Save {
   m.opt(o, "note", where, m.str);
   m.opt(o, "device", where, m.str);
   m.opt(o, "encryption", where, readEncryption);
+  m.opt(o, "parents", where, m.list(m.str));
+  m.opt(o, "sealed", where, m.str);
   return o as unknown as Save;
 }
 
@@ -3993,6 +4001,8 @@ export interface UploadRequest {
   profile?: string;
   note?: string;
   encryption?: Encryption;
+  parents?: string[];
+  sealed?: string;
 }
 
 export function readUploadRequest(value: unknown, where = "UploadRequest"): UploadRequest {
@@ -4006,6 +4016,8 @@ export function readUploadRequest(value: unknown, where = "UploadRequest"): Uplo
   m.opt(o, "profile", where, m.str);
   m.opt(o, "note", where, m.str);
   m.opt(o, "encryption", where, readEncryption);
+  m.opt(o, "parents", where, m.list(m.str));
+  m.opt(o, "sealed", where, m.str);
   return o as unknown as UploadRequest;
 }
 

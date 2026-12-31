@@ -2,7 +2,7 @@
 //! the server keeps as they come: a backup sent in one request, or an upload
 //! in chunks that survives a lost connection.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -14,10 +14,12 @@ use super::auth::{Caller, StoreError};
 use super::library::File;
 use super::respond::{json_reply, platform_of, query, set_caching};
 use super::{Problem, Reply, Request, Server, percent_decode};
+use crate::bytes::{from_base64, from_hex};
 use crate::digest::{digest_sha256, sha256_hex};
 use crate::documents::SCHEMA;
 use crate::generated::models::{Encryption, SAVE_KINDS, Save, Saves, Upload, UploadRequest};
 use crate::limits::{NOTE, PROFILE, printable};
+use crate::lineage::PARENTS_MAX;
 use crate::profiles::title_id_ok;
 use crate::transport::Headers;
 use crate::vocabulary::{CORE_ID, SHA256_HEX, pattern};
@@ -30,8 +32,15 @@ const SAVE_MAGIC: &[u8] = b"LTNE2E01";
 static SLOT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9._-]{1,64}$"));
 pub(super) static KEY_ID: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[0-9a-f]{16}$"));
 
+/// The first 8 bytes of a sealed block (SPEC.md § 9.6).
+const SEAL_MAGIC: &[u8] = b"LTNSEAL1";
+/// A sealed block in Base64 at most, and decoded at least.
+const SEALED_CHARS: usize = 1536;
+const SEALED_LEAST: usize = 104;
+
 /// The limits of save backups, announced in the handshake (SPEC.md § 4.2,
-/// § 9): [`SaveLimits::default`] is 8 MiB, 1 GiB, 10, 1 MiB and 24 hours.
+/// § 9): [`SaveLimits::default`] is 8 MiB, 1 GiB, 10, 1 MiB, 24 hours and
+/// 2 GiB in all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SaveLimits {
@@ -45,6 +54,10 @@ pub struct SaveLimits {
     pub chunk: usize,
     /// How long an upload may take before it is gone.
     pub upload: Duration,
+    /// The most bytes an account's backups take in all
+    /// (`limits.saves_total_size`, SPEC.md § 9.6): 413 beyond, and nothing is
+    /// dropped to make room. Never taken below [`size`](Self::size).
+    pub total: u64,
 }
 
 /// The uploads an account may hold open at once.
@@ -58,11 +71,17 @@ impl Default for SaveLimits {
             kept: 10,
             chunk: 1 << 20,
             upload: Duration::from_secs(24 * 3600),
+            total: 2 << 30,
         }
     }
 }
 
 impl SaveLimits {
+    /// The bound on an account's backups in all, as it holds.
+    pub(super) fn all_saves(&self) -> u64 {
+        self.total.max(self.size)
+    }
+
     /// Whether the limits are what SPEC.md allows and this server can read.
     pub(super) fn valid(&self) -> Result<(), (&'static str, &'static str)> {
         if self.body < 1 || self.body as u64 > self.size {
@@ -104,6 +123,10 @@ pub struct UploadSession {
     pub expires: i64,
     /// How many bytes the store holds now.
     pub offset: u64,
+    /// The paired device that opened it, never shown (SPEC.md § 9.6): a store
+    /// that [keeps lineage](SaveStore::keeps_lineage) keeps it, and records it
+    /// for the backup the upload makes.
+    pub device_id: Option<String>,
 }
 
 impl UploadSession {
@@ -117,6 +140,7 @@ impl UploadSession {
             save,
             expires,
             offset: 0,
+            device_id: None,
         }
     }
 }
@@ -126,6 +150,13 @@ impl UploadSession {
 /// digests, the limits, the pruning beyond [`SaveLimits::kept`], the zip or
 /// the encrypted header), under its own lock, so a store need not be safe
 /// against itself. [`MemorySaves`] holds them in memory.
+///
+/// A store of the application's own need not keep what backups were made from
+/// (SPEC.md § 9.6). One that does keeps each [`Save`] whole, its `parents` and
+/// `sealed` with it, and the sending device (never part of the document), and
+/// overrides [`keeps_lineage`](Self::keeps_lineage),
+/// [`keep_from`](Self::keep_from) and [`senders`](Self::senders): only then
+/// does the server announce `limits.save_lineage`.
 pub trait SaveStore: Send + Sync {
     /// The account's backups, the oldest kept first.
     ///
@@ -145,6 +176,36 @@ pub trait SaveStore: Send + Sync {
     ///
     /// When the store fails.
     fn keep(&self, user: &str, save: Save, data: Vec<u8>) -> Result<(), StoreError>;
+    /// Whether it keeps a backup's `parents` and `sealed`, and the device that
+    /// sent it. `false` unless overridden: the server then drops both.
+    fn keeps_lineage(&self) -> bool {
+        false
+    }
+    /// As [`keep`](Self::keep), with the paired device that sent the backup.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn keep_from(
+        &self,
+        user: &str,
+        save: Save,
+        data: Vec<u8>,
+        device_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let _ = device_id;
+        self.keep(user, save, data)
+    }
+    /// The device that sent each of the account's backups, by `save_id`; one
+    /// that no paired device sent is not in it.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn senders(&self, user: &str) -> Result<HashMap<String, String>, StoreError> {
+        let _ = user;
+        Ok(HashMap::new())
+    }
     /// Removes a backup; false when the account has none of that id.
     ///
     /// # Errors
@@ -245,6 +306,8 @@ pub struct MemorySaves {
 #[derive(Default)]
 struct MemoryState {
     saves: HashMap<String, Vec<(Save, Vec<u8>)>>,
+    /// The device that sent a backup, by account and `save_id`.
+    senders: HashMap<String, HashMap<String, String>>,
     uploads: BTreeMap<String, (UploadSession, Vec<u8>)>,
 }
 
@@ -291,6 +354,31 @@ impl SaveStore for MemorySaves {
             }))
     }
 
+    fn keeps_lineage(&self) -> bool {
+        true
+    }
+
+    fn keep_from(
+        &self,
+        user: &str,
+        save: Save,
+        data: Vec<u8>,
+        device_id: Option<&str>,
+    ) -> Result<(), StoreError> {
+        if let Some(device) = device_id {
+            self.lock()
+                .senders
+                .entry(user.to_owned())
+                .or_default()
+                .insert(save.save_id.clone(), device.to_owned());
+        }
+        self.keep(user, save, data)
+    }
+
+    fn senders(&self, user: &str) -> Result<HashMap<String, String>, StoreError> {
+        Ok(self.lock().senders.get(user).cloned().unwrap_or_default())
+    }
+
     fn keep(&self, user: &str, mut save: Save, data: Vec<u8>) -> Result<(), StoreError> {
         save.schema = None;
         self.lock()
@@ -308,7 +396,11 @@ impl SaveStore for MemorySaves {
         };
         let before = list.len();
         list.retain(|(save, _)| save.save_id != save_id);
-        Ok(list.len() != before)
+        let dropped = list.len() != before;
+        if let Some(senders) = state.senders.get_mut(user) {
+            senders.remove(save_id);
+        }
+        Ok(dropped)
     }
 
     fn open_upload(&self, mut session: UploadSession) -> Result<(), StoreError> {
@@ -360,6 +452,13 @@ impl SaveStore for MemorySaves {
         let mut state = self.lock();
         let (session, data) = state.uploads.remove(id).ok_or_else(missing_upload)?;
         save.schema = None;
+        if let Some(device) = session.device_id {
+            state
+                .senders
+                .entry(session.user.clone())
+                .or_default()
+                .insert(save.save_id.clone(), device);
+        }
         state
             .saves
             .entry(session.user)
@@ -376,6 +475,7 @@ impl SaveStore for MemorySaves {
     fn forget(&self, user: &str) -> Result<(), StoreError> {
         let mut state = self.lock();
         state.saves.remove(user);
+        state.senders.remove(user);
         state.uploads.retain(|_, (session, _)| session.user != user);
         Ok(())
     }
@@ -452,6 +552,81 @@ pub(super) fn digest_mismatch(detail: &str) -> Problem {
     problem
 }
 
+/// Checks a backup's `parents` and `sealed` (SPEC.md § 9.6, L-9.6-2).
+fn check_lineage(
+    parents: Option<&[String]>,
+    sealed: Option<&str>,
+    encryption: Option<&Encryption>,
+) -> Result<(), Problem> {
+    if let Some(parents) = parents {
+        let once: HashSet<&String> = parents.iter().collect();
+        if parents.len() > PARENTS_MAX
+            || once.len() != parents.len()
+            || !parents.iter().all(|p| CORE_ID.is_match(p))
+        {
+            return Err(Problem::bad_request(
+                "parents is 8 save_ids at most, each once (SPEC.md § 9.6).",
+            ));
+        }
+    }
+    if let Some(sealed) = sealed {
+        let begins = encryption.is_some_and(|encryption| {
+            sealed.len() <= SEALED_CHARS
+                && from_base64(sealed).is_some_and(|raw| {
+                    raw.len() >= SEALED_LEAST
+                        && raw.get(..8) == Some(SEAL_MAGIC)
+                        && raw.get(8..16) == from_hex(&encryption.key_id).as_deref()
+                })
+        });
+        if !begins {
+            return Err(Problem::bad_request(
+                "sealed goes with an encrypted backup, and begins with LTNSEAL1 and its key id (SPEC.md § 9.6).",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The backups of `entry`'s title that keeping it drops (SPEC.md § 9.1, § 9.6):
+/// the oldest beyond `kept`, but never a head (one with `parents` that no other
+/// names) nor the newest each device sent. `all` is the account's, the oldest
+/// kept first, without `entry`.
+fn beyond<'a>(
+    all: &'a [Save],
+    senders: &HashMap<String, String>,
+    entry: &Save,
+    device_id: Option<&str>,
+    kept: usize,
+) -> Vec<&'a Save> {
+    let same: Vec<&Save> = all
+        .iter()
+        .filter(|o| o.platform == entry.platform && o.title_id == entry.title_id)
+        .collect();
+    let named: HashSet<&String> = same
+        .iter()
+        .copied()
+        .chain([entry])
+        .flat_map(|e| e.parents.iter().flatten())
+        .collect();
+    let mut newest: HashMap<&str, &str> = HashMap::new();
+    for save in &same {
+        if let Some(device) = senders.get(&save.save_id) {
+            newest.insert(device, &save.save_id);
+        }
+    }
+    // The one being kept is its device's newest.
+    if let Some(device) = device_id {
+        newest.remove(device);
+    }
+    let newest: HashSet<&str> = newest.into_values().collect();
+    let over = (same.len() + 1).saturating_sub(kept);
+    same.into_iter()
+        .filter(|e| e.parents.is_none() || named.contains(&e.save_id))
+        .filter(|e| !newest.contains(e.save_id.as_str()))
+        .take(over)
+        .collect()
+}
+
 /// A backup's fields, as they come, to check and complete.
 struct Fields {
     kind: Option<String>,
@@ -460,6 +635,8 @@ struct Fields {
     profile: Option<String>,
     note: Option<String>,
     encryption: Option<Encryption>,
+    parents: Option<Vec<String>>,
+    sealed: Option<String>,
 }
 
 impl Server {
@@ -574,6 +751,18 @@ impl Server {
                 )));
             }
         }
+        // A store that cannot keep what a backup was made from ignores both, as
+        // a server that does not offer it (SPEC.md § 9.6).
+        let (parents, sealed) = if self.saves_of()?.store.keeps_lineage() {
+            check_lineage(
+                fields.parents.as_deref(),
+                fields.sealed.as_deref(),
+                fields.encryption.as_ref(),
+            )?;
+            (fields.parents, fields.sealed)
+        } else {
+            (None, None)
+        };
         let mut entropy = [0u8; 9];
         let gate = self.pairing_gate()?;
         gate.auth.entropy.fill(&mut entropy);
@@ -592,24 +781,54 @@ impl Server {
             note: fields.note.filter(|n| !n.is_empty()),
             device: caller.device.clone(),
             encryption: fields.encryption,
+            parents,
+            sealed,
             extra: Map::new(),
         })
     }
 
-    /// Follows a backup that was kept: the oldest beyond `kept` per title and
-    /// platform are dropped (SPEC.md § 9.1). Called under the saves' lock.
-    fn prune(&self, owner: &str, save: &Save) -> Result<(), StoreError> {
-        let saves = self.saves.as_ref().ok_or("no saves")?;
-        let all = saves.store.saves(owner)?;
-        let of_title: Vec<&Save> = all
-            .iter()
-            .filter(|o| o.platform == save.platform && o.title_id == save.title_id)
+    /// What keeping `save` drops beyond the limit per title, and 413 when the
+    /// account would then hold more than `limits.saves_total_size` (L-9.6-5):
+    /// nothing is dropped to make that room. Called under the saves' lock,
+    /// before the backup is kept.
+    fn room_for(
+        &self,
+        request: &Request,
+        owner: &str,
+        save: &Save,
+        device_id: Option<&str>,
+    ) -> Result<Vec<String>, Problem> {
+        let saves = self.saves_of()?;
+        let fail = |e: StoreError| self.saves_failed(request, &e);
+        let all = saves.store.saves(owner).map_err(fail)?;
+        let senders = saves.store.senders(owner).map_err(fail)?;
+        let going: Vec<String> = beyond(&all, &senders, save, device_id, saves.limits.kept)
+            .into_iter()
+            .map(|old| old.save_id.clone())
             .collect();
-        for old in of_title
+        let held: u64 = all
             .iter()
-            .take(of_title.len().saturating_sub(saves.limits.kept))
-        {
-            saves.store.drop_save(owner, &old.save_id)?;
+            .filter(|o| !going.contains(&o.save_id))
+            .map(|o| u64::try_from(o.size).unwrap_or(0))
+            .sum();
+        let total = saves.limits.all_saves();
+        if held.saturating_add(u64::try_from(save.size).unwrap_or(0)) > total {
+            return Err(Problem::new(
+                413,
+                "too_large",
+                &format!(
+                    "This account keeps {total} bytes of save backups at most here: erase some."
+                ),
+            ));
+        }
+        Ok(going)
+    }
+
+    /// Drops what [`room_for`](Self::room_for) said, once the backup is kept.
+    fn prune(&self, owner: &str, going: &[String]) -> Result<(), StoreError> {
+        let saves = self.saves.as_ref().ok_or("no saves")?;
+        for save_id in going {
+            saves.store.drop_save(owner, save_id)?;
         }
         Ok(())
     }
@@ -730,6 +949,19 @@ impl Server {
             profile: text_header(request, "Lantern-Profile", PROFILE)?,
             note: text_header(request, "Lantern-Note", NOTE)?,
             encryption,
+            parents: request.headers.get("Lantern-Save-Parents").map(|list| {
+                if list.trim() == "none" {
+                    Vec::new()
+                } else {
+                    list.split(',')
+                        .map(|id| id.trim_matches([' ', '\t']).to_owned())
+                        .collect()
+                }
+            }),
+            sealed: request
+                .headers
+                .get("Lantern-Save-Sealed")
+                .map(str::to_owned),
         };
         if request.body.len() > saves.limits.body {
             return Err(Problem::new(
@@ -764,11 +996,13 @@ impl Server {
         let owner = Self::owner(caller)?;
         {
             let _only_one = self.lock_saves();
+            let device = caller.device_id.as_deref();
+            let going = self.room_for(request, owner, &save, device)?;
             saves
                 .store
-                .keep(owner, save.clone(), request.body.clone())
+                .keep_from(owner, save.clone(), request.body.clone(), device)
                 .map_err(|e| self.saves_failed(request, &e))?;
-            self.prune(owner, &save)
+            self.prune(owner, &going)
                 .map_err(|e| self.saves_failed(request, &e))?;
         }
         self.save_event(owner, &save, caller);
@@ -831,6 +1065,8 @@ impl Server {
                 profile: body.profile,
                 note: body.note,
                 encryption,
+                parents: body.parents,
+                sealed: body.sealed,
             },
         )?;
         let expires = self
@@ -845,6 +1081,7 @@ impl Server {
             save,
             expires,
             offset: 0,
+            device_id: caller.device_id.clone(),
         };
         {
             let _only_one = self.lock_saves();
@@ -863,6 +1100,12 @@ impl Server {
                     &format!("At most {UPLOADS_OPEN} uploads open at once: finish or abandon one."),
                 ));
             }
+            self.room_for(
+                request,
+                &session.user,
+                &session.save,
+                session.device_id.as_deref(),
+            )?;
             saves
                 .store
                 .open_upload(session)
@@ -1019,11 +1262,21 @@ impl Server {
         self.pairing_gate()?.auth.entropy.fill(&mut entropy);
         save.save_id = format!("s_{}", crate::signatures::to_base64url(&entropy));
         save.created = super::time::format_rfc3339(self.now());
+        let device = session.device_id.as_deref();
+        let going = match self.room_for(request, &session.user, &save, device) {
+            Ok(going) => going,
+            Err(full) => {
+                if full.status == 413 {
+                    saves.store.abandon(&session.id).map_err(fail)?;
+                }
+                return Err(full);
+            }
+        };
         saves
             .store
             .keep_upload(&session.id, save.clone())
             .map_err(fail)?;
-        self.prune(&session.user, &save).map_err(fail)?;
+        self.prune(&session.user, &going).map_err(fail)?;
         self.save_event(&session.user, &save, caller);
         save.schema = Some(SCHEMA);
         let mut reply = json_reply(request, 201, &save)?;

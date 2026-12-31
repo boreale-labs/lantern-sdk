@@ -211,6 +211,14 @@
           "minimum": 1,
           "description": "Backups kept per title, platform and account (SPEC.md § 9.1)."
         },
+        "save_lineage": {
+          "type": "boolean",
+          "description": "The server keeps what each save backup was made from, and its sealed block (SPEC.md § 9.6)."
+        },
+        "saves_total_size": {
+          "$ref": "common.json#/$defs/uint53",
+          "description": "The most bytes an account's save backups take in all (SPEC.md § 9.6)."
+        },
         "heartbeat": {
           "type": "integer",
           "minimum": 5,

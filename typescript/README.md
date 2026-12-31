@@ -700,6 +700,42 @@ keep(client.syncState); // the app keeps it, per console profile and per server
 - A sync state is a document of its own `schema`: `sync.readSyncState()`
   reads one by the `schema` rule.
 
+### Saves between consoles
+
+A server with `limits.save_lineage` keeps what each backup was made from, so that a client can tell which one is the
+newer, and when two consoles each went their own way (§ 9.6). `limits.saves_total_size` is what an account's backups
+take in all; beyond it, `TooLarge` (413): say that the server is full, and that backups can be erased.
+
+```ts
+// Sending: the digest of what the save holds (hash each file as you read it), who it is, and what it was made from.
+const content_sha256 = e2e.contentSha256(files); // [{ path: "slots/1.sav", size, sha256 }, …], in any order
+const data = await e2e.encryptBytes(key, zip);
+const parents = base === undefined ? [] : [base]; // base: last sent from, or written into, this console's save
+const sealed = await e2e.sealBlock(key, "switch", titleId, {
+  sha256: sha256Hex(data), // of the bytes as sent
+  parents,
+  person, // e2e.newPersonId(), once for each person, the same on their every console
+  name: "Lea",
+  content_sha256,
+});
+await client.save(titleId, data, { encryption: await key.encryption(), kind: "account", parents, sealed });
+
+// Reading: one person's backups of one kind and slot, newest first.
+const listed = (await client.saves({ titleId })).saves;
+const blocks = await Promise.all(listed.map((s) => e2e.readBlock(key, s))); // undefined: nothing to show of it
+const mine = listed.filter((s, i) => s.kind === "account" && blocks[i]?.person === person);
+const found = e2e.conclude(mine, base); // { kind: "same" | "newer", saveId } or { kind: "ask", heads }
+```
+
+- By resumable upload, the library has the encrypted bytes' `sha256`: give
+  `uploadEncryptedSave(titleId, backup, { parents, block: { person, name, content_sha256 } })` and it seals the block.
+- `parents` absent and `parents: []` differ: an empty list starts a line of its own; absent, the backup says nothing
+  of its line. Both travel with `save()` (`Lantern-Save-Parents`, `Lantern-Save-Sealed`) and `uploadSave()`.
+- `readBlock()` never throws for a block it cannot use: one that does not open, of another title, of a higher schema,
+  or whose `sha256` or `parents` are not the entry's.
+- Nothing is written into a console unless its user asks (L-9.6-8). On `ask`, show each choice, the console's own
+  save among them; the backup sent after it names them in `parents`, `heads.slice(0, 8)` (L-9.6-10).
+
 ### End-to-end encrypted saves
 
 ```ts
@@ -1282,7 +1318,14 @@ What `LanternApp` serves, with `accounts`:
   newest first per title, read with ranges, deleted; `kind` (of the
   platform's profile), `slot`, `profile` and `note` within § 13, the
   device's name kept; `limits.saves_kept_per_title` (`savesKept`) drops the
-  oldest; an archive in clear must be a zip. Encrypted backups (§ 9.4, on
+  oldest; with a store whose `lineage` is `true` (both of this library's),
+  `limits.save_lineage`: `parents` and `sealed` are checked, kept and given
+  back, the sending device is remembered and never shown, and beyond the limit
+  per title neither a head nor a device's newest is dropped (§ 9.6);
+  `limits.saves_total_size` (`savesTotalSize`, 2 GiB by default, never below
+  `saveSize`) bounds an account's backups, `413` beyond it, nothing dropped; A `SaveStore` of your own without `lineage` keeps
+  working, no lineage offered: set it to `true` once it gives back `parents`,
+  `sealed`, `device_id` and an upload's `fields` whole; an archive in clear must be a zip. Encrypted backups (§ 9.4, on
   unless `encryptedSaves: false`, which then answers `400`) are kept as sent
   with their `encryption`, checked only to begin with `LTNE2E01` and their
   key id. `FileSaveStore` keeps them in a folder, its `index.json` read by

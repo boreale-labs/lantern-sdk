@@ -107,6 +107,8 @@ final class _Fields {
   final String? profile;
   final String? note;
   final Encryption? encryption;
+  final List<String>? parents;
+  final String? sealed;
   const _Fields({
     this.kind,
     this.slot,
@@ -114,7 +116,47 @@ final class _Fields {
     this.profile,
     this.note,
     this.encryption,
+    this.parents,
+    this.sealed,
   });
+}
+
+/// The first 8 bytes of a sealed block (SPEC.md § 9.6).
+final Uint8List _sealMagic = Uint8List.fromList(utf8.encode('LTNSEAL1'));
+
+/// 400 for `parents` or a `sealed` of another form than SPEC.md § 9.6's
+/// (L-9.6-2).
+void _checkLineage(
+  List<String>? parents,
+  String? sealed,
+  Encryption? encryption,
+) {
+  if (parents != null &&
+      (parents.length > saveParentsMax ||
+          parents.toSet().length != parents.length ||
+          !parents.every(vocabulary.coreId.hasMatch))) {
+    throw ServerProblem.badRequest(
+      'parents is $saveParentsMax save_ids at most, each once (SPEC.md § 9.6).',
+    );
+  }
+  if (sealed == null) {
+    return;
+  }
+  final raw = sealed.length > saveSealedChars ? null : fromBase64(sealed);
+  if (encryption != null && raw != null && raw.length >= e2eHeader + e2eTag) {
+    final start = [..._sealMagic, ...?fromHex(encryption.keyId)];
+    var same = true;
+    for (var i = 0; i < start.length; i++) {
+      same = same && raw[i] == start[i];
+    }
+    if (same) {
+      return;
+    }
+  }
+  throw ServerProblem.badRequest(
+    'sealed goes with an encrypted backup, and begins with LTNSEAL1 and its '
+    'key id (SPEC.md § 9.6).',
+  );
 }
 
 extension _Backups on LanternServer {
@@ -206,6 +248,11 @@ extension _Backups on LanternServer {
         );
       }
     }
+    // A store that cannot keep them is not given them
+    final lineage = _savesOf().store is SaveLineageStore;
+    if (lineage) {
+      _checkLineage(fields.parents, fields.sealed, fields.encryption);
+    }
     final profile = fields.profile;
     final note = fields.note;
     return Save(
@@ -222,6 +269,8 @@ extension _Backups on LanternServer {
       note: note == null || note.isEmpty ? null : note,
       device: caller.device,
       encryption: fields.encryption,
+      parents: lineage ? fields.parents : null,
+      sealed: lineage ? fields.sealed : null,
     );
   }
 
@@ -251,18 +300,59 @@ extension _Backups on LanternServer {
     );
   }
 
-  /// Follows a backup that was kept: the oldest beyond `kept` per title and
-  /// platform are dropped (SPEC.md § 9.1). Called under the saves' lock.
-  Future<void> _prune(String owner, Save save) async {
+  /// What keeping [save], not yet kept, drops: the oldest of its title and
+  /// platform beyond `kept`, but for the heads (backups with `parents` that no
+  /// other names) and each device's newest (SPEC.md § 9.1, § 9.6, L-9.6-3).
+  /// Throws the `413` of an account that would then hold more than
+  /// `saves_total_size`, for which nothing is dropped (L-9.6-5). Called under
+  /// the saves' lock.
+  Future<Set<String>> _admit(String owner, Save save, String? deviceId) async {
     final saves = _savesOf();
-    final all = await saves.store.saves(owner);
-    final ofTitle = [
+    final store = saves.store;
+    final all = await store.saves(owner);
+    final sent = store is SaveLineageStore
+        ? await store.senders(owner)
+        : const <String, String>{};
+    final older = [
       for (final o in all)
         if (o.platform == save.platform && o.titleId == save.titleId) o,
     ];
-    final excess = ofTitle.length - saves.limits.kept;
-    for (var i = 0; i < excess; i++) {
-      await saves.store.dropSave(owner, ofTitle[i].saveId);
+    final named = {for (final o in older) ...?o.parents, ...?save.parents};
+    final newest = <String, String>{
+      for (final o in older) ?sent[o.saveId]: o.saveId,
+    };
+    // Its device's newest is the one coming in, from here on
+    newest.remove(deviceId);
+    final excess = older.length + 1 - saves.limits.kept;
+    final going = {
+      for (final o
+          in older
+              .where(
+                (o) =>
+                    (o.parents == null || named.contains(o.saveId)) &&
+                    !newest.containsValue(o.saveId),
+              )
+              .take(excess > 0 ? excess : 0))
+        o.saveId,
+    };
+    var held = save.size;
+    for (final o in all) {
+      held += going.contains(o.saveId) ? 0 : o.size;
+    }
+    if (held > saves.total) {
+      throw ServerProblem(
+        413,
+        'too_large',
+        'This account keeps ${saves.total} bytes of save backups at most here: '
+            'erase some.',
+      );
+    }
+    return going;
+  }
+
+  Future<void> _dropSaves(String owner, Set<String> going) async {
+    for (final id in going) {
+      await _savesOf().store.dropSave(owner, id);
     }
   }
 
@@ -335,7 +425,14 @@ extension _Backups on LanternServer {
     }
     final kind = request.headers['Lantern-Save-Kind'];
     final slot = request.headers['Lantern-Save-Slot'];
+    final rawParents = request.headers['Lantern-Save-Parents'];
     final fields = _Fields(
+      parents: rawParents == null
+          ? null
+          : rawParents.trim() == 'none'
+          ? const []
+          : [for (final p in rawParents.split(',')) p.trim()],
+      sealed: request.headers['Lantern-Save-Sealed'],
       kind: kind == null || kind.isEmpty ? null : kind,
       slot: slot == null || slot.isEmpty ? null : slot,
       version: version,
@@ -372,8 +469,14 @@ extension _Backups on LanternServer {
     );
     final owner = _owner(caller);
     await _savesLock.run(() async {
-      await saves.store.keep(owner, save, request.body);
-      await _prune(owner, save);
+      final going = await _admit(owner, save, caller.deviceId);
+      final store = saves.store;
+      if (store is SaveLineageStore) {
+        await store.keep(owner, save, request.body, deviceId: caller.deviceId);
+      } else {
+        await store.keep(owner, save, request.body);
+      }
+      await _dropSaves(owner, going);
     });
     _savedEvent(owner, save);
     await _note(caller, 'save', save.platform, titleId: save.titleId);
@@ -434,6 +537,8 @@ extension _Backups on LanternServer {
         profile: body.profile,
         note: body.note,
         encryption: encryption,
+        parents: body.parents,
+        sealed: body.sealed,
       ),
     );
     final expires = _now() + saves.limits.upload;
@@ -443,6 +548,7 @@ extension _Backups on LanternServer {
       user: _owner(caller),
       save: save,
       expires: expires,
+      deviceId: caller.deviceId,
     );
     await _savesLock.run(() async {
       await _purgeUploads();
@@ -458,6 +564,7 @@ extension _Backups on LanternServer {
           'At most $_uploadsOpen uploads open at once: finish or abandon one.',
         );
       }
+      await _admit(session.user, save, session.deviceId);
       await saves.store.openUpload(session);
     });
     final address = '$base/v1/uploads/$id';
@@ -596,8 +703,20 @@ extension _Backups on LanternServer {
         ..['save_id'] = _newSaveId()
         ..['created'] = formatRfc3339(_now()),
     );
-    await saves.store.keepUpload(session.id, done);
-    await _prune(session.user, done);
+    final Set<String> going;
+    try {
+      going = await _admit(session.user, done, session.deviceId);
+    } on ServerProblem {
+      await saves.store.abandon(session.id);
+      rethrow;
+    }
+    final store = saves.store;
+    if (store is SaveLineageStore) {
+      await store.keepUpload(session.id, done, deviceId: session.deviceId);
+    } else {
+      await store.keepUpload(session.id, done);
+    }
+    await _dropSaves(session.user, going);
     _savedEvent(session.user, done);
     await _note(caller, 'save', done.platform, titleId: done.titleId);
     final reply = await _jsonReply(request, 201, _saveDocument(done));

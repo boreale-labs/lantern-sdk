@@ -14,7 +14,7 @@ namespace Lantern.Server;
 /// One process at a time uses the folder, through one store. The files are readable by their owner alone (on Unix). An index of a
 /// newer <c>schema</c> reads as empty and is never written over: every write then answers 503.
 /// </remarks>
-public sealed partial class FileSaves : ISaveStore
+public sealed partial class FileSaves : ISaveLineageStore
 {
     private readonly Serial _changes = new();
     private readonly FolderIndex<View> _index;
@@ -26,9 +26,33 @@ public sealed partial class FileSaves : ISaveStore
         "The saves' index is of a newer schema than this server: it keeps no backup now.",
         document => new View(
             [.. (document["saves"] as JsonArray ?? []).Select(EntryOf).OfType<(string, Save)>()],
-            [.. (document["uploads"] as JsonObject ?? []).Select(u => SessionOf(u.Key, u.Value)).OfType<UploadSession>()]));
+            [.. (document["uploads"] as JsonObject ?? []).Select(u => SessionOf(u.Key, u.Value)).OfType<UploadSession>()],
+            SendersOf(document["saves"] as JsonArray ?? [])));
 
-    private sealed record View(IReadOnlyList<(string User, Save Save)> Saves, IReadOnlyList<UploadSession> Uploads);
+    private sealed record View(
+        IReadOnlyList<(string User, Save Save)> Saves,
+        IReadOnlyList<UploadSession> Uploads,
+        IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Senders);
+
+    /// <summary>Each account's backups' senders, by <c>save_id</c>.</summary>
+    private static Dictionary<string, IReadOnlyDictionary<string, string>> SendersOf(JsonArray saves)
+    {
+        var all = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal);
+        foreach (var node in saves)
+        {
+            if (EntryOf(node) is { } entry && Docs.Words(node!["device_id"]) is { } device)
+            {
+                if (!all.TryGetValue(entry.User, out var of))
+                {
+                    all[entry.User] = of = new(StringComparer.Ordinal);
+                }
+
+                of[entry.Save.SaveId] = device;
+            }
+        }
+
+        return all.ToDictionary(a => a.Key, a => (IReadOnlyDictionary<string, string>)a.Value, StringComparer.Ordinal);
+    }
 
     /// <summary>What an entry of the index says; <c>null</c> for one that this version cannot read, which stays there.</summary>
     private static (string User, Save Save)? EntryOf(JsonNode? entry) =>
@@ -46,16 +70,21 @@ public sealed partial class FileSaves : ISaveStore
         && Docs.Words(o["expires"]) is { } expires
         && ServerTime.ParseRfc3339(expires) is { } time
         && Docs.TryRead(o["save"], data => Save.FromJson(data)) is { } save
-            ? new UploadSession(id, user, Public(save), time)
+            ? new UploadSession(id, user, Public(save), time) { DeviceId = Docs.Words(o["device_id"]) }
             : null;
 
     /// <summary>A backup as clients see it, without what another writer kept beside it.</summary>
     private static Save Public(Save save) => Save.FromJson(Docs.Known(save.ToJson(), save.Extra));
 
-    private static JsonObject Entry(string user, Save save)
+    private static JsonObject Entry(string user, Save save, string? deviceId)
     {
         var made = new JsonObject { ["user"] = user };
         Docs.Into(made, Public(save).ToJson());
+        if (deviceId is not null)
+        {
+            made["device_id"] = deviceId; // never told to a client; the Python library's key
+        }
+
         return made;
     }
 
@@ -96,7 +125,15 @@ public sealed partial class FileSaves : ISaveStore
     }
 
     /// <inheritdoc />
-    public async ValueTask KeepAsync(string user, Save save, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    public ValueTask KeepAsync(string user, Save save, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default) =>
+        KeepSentAsync(user, save, null, data, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyDictionary<string, string>> SendersAsync(string user, CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(_index.Now.Senders.TryGetValue(user, out var senders) ? senders : new Dictionary<string, string>());
+
+    /// <inheritdoc />
+    public async ValueTask KeepSentAsync(string user, Save save, string? deviceId, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(user);
         CheckId(save);
@@ -107,7 +144,7 @@ public sealed partial class FileSaves : ISaveStore
             await SafeFiles.WriteAtomicAsync(path, data, published: false, CancellationToken.None).ConfigureAwait(false);
             try
             {
-                await _index.ChangeAsync(document => Docs.List(document, "saves").Add(Entry(user, save))).ConfigureAwait(false);
+                await _index.ChangeAsync(document => Docs.List(document, "saves").Add(Entry(user, save, deviceId))).ConfigureAwait(false);
             }
             catch
             {
@@ -152,12 +189,18 @@ public sealed partial class FileSaves : ISaveStore
             await SafeFiles.CreateReplacing(part, published: false).DisposeAsync().ConfigureAwait(false);
             try
             {
-                await _index.ChangeAsync(document => Docs.Table(document, "uploads")[session.Id] = new JsonObject
+                var entry = new JsonObject
                 {
                     ["user"] = session.User,
                     ["save"] = Public(session.Save).ToJson(),
                     ["expires"] = ServerTime.FormatRfc3339(session.Expires),
-                }).ConfigureAwait(false);
+                };
+                if (session.DeviceId is not null)
+                {
+                    entry["device_id"] = session.DeviceId;
+                }
+
+                await _index.ChangeAsync(document => Docs.Table(document, "uploads")[session.Id] = entry).ConfigureAwait(false);
             }
             catch
             {
@@ -211,7 +254,11 @@ public sealed partial class FileSaves : ISaveStore
     }
 
     /// <inheritdoc />
-    public async ValueTask KeepUploadAsync(string id, Save save, CancellationToken cancellationToken = default)
+    public ValueTask KeepUploadAsync(string id, Save save, CancellationToken cancellationToken = default) =>
+        KeepSentUploadAsync(id, save, null, cancellationToken);
+
+    /// <inheritdoc />
+    public async ValueTask KeepSentUploadAsync(string id, Save save, string? deviceId, CancellationToken cancellationToken = default)
     {
         CheckId(save);
         await _changes.RunAsync(async () =>
@@ -227,7 +274,7 @@ public sealed partial class FileSaves : ISaveStore
                 await _index.ChangeAsync(document =>
                 {
                     Docs.Table(document, "uploads").Remove(id);
-                    Docs.List(document, "saves").Add(Entry(session.User, save));
+                    Docs.List(document, "saves").Add(Entry(session.User, save, deviceId));
                 }).ConfigureAwait(false);
             }
             catch

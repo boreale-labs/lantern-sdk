@@ -5,6 +5,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"io"
 	"mime"
@@ -33,17 +34,24 @@ var (
 	zipStarts = [][]byte{[]byte("PK\x03\x04"), []byte("PK\x05\x06")}
 )
 
-const saveMagic = "LTNE2E01"
+const (
+	saveMagic = "LTNE2E01"
+	sealMagic = "LTNSEAL1"
+)
 
 // SaveLimits are the limits of save backups, announced in the handshake (SPEC.md § 4.2, § 9): Body is the largest
 // save sent in one request (`limits.save_body`), Size the largest at all (`limits.save_size`), Kept the backups
 // kept per title, platform and account (`limits.saves_kept_per_title`), Chunk an upload's `chunk_size`, and Upload
-// how long an upload may take before it is gone. The zero value is 8 MiB, 1 GiB, 10, 1 MiB and 24 hours.
+// how long an upload may take before it is gone. The zero value is 8 MiB, 1 GiB, 10, 1 MiB, 24 hours and a Total of
+// 2 GiB.
 type SaveLimits struct {
 	Body, Size int64
-	Kept       int
-	Chunk      int64
-	Upload     time.Duration
+	// Total is the most an account's backups take in all (`limits.saves_total_size`, SPEC.md § 9.6): 2 GiB, or Size
+	// when that is larger, unless given; never below Size.
+	Total  int64
+	Kept   int
+	Chunk  int64
+	Upload time.Duration
 }
 
 func (l SaveLimits) withDefaults() (SaveLimits, error) {
@@ -52,6 +60,9 @@ func (l SaveLimits) withDefaults() (SaveLimits, error) {
 	}
 	if l.Size == 0 {
 		l.Size = 1 << 30
+	}
+	if l.Total == 0 {
+		l.Total = max(2<<30, l.Size)
 	}
 	if l.Kept == 0 {
 		l.Kept = 10
@@ -62,8 +73,8 @@ func (l SaveLimits) withDefaults() (SaveLimits, error) {
 	if l.Upload == 0 {
 		l.Upload = 24 * time.Hour
 	}
-	if l.Body < 1 || l.Body > l.Size || l.Kept < 1 || l.Chunk < 1 || l.Chunk > l.Size || l.Chunk > lantern.MaxUploadChunk || l.Upload < 0 {
-		return l, errors.New("lantern: SaveLimits: 1 <= Body <= Size, Kept and Chunk 1 or more (a Chunk within Size and lantern.MaxUploadChunk, 16 MiB)")
+	if l.Body < 1 || l.Body > l.Size || l.Kept < 1 || l.Chunk < 1 || l.Chunk > l.Size || l.Chunk > lantern.MaxUploadChunk || l.Upload < 0 || l.Total < l.Size {
+		return l, errors.New("lantern: SaveLimits: 1 <= Body <= Size <= Total, Kept and Chunk 1 or more (a Chunk within Size and lantern.MaxUploadChunk, 16 MiB)")
 	}
 	return l, nil
 }
@@ -76,6 +87,8 @@ type UploadSession struct {
 	Save     lantern.Save
 	Expires  time.Time
 	Offset   int64
+	// Device is the id of the device that opened it, never told to a client: a LineageSaveStore keeps it.
+	Device string
 }
 
 // SaveStore is where a server keeps save backups and the uploads under way. It keeps bytes and documents: the
@@ -107,6 +120,20 @@ type SaveStore interface {
 	Forget(ctx context.Context, user string) error
 }
 
+// LineageSaveStore is a SaveStore that keeps what backups were made from (SPEC.md § 9.6): lantern.Save.Parents (nil
+// and empty apart) and lantern.Save.Sealed as given, UploadSession.Device with its upload, and the device that sent
+// each backup. Only with such a store does a server announce `limits.save_lineage`, take those two fields and keep,
+// beyond the limit per title, the heads and each device's newest backup; with another it ignores them.
+type LineageSaveStore interface {
+	SaveStore
+	// KeepSender remembers the device that sent a backup the store has. It is never told to a client.
+	KeepSender(ctx context.Context, user, saveID, device string) error
+	// Senders is, by save id, the device that sent each of the account's backups that has one.
+	Senders(ctx context.Context, user string) (map[string]string, error)
+}
+
+var _ LineageSaveStore = (*MemorySaves)(nil)
+
 // MemorySaves is a SaveStore in memory.
 type MemorySaves struct {
 	mu      sync.Mutex
@@ -115,8 +142,9 @@ type MemorySaves struct {
 }
 
 type memorySave struct {
-	save lantern.Save
-	data []byte
+	save   lantern.Save
+	data   []byte
+	sender string
 }
 
 type memoryUpload struct {
@@ -167,7 +195,7 @@ func (m *MemorySaves) Keep(_ context.Context, user string, save lantern.Save, da
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	save.Schema = nil
-	m.saves[user] = append(m.saves[user], memorySave{save, slices.Clone(data)})
+	m.saves[user] = append(m.saves[user], memorySave{save: save, data: slices.Clone(data)})
 	return nil
 }
 
@@ -179,6 +207,31 @@ func (m *MemorySaves) Drop(_ context.Context, user, saveID string) (bool, error)
 	found := len(kept) != len(m.saves[user])
 	m.saves[user] = kept
 	return found, nil
+}
+
+// KeepSender implements LineageSaveStore.
+func (m *MemorySaves) KeepSender(_ context.Context, user, saveID, device string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.saves[user] {
+		if m.saves[user][i].save.SaveID == saveID {
+			m.saves[user][i].sender = device
+		}
+	}
+	return nil
+}
+
+// Senders implements LineageSaveStore.
+func (m *MemorySaves) Senders(_ context.Context, user string) (map[string]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[string]string{}
+	for _, s := range m.saves[user] {
+		if s.sender != "" {
+			out[s.save.SaveID] = s.sender
+		}
+	}
+	return out, nil
 }
 
 // OpenUpload implements SaveStore.
@@ -249,7 +302,7 @@ func (m *MemorySaves) KeepUpload(_ context.Context, id string, save lantern.Save
 	}
 	delete(m.uploads, id)
 	save.Schema = nil
-	m.saves[u.session.User] = append(m.saves[u.session.User], memorySave{save, u.data})
+	m.saves[u.session.User] = append(m.saves[u.session.User], memorySave{save: save, data: u.data})
 	return nil
 }
 
@@ -384,6 +437,131 @@ func keyIDBytes(id string) []byte {
 	return out
 }
 
+// lineage sets what a backup says it was made from, checked (SPEC.md § 9.6, L-9.6-2); parents nil and sealed nil are
+// absent. A store that keeps no lineage takes neither.
+func (s *Server) lineage(save *lantern.Save, parents []string, sealed *string) *Problem {
+	if s.lineageStore() == nil {
+		return nil
+	}
+	if parents != nil {
+		if len(parents) > lantern.MaxSaveParents {
+			return badParents()
+		}
+		for i, p := range parents {
+			if !lantern.CoreIDPattern.MatchString(p) || slices.Contains(parents[:i], p) {
+				return badParents()
+			}
+		}
+		save.Parents = parents
+	}
+	if sealed != nil {
+		if !sealedOK(*sealed, save.Encryption) {
+			return badRequest("sealed goes with an encrypted backup, and begins with LTNSEAL1 and its key id (SPEC.md § 9.6).")
+		}
+		save.Sealed = sealed
+	}
+	return nil
+}
+
+func badParents() *Problem {
+	return badRequest("parents is " + strconv.Itoa(lantern.MaxSaveParents) + " save_ids at most, each once (SPEC.md § 9.6).")
+}
+
+func sealedOK(sealed string, e *lantern.Encryption) bool {
+	if e == nil || len(sealed) > lantern.MaxSealedChars || strings.ContainsAny(sealed, "\r\n") {
+		return false
+	}
+	raw, err := base64.StdEncoding.DecodeString(sealed)
+	return err == nil && len(raw) >= lantern.SaveHeader+lantern.SaveTag &&
+		bytes.Equal(raw[:16], append([]byte(sealMagic), keyIDBytes(e.KeyID)...))
+}
+
+// parentsHeader reads Lantern-Save-Parents: ids separated by commas, or none for the empty list; nil when absent.
+func parentsHeader(r *http.Request) []string {
+	values := r.Header.Values("Lantern-Save-Parents")
+	if len(values) == 0 {
+		return nil
+	}
+	text := strings.Join(values, ",")
+	if strings.Trim(text, " \t") == "none" {
+		return []string{}
+	}
+	parents := strings.Split(text, ",")
+	for i := range parents {
+		parents[i] = strings.Trim(parents[i], " \t")
+	}
+	return parents
+}
+
+// lineageStore is the store when it keeps lineage, nil otherwise.
+func (s *Server) lineageStore() LineageSaveStore {
+	l, _ := s.saves.(LineageSaveStore)
+	return l
+}
+
+// senderOf is what identifies the caller's device among the account's.
+func senderOf(r *http.Request) string {
+	if c := callerOf(r); c.deviceID != "" {
+		return c.deviceID
+	}
+	return callerOf(r).device
+}
+
+// room is what keeping save would drop (SPEC.md § 9.1, § 9.6): the oldest of its title and platform beyond Kept, but
+// for the heads (backups with parents that no other names) and each device's newest. 413 when the account would then
+// hold more than Total bytes, for which nothing is dropped. Called under the saves' lock, before save is kept.
+func (s *Server) room(r *http.Request, owner string, save lantern.Save, sender string) ([]string, *Problem) {
+	all, err := s.saves.Saves(r.Context(), owner)
+	if err != nil {
+		return nil, s.fail(r, err)
+	}
+	senders := map[string]string{}
+	if l := s.lineageStore(); l != nil {
+		if senders, err = l.Senders(r.Context(), owner); err != nil {
+			return nil, s.fail(r, err)
+		}
+	}
+	held := save.Size
+	var same []lantern.Save // the oldest first
+	for _, o := range all {
+		held += o.Size
+		if o.Platform == save.Platform && o.TitleID == save.TitleID {
+			same = append(same, o)
+		}
+	}
+	named, newest := map[string]bool{}, map[string]int{}
+	for i, o := range same {
+		for _, p := range o.Parents {
+			named[p] = true
+		}
+		if d := senders[o.SaveID]; d != "" {
+			newest[d] = i
+		}
+	}
+	for _, p := range save.Parents {
+		named[p] = true
+	}
+	if sender != "" {
+		delete(newest, sender) // save is its newest
+	}
+	over := len(same) + 1 - s.saveLimits.Kept
+	var going []string
+	for i, o := range same {
+		if len(going) >= over {
+			break
+		}
+		if n, ok := newest[senders[o.SaveID]]; (ok && n == i) || (o.Parents != nil && !named[o.SaveID]) {
+			continue
+		}
+		going, held = append(going, o.SaveID), held-o.Size
+	}
+	if held > s.saveLimits.Total {
+		return nil, NewProblem(413, "too_large", "This account keeps "+strconv.FormatInt(s.saveLimits.Total, 10)+
+			" bytes of save backups at most here: erase some.")
+	}
+	return going, nil
+}
+
 // readBytes reads a request's body up to limit bytes: 413 beyond it.
 func readBytes(r *http.Request, limit int64, what string) ([]byte, *Problem) {
 	if r.Body == nil {
@@ -449,16 +627,16 @@ func digestMismatch(detail string) *Problem {
 	return p
 }
 
-// kept follows a backup that was kept: the oldest beyond Kept per title and platform are dropped (SPEC.md § 9.1).
+// kept follows a backup that was kept: its sender is remembered, and what room chose is dropped (SPEC.md § 9.1).
 // Called under the saves' lock.
-func (s *Server) kept(r *http.Request, owner string, save lantern.Save) error {
-	all, err := s.saves.Saves(r.Context(), owner)
-	if err != nil {
-		return err
+func (s *Server) kept(r *http.Request, owner string, save lantern.Save, sender string, going []string) error {
+	if l := s.lineageStore(); l != nil && sender != "" {
+		if err := l.KeepSender(r.Context(), owner, save.SaveID, sender); err != nil {
+			return err
+		}
 	}
-	same := slices.DeleteFunc(all, func(o lantern.Save) bool { return o.Platform != save.Platform || o.TitleID != save.TitleID })
-	for _, old := range same[:max(0, len(same)-s.saveLimits.Kept)] {
-		if _, err := s.saves.Drop(r.Context(), owner, old.SaveID); err != nil {
+	for _, id := range going {
+		if _, err := s.saves.Drop(r.Context(), owner, id); err != nil {
 			return err
 		}
 	}
@@ -557,12 +735,19 @@ func (s *Server) handleSavePost(w http.ResponseWriter, r *http.Request) *Problem
 	if v := r.Header.Get("Lantern-Save-Slot"); v != "" {
 		slot = &v
 	}
+	var sealed *string
+	if values := r.Header.Values("Lantern-Save-Sealed"); len(values) > 0 {
+		sealed = &values[0]
+	}
 	body, p := readBytes(r, s.saveLimits.Body, "At most "+strconv.FormatInt(s.saveLimits.Body, 10)+" bytes in one request: upload it (SPEC.md § 9.3).")
 	if p != nil {
 		return p
 	}
 	save, p := s.backup(r, platform, titleID, int64(len(body)), announced, kind, slot, version, profile, note, encryption)
 	if p != nil {
+		return p
+	}
+	if p := s.lineage(&save, parentsHeader(r), sealed); p != nil {
 		return p
 	}
 	if lantern.SHA256Hex(body) != announced {
@@ -574,10 +759,14 @@ func (s *Server) handleSavePost(w http.ResponseWriter, r *http.Request) *Problem
 	owner := callerOf(r).name
 	s.savesMu.Lock()
 	defer s.savesMu.Unlock()
+	going, p := s.room(r, owner, save, senderOf(r))
+	if p != nil {
+		return p
+	}
 	if err := s.saves.Keep(r.Context(), owner, save, body); err != nil {
 		return s.fail(r, err)
 	}
-	if err := s.kept(r, owner, save); err != nil {
+	if err := s.kept(r, owner, save, senderOf(r), going); err != nil {
 		return s.fail(r, err)
 	}
 	save.Schema = ptr(int64(lantern.Schema))
@@ -629,22 +818,35 @@ func (s *Server) handleUploadOpen(w http.ResponseWriter, r *http.Request) *Probl
 	if p != nil {
 		return p
 	}
-	expires := s.now().Add(s.saveLimits.Upload).UTC()
-	session := UploadSession{ID: randomID("u_", 18), User: callerOf(r).name, Save: save, Expires: expires}
-	s.savesMu.Lock()
-	err := s.purgeUploads(r.Context())
-	if err == nil {
-		err = s.saves.OpenUpload(r.Context(), session)
+	if p := s.lineage(&save, doc.Parents, doc.Sealed); p != nil {
+		return p
 	}
-	s.savesMu.Unlock()
-	if err != nil {
-		return s.fail(r, err)
+	expires := s.now().Add(s.saveLimits.Upload).UTC()
+	session := UploadSession{ID: randomID("u_", 18), User: callerOf(r).name, Save: save, Expires: expires, Device: senderOf(r)}
+	if p := s.openUpload(r, session); p != nil {
+		return p
 	}
 	address := s.base + "/v1/uploads/" + session.ID
 	w.Header().Set("Location", address)
 	w.Header().Set("Cache-Control", "no-store")
 	s.writeJSON(w, r, http.StatusCreated, lantern.Upload{Schema: lantern.Schema, Upload: address, ChunkSize: s.saveLimits.Chunk, Offset: 0,
 		Expires: utc(expires)})
+	return nil
+}
+
+// openUpload opens an upload, unless the account has no room for what it will make (SPEC.md § 9.6).
+func (s *Server) openUpload(r *http.Request, session UploadSession) *Problem {
+	s.savesMu.Lock()
+	defer s.savesMu.Unlock()
+	if err := s.purgeUploads(r.Context()); err != nil {
+		return s.fail(r, err)
+	}
+	if _, p := s.room(r, session.User, session.Save, session.Device); p != nil {
+		return p
+	}
+	if err := s.saves.OpenUpload(r.Context(), session); err != nil {
+		return s.fail(r, err)
+	}
 	return nil
 }
 
@@ -774,10 +976,19 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request, session *Up
 	}
 	save := session.Save
 	save.SaveID, save.Created = randomID("s_", 9), utc(s.now())
+	going, p := s.room(r, session.User, save, session.Device)
+	if p != nil {
+		if p.Status == http.StatusRequestEntityTooLarge { // nothing of it is kept
+			if err := s.saves.Abandon(ctx, session.ID); err != nil {
+				return s.fail(r, err)
+			}
+		}
+		return p
+	}
 	if err := s.saves.KeepUpload(ctx, session.ID, save); err != nil {
 		return s.fail(r, err)
 	}
-	if err := s.kept(r, session.User, save); err != nil {
+	if err := s.kept(r, session.User, save, session.Device, going); err != nil {
 		return s.fail(r, err)
 	}
 	h.Set("Upload-Offset", strconv.FormatInt(now, 10))

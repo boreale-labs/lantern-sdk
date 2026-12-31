@@ -36,6 +36,22 @@ Result<Vector<Save>> MemorySaveStore::saves(std::string_view user, const Allocat
     return out;
 }
 
+Result<Vector<SaveSender>> MemorySaveStore::senders(std::string_view user, const Allocator& allocator)
+{
+    const std::scoped_lock lock(mutex_);
+    Vector<SaveSender> out(allocator);
+    for (const Kept& item : kept_)
+    {
+        if (item.user != user || item.device_id.empty())
+            continue;
+        SaveSender sender(allocator);
+        sender.save_id.assign(item.save.save_id);
+        sender.device_id.assign(item.device_id);
+        out.push_back(std::move(sender));
+    }
+    return out;
+}
+
 Result<std::optional<LibraryFile>> MemorySaveStore::archive(
     std::string_view user, std::string_view save_id, const Allocator& allocator)
 {
@@ -79,6 +95,7 @@ Result<void> MemorySaveStore::open_upload(const StoredUpload& upload)
     mine.user.assign(upload.user);
     mine.save    = Save(upload.save, allocator_);
     mine.expires = upload.expires;
+    mine.device_id.assign(upload.device_id);
     parts_.push_back(Part { std::move(mine), Vector<std::byte>(allocator_) });
     return {};
 }
@@ -95,6 +112,7 @@ Result<std::optional<StoredUpload>> MemorySaveStore::upload(std::string_view id,
     out.save    = Save(part->upload.save, allocator);
     out.expires = part->upload.expires;
     out.offset  = part->bytes.size();
+    out.device_id.assign(part->upload.device_id);
     return std::optional<StoredUpload>(std::move(out));
 }
 
@@ -110,6 +128,7 @@ Result<Vector<StoredUpload>> MemorySaveStore::uploads(const Allocator& allocator
         item.save    = Save(part.upload.save, allocator);
         item.expires = part.upload.expires;
         item.offset  = part.bytes.size();
+        item.device_id.assign(part.upload.device_id);
         out.push_back(std::move(item));
     }
     return out;
@@ -156,7 +175,8 @@ Result<void> MemorySaveStore::keep_upload(std::string_view id, const Save& save)
     if (part == nullptr)
         return fail(Category::storage, "no such upload");
     Kept item { String(part->upload.user, allocator_), Save(save, allocator_),
-        std::make_shared<MemoryFileReader>(std::span<const std::byte>(part->bytes), allocator_) };
+        std::make_shared<MemoryFileReader>(std::span<const std::byte>(part->bytes), allocator_),
+        String(part->upload.device_id, allocator_) };
     kept_.push_back(std::move(item));
     parts_.erase(parts_.begin() + (part - parts_.data()));
     return {};

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 62).
+specification's **draft 0.11** (C API version 63).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -166,7 +166,8 @@ runs on, the account and its messages, writes one, and signs out. Beside it:
   views its user agreed to share. A message sent to chosen consoles says so
   (`targeted`), and `shown().stop` leads to stopping that.
 - `Saves.swift`: a save key and its phrase, an archive sealed on the device,
-  sent, listed and opened again.
+  sent, listed and opened again, with what a backup says of itself and what
+  to conclude from the list (saves between consoles).
 - `Sections.swift`: the shelves, and which of them are lists of games
   (`ranking`), with their weeks.
 - `Sources.swift`: a file from the mirrors its grant names, then from the
@@ -340,7 +341,7 @@ by the client and its transport, on the client's thread.
   shorter struct keeps its defaults (zero is always the default), and an
   output struct of an old app gets only what it has room for.
 - **Frozen arrays.** Structs passed in arrays (`lantern_header`,
-  `lantern_installed_app`, `lantern_version_fact`…) and `lantern_pin`,
+  `lantern_installed_app`, `lantern_version_fact`, `lantern_save_file`…) and `lantern_pin`,
   `lantern_datagram`, `lantern_str` never change; a new member makes a new
   struct and new functions.
 - **Opaque everything else.** Clients, documents, plans and callbacks
@@ -793,6 +794,17 @@ says it to the one suspended (`lantern_handshake_account_get_suspension()`), the
 with no button but `answer` and `link`; nothing else does. Write in `reason` only what that person may read. A client
 of a suspended account calls the messages as usual: `lantern_client_messages()`, `lantern_client_send_message()`.
 An app's own account store erases the suspension when `change_account` is given a state.
+
+Version 63 of the API added to version 62 saves between consoles (SPEC.md § 9.6): `has_parents`, `parents`,
+`parent_count` and `sealed` of `lantern_save_info` and `lantern_upload_request`, and the accessors of a listed
+save's `parents` and `sealed` (`lantern_save_has_parents()` tells none from an empty list); `lantern_seal_save_block()`,
+`lantern_read_save_block()` (`LANTERN_ABSENT` for a block to ignore), `lantern_new_person_id()`,
+`lantern_save_content_sha256()` and `lantern_conclude_saves()`. A client writes a backup into a console only when
+its user asks; the backup sent after a choice names the heads shown in `parents`, 8 at most. On a server,
+`lantern_server_options.saves_total_size` (2 GiB by default) bounds what an account keeps; a save store of the
+app's that sets `lantern_save_callbacks.keeps_lineage` keeps `lantern_stored_save`'s new members, `device_id`
+among them, and the server then says `limits.save_lineage` and never drops a head nor a device's newest backup.
+One that does not works as before.
 
 Version 62 of the API added to version 61 what an app's backup holds and reading one in part (SPEC.md § 9.5):
 `lantern_client_app_backup_parts()`, `lantern_client_send_app_backup_told()`, `lantern_client_app_backup_reader()`,

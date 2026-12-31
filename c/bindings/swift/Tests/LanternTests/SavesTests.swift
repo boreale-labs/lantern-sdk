@@ -1,4 +1,5 @@
 // Saves encrypted on the device, kept by a server that sees only what it is sent.
+import CLantern
 import Foundation
 import XCTest
 
@@ -18,7 +19,15 @@ private final class SaveServer {
                 kept = asked.body
                 let named = try XCTUnwrap(asked.headers.first { $0.0 == "Lantern-Save-Encryption" }).1
                 let parts = named.components(separatedBy: "; key_id=")
-                entry = #""platform":"switch","title_id":"\#(game)","save_id":"s_09","created":"2026-12-23T10:00:00Z","size":\#(kept.count),"sha256":"\#(hex(kept))","kind":"account","device":"Living room Switch","encryption":{"scheme":"\#(parts[0])","key_id":"\#(parts[1])"}}"#
+                entry = #""platform":"switch","title_id":"\#(game)","save_id":"s_09","created":"2026-12-23T10:00:00Z","size":\#(kept.count),"sha256":"\#(hex(kept))","kind":"account","device":"Living room Switch","encryption":{"scheme":"\#(parts[0])","key_id":"\#(parts[1])"}"#
+                if let ids = asked.headers.first(where: { $0.0 == "Lantern-Save-Parents" })?.1 {
+                    let listed = ids == "none" ? "" : ids.split(separator: ",").map { "\"\($0)\"" }.joined(separator: ",")
+                    entry += ",\"parents\":[\(listed)]"
+                }
+                if let block = asked.headers.first(where: { $0.0 == "Lantern-Save-Sealed" })?.1 {
+                    entry += ",\"sealed\":\"\(block)\""
+                }
+                entry += "}"
                 return answer("{\"schema\":1," + entry, status: 201)
             }
             if asked.path.contains("/s_09") {
@@ -66,6 +75,37 @@ final class SavesTests: XCTestCase {
         XCTAssertEqual(listed.map(\.id), [sent.id])
         XCTAssertEqual(try client.openSave(listed[0], key: SaveKey(phrase: key.phrase)), archive)
         XCTAssertEqual(try client.openSave(sent, key: key), archive) // the one just sent, too
+    }
+
+    func testWhatABackupSaysOfItselfAndWhatIsConcluded() throws {
+        let server = try SaveServer()
+        let key = try SaveKey.generate()
+        let sealed = try key.seal(archive)
+        let person = try newPersonId()
+        XCTAssertNotNil(person.range(of: "^[0-9a-f]{32}$", options: .regularExpression), person)
+        let files = [SaveFile(path: "b.sav", size: 0, sha256: Data(count: 32)),
+                     SaveFile(path: "a.sav", size: 3, sha256: Data(repeating: 1, count: 32))]
+        let content = try saveContentSHA256(files)
+        XCTAssertEqual(try saveContentSHA256(files.reversed()), content)
+        var digest = Data(count: 32)
+        sealed.withUnsafeBytes { raw in
+            digest.withUnsafeMutableBytes { out in
+                lantern_sha256(raw.bindMemory(to: UInt8.self).baseAddress, raw.count,
+                               out.bindMemory(to: UInt8.self).baseAddress)
+            }
+        }
+        let said = SaveBlock(sha256: digest, parents: ["s_03"], person: person, name: "Lea", contentSHA256: content)
+        let block = try key.sealBlock(titleId: game, said)
+        let client = try server.script.client()
+        _ = try client.uploadSave(titleId: game, sealed: sealed, parents: ["s_03"], block: block)
+        let listed = try XCTUnwrap(client.saves(titleId: game))
+        XCTAssertEqual(listed[0].parents, ["s_03"])
+        XCTAssertEqual(listed[0].sealed, block)
+        XCTAssertEqual(try key.block(of: listed[0]), said)
+        XCTAssertNil(try SaveKey.generate().block(of: listed[0]))
+        XCTAssertEqual(try concludeSaves(listed, base: "s_09"), .same)
+        XCTAssertEqual(try concludeSaves(listed, base: "s_03"), .newer("s_09"))
+        XCTAssertEqual(try concludeSaves(listed, base: nil), .ask(["s_09"]))
     }
 
     func testNothingInClearLeaves() throws {

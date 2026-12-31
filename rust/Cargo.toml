@@ -97,6 +97,10 @@ name = "server_app_backups"
 required-features = ["server"]
 
 [[test]]
+name = "server_lineage"
+required-features = ["server"]
+
+[[test]]
 name = "server_underway"
 required-features = ["server"]
 

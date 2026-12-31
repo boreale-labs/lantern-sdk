@@ -77,6 +77,7 @@ add_library(lantern
     src/ed25519.cpp
     src/encoding.cpp
     src/encrypted_save.cpp
+    src/save_lineage.cpp
     src/error.cpp
     src/event_stream.cpp
     src/events.cpp

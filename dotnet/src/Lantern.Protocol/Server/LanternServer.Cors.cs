@@ -17,7 +17,7 @@ public sealed partial class LanternServer
     [
         "Authorization", "Content-Type", "Content-Digest", "Signature", "Signature-Input", "Accept-Schema",
         "Lantern-Platform", "Lantern-Save-Kind", "Lantern-Save-Slot", "Lantern-Game-Version", "Lantern-Profile",
-        "Lantern-Note", "Lantern-Save-Encryption", "Lantern-App-Backup-Parts", "Lantern-App-Version", "Upload-Offset", "If-Match", "If-None-Match", "If-Range", "Range",
+        "Lantern-Note", "Lantern-Save-Encryption", "Lantern-Save-Parents", "Lantern-Save-Sealed", "Lantern-App-Backup-Parts", "Lantern-App-Version", "Upload-Offset", "If-Match", "If-None-Match", "If-Range", "Range",
         "Last-Event-ID", QueueRules.Header,
     ];
 

@@ -5,6 +5,9 @@
  * own backups are of the scheme `lantern-app-e2e-1` (§ 9.5), under the same
  * save key: give the homebrew's id (`{ homebrew }`) to seal or open one.
  *
+ * Saves between consoles (§ 9.6): sealBlock() and readBlock() for what a backup says
+ * of itself (`lantern-save-seal-1`), newPersonId(), contentSha256() and conclude().
+ *
  * XChaCha20-Poly1305 is this library's own (src/chacha.ts): WebCrypto has no
  * ChaCha20. HKDF-SHA-256 is WebCrypto's. Nothing here sends anything: of the
  * key, only its id may leave the device (§ 9.4, L-9.4-2).
@@ -23,10 +26,11 @@
  */
 
 import { DocumentError, LanternError, Unsupported } from "./base.ts";
-import { concat, fromHex, randomBytes, toHex, utf8 } from "./bytes.ts";
+import { concat, fromBase64, fromHex, fromUtf8, randomBytes, toBase64, toHex, utf8 } from "./bytes.ts";
 import { equalBytes, xchacha20poly1305Open, xchacha20poly1305Seal } from "./chacha.ts";
-import type { Encryption } from "./generated/models.ts";
-import { sha256 } from "./sha256.ts";
+import type { Encryption, Save } from "./generated/models.ts";
+import { SEALED_BLOCK, SEALED_CHARS } from "./limits.ts";
+import { Sha256, sha256 } from "./sha256.ts";
 import { CODE_ALPHABET, HOMEBREW_ID } from "./vocabulary.ts";
 
 /** The scheme's name, as a backup's `encryption.scheme` says it. */
@@ -37,6 +41,10 @@ export const MAGIC = utf8("LTNE2E01");
 export const APP_SCHEME = "lantern-app-e2e-1";
 /** The first 8 bytes of every app's own backup. */
 export const APP_MAGIC = utf8("LTNAPP01");
+/** The scheme of what a save backup says of itself between consoles (SPEC.md § 9.6). */
+export const SEAL_SCHEME = "lantern-save-seal-1";
+/** The first 8 bytes of every sealed block. */
+export const SEAL_MAGIC = utf8("LTNSEAL1");
 /** The header's length: magic, key id, wrap nonce, the file key sealed. */
 export const HEADER = 88;
 /** An archive's chunk, before it is sealed. */
@@ -51,6 +59,7 @@ export const KEY_ID = /^[0-9a-f]{16}$/;
 const INFO_KEY_ID = utf8("lantern-save-e2e-1 key id");
 const INFO_WRAP = utf8("lantern-save-e2e-1 wrap");
 const INFO_APP_WRAP = "lantern-app-e2e-1 wrap ";
+const INFO_SEAL_WRAP = "lantern-save-seal-1 wrap ";
 const CHECK_PREFIX = utf8("lantern-save-key");
 const SYMBOLS = 56;
 
@@ -306,18 +315,22 @@ export class EncryptedBackup {
   /** The encrypted backup's size. */
   readonly size: number;
   readonly #fileKey: Uint8Array;
+  /** The save key it was made with, the caller's own object, for sealBlock(). */
+  readonly #key: SaveKey;
   readonly #archive: (offset: number, length: number) => Promise<Uint8Array>;
   /** Each chunk's tag from the first time it was sealed: the archive must not change (L-9.4-10, L-9.4-11). */
   readonly #tags = new Map<number, Uint8Array>();
   #wiped = false;
 
   private constructor(
+    key: SaveKey,
     header: Uint8Array,
     fileKey: Uint8Array,
     encryption: Encryption,
     archiveSize: number,
     archive: (offset: number, length: number) => Promise<Uint8Array>,
   ) {
+    this.#key = key;
     this.header = header;
     this.#fileKey = fileKey;
     this.encryption = encryption;
@@ -338,7 +351,12 @@ export class EncryptedBackup {
   ): Promise<EncryptedBackup> {
     const { header, fileKey } = await makeHeader(key, options);
     const encryption = await key.encryption(options.homebrew !== undefined);
-    return new EncryptedBackup(header, fileKey, encryption, archive.size, (o, l) => archive.read(o, l));
+    return new EncryptedBackup(key, header, fileKey, encryption, archive.size, (o, l) => archive.read(o, l));
+  }
+
+  /** sealBlock() under the save key this backup was made with, which must not be wiped yet. */
+  sealBlock(platform: string, titleId: string, block: Omit<SealedBlock, "schema">): Promise<string> {
+    return sealBlock(this.#key, platform, titleId, block);
   }
 
   /** Chunk `i` sealed: its bytes, then its tag. */
@@ -661,4 +679,194 @@ export function encryptionHeader(encryption: Encryption, app = false): string {
   if (encryption.scheme !== (app ? APP_SCHEME : SCHEME) || !KEY_ID.test(encryption.key_id))
     throw new RangeError("not an encryption of this scheme");
   return `${encryption.scheme}; key_id=${encryption.key_id}`;
+}
+
+// Saves between consoles (SPEC.md § 9.6).
+
+/** What a backup says of itself, encrypted (SPEC.md § 9.6). */
+export interface SealedBlock {
+  schema: 1;
+  /** Of the backup's bytes as sent: the entry's. */
+  sha256: string;
+  /** The entry's; absent when the entry has none, which is not the same as empty. */
+  parents?: string[];
+  /** For a save of kind `account`: newPersonId(), the same on every console where the person plays. */
+  person?: string;
+  /** The profile's name. */
+  name?: string;
+  /** contentSha256() of the save's files. */
+  content_sha256?: string;
+}
+
+/** The key of a sealed block of a platform's title: 32 bytes of HKDF. Wipe it after. */
+function sealWrappingKey(key: SaveKey, platform: string, titleId: string): Promise<Uint8Array> {
+  const raw = key.bytes();
+  return hkdfSha256(raw, utf8(`${INFO_SEAL_WRAP}${platform} ${titleId}`), 32).finally(() => raw.fill(0));
+}
+
+/**
+ * The `sealed` of a backup, in Base64, for the title it is sent to: `block` as JSON, under a new file key and wrap
+ * nonce (L-9.4-3; `fileKey` and `wrapNonce` are for the test vectors alone). RangeError for a block over 1,024 bytes.
+ */
+export async function sealBlock(
+  key: SaveKey,
+  platform: string,
+  titleId: string,
+  block: Omit<SealedBlock, "schema">,
+  fixed: FixedRandom = {},
+): Promise<string> {
+  const { sha256, parents, person, name, content_sha256 } = block;
+  // In this order; JSON.stringify leaves out what is undefined.
+  const plain = utf8(JSON.stringify({ schema: 1, sha256, parents, person, name, content_sha256 }));
+  if (plain.length > SEALED_BLOCK)
+    throw new RangeError(`a sealed block holds ${SEALED_BLOCK} bytes at most, not ${plain.length}`);
+  const fileKey = fixed.fileKey !== undefined ? new Uint8Array(fixed.fileKey) : randomBytes(32);
+  const nonce = fixed.wrapNonce !== undefined ? new Uint8Array(fixed.wrapNonce) : randomBytes(24);
+  try {
+    if (fileKey.length !== 32 || nonce.length !== 24) throw new RangeError("a file key of 32 bytes, a nonce of 24");
+    const start = concat([SEAL_MAGIC, fromHex(await key.keyId())]);
+    const wrapping = await sealWrappingKey(key, platform, titleId);
+    try {
+      const head = concat([start, nonce, xchacha20poly1305Seal(wrapping, nonce, fileKey, start)]);
+      return toBase64(concat([head, xchacha20poly1305Seal(fileKey, chunkNonce(0, true), plain, head)]));
+    } finally {
+      wrapping.fill(0);
+    }
+  } finally {
+    fileKey.fill(0);
+    plain.fill(0);
+  }
+}
+
+/** The bytes of a sealed block; undefined when it does not open with this key, for this title. */
+async function unseal(
+  key: SaveKey,
+  platform: string,
+  titleId: string,
+  data: Uint8Array,
+): Promise<Uint8Array | undefined> {
+  if (data.length < HEADER + TAG || data.length > HEADER + SEALED_BLOCK + TAG) return undefined;
+  if (!equalBytes(data.subarray(0, 8), SEAL_MAGIC) || toHex(data.subarray(8, 16)) !== (await key.keyId()))
+    return undefined;
+  const head = data.subarray(0, HEADER);
+  const wrapping = await sealWrappingKey(key, platform, titleId);
+  let fileKey: Uint8Array | undefined;
+  try {
+    fileKey = xchacha20poly1305Open(wrapping, data.subarray(16, 40), data.subarray(40, HEADER), data.subarray(0, 16));
+    if (fileKey === undefined) return undefined;
+    return xchacha20poly1305Open(fileKey, chunkNonce(0, true), data.subarray(HEADER), head);
+  } finally {
+    wrapping.fill(0);
+    fileKey?.fill(0);
+  }
+}
+
+function sameParents(said: unknown, listed: readonly string[] | undefined): boolean {
+  if (listed === undefined) return said === undefined;
+  return Array.isArray(said) && said.length === listed.length && said.every((p, i) => p === listed[i]);
+}
+
+/**
+ * What a listed entry's `sealed` says (SPEC.md § 9.6, L-9.6-7); undefined when it has none or a reader ignores it: it
+ * does not open with this key for the entry's platform and title, is not of `schema` 1, its `sha256` or `parents` are
+ * not the entry's, or it is malformed. It does not throw for any of these, so that one backup never stops a listing.
+ */
+export async function readBlock(
+  key: SaveKey,
+  entry: Pick<Save, "platform" | "title_id" | "sha256" | "parents" | "sealed">,
+): Promise<SealedBlock | undefined> {
+  const { sealed } = entry;
+  if (typeof sealed !== "string" || sealed.length > SEALED_CHARS) return undefined;
+  const data = fromBase64(sealed);
+  if (data === undefined) return undefined;
+  const plain = await unseal(key, entry.platform, entry.title_id, data);
+  if (plain === undefined) return undefined;
+  let block: unknown;
+  try {
+    block = JSON.parse(fromUtf8(plain));
+  } catch {
+    return undefined;
+  }
+  if (typeof block !== "object" || block === null || Array.isArray(block)) return undefined;
+  const said = block as Record<string, unknown>;
+  if (said["schema"] !== 1 || said["sha256"] !== entry.sha256 || !sameParents(said["parents"], entry.parents))
+    return undefined;
+  for (const k of ["person", "name", "content_sha256"])
+    if (said[k] !== undefined && typeof said[k] !== "string") return undefined;
+  return said as unknown as SealedBlock;
+}
+
+/** A new person's id: 32 lower-case hex digits from a secure random source (L-9.6-6). */
+export function newPersonId(): string {
+  return toHex(randomBytes(16));
+}
+
+/** One file of a save: its path from the save's root (names joined by `/`), its size and its SHA-256 in hex. */
+export interface ContentFile {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+/**
+ * The digest of what a save holds (SPEC.md § 9.6), the same on every console: of its files, in any order here, taken
+ * in the order of their paths' UTF-8 bytes. Hash each file as it is read; folders count for nothing.
+ */
+export function contentSha256(files: Iterable<ContentFile>): string {
+  const sorted = [...files].map((f) => ({ ...f, name: utf8(f.path) }));
+  sorted.sort((a, b) => compareBytes(a.name, b.name));
+  const h = new Sha256();
+  const zero = new Uint8Array(1);
+  for (const f of sorted) {
+    if (!Number.isSafeInteger(f.size) || f.size < 0 || !/^[0-9a-f]{64}$/.test(f.sha256))
+      throw new RangeError("a file is its size, a whole number from 0, and its SHA-256 in lower-case hex");
+    for (const part of [f.name, zero, utf8(String(f.size)), zero, fromHex(f.sha256)]) h.update(part);
+  }
+  return toHex(h.digest());
+}
+
+function compareBytes(a: Uint8Array, b: Uint8Array): number {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    const d = (a[i] as number) - (b[i] as number);
+    if (d !== 0) return d;
+  }
+  return a.length - b.length;
+}
+
+/** What a client concludes of a title's backups (SPEC.md § 9.6): nothing newer, a newer one, or a choice to show. */
+export type Conclusion =
+  { kind: "same"; saveId: string } | { kind: "newer"; saveId: string } | { kind: "ask"; heads: string[] };
+
+/**
+ * What to conclude of one person's backups of a title, of one `kind` and `slot`, newest first as the server lists
+ * them, given `base`: the backup last sent from this console's save or written into it.
+ *
+ * - `same`: the only head is the base, there is nothing newer;
+ * - `newer`: the only head was made from the base; it may be offered;
+ * - `ask`: several heads, no base, or a line that cannot be followed back to it: `heads`, newest first.
+ *
+ * Nothing is written into a console unless its user asks (L-9.6-8). Show each choice, the console's own save among
+ * them (L-9.6-9); the backup sent after it names those heads in `parents`, 8 at most, newest first
+ * (`heads.slice(0, 8)`, L-9.6-10), so that the choice is not asked again.
+ */
+export function conclude(entries: readonly Pick<Save, "save_id" | "parents">[], base?: string | null): Conclusion {
+  const byId = new Map(entries.map((e) => [e.save_id, e]));
+  const named = new Set(entries.flatMap((e) => e.parents ?? []));
+  const heads = entries.map((e) => e.save_id).filter((id) => !named.has(id));
+  const head = heads[0];
+  if (heads.length === 1 && head !== undefined && base !== undefined && base !== null) {
+    if (head === base) return { kind: "same", saveId: base };
+    const seen = new Set<string>();
+    const todo = [head];
+    for (let id = todo.pop(); id !== undefined; id = todo.pop()) {
+      for (const parent of byId.get(id)?.parents ?? []) {
+        if (parent === base) return { kind: "newer", saveId: head };
+        if (!seen.has(parent)) {
+          seen.add(parent);
+          todo.push(parent);
+        }
+      }
+    }
+  }
+  return { kind: "ask", heads };
 }

@@ -218,6 +218,14 @@ struct SaveInfo
     // save key's id, sent as Lantern-Save-Encryption. Leave `profile` and
     // `note` out unless the user wants them shown (L-9.4-6).
     std::string_view encryption_key_id;
+    // § 9.6: the save_ids this backup was made from, 8 at most, each once.
+    // Absent says nothing of its line; an empty list starts a line of its
+    // own. After a choice between several, name every head shown, the newest
+    // first, 8 at most (L-9.6-10).
+    std::optional<std::span<const std::string_view>> parents;
+    // § 9.6: the sealed block in Base64 (seal_save_block(), save_lineage.hpp),
+    // on an encrypted backup only.
+    std::string_view sealed;
 };
 
 // An upload in progress: the app keeps it to resume after a restart.

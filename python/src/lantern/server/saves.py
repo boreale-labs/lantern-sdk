@@ -5,7 +5,8 @@ each account's backups and of the resumable uploads under way.
 memory (tests, demos), `FileSaveStore` in a folder (an `index.json`, the
 archives, the uploads' parts). LanternApp does the protocol's work: the
 platform and the fields, Content-Digest and the whole archive's SHA-256, the
-limits (`SaveLimits`), pruning beyond `saves_kept_per_title`, encrypted
+limits (`SaveLimits`), pruning beyond `saves_kept_per_title` and the bound of
+an account's backups in all, lineage (§ 9.6, with a `LineageSaveStore`), encrypted
 backups kept as sent (§ 9.4, never decrypted), the events (§ 18.2), and
 erasing an account's backups when it is deleted (§ 5.7). A store keeps
 bytes and documents.
@@ -19,10 +20,10 @@ import json
 import re
 import secrets
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from lantern import _files
 from lantern._base import SCHEMA, DocumentError, JSONObject, JSONValue
@@ -57,7 +58,8 @@ class SaveLimits:
     (limits.save_body); `size`, the largest at all (limits.save_size); `kept`, the backups kept per title,
     platform and account (limits.saves_kept_per_title); `chunk`, an upload's chunk_size; `upload_hours`,
     how long an upload may take before it is gone; `uploads`, the uploads one account may have open at once
-    (more are refused with 429 until one ends: each may hold up to `size` bytes of disk)."""
+    (more are refused with 429 until one ends: each may hold up to `size` bytes of disk); `total`, the bytes an
+    account's backups take in all (limits.saves_total_size, 413 beyond; raised to `size` when under it)."""
 
     body: int = 8 << 20
     size: int = 1 << 30
@@ -65,6 +67,7 @@ class SaveLimits:
     chunk: int = 1 << 20
     upload_hours: int = 24
     uploads: int = 8
+    total: int = 2 << 30
 
     def __post_init__(self) -> None:
         if not (
@@ -75,19 +78,22 @@ class SaveLimits:
             and self.uploads >= 1
         ):
             raise ValueError("save limits: 1 <= body <= size, kept, chunk, upload_hours and uploads 1 or more")
+        object.__setattr__(self, "total", max(self.total, self.size))  # never below save_size (L-9.6-4)
 
 
 @dataclass
 class UploadSession:
     """A resumable upload (SPEC.md § 9.3): its id, the account that opened it, the backup it makes (`save`:
     its platform, title and fields, the `size` and `sha256` announced; `save_id` and `created` are given
-    when it ends), when it is gone, and how many bytes the store holds (`offset`)."""
+    when it ends), when it is gone, how many bytes the store holds (`offset`), and the id of the device that
+    opened it (`device_id`, which a LineageSaveStore keeps; never given to a client)."""
 
     id: str
     user: str
     save: Save
     expires: str
     offset: int = 0
+    device_id: str | None = None
 
 
 class SaveStore(Protocol):
@@ -138,6 +144,22 @@ class SaveStore(Protocol):
         ...
 
 
+@runtime_checkable
+class LineageSaveStore(SaveStore, Protocol):
+    """A SaveStore that keeps what backups were made from (SPEC.md § 9.6): LanternApp gives
+    `limits.save_lineage` only with one, and ignores a save's `parents` and `sealed` with another. Such a store
+    gives back each Save's `parents` (absent and empty are not the same) and `sealed` as it was given, keeps an
+    UploadSession's `device_id`, and remembers which device sent each backup."""
+
+    def keep_device(self, user: str, save_id: str, device_id: str) -> None:
+        """The device that sent the backup just kept."""
+        ...
+
+    def devices(self, user: str) -> Mapping[str, str]:
+        """{save_id: the id of the device that sent it} of the account's backups that have one."""
+        ...
+
+
 def _public(save: Save) -> Save:
     """A backup as clients see it: without what another writer kept beside it."""
     return dataclasses.replace(save, schema=None, extra={})
@@ -149,6 +171,7 @@ class MemorySaveStore:
     def __init__(self) -> None:
         self._saves: dict[str, list[tuple[Save, bytes]]] = {}
         self._uploads: dict[str, tuple[UploadSession, bytearray]] = {}
+        self._devices: dict[str, dict[str, str]] = {}
         self._lock = threading.RLock()
 
     def saves(self, user: str) -> list[Save]:
@@ -173,7 +196,16 @@ class MemorySaveStore:
             mine = self._saves.get(user, [])
             kept = [(s, d) for s, d in mine if s.save_id != save_id]
             self._saves[user] = kept
+            self._devices.get(user, {}).pop(save_id, None)
             return len(kept) != len(mine)
+
+    def keep_device(self, user: str, save_id: str, device_id: str) -> None:
+        with self._lock:
+            self._devices.setdefault(user, {})[save_id] = device_id
+
+    def devices(self, user: str) -> Mapping[str, str]:
+        with self._lock:
+            return dict(self._devices.get(user, {}))
 
     def open_upload(self, session: UploadSession) -> None:
         with self._lock:
@@ -211,6 +243,7 @@ class MemorySaveStore:
     def forget(self, user: str) -> None:
         with self._lock:
             self._saves.pop(user, None)
+            self._devices.pop(user, None)
             for uid, (s, _) in list(self._uploads.items()):
                 if s.user == user:
                     del self._uploads[uid]
@@ -330,6 +363,19 @@ class FileSaveStore:
             self._write()
             return True
 
+    def keep_device(self, user: str, save_id: str, device_id: str) -> None:
+        with self._lock:
+            self._check_writable()
+            for raw, save in self._mine(user):
+                if save.save_id == save_id:
+                    raw["device_id"] = device_id
+            self._write()
+
+    def devices(self, user: str) -> Mapping[str, str]:
+        with self._lock:
+            found = ((s.save_id, raw.get("device_id")) for raw, s in self._mine(user))
+            return {save_id: device for save_id, device in found if isinstance(device, str)}
+
     def _session(self, upload_id: str, raw: JSONValue) -> UploadSession | None:
         if not isinstance(raw, dict) or not UPLOAD_ID.match(upload_id):
             return None
@@ -344,7 +390,8 @@ class FileSaveStore:
             offset = self._part(upload_id).stat().st_size
         except OSError:
             offset = 0
-        return UploadSession(upload_id, user, save, expires, offset)
+        device_id = raw.get("device_id")
+        return UploadSession(upload_id, user, save, expires, offset, device_id if isinstance(device_id, str) else None)
 
     def open_upload(self, session: UploadSession) -> None:
         with self._lock:
@@ -352,11 +399,14 @@ class FileSaveStore:
             part = self._part(session.id)
             part.parent.mkdir(parents=True, exist_ok=True)
             _files.open_part(part, resume=False).close()
-            self._sessions()[session.id] = {
+            record: JSONObject = {
                 "user": session.user,
                 "save": _public(session.save).to_json(),
                 "expires": session.expires,
             }
+            if session.device_id is not None:
+                record["device_id"] = session.device_id
+            self._sessions()[session.id] = record
             self._write()
 
     def upload(self, upload_id: str) -> UploadSession | None:
@@ -435,6 +485,7 @@ __all__ = [
     "SLOT",
     "ZIP_STARTS",
     "FileSaveStore",
+    "LineageSaveStore",
     "MemorySaveStore",
     "SaveLimits",
     "SaveStore",

@@ -40,6 +40,8 @@ constexpr std::array cors_headers {
     std::string_view { "Lantern-Profile" },
     std::string_view { "Lantern-Note" },
     std::string_view { "Lantern-Save-Encryption" },
+    std::string_view { "Lantern-Save-Parents" },
+    std::string_view { "Lantern-Save-Sealed" },
     std::string_view { "Lantern-App-Backup-Parts" },
     std::string_view { "Lantern-App-Version" },
     std::string_view { "Upload-Offset" },

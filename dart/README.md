@@ -210,6 +210,33 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `adminInvitations`, `adminRequests` with their `all…` forms and the writes.
   The client sends nothing it knows the specification refuses (a slot, a
   note, a scope, a name that does not fit): a `DocumentException` first.
+- **Saves between consoles** (SPEC.md § 9.6): `SaveMeta.parents` (the
+  `save_id`s a backup was made from, 8 at most; an empty list starts a line,
+  `null` says nothing) and `SaveMeta.sealed` go with every way of sending a
+  save, and each listed `Save` gives them back; `limits.saveLineage` and
+  `limits.savesTotalSize` say what the server keeps (a full account is a
+  `ProblemKind.tooLarge`). `sealSaveBlock` and `readSaveBlock` (`null` for a
+  block to ignore) make and read what an encrypted backup says of itself
+  (`SaveBlock`), `newPersonId` draws a person's id, `saveContentSha256` digests
+  a save from each file's path, size and SHA-256 (`SaveFile`), and
+  `concludeSaves` answers `SaveSame`, `SaveNewer` or `SaveAsk`. With the `saveUploadEncrypted…` calls, give
+  `SaveMeta.block` (a `SaveBlock` without `sha256`) rather than `sealed`: they
+  seal it with the SHA-256 of the bytes they send and `parents`. Nothing is
+  written into a console unless its user asks; the backup sent after a choice
+  names the heads shown in `parents` (`SaveAsk.parents`, the newest 8 at most).
+
+  ```dart
+  switch (concludeSaves(mine, base)) {
+    case SaveSame():
+      break; // nothing newer
+    case SaveNewer(:final saveId):
+      offer(saveId);
+    case SaveAsk(:final heads, :final parents):
+      await letTheUserChoose(heads);
+      // then: SaveMeta(parents: parents, sealed: …)
+  }
+  ```
+
 - **The account, its devices and its messages** (SPEC.md §§ 5.8, 5.9): any
   active device reads its own `account`; the scope `account` gives
   `accountDevices` and `accountActivity` (with their `all…` forms) and
@@ -725,6 +752,12 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   lost connection, kept ten to a title by default, a zip that is checked or,
   for `encrypted_saves`, an encrypted backup kept as it comes) in the
   `SaveStore` of `ServerOptions.saves` (`MemorySaves` for the tests, `FileSaves` of `lantern_protocol_sqlite` to keep them),
+  with what each was made from where that store is a `SaveLineageStore` (both
+  are): `parents` and `sealed` given back, a head and each device's newest
+  never dropped to make room, `limits.save_lineage` said (§ 9.6); a store of
+  your own that is only a `SaveStore` works as before, without them. Whatever
+  the store, an account's backups take `SaveLimits.total` bytes at most (2 GiB
+  by default, never below `size`): `413` beyond,
   `requests` (§ 11) in a `RequestStore` (`MemoryRequests`) and the family
   `admin` (§ 5.7: accounts, devices, pairings waiting, invitations and the
   requests of every account) over an `AccountAdmin` (`MemoryAccounts` is one),

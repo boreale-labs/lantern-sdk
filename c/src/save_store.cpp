@@ -19,6 +19,8 @@ using namespace lantern_c;
 struct lantern_save_sink
 {
     lantern::Vector<lantern::Save>* out = nullptr;
+    // Where the sending devices go, when they are what is asked (§ 9.6)
+    lantern::Vector<lantern::SaveSender>* senders = nullptr;
 };
 
 struct lantern_upload_sink
@@ -42,15 +44,22 @@ lantern_error fresh_error() noexcept
 }
 
 // A backup as the callbacks are given it, over a C++ one (borrowed for the call).
-lantern_stored_save entry_of(const lantern::Save& save) noexcept
+struct Entry
 {
+    Vector<const char*> parents;
     lantern_stored_save entry {};
-    entry.struct_size = sizeof(entry);
-    entry.platform    = save.platform.c_str();
-    entry.title_id    = save.title_id.c_str();
-    entry.save_id     = save.save_id.c_str();
-    entry.created     = save.created.c_str();
-    entry.size        = save.size;
+};
+
+Entry entry_of(const lantern::Save& save, const Allocator& allocator, const char* device_id = "")
+{
+    Entry out { Vector<const char*>(allocator) };
+    lantern_stored_save& entry = out.entry;
+    entry.struct_size          = sizeof(entry);
+    entry.platform             = save.platform.c_str();
+    entry.title_id             = save.title_id.c_str();
+    entry.save_id              = save.save_id.c_str();
+    entry.created              = save.created.c_str();
+    entry.size                 = save.size;
     copy_digest(save.sha256, entry.sha256);
     entry.slot                  = save.slot.c_str();
     entry.kind                  = save.kind.c_str();
@@ -64,7 +73,17 @@ lantern_stored_save entry_of(const lantern::Save& save) noexcept
         entry.encryption_scheme = save.encryption->scheme.c_str();
         entry.encryption_key_id = save.encryption->key_id.c_str();
     }
-    return entry;
+    if (save.parents)
+    {
+        for (const String& id : *save.parents)
+            out.parents.push_back(id.c_str());
+        entry.has_parents  = true;
+        entry.parents      = out.parents.data(); // a move keeps the buffer
+        entry.parent_count = out.parents.size();
+    }
+    entry.sealed    = save.sealed.c_str();
+    entry.device_id = device_id;
+    return out;
 }
 
 // What a backup of the app's is, as a C++ one.
@@ -91,6 +110,13 @@ lantern::Save save_of(const lantern_stored_save& given, const Allocator& allocat
         encryption.key_id.assign(text(given.encryption_key_id));
         out.encryption = std::move(encryption);
     }
+    if (given.has_parents)
+    {
+        out.parents.emplace(allocator);
+        for (std::size_t i = 0; given.parents != nullptr && i < given.parent_count; ++i)
+            out.parents->emplace_back(text(given.parents[i]));
+    }
+    out.sealed.assign(text(given.sealed));
     return out;
 }
 
@@ -100,6 +126,23 @@ class CallbackSaveStore final : public lantern::SaveStore, public CallbackHolder
 {
   public:
     using CallbackHolder::CallbackHolder;
+
+    [[nodiscard]] bool keeps_lineage() const noexcept override { return callbacks().keeps_lineage; }
+
+    // The same callback gives the backups and, beside each, the device that sent it
+    [[nodiscard]] lantern::Result<Vector<lantern::SaveSender>> senders(
+        std::string_view user, const Allocator& allocator) override
+    {
+        Vector<lantern::Save> found(allocator);
+        Vector<lantern::SaveSender> out(allocator);
+        lantern_save_sink sink { &found, &out };
+        const String given          = terminated(user);
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().saves(callbacks().user, view(given), &sink, &error);
+        if (auto failed = problem(status, error, "the backups"))
+            return std::unexpected(*failed);
+        return out;
+    }
 
     [[nodiscard]] lantern::Result<Vector<lantern::Save>> saves(
         std::string_view user, const Allocator& allocator) override
@@ -144,12 +187,12 @@ class CallbackSaveStore final : public lantern::SaveStore, public CallbackHolder
 
     [[nodiscard]] lantern::Result<void> open_upload(const lantern::StoredUpload& upload) override
     {
-        const lantern_stored_save save = entry_of(upload.save);
+        const Entry save = entry_of(upload.save, resource(), upload.device_id.c_str());
         lantern_stored_upload given {};
         given.struct_size           = sizeof(given);
         given.id                    = upload.id.c_str();
         given.user                  = upload.user.c_str();
-        given.save                  = &save;
+        given.save                  = &save.entry;
         given.expires               = upload.expires;
         given.offset                = 0;
         lantern_error error         = fresh_error();
@@ -229,10 +272,21 @@ class CallbackSaveStore final : public lantern::SaveStore, public CallbackHolder
 
     [[nodiscard]] lantern::Result<void> keep_upload(std::string_view id, const lantern::Save& save) override
     {
-        const String given             = terminated(id);
-        const lantern_stored_save kept = entry_of(save);
-        lantern_error error            = fresh_error();
-        const lantern_status status = callbacks().keep_upload(callbacks().user, view(given), &kept, &error);
+        const String given = terminated(id);
+        // The upload holds the device that sends it
+        String device_id { Allocator(resource()) };
+        if (callbacks().keeps_lineage)
+        {
+            auto held = upload(id, Allocator(resource()));
+            if (!held)
+                return std::unexpected(held.error());
+            if (*held)
+                device_id.assign((*held)->device_id);
+        }
+        const Entry kept    = entry_of(save, resource(), device_id.c_str());
+        lantern_error error = fresh_error();
+        const lantern_status status
+            = callbacks().keep_upload(callbacks().user, view(given), &kept.entry, &error);
         if (auto failed = problem(status, error, "keeping an upload as a backup"))
             return std::unexpected(*failed);
         return {};
@@ -303,6 +357,13 @@ LANTERN_API lantern_status lantern_save_sink_add(lantern_save_sink* sink, const 
         || text(given.created).empty())
         return LANTERN_ERROR_USAGE;
     sink->out->push_back(save_of(given, sink->out->get_allocator()));
+    if (sink->senders != nullptr && !text(given.device_id).empty())
+    {
+        lantern::SaveSender sender(sink->senders->get_allocator());
+        sender.save_id.assign(text(given.save_id));
+        sender.device_id.assign(text(given.device_id));
+        sink->senders->push_back(std::move(sender));
+    }
     return LANTERN_OK;
 }
 
@@ -324,6 +385,7 @@ LANTERN_API lantern_status lantern_upload_sink_add(
     out.save    = save_of(fields, allocator);
     out.expires = given.expires;
     out.offset  = given.offset;
+    out.device_id.assign(text(fields.device_id));
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }

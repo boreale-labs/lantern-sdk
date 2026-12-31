@@ -25,6 +25,12 @@ public sealed partial class LanternServer
     [GeneratedRegex(@"^[0-9]+\z", RegexOptions.CultureInvariant)]
     private static partial Regex DigitsPattern();
 
+    /// <summary>The first 8 bytes of a sealed block (SPEC.md § 9.6).</summary>
+    private static readonly byte[] SealMagic = Encoding.UTF8.GetBytes("LTNSEAL1");
+
+    [GeneratedRegex(@"^[A-Za-z0-9+/]+={0,2}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Base64Pattern();
+
     /// <summary>The scheme of end-to-end encrypted backups (SPEC.md § 9.4).</summary>
     private const string SaveScheme = "lantern-save-e2e-1";
 
@@ -117,6 +123,47 @@ public sealed partial class LanternServer
         public string? Note { get; init; }
 
         public Encryption? Encryption { get; init; }
+
+        public IReadOnlyList<string>? Parents { get; init; }
+
+        public string? Sealed { get; init; }
+    }
+
+    /// <summary>
+    /// 400 for <c>parents</c> or <c>sealed</c> of another form than § 9.6's (L-9.6-2). A store that keeps no lineage takes
+    /// neither: both are ignored.
+    /// </summary>
+    private Fields Lineage(Fields fields)
+    {
+        if (SavesOf().Store is not ISaveLineageStore)
+        {
+            return fields with { Parents = null, Sealed = null };
+        }
+
+        if (fields.Parents is { } parents
+            && (parents.Count > SaveLineage.MaxParents
+                || parents.Any(p => !Vocabulary.CoreIdPattern().IsMatch(p))
+                || parents.Distinct(StringComparer.Ordinal).Count() != parents.Count))
+        {
+            throw ServerProblemException.BadRequest("parents is 8 save_ids at most, each once (SPEC.md § 9.6).");
+        }
+
+        if (fields.Sealed is { } block)
+        {
+            Span<byte> raw = stackalloc byte[SaveLineage.MaxSealedChars];
+            if (fields.Encryption is null
+                || block.Length > SaveLineage.MaxSealedChars
+                || !Base64Pattern().IsMatch(block)
+                || !Convert.TryFromBase64String(block, raw, out var length)
+                || length < E2e.HeaderSize + E2e.TagSize
+                || !raw[..8].SequenceEqual(SealMagic)
+                || !raw[8..16].SequenceEqual(Convert.FromHexString(fields.Encryption.KeyId)))
+            {
+                throw ServerProblemException.BadRequest("sealed goes with an encrypted backup, and begins with LTNSEAL1 and its key id (SPEC.md § 9.6).");
+            }
+        }
+
+        return fields;
     }
 
     private SaveOptions SavesOf() => _saves ?? throw NotOffered;
@@ -193,6 +240,7 @@ public sealed partial class LanternServer
             }
         }
 
+        fields = Lineage(fields);
         return new Save
         {
             Platform = platform,
@@ -208,6 +256,8 @@ public sealed partial class LanternServer
             Note = string.IsNullOrEmpty(fields.Note) ? null : fields.Note,
             Device = caller.Device,
             Encryption = fields.Encryption,
+            Parents = fields.Parents,
+            Sealed = fields.Sealed,
         };
     }
 
@@ -232,18 +282,51 @@ public sealed partial class LanternServer
     }
 
     /// <summary>
-    /// Follows a backup that was kept: the oldest beyond <c>kept</c> per title and platform are dropped (SPEC.md § 9.1).
-    /// Called under the saves' lock.
+    /// What keeping <paramref name="save"/> drops (SPEC.md § 9.1, § 9.6): the oldest of its title and platform beyond
+    /// <c>kept</c>, but for the heads (backups with parents that no other of them names) and each device's newest. 413 when
+    /// the account would then hold more than <c>saves_total_size</c>: nothing is dropped to make room under that bound.
+    /// Called under the saves' lock, before the backup is kept.
     /// </summary>
-    private async Task PruneAsync(string owner, Save save, CancellationToken ct)
+    private async Task<List<string>> RoomForAsync(string owner, Save save, string? deviceId, CancellationToken ct)
     {
         var saves = SavesOf();
-        var ofTitle = (await saves.Store.SavesAsync(owner, ct).ConfigureAwait(false))
-            .Where(o => o.Platform == save.Platform && o.TitleId == save.TitleId)
-            .ToList();
-        for (var i = 0; i < ofTitle.Count - saves.Limits.Kept; i++)
+        var held = await saves.Store.SavesAsync(owner, ct).ConfigureAwait(false);
+        var senders = saves.Store is ISaveLineageStore lineage
+            ? await lineage.SendersAsync(owner, ct).ConfigureAwait(false)
+            : new Dictionary<string, string>();
+
+        // The oldest kept first, the new one last
+        List<Save> same = [.. held.Where(o => o.Platform == save.Platform && o.TitleId == save.TitleId), save];
+        var named = same.SelectMany(o => o.Parents ?? []).ToHashSet(StringComparer.Ordinal);
+        var newest = new Dictionary<string, Save>(StringComparer.Ordinal);
+        foreach (var one in same)
         {
-            await saves.Store.DropSaveAsync(owner, ofTitle[i].SaveId, ct).ConfigureAwait(false);
+            if ((ReferenceEquals(one, save) ? deviceId : senders.GetValueOrDefault(one.SaveId)) is { } device)
+            {
+                newest[device] = one;
+            }
+        }
+
+        var going = same
+            .Where(o => !ReferenceEquals(o, save) && !(o.Parents is not null && !named.Contains(o.SaveId)) && !newest.ContainsValue(o))
+            .Take(Math.Max(0, same.Count - saves.Limits.Kept))
+            .Select(o => o.SaveId)
+            .ToList();
+        var dropped = going.ToHashSet(StringComparer.Ordinal);
+        if (held.Where(o => !dropped.Contains(o.SaveId)).Sum(o => o.Size) + save.Size > saves.Limits.Total)
+        {
+            throw new ServerProblemException(
+                413, "too_large", Text.Format($"This account keeps {saves.Limits.Total} bytes of save backups at most here: erase some."));
+        }
+
+        return going;
+    }
+
+    private async Task DropAllAsync(string owner, List<string> saveIds, CancellationToken ct)
+    {
+        foreach (var id in saveIds)
+        {
+            await SavesOf().Store.DropSaveAsync(owner, id, ct).ConfigureAwait(false);
         }
     }
 
@@ -301,8 +384,16 @@ public sealed partial class LanternServer
 
         var kind = request.Headers["Lantern-Save-Kind"];
         var slot = request.Headers["Lantern-Save-Slot"];
+        IReadOnlyList<string>? parents = request.Headers["Lantern-Save-Parents"]?.Trim() switch
+        {
+            null => null,
+            "none" => [],
+            var listed => listed.Split(',', StringSplitOptions.TrimEntries),
+        };
         var fields = new Fields
         {
+            Parents = parents,
+            Sealed = request.Headers["Lantern-Save-Sealed"],
             Kind = string.IsNullOrEmpty(kind) ? null : kind,
             Slot = string.IsNullOrEmpty(slot) ? null : slot,
             Version = version,
@@ -326,8 +417,17 @@ public sealed partial class LanternServer
         var owner = Owner(caller);
         await _savesLock.RunAsync(async () =>
         {
-            await saves.Store.KeepAsync(owner, save, request.Body, ct).ConfigureAwait(false);
-            await PruneAsync(owner, save, ct).ConfigureAwait(false);
+            var going = await RoomForAsync(owner, save, caller.DeviceId, ct).ConfigureAwait(false);
+            if (saves.Store is ISaveLineageStore lineage)
+            {
+                await lineage.KeepSentAsync(owner, save, caller.DeviceId, request.Body, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await saves.Store.KeepAsync(owner, save, request.Body, ct).ConfigureAwait(false);
+            }
+
+            await DropAllAsync(owner, going, ct).ConfigureAwait(false);
             return 0;
         }).ConfigureAwait(false);
         SavedEvent(owner, save);
@@ -378,10 +478,12 @@ public sealed partial class LanternServer
             Profile = body.Profile,
             Note = body.Note,
             Encryption = encryption,
+            Parents = body.Parents,
+            Sealed = body.Sealed,
         });
         var expires = Now() + saves.Limits.Upload;
         var id = "u_" + Signatures.ToBase64Url(Random(PairingGate().Auth.Entropy, 18));
-        var session = new UploadSession(id, Owner(caller), save, expires);
+        var session = new UploadSession(id, Owner(caller), save, expires) { DeviceId = caller.DeviceId };
         await _savesLock.RunAsync(async () =>
         {
             await PurgeUploadsAsync(ct).ConfigureAwait(false);
@@ -390,6 +492,7 @@ public sealed partial class LanternServer
                 throw ServerProblemException.SlowDown(3600, Text.Format($"At most {UploadsOpen} uploads open at once: finish or abandon one."));
             }
 
+            await RoomForAsync(session.User, save, session.DeviceId, ct).ConfigureAwait(false);
             await saves.Store.OpenUploadAsync(session, ct).ConfigureAwait(false);
             return 0;
         }).ConfigureAwait(false);
@@ -519,8 +622,27 @@ public sealed partial class LanternServer
         json["save_id"] = NewSaveId();
         json["created"] = ServerTime.FormatRfc3339(Now());
         var done = Save.FromJson(System.Text.Json.JsonSerializer.SerializeToElement(json));
-        await saves.Store.KeepUploadAsync(session.Id, done, ct).ConfigureAwait(false);
-        await PruneAsync(session.User, done, ct).ConfigureAwait(false);
+        List<string> going;
+        try
+        {
+            going = await RoomForAsync(session.User, done, session.DeviceId, ct).ConfigureAwait(false);
+        }
+        catch (ServerProblemException)
+        {
+            await saves.Store.AbandonAsync(session.Id, ct).ConfigureAwait(false);
+            throw;
+        }
+
+        if (saves.Store is ISaveLineageStore lineage)
+        {
+            await lineage.KeepSentUploadAsync(session.Id, done, session.DeviceId, ct).ConfigureAwait(false);
+        }
+        else
+        {
+            await saves.Store.KeepUploadAsync(session.Id, done, ct).ConfigureAwait(false);
+        }
+
+        await DropAllAsync(session.User, going, ct).ConfigureAwait(false);
         SavedEvent(session.User, done);
         await NotedAsync(caller, "save", done.Platform, done.TitleId).ConfigureAwait(false);
         var reply = JsonReply(request, 201, Docs.Replied(done.ToJson()));

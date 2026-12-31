@@ -6,8 +6,46 @@ part of 'client.dart';
 /// Backups encrypted on the device (SPEC.md § 9.4): the archive is sealed
 /// with a [SaveKey] before it leaves, and opened after it comes back; the
 /// server keeps bytes it cannot read, and the key never leaves the device
-/// (L-9.4-2).
+/// (L-9.4-2). A `meta.block` is sealed here, with the SHA-256 of the encrypted
+/// bytes and `meta.parents` (SPEC.md § 9.6).
 extension ClientEncryptedSaves on Client {
+  /// [meta] with its `block` sealed for the backup of that [sha256].
+  Future<SaveMeta> _sealMeta(
+    SaveMeta meta,
+    SaveKey key,
+    String titleId,
+    String? platform,
+    String sha256,
+  ) async {
+    final block = meta.block;
+    if (block == null) {
+      return meta;
+    }
+    meta.check();
+    _savePlatform(platform); // a block is bound to a platform
+    return SaveMeta(
+      kind: meta.kind,
+      slot: meta.slot,
+      gameVersionCode: meta.gameVersionCode,
+      profile: meta.profile,
+      note: meta.note,
+      parents: meta.parents,
+      sealed: await sealSaveBlock(
+        key,
+        platform ?? _options.platform!,
+        titleId,
+        SaveBlock(
+          sha256: sha256,
+          parents: meta.parents,
+          person: block.person,
+          name: block.name,
+          contentSha256: block.contentSha256,
+        ),
+        entropy: _options.entropy,
+      ),
+    );
+  }
+
   /// Sends a backup encrypted on the device, in one request: [archive] is
   /// sealed with [key] (a new file key and nonce each time, from the client's
   /// entropy), the bytes and `Content-Digest` are the encrypted ones, the key
@@ -24,7 +62,13 @@ extension ClientEncryptedSaves on Client {
   }) async {
     final header = await newHeader(key, _options.entropy);
     final sealed = await encryptBackup(key, archive, header);
-    return _saveUpload(titleId, sealed, meta, platform, key.keyId);
+    return _saveUpload(
+      titleId,
+      sealed,
+      await _sealMeta(meta, key, titleId, platform, sha256Hex(sealed)),
+      platform,
+      key.keyId,
+    );
   }
 
   /// Sends a backup encrypted on the device by resumable upload (SPEC.md
@@ -62,12 +106,13 @@ extension ClientEncryptedSaves on Client {
   }) async {
     final header = await newHeader(key, _options.entropy);
     final source = await SealedSource.open(key, header, length, read);
+    final digest = await source.sha256Hex();
     return _saveUploadResumable(
       titleId,
       source.size,
-      await source.sha256Hex(),
+      digest,
       source.readAt,
-      meta,
+      await _sealMeta(meta, key, titleId, platform, digest),
       platform,
       retries,
       key.keyId,

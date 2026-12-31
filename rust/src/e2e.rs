@@ -20,6 +20,10 @@
 //! one app never opens as another's, nor as a save. Its functions are those
 //! with `app` in their name, which take the homebrew's id.
 //!
+//! Between consoles (SPEC.md § 9.6), an encrypted save also carries a sealed
+//! block, scheme `lantern-save-seal-1`, that says whose it is and what it
+//! holds: [`seal_block`] and [`read_block`].
+//!
 //! Every function is checked byte for byte against the specification's
 //! vectors (`vectors/encrypted-saves.json`, `vectors/app-backups.json`).
 
@@ -30,6 +34,8 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use hkdf::Hkdf;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
@@ -37,6 +43,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 use crate::bytes::to_hex;
 use crate::client::Entropy;
 use crate::error::{Error, Result};
+use crate::generated::models::Save;
 
 /// The scheme's name, in `Lantern-Save-Encryption` and in a save's `encryption`.
 pub const SCHEME: &str = crate::documents::E2E_SCHEME;
@@ -69,15 +76,27 @@ const INFO_WRAP: &[u8] = b"lantern-save-e2e-1 wrap";
 const APP_INFO_WRAP: &[u8] = b"lantern-app-e2e-1 wrap ";
 const CHECK: &[u8] = b"lantern-save-key";
 
+/// The scheme of a save backup's sealed block (SPEC.md § 9.6).
+pub const SEAL_SCHEME: &str = "lantern-save-seal-1";
+/// A sealed block's first 8 bytes.
+pub const SEAL_MAGIC: &[u8; 8] = b"LTNSEAL1";
+/// The most bytes of the JSON a sealed block holds.
+pub const BLOCK_MAX: usize = 1024;
+/// A sealed block in Base64 at most, in characters.
+pub(crate) const SEALED_CHARS: usize = 1536;
+const SEAL_INFO_WRAP: &[u8] = b"lantern-save-seal-1 wrap ";
+
 fn refused(message: impl Into<String>) -> Error {
     Error::RefusedBackup(message.into())
 }
 
-/// What is sealed: a game's save (§ 9.4), or a homebrew's own backup (§ 9.5).
+/// What is sealed: a game's save (§ 9.4), a homebrew's own backup (§ 9.5), or
+/// the block of a save of one platform's title (§ 9.6).
 #[derive(Clone, Copy)]
 enum Form<'a> {
     Save,
     App(&'a str),
+    Block(&'a str, &'a str),
 }
 
 impl<'a> Form<'a> {
@@ -93,6 +112,7 @@ impl<'a> Form<'a> {
         match self {
             Self::Save => MAGIC,
             Self::App(_) => APP_MAGIC,
+            Self::Block(..) => SEAL_MAGIC,
         }
     }
 
@@ -106,6 +126,15 @@ impl<'a> Form<'a> {
             Self::App(homebrew) => {
                 hkdf.expand_multi_info(&[APP_INFO_WRAP, homebrew.as_bytes()], &mut out)
             }
+            Self::Block(platform, title_id) => hkdf.expand_multi_info(
+                &[
+                    SEAL_INFO_WRAP,
+                    platform.as_bytes(),
+                    b" ",
+                    title_id.as_bytes(),
+                ],
+                &mut out,
+            ),
         };
         out
     }
@@ -492,6 +521,7 @@ fn named_key(form: Form<'_>, header: &[u8]) -> Result<String> {
         _ => Err(refused(match form {
             Form::Save => "not a lantern-save-e2e-1 backup: no LTNE2E01 header",
             Form::App(_) => "not a lantern-app-e2e-1 backup: no LTNAPP01 header",
+            Form::Block(..) => "not a lantern-save-seal-1 block: no LTNSEAL1 header",
         })),
     }
 }
@@ -535,6 +565,9 @@ fn unwrap_header(form: Form<'_>, key: &SaveKey, header: &[u8]) -> Result<Vec<u8>
     xchacha20poly1305_open(&*wrapping_key, wrap_nonce, wrapped, aad)?.ok_or_else(|| {
         refused(match form {
             Form::Save => "the file key does not open: another key, or a header changed",
+            Form::Block(..) => {
+                "the file key does not open: another key, another title, or a header changed"
+            }
             Form::App(_) => {
                 "the file key does not open: another key, another homebrew's backup, or a header changed"
             }
@@ -1083,4 +1116,115 @@ pub fn encryption_header(key_id: &str) -> String {
 #[must_use]
 pub fn app_encryption_header(key_id: &str) -> String {
     format!("{APP_SCHEME}; key_id={key_id}")
+}
+
+/// What a save backup's sealed block says (SPEC.md § 9.6): at most
+/// [`BLOCK_MAX`] bytes of JSON, encrypted.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SaveBlock {
+    /// 1.
+    pub schema: i64,
+    /// Of the backup's bytes as sent: the entry's.
+    pub sha256: String,
+    /// The entry's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parents: Option<Vec<String>>,
+    /// For a save of kind `account`: the person's id
+    /// ([`new_person_id`](crate::lineage::new_person_id)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    /// The profile's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The digest of what the save holds
+    /// ([`content_sha256`](crate::lineage::content_sha256)).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_sha256: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl SaveBlock {
+    /// The block of the backup whose bytes have this `sha256`, made from `parents`.
+    #[must_use]
+    pub fn new(sha256: &str, parents: Option<Vec<String>>) -> Self {
+        Self {
+            schema: 1,
+            sha256: sha256.to_owned(),
+            parents,
+            ..Self::default()
+        }
+    }
+}
+
+/// The sealed block of `block`, in Base64, for a backup of `title_id` on
+/// `platform`: a new file key and wrap nonce from `entropy` for each.
+///
+/// # Errors
+///
+/// When the block is over [`BLOCK_MAX`] bytes.
+pub fn seal_block(
+    key: &SaveKey,
+    platform: &str,
+    title_id: &str,
+    block: &SaveBlock,
+    entropy: &dyn Entropy,
+) -> Result<String> {
+    let json = serde_json::to_vec(block).map_err(|e| Error::document(e.to_string()))?;
+    let mut file_key = Zeroizing::new([0u8; KEY]);
+    let mut wrap_nonce = [0u8; NONCE];
+    entropy.fill(&mut *file_key);
+    entropy.fill(&mut wrap_nonce);
+    make_sealed_block(key, platform, title_id, &json, &*file_key, &wrap_nonce)
+}
+
+/// The sealed block of these bytes under a given file key and wrap nonce: for
+/// the vectors; a backup has its block from [`seal_block`].
+///
+/// # Errors
+///
+/// When the block is over [`BLOCK_MAX`] bytes, or a length is not the right one.
+pub fn make_sealed_block(
+    key: &SaveKey,
+    platform: &str,
+    title_id: &str,
+    block: &[u8],
+    file_key: &[u8],
+    wrap_nonce: &[u8],
+) -> Result<String> {
+    if block.len() > BLOCK_MAX {
+        return Err(Error::field(
+            "a sealed block holds 1,024 bytes at most",
+            "sealed",
+        ));
+    }
+    let mut out = seal_header(Form::Block(platform, title_id), key, file_key, wrap_nonce)?;
+    let chunk = xchacha20poly1305_seal(file_key, &chunk_nonce(0, true), block, &out)?;
+    out.extend(chunk);
+    Ok(crate::bytes::to_base64(&out))
+}
+
+/// What a listed entry's sealed block says; `None` when it has none or a
+/// reader ignores it (L-9.6-7): it does not open with this key for this
+/// platform and title, is of another schema or malformed, or its `sha256` or
+/// `parents` are not the entry's. It never stops a listing.
+#[must_use]
+pub fn read_block(key: &SaveKey, entry: &Save) -> Option<SaveBlock> {
+    let sealed = entry.sealed.as_deref()?;
+    if sealed.len() > SEALED_CHARS {
+        return None;
+    }
+    let data = crate::bytes::from_base64(sealed)?;
+    if data.len() > HEADER + BLOCK_MAX + TAG {
+        return None;
+    }
+    let (head, chunk) = data.split_at_checked(HEADER)?;
+    let form = Form::Block(&entry.platform, &entry.title_id);
+    let file_key = Zeroizing::new(unwrap_header(form, key, head).ok()?);
+    let json = xchacha20poly1305_open(&file_key, &chunk_nonce(0, true), chunk, head).ok()??;
+    let block: SaveBlock = serde_json::from_slice(&json).ok()?;
+    (block.schema == 1 && block.sha256 == entry.sha256 && block.parents == entry.parents)
+        .then_some(block)
 }

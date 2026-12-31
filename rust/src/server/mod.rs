@@ -1259,6 +1259,15 @@ impl Server {
                     .saves
                     .as_ref()
                     .map(|s| i64::try_from(s.limits.kept).unwrap_or(i64::MAX)),
+                save_lineage: self
+                    .saves
+                    .as_ref()
+                    .filter(|s| s.store.keeps_lineage())
+                    .map(|_| true),
+                saves_total_size: self
+                    .saves
+                    .as_ref()
+                    .map(|s| i64::try_from(s.limits.all_saves()).unwrap_or(i64::MAX)),
                 heartbeat: self.events.as_ref().map(|h| i64::from(h.opts.heartbeat)),
                 event_streams: self
                     .events

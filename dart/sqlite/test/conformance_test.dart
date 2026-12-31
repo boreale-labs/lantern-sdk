@@ -267,6 +267,8 @@ void main() {
         'events.long-poll',
         'events.resume',
         'events.stream',
+        'saves.heads',
+        'saves.lineage',
         'saves.list',
         'saves.read',
         'saves.single',

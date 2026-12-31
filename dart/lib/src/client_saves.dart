@@ -30,6 +30,21 @@ final class SaveMeta {
   /// A note (120 bytes at most).
   final String? note;
 
+  /// The backups it was made from (SPEC.md § 9.6), 8 `save_id`s at most. An
+  /// empty list says that it starts a line of its own; `null`, the default,
+  /// says nothing of its line.
+  final List<String>? parents;
+
+  /// What it says of itself that the server cannot read, on an encrypted backup
+  /// only: from `sealSaveBlock`.
+  final String? sealed;
+
+  /// What to seal about an encrypted backup, in place of [sealed]: the
+  /// `saveUploadEncrypted…` calls seal it with the SHA-256 of the bytes they
+  /// send and [parents], whatever its own `sha256` and `parents` say. The other
+  /// calls refuse it.
+  final SaveBlock? block;
+
   /// A backup's metadata.
   const SaveMeta({
     this.kind,
@@ -37,6 +52,9 @@ final class SaveMeta {
     this.gameVersionCode,
     this.profile,
     this.note,
+    this.parents,
+    this.sealed,
+    this.block,
   });
 
   /// Throws a [DocumentException] for a field the specification refuses.
@@ -69,6 +87,27 @@ final class SaveMeta {
       if (value != null && utf8Length(value) > cap) {
         throw DocumentException('$name is $cap bytes at most', name);
       }
+    }
+    final from = parents;
+    if (from != null &&
+        (from.length > saveParentsMax ||
+            from.toSet().length != from.length ||
+            !from.every(coreId.hasMatch))) {
+      throw const DocumentException(
+        'parents is $saveParentsMax save_ids at most, each once',
+        'parents',
+      );
+    }
+    final text = sealed;
+    if (text != null && block != null) {
+      throw const DocumentException('give sealed or block, not both', 'sealed');
+    }
+    if (text != null &&
+        (text.length > saveSealedChars || fromBase64(text) == null)) {
+      throw const DocumentException(
+        'sealed is Base64, $saveSealedChars characters at most',
+        'sealed',
+      );
     }
   }
 }
@@ -108,6 +147,16 @@ extension ClientSaves on Client {
       );
     }
     return Client._platformQuery(platform);
+  }
+
+  // A block still to seal reaches here only from a send in clear
+  void _checkNoBlock(SaveMeta meta) {
+    if (meta.block != null) {
+      throw const DocumentException(
+        'a block is sealed only with an encrypted backup',
+        'block',
+      );
+    }
   }
 
   /// The account's backups, newest first per title (SPEC.md § 9.1).
@@ -188,6 +237,7 @@ extension ClientSaves on Client {
   ) async {
     _checkId(titleId, 'title_id');
     meta.check();
+    _checkNoBlock(meta);
     final call = _Call('save upload', '/saves/${quote(titleId)}')
       ..method = 'POST'
       ..query = _savePlatform(platform)
@@ -205,6 +255,12 @@ extension ClientSaves on Client {
         if (meta.profile != null)
           ('Lantern-Profile', quote(meta.profile ?? '')),
         if (meta.note != null) ('Lantern-Note', quote(meta.note ?? '')),
+        if (meta.parents case final parents?)
+          (
+            'Lantern-Save-Parents',
+            parents.isEmpty ? 'none' : parents.join(','),
+          ),
+        if (meta.sealed case final sealed?) ('Lantern-Save-Sealed', sealed),
       ]);
     return _document((await _send(call)).body, 'save upload', Save.fromJson);
   }
@@ -238,6 +294,7 @@ extension ClientSaves on Client {
   ) async {
     _checkId(titleId, 'title_id');
     meta.check();
+    _checkNoBlock(meta);
     final request = UploadRequest(
       schema: schema,
       size: size,
@@ -250,6 +307,8 @@ extension ClientSaves on Client {
       encryption: keyId == null
           ? null
           : Encryption(scheme: e2eScheme, keyId: keyId),
+      parents: meta.parents,
+      sealed: meta.sealed,
     );
     final call = _Call('upload start', '/saves/${quote(titleId)}/uploads')
       ..method = 'POST'

@@ -114,6 +114,31 @@ _, err = static.Export("out/", src, static.ExportOptions{UID: uid, Name: "Living
 
 An encrypted backup sent in resumable chunks (`UploadEncryptedSaveResumable`) reads its archive (an `io.ReaderAt`) more than once, for the digest, the sending and each resumption, and the archive must stay the same, byte for byte (SPEC.md § 9.4, L-9.4-10: a snapshot, or a file nothing writes), as a chunk's nonce is its index alone. A `SaveBackup` keeps each chunk's 16-byte tag from its first sealing, and `EncryptedReaderAt` fails with `lantern.ErrArchiveChanged` when a chunk seals to another (L-9.4-11): stop the upload and start another backup, with a new file key.
 
+### Saves between consoles
+
+A backup says what it was made from and, encrypted, whose it is and what it holds (SPEC.md § 9.6), where the server's handshake gives `limits.save_lineage`. The client compares, and its user decides.
+
+```go
+person := lantern.NewPersonID() // once for each person, then the same on every console they play on
+sum, err := lantern.ContentSHA256([]lantern.SaveFile{{Path: "slots/1.sav", Size: size, SHA256: digest}}) // each file, read as a stream
+
+meta := client.SaveMeta{Kind: "account", Parents: []string{base}, // nil: says nothing; []string{}: starts a line
+	Block: &lantern.SaveBlock{Person: person, Name: "Lea", ContentSHA256: sum}} // sealed once the backup is encrypted
+saved, err := c.UploadEncryptedSave(ctx, titleID, meta, key, archive)
+
+block, ok := lantern.ReadSaveBlock(key, &saved) // false: nothing to read, never an error that stops a listing
+conclusion := lantern.ConcludeSaves(mine, base) // one person's, kind's and slot's backups, newest first
+switch conclusion.Verdict {
+case lantern.SaveSame: // nothing newer
+case lantern.SaveNewer: // conclusion.SaveID may be offered
+case lantern.SaveAsk: // show conclusion.Heads and the console's own save
+}
+```
+
+A client writes a backup into a console only when its user asks (L-9.6-8). Where it asks them to choose, the backup it sends afterwards names in `Parents` every head it showed, 8 at most, the newest first (L-9.6-10), so that the choice is not asked again. `SaveMeta.Sealed` with `lantern.SealSaveBlock` sends a block you sealed yourself.
+
+The server (`server.MemorySaves`, `server.OpenFileSaves`, or a `SaveStore` of your own that also implements `server.LineageSaveStore`) keeps both fields, and beyond `SaveLimits.Kept` never drops a head nor the newest backup of each device. `SaveLimits.Total` (`limits.saves_total_size`, 2 GiB) bounds an account's backups: `413` `too_large` beyond it, nothing being dropped to make room. With a store that keeps no lineage, the server ignores `parents` and `sealed` and does not announce `save_lineage`.
+
 The token and the key are secrets: `lantern.FileServerStore` keeps them in a file only its owner reads; an application with a keychain implements `lantern.ServerStore` on it, and `lantern.KeyKeeper` to keep a server's device key after `Forget`. Give the store to `Pair` (`PairOptions.Store`): the kept key is then sent again to the same server (same `uid`, at the same origin or with the pinned key). Plain HTTP is spoken to a loopback address only, and the client never follows a redirect.
 
 ```go

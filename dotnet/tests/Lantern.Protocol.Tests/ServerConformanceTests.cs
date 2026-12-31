@@ -44,7 +44,7 @@ public sealed partial class ServerConformanceTests
     private static readonly string[] RequiredWithWrite =
     [
         "cheats.write-cycle", "saves.limits", "saves.list", "saves.no-platform", "saves.upload", "saves.read", "saves.upload-digest",
-        "saves.upload-too-large", "saves.single", "saves.cleanup", "e2e.upload", "requests.list", "requests.create", "requests.delete",
+        "saves.upload-too-large", "saves.single", "saves.lineage", "saves.heads", "saves.cleanup", "e2e.upload", "requests.list", "requests.create", "requests.delete",
         "admin.refused", "admin.users", "admin.pairings", "admin.rating-cap", "admin.refuse", "admin.devices", "admin.invitations",
         "admin.requests", "admin.users-write", "admin.users-delete", "invitations.rate-limit", "schema.refused.saves", "schema.refused.requests",
         "events.resume", "events.heartbeat", "events.revoked", "events.long-poll", "events.rating-cap", "sync.overview", "sync.write",

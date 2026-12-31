@@ -107,6 +107,7 @@ from lantern.server.pairing import Limiter, PairingDesk, Pending, approval_page,
 from lantern.server.pickups import PickupLimits, PickupStore, StoredPickup
 from lantern.server.rankings import FEWEST_APPS, MOST_APPS, TITLES, Download, Game, Rankings
 from lantern.server.saves import (
+    LineageSaveStore,
     SaveLimits,
     SaveStore,
 )
@@ -979,7 +980,10 @@ class AppBase:
                 save_body=self.save_limits.body,
                 save_size=self.save_limits.size,
                 saves_kept_per_title=self.save_limits.kept,
+                saves_total_size=self.save_limits.total,
             )
+            if isinstance(self.saves, LineageSaveStore):
+                limits["save_lineage"] = True
         if self.accounts is not None:
             limits["activity_days"] = self.activity_days  # the same for every caller (L-5.8-12)
         if self.messages is not None and (self._may(account, "messages") or self._may(account, "admin")):

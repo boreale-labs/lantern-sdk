@@ -29,6 +29,7 @@ pub mod http_transport;
 pub mod icon;
 pub mod limits;
 pub mod line;
+pub mod lineage;
 pub mod maintenance;
 pub mod messages;
 pub mod missing;

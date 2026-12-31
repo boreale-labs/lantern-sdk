@@ -213,6 +213,8 @@ LANTERN_API bool lantern_handshake_limits_get_page_size(const lantern_handshake_
 LANTERN_API bool lantern_handshake_limits_get_save_body(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_save_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_saves_kept_per_title(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_save_lineage(const lantern_handshake_limits* value, bool* out);
+LANTERN_API bool lantern_handshake_limits_get_saves_total_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_heartbeat(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_event_streams(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_wait(const lantern_handshake_limits* value, uint64_t* out);
@@ -685,6 +687,10 @@ LANTERN_API lantern_str lantern_save_get_profile(const lantern_save* value);
 LANTERN_API lantern_str lantern_save_get_note(const lantern_save* value);
 LANTERN_API lantern_str lantern_save_get_device(const lantern_save* value);
 LANTERN_API const lantern_save_encryption* lantern_save_get_encryption(const lantern_save* value);
+LANTERN_API bool lantern_save_has_parents(const lantern_save* value);
+LANTERN_API size_t lantern_save_get_parents_count(const lantern_save* value);
+LANTERN_API lantern_str lantern_save_get_parents_at(const lantern_save* value, size_t index);
+LANTERN_API lantern_str lantern_save_get_sealed(const lantern_save* value);
 
 /* Saves: GET <base>/v1/saves. */
 LANTERN_API size_t lantern_saves_get_saves_count(const lantern_saves* value);

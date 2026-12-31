@@ -9,6 +9,7 @@
 #include <charconv>
 
 #include <lantern/encoding.hpp>
+#include <lantern/profiles.hpp>
 
 namespace lantern
 {
@@ -26,6 +27,39 @@ constexpr std::size_t max_cheat_text = std::size_t { 1024 } * 1024;
 constexpr std::size_t max_profile    = 64;
 constexpr std::size_t max_note       = 120;
 constexpr unsigned max_stalls        = 3;
+
+constexpr std::string_view parents_form = "parents are 8 save_ids at most, each once (SPEC.md 9.6)";
+constexpr std::string_view sealed_form  = "sealed is a block in Base64, on an encrypted backup (SPEC.md 9.6)";
+
+// 8 ids at most, each once; a lone `none` would read as the empty list (§ 9.6).
+template <class Ids> bool save_parents(const Ids& ids) noexcept
+{
+    if (ids.size() > 8)
+        return false;
+    for (std::size_t i = 0; i < ids.size(); ++i)
+    {
+        const std::string_view id = ids[i];
+        if (!is_core_id(id) || (ids.size() == 1 && id == "none"))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+        {
+            if (std::string_view(ids[j]) == id)
+                return false;
+        }
+    }
+    return true;
+}
+
+bool sealed_text(std::string_view text) noexcept
+{
+    return text.size() <= 1536 && base64_decoded_size(text).has_value()
+        && std::ranges::all_of(text,
+            [](char c)
+            {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '+'
+                    || c == '/' || c == '=';
+            });
+}
 
 // A save's word (kind, slot): 1 to 64 letters, digits, '.', '_' and '-'.
 bool save_word(std::string_view word) noexcept
@@ -132,7 +166,7 @@ Read<Save> Client::upload_save(
     percent_encode(info.note, note);
     std::array<char, 24> version {};
     String encryption(allocator_);
-    std::array<Header, 6> extra {};
+    std::array<Header, 8> extra {};
     std::size_t extras = 0;
     if (!info.kind.empty())
         extra[extras++] = { "Lantern-Save-Kind", info.kind };
@@ -155,6 +189,29 @@ Read<Save> Client::upload_save(
         encryption.append("lantern-save-e2e-1; key_id=");
         encryption.append(info.encryption_key_id);
         extra[extras++] = { "Lantern-Save-Encryption", encryption };
+    }
+
+    // § 9.6: the ids separated by commas, `none` for the empty list
+    String parents(allocator_);
+    if (info.parents)
+    {
+        if (!save_parents(*info.parents))
+            return fail(Category::usage, parents_form);
+        if (info.parents->empty())
+            parents.assign("none");
+        for (const std::string_view id : *info.parents)
+        {
+            if (!parents.empty())
+                parents.push_back(',');
+            parents.append(id);
+        }
+        extra[extras++] = { "Lantern-Save-Parents", parents };
+    }
+    if (!info.sealed.empty())
+    {
+        if (info.encryption_key_id.empty() || !sealed_text(info.sealed))
+            return fail(Category::usage, sealed_form);
+        extra[extras++] = { "Lantern-Save-Sealed", info.sealed };
     }
 
     Call call;
@@ -191,6 +248,10 @@ Read<UploadSession> Client::open_upload(
         if (auto ok = ready(Family::encrypted_saves); !ok)
             return std::unexpected(ok.error());
     }
+    if (request.parents && !save_parents(*request.parents))
+        return fail(Category::usage, parents_form);
+    if (!request.sealed.empty() && (!request.encryption || !sealed_text(request.sealed)))
+        return fail(Category::usage, sealed_form);
     auto url = api_url("/saves/");
     if (auto added = append_segment(*url, title_id); !added)
         return std::unexpected(added.error());

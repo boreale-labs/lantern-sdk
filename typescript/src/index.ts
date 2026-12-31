@@ -23,6 +23,7 @@ export {
   type DeltaOptions,
   type Deprecation,
   type DownloadOptions,
+  type EncryptedUploadOptions,
   type HomebrewOptions,
   LanternClient,
   type ListOptions,

@@ -70,6 +70,12 @@ try {
   const again = SaveKey.fromPhrase(mine.phrase());
   const sealed = await e2e.encryptBytes(mine, new TextEncoder().encode("Frostline Tales, chapter 7"));
   out.roundTrip = new TextDecoder().decode(await e2e.decryptBytes(again, sealed));
+  // What a backup says between consoles (§ 9.6): sealed, read back, and what a client concludes of a line.
+  const entry96 = { platform: "switch", title_id: "0100ABCD00010000", sha256: "0".repeat(64), parents: ["s_1"] };
+  const sealed96 = await e2e.sealBlock(mine, entry96.platform, entry96.title_id, { sha256: entry96.sha256, parents: entry96.parents, name: "Mira" });
+  out.block = (await e2e.readBlock(again, { ...entry96, sealed: sealed96 }))?.name;
+  out.newer = e2e.conclude([{ save_id: "s_2", parents: ["s_1"] }, { save_id: "s_1", parents: [] }], "s_1").kind;
+  out.content = [e2e.newPersonId().length, e2e.contentSha256([]).slice(0, 8)];
   // An app's own backup: the vectors', then one of the tab's own, sent, listed, opened and erased.
   const app1 = "org.example.frostline";
   const known = await e2e.decryptBytes(saveKey, bytes.fromHex("4c544e415050303115d65cfba86a1bce969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacad5b9691ef6508fc9fb1e38a9d24c049c26e1fd2fed0ed0a525ba2c5f59f9348a8204be9dc21ba13523e977209cf8dd812297633544b3c8409305419bc026fda10c5564c259dc94c061a2518b268b54546a32d0e8bdd101a89c0fa3eb833cbea1f730673f1587920b80833f25f5a5fc304b81c8fe1094a9e0fc03434c742e40ca509cea277d62d23f9dcace34c2770964de474093b3855"), { homebrew: app1 });
@@ -182,6 +188,9 @@ async function main(): Promise<void> {
       decrypted: true,
       keyId: "15d65cfba86a1bce",
       roundTrip: "Frostline Tales, chapter 7",
+      block: "Mira",
+      newer: "newer",
+      content: [32, "e3b0c442"],
       appDecrypted: true,
       appBackup: [1, true, "Mira's lists"],
       otherApp: "DecryptionError",

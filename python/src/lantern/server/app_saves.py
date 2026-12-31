@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -41,6 +42,7 @@ from lantern.server.saves import (
     SAVE_KINDS,
     SLOT,
     ZIP_STARTS,
+    LineageSaveStore,
     SaveStore,
     UploadSession,
     new_save_id,
@@ -52,6 +54,22 @@ from lantern.vocabulary import (
     decimal_text,
 )
 
+#: A sealed block (SPEC.md § 9.6): the characters of its Base64 at most, its bytes at least.
+SEALED_CHARS, SEALED_LEAST = 1536, 104
+
+
+def _checked_sealed(sealed: str, encryption: Encryption | None) -> str:
+    """A backup's sealed block as sent: only its form and its first 16 bytes are read (L-9.6-2)."""
+    try:
+        raw = base64.b64decode(sealed, validate=True) if len(sealed) <= SEALED_CHARS else b""
+    except ValueError:
+        raw = b""
+    if encryption is None or len(raw) < SEALED_LEAST or raw[:16] != e2e.SEAL_MAGIC + bytes.fromhex(encryption.key_id):
+        raise bad_request(
+            "sealed goes with an encrypted backup, and begins with LTNSEAL1 and its key id (SPEC.md § 9.6)."
+        )
+    return sealed
+
 
 class SaveRoutes(AppBase):
     """The routes of Save backups (SPEC.md § 9)."""
@@ -61,6 +79,44 @@ class SaveRoutes(AppBase):
     def _store(self) -> SaveStore:
         assert self.saves is not None
         return self.saves
+
+    def _lineage_store(self) -> LineageSaveStore | None:
+        """The store, when it keeps what backups were made from (SPEC.md § 9.6)."""
+        return self.saves if isinstance(self.saves, LineageSaveStore) else None
+
+    def _beyond(self, owner: str, save: Save, device_id: str | None) -> list[Save]:
+        """What `save`, not yet kept, would have dropped: the oldest of its title beyond saves_kept_per_title
+        (SPEC.md § 9.1), but with lineage never a head nor each device's newest (L-9.6-3)."""
+        kept = self._store().saves(owner)
+        same = [s for s in kept if (s.platform, s.title_id) == (save.platform, save.title_id)] + [save]
+        over = max(0, len(same) - self.save_limits.kept)
+        lineage = self._lineage_store()
+        if lineage is None:
+            return same[:over]
+        devices = dict(lineage.devices(owner))
+        if device_id is not None:
+            devices[save.save_id] = device_id
+        named = {p for s in same for p in s.parents or ()}
+        newest = {devices[s.save_id]: s.save_id for s in same if s.save_id in devices}  # oldest first: last wins
+        spare = [
+            s
+            for s in same
+            if not (s.parents is not None and s.save_id not in named)
+            and s.save_id != save.save_id
+            and s.save_id not in newest.values()
+        ]
+        return spare[:over]
+
+    def _room(self, owner: str, size: int, going: Sequence[Save]) -> None:
+        """413 when the account would hold more than saves_total_size: nothing is dropped for it (L-9.6-5)."""
+        gone = {s.save_id for s in going}
+        held = sum(s.size for s in self._store().saves(owner) if s.save_id not in gone)
+        if held + size > self.save_limits.total:
+            raise ProblemError(
+                413,
+                "too_large",
+                f"This account keeps {self.save_limits.total} bytes of save backups at most here: erase some.",
+            )
 
     @staticmethod
     def _save_doc(save: Save) -> JSONObject:
@@ -129,6 +185,8 @@ class SaveRoutes(AppBase):
         profile_name: str | None,
         note: str | None,
         encryption: Encryption | None,
+        parents: list[str] | None,
+        sealed: str | None,
     ) -> Save:
         """A backup's document, its fields checked (SPEC.md § 9.1, § 13); its save_id and created given."""
         if kind is not None and kind not in SAVE_KINDS:
@@ -140,6 +198,14 @@ class SaveRoutes(AppBase):
         for value, limit, what in ((profile_name, PROFILE, "profile"), (note, NOTE, "note")):
             if value is not None and (len(value.encode()) > limit or any(ord(c) < 32 or ord(c) == 127 for c in value)):
                 raise bad_request(f"{what}: {limit} bytes at most, without control characters.")
+        if self._lineage_store() is None:  # this server keeps neither: ignored, as by an older one
+            parents = sealed = None
+        if parents is not None and not (
+            len(parents) <= 8 and all(CORE_ID.match(p) for p in parents) and len(set(parents)) == len(parents)
+        ):
+            raise bad_request("parents is 8 save_ids at most, each once (SPEC.md § 9.6).")
+        if sealed is not None:
+            sealed = _checked_sealed(sealed, encryption)
         return Save(
             platform=platform,
             title_id=title_id,
@@ -154,6 +220,8 @@ class SaveRoutes(AppBase):
             note=note or None,
             device=account.device_name,
             encryption=encryption,
+            parents=parents,
+            sealed=sealed,
         )
 
     @staticmethod
@@ -166,13 +234,15 @@ class SaveRoutes(AppBase):
         elif not head.startswith(ZIP_STARTS):
             raise bad_request("A save is a zip archive (SPEC.md § 9.1).")
 
-    def _kept(self, account: Account, save: Save) -> None:
-        """A backup was kept: the oldest beyond saves_kept_per_title dropped (SPEC.md § 9.1), then its event
-        (§ 18.2). Called under the lock of saves."""
+    def _kept(self, account: Account, save: Save, going: Sequence[Save], device_id: str | None) -> None:
+        """A backup was kept: its device remembered, what `_beyond` gave dropped, then its event (§ 18.2).
+        Called under the lock of saves."""
         owner = self.owner(account)
         store = self._store()
-        same = [s for s in store.saves(owner) if (s.platform, s.title_id) == (save.platform, save.title_id)]
-        for old in same[: max(0, len(same) - self.save_limits.kept)]:
+        lineage = self._lineage_store()
+        if lineage is not None and device_id is not None:
+            lineage.keep_device(owner, save.save_id, device_id)
+        for old in going:
             store.drop(owner, old.save_id)
         data: JSONObject = {
             "schema": SCHEMA,
@@ -198,6 +268,10 @@ class SaveRoutes(AppBase):
         if text is not None:
             scheme, key_id = encryption_field(text)
             encryption = self._encryption(account, Encryption(scheme=scheme, key_id=key_id))
+        listed = request.header("Lantern-Save-Parents")
+        parents = None
+        if listed is not None:
+            parents = [] if listed.strip() == "none" else [p.strip(" \t") for p in listed.split(",")]
         save = self._backup(
             account,
             platform,
@@ -210,6 +284,8 @@ class SaveRoutes(AppBase):
             profile_name=self._text_header(request, "Lantern-Profile", PROFILE),
             note=self._text_header(request, "Lantern-Note", NOTE),
             encryption=encryption,
+            parents=parents,
+            sealed=request.header("Lantern-Save-Sealed"),
         )
         if len(request.body) > self.save_limits.body:
             raise ProblemError(
@@ -221,8 +297,11 @@ class SaveRoutes(AppBase):
             )
         self._check_archive(request.body[:16], encryption)
         with self._saves_lock:
-            self._store().keep(self.owner(account), save, request.body)
-            self._kept(account, save)
+            owner = self.owner(account)
+            going = self._beyond(owner, save, account.device)
+            self._room(owner, save.size, going)
+            self._store().keep(owner, save, request.body)
+            self._kept(account, save, going, account.device)
         return json_response(request, self._save_doc(save), 201)
 
     def _purge_uploads(self) -> None:
@@ -257,9 +336,12 @@ class SaveRoutes(AppBase):
             profile_name=doc.profile,
             note=doc.note,
             encryption=self._encryption(account, doc.encryption),
+            parents=doc.parents,
+            sealed=doc.sealed,
         )
         expires = utc(datetime.now(UTC) + timedelta(hours=self.save_limits.upload_hours))
-        session = UploadSession(new_upload_id(), self.owner(account), save, expires)
+        device_id = account.device if self._lineage_store() is not None else None
+        session = UploadSession(new_upload_id(), self.owner(account), save, expires, device_id=device_id)
         with self._saves_lock:
             self._purge_uploads()
             owner = self.owner(account)
@@ -269,6 +351,7 @@ class SaveRoutes(AppBase):
                     f"At most {self.save_limits.uploads} uploads open at once for an account: "
                     "finish or abandon one (SPEC.md § 9.3).",
                 )
+            self._room(owner, save.size, self._beyond(owner, save, account.device))
             self._store().open_upload(session)
         address = f"{self.base}/v1/uploads/{session.id}"
         body: JSONObject = {
@@ -367,11 +450,19 @@ class SaveRoutes(AppBase):
             raise
         save = dataclasses.replace(session.save, save_id=new_save_id(), created=utc())
         with self._saves_lock:
+            if store.upload(session.id) is None:
+                raise not_found("No such upload: it finished, expired or was abandoned.")
+            going = self._beyond(session.user, save, session.device_id)
+            try:
+                self._room(session.user, save.size, going)
+            except ProblemError:
+                store.abandon(session.id)
+                raise
             try:
                 store.keep_upload(session.id, save)
             except KeyError:
                 raise not_found("No such upload: it finished, expired or was abandoned.") from None
-            self._kept(account, save)
+            self._kept(account, save, going, session.device_id)
         response = json_response(request, self._save_doc(save), 201)
         response.headers["Upload-Offset"] = str(at)
         return response

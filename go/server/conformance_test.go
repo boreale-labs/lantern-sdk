@@ -80,7 +80,7 @@ var cheatChecks = []string{"cheats.sets", "cheats.text", "cheats.unknown", "chea
 // writeChecks the ones that need --admin-writes.
 var keptChecks = []string{
 	"saves.limits", "saves.list", "saves.no-platform", "saves.upload", "saves.read", "saves.upload-digest",
-	"saves.upload-too-large", "saves.single", "saves.cleanup", "e2e.upload", "requests.list", "requests.create",
+	"saves.upload-too-large", "saves.single", "saves.lineage", "saves.heads", "saves.cleanup", "e2e.upload", "requests.list", "requests.create",
 	"requests.delete", "admin.refused", "admin.users", "admin.pairings", "admin.rating-cap", "admin.refuse",
 	"admin.devices", "admin.invitations", "admin.requests", "invitations.rate-limit", "schema.refused.saves",
 	"schema.refused.requests",

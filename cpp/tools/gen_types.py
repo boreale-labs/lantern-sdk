@@ -231,7 +231,9 @@ IGNORED = {"App.consoles", "Package.consoles", "Homebrew.console_packages", "Han
 KEEP_MEMBERS = {"Requires", "HandshakeAsks", "ProblemAsks"}
 # Arrays whose absence differs from an empty array: std::optional<Vector<…>>.
 PRESENT_ARRAYS = {"AdminUserUpdate.scopes", "MissingRequest.formats", "MissingRequest.satisfies", "MessageRead.seen",
-                  "Telemetry.apps", "Telemetry.homebrew", "TelemetrySystem.modules"}
+                  "Telemetry.apps", "Telemetry.homebrew", "TelemetrySystem.modules",
+                  # `[]` starts a line of saves, none says nothing of it (SPEC.md § 9.6)
+                  "Save.parents", "UploadRequest.parents"}
 RAW_OBJECTS = {"RequiresMin"}
 DEFAULT_MAX_STRING = 4096
 SHA256 = "^[0-9a-f]{64}$"

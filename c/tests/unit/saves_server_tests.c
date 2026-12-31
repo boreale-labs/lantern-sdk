@@ -19,6 +19,17 @@
 #define NOOR "et_noor-0123456789abcdef0123456789abcdef"
 #define INES "et_ines-0123456789abcdef0123456789abcdef"
 
+/* What § 9.6 has a store keep beside a backup */
+typedef struct kept_line
+{
+    bool has_parents;
+    char parents[8][48];
+    const char* refs[8];
+    size_t count;
+    char sealed[1600];
+    char device_id[40];
+} kept_line;
+
 /* A backup as the callbacks' store keeps it: the fields in text, the bytes in a buffer of its own */
 typedef struct kept_save
 {
@@ -34,6 +45,7 @@ typedef struct kept_save
     uint64_t size;
     uint8_t sha256[32];
     uint8_t* bytes;
+    kept_line line;
 } kept_save;
 
 typedef struct kept_upload
@@ -51,6 +63,7 @@ typedef struct kept_upload
     int64_t expires;
     uint8_t* bytes;
     uint64_t held;
+    kept_line line;
 } kept_upload;
 
 typedef struct store_state
@@ -110,7 +123,28 @@ static lantern_status fail_if_asked(store_state* state, lantern_error* error)
     return state->failing;
 }
 
-static lantern_stored_save entry_of(const kept_save* s)
+static void keep_line(kept_line* line, const lantern_stored_save* save)
+{
+    line->has_parents = save->has_parents;
+    line->count       = save->parent_count < 8 ? save->parent_count : 8;
+    for (size_t i = 0; i < line->count; ++i)
+        copy_text_to(line->parents[i], sizeof(line->parents[i]), save->parents[i]);
+    copy_text_to(line->sealed, sizeof(line->sealed), save->sealed);
+    copy_text_to(line->device_id, sizeof(line->device_id), save->device_id);
+}
+
+static void give_line(kept_line* line, lantern_stored_save* entry)
+{
+    for (size_t i = 0; i < line->count; ++i)
+        line->refs[i] = line->parents[i];
+    entry->has_parents  = line->has_parents;
+    entry->parents      = line->refs;
+    entry->parent_count = line->count;
+    entry->sealed       = line->sealed;
+    entry->device_id    = line->device_id;
+}
+
+static lantern_stored_save entry_of(kept_save* s)
 {
     lantern_stored_save entry = LANTERN_INIT(lantern_stored_save);
     entry.platform            = s->platform;
@@ -122,6 +156,7 @@ static lantern_stored_save entry_of(const kept_save* s)
     entry.kind              = s->kind;
     entry.encryption_scheme = s->encryption_scheme;
     entry.encryption_key_id = s->encryption_key_id;
+    give_line(&s->line, &entry);
     return entry;
 }
 
@@ -207,16 +242,17 @@ static kept_upload* find_upload(store_state* state, lantern_str id)
     return NULL;
 }
 
-static lantern_status put_upload(lantern_upload_sink* sink, const kept_upload* u)
+static lantern_status put_upload(lantern_upload_sink* sink, kept_upload* u)
 {
     lantern_stored_save save = LANTERN_INIT(lantern_stored_save);
     save.platform            = u->platform;
     save.title_id            = u->title_id;
     save.size                = u->size;
     memcpy(save.sha256, u->sha256, 32);
-    save.kind                    = u->kind;
-    save.encryption_scheme       = u->encryption_scheme;
-    save.encryption_key_id       = u->encryption_key_id;
+    save.kind              = u->kind;
+    save.encryption_scheme = u->encryption_scheme;
+    save.encryption_key_id = u->encryption_key_id;
+    give_line(&u->line, &save);
     lantern_stored_upload upload = LANTERN_INIT(lantern_stored_upload);
     upload.id                    = u->id;
     upload.user                  = u->user;
@@ -245,6 +281,7 @@ static lantern_status cb_open_upload(void* user, const lantern_stored_upload* up
         copy_text_to(u->kind, sizeof(u->kind), upload->save->kind);
         copy_text_to(u->encryption_scheme, sizeof(u->encryption_scheme), upload->save->encryption_scheme);
         copy_text_to(u->encryption_key_id, sizeof(u->encryption_key_id), upload->save->encryption_key_id);
+        keep_line(&u->line, upload->save);
         u->size    = upload->save->size;
         u->expires = upload->expires;
         memcpy(u->sha256, upload->save->sha256, 32);
@@ -260,7 +297,7 @@ static lantern_status cb_upload(void* user, lantern_str id, lantern_upload_sink*
     store_state* state = user;
     if (fail_if_asked(state, error) != LANTERN_OK)
         return state->failing;
-    const kept_upload* u = find_upload(state, id);
+    kept_upload* u = find_upload(state, id);
     return u == NULL ? LANTERN_OK : put_upload(sink, u);
 }
 
@@ -310,7 +347,7 @@ static lantern_status cb_upload_state(
     store_state* state = user;
     if (fail_if_asked(state, error) != LANTERN_OK)
         return state->failing;
-    const kept_upload* u = find_upload(state, id);
+    kept_upload* u = find_upload(state, id);
     if (u == NULL)
         return LANTERN_ERROR_LIMIT;
     lantern_sha256(u->bytes, (size_t)u->held, out->sha256);
@@ -343,6 +380,7 @@ static lantern_status cb_keep_upload(
         copy_text_to(s->kind, sizeof(s->kind), save->kind);
         copy_text_to(s->encryption_scheme, sizeof(s->encryption_scheme), save->encryption_scheme);
         copy_text_to(s->encryption_key_id, sizeof(s->encryption_key_id), save->encryption_key_id);
+        keep_line(&s->line, save);
         s->size  = save->size;
         s->bytes = u->bytes;
         memcpy(s->sha256, save->sha256, 32);
@@ -406,9 +444,12 @@ static void cb_release(void* user)
 static lantern_status fill_random(void* user, uint8_t* out, size_t size)
 {
     (void)user;
-    static uint32_t drawn;
+    static uint32_t drawn = 1;
     for (size_t i = 0; i < size; ++i)
-        out[i] = (uint8_t)(0x30 + (drawn++ * 7 + i * 13) % 90);
+    {
+        drawn  = drawn * 1103515245U + 12345U;
+        out[i] = (uint8_t)(drawn >> 16);
+    }
     return LANTERN_OK;
 }
 
@@ -440,6 +481,10 @@ typedef enum store_kind
 
 /* mira holds the scopes saves and admin, noor saves, ines the library alone. `limits`: the small ones of an
  * upload test. */
+/* The limit per title and the account's bound of the next rig; 0: the defaults */
+static uint32_t rig_kept;
+static uint64_t rig_total;
+
 static bool rig_open(rig* r, store_kind kind, bool encrypted, uint64_t chunk)
 {
     memset(r, 0, sizeof(*r));
@@ -483,6 +528,10 @@ static bool rig_open(rig* r, store_kind kind, bool encrypted, uint64_t chunk)
     options.cors_origins                      = origins;
     options.cors_origin_count                 = 1;
     options.save_chunk                        = chunk;
+    options.saves_kept                        = rig_kept;
+    options.saves_total_size                  = rig_total;
+    options.save_size                         = rig_total; /* the bound is never below it */
+    options.save_body                         = rig_total;
     options.no_encrypted_saves                = !encrypted;
     lantern_save_callbacks store              = LANTERN_INIT(lantern_save_callbacks);
     store.user                                = &r->state;
@@ -499,6 +548,7 @@ static bool rig_open(rig* r, store_kind kind, bool encrypted, uint64_t chunk)
     store.abandon                             = cb_abandon;
     store.forget                              = cb_forget;
     store.release                             = cb_release;
+    store.keeps_lineage                       = true;
     bool built = CHECK_CALL(lantern_random_create(&random_callbacks, &r->allocator, &r->random, &error),
                      LANTERN_OK, &error)
         && CHECK_CALL(
@@ -1048,7 +1098,95 @@ static void a_failing_callback_is_a_500(void)
     rig_close(&r);
 }
 
+/* A save with § 9.6's headers; its id into `id`. */
+static int send_line(const rig* r, const char* parents, char* id, size_t id_size)
+{
+    uint8_t archive[100];
+    make_zip(archive, sizeof(archive), 'c');
+    char digest[96];
+    content_digest(archive, sizeof(archive), digest, sizeof(digest));
+    header_pair extra[3]              = { { "Content-Type", "application/zip" }, { "Content-Digest", digest },
+                     { "Lantern-Save-Parents", parents } };
+    lantern_server_response* response = NULL;
+    if (ask(r, "POST", BASE "/v1/saves/" LAMP, NOOR, extra, parents != NULL ? 3 : 2, archive, sizeof(archive),
+            &response)
+        != LANTERN_OK)
+        return 0;
+    const int status = lantern_server_response_status(response);
+    if (id != NULL)
+        CHECK(member_of(response, "save_id", id, id_size));
+    lantern_server_response_free(response);
+    return status;
+}
+
+/* L-9.6-1, L-9.6-3: kept through the store, and a head is not dropped to make room */
+static void lineage_is_kept(store_kind kind)
+{
+    rig r;
+    rig_kept        = 2;
+    const bool open = rig_open(&r, kind, true, 400);
+    rig_kept        = 0;
+    REQUIRE(open);
+    char base_id[48];
+    char fork[48];
+    char tip[48];
+    char parents[64];
+    CHECK(send_line(&r, "none", base_id, sizeof(base_id)) == 201);
+    CHECK(send_line(&r, base_id, fork, sizeof(fork)) == 201);
+    CHECK(send_line(&r, "s1,s1", NULL, 0) == 400);
+    memcpy(tip, base_id, sizeof(tip));
+    /* Two kept per title: the older head stays with the newest */
+    for (int i = 0; i < 2; ++i)
+    {
+        snprintf(parents, sizeof(parents), "%s", tip);
+        CHECK(send_line(&r, parents, tip, sizeof(tip)) == 201);
+    }
+    lantern_server_response* response = NULL;
+    REQUIRE(ask(&r, "GET", BASE "/v1/saves", NOOR, NULL, 0, NULL, 0, &response) == LANTERN_OK);
+    char saved[64];
+    snprintf(saved, sizeof(saved), "\"save_id\":\"%s\"", base_id);
+    CHECK(!body_has(response, saved));
+    CHECK(body_has(response, tip));
+    snprintf(parents, sizeof(parents), "\"parents\":[\"%s\"]", base_id);
+    CHECK(body_has(response, parents));
+    CHECK(body_has(response, fork));
+    CHECK(!body_has(response, "device_id"));
+    lantern_server_response_free(response);
+    REQUIRE(ask(&r, "GET", BASE "/v1", NOOR, NULL, 0, NULL, 0, &response) == LANTERN_OK);
+    CHECK(body_has(response, "\"save_lineage\":true"));
+    CHECK(body_has(response, "\"saves_total_size\":2147483648"));
+    lantern_server_response_free(response);
+    rig_close(&r);
+}
+
+/* L-9.6-5 */
+static void a_full_account_is_a_413(void)
+{
+    rig r;
+    rig_total       = 200;
+    const bool open = rig_open(&r, STORE_MEMORY, true, 400);
+    rig_total       = 0;
+    REQUIRE(open);
+    CHECK(send_line(&r, NULL, NULL, 0) == 201);
+    CHECK(send_line(&r, NULL, NULL, 0) == 201);
+    CHECK(send_line(&r, NULL, NULL, 0) == 413);
+    rig_close(&r);
+}
+
+static void the_apps_callbacks_keep_lineage(void)
+{
+    lineage_is_kept(STORE_CALLBACKS);
+}
+
+static void the_librarys_own_store_keeps_lineage(void)
+{
+    lineage_is_kept(STORE_MEMORY);
+}
+
 const test_case saves_server_tests[] = {
+    { "saves: the app's callbacks keep lineage", the_apps_callbacks_keep_lineage },
+    { "saves: the library's own store keeps lineage", the_librarys_own_store_keeps_lineage },
+    { "saves: a full account is a 413", a_full_account_is_a_413 },
     { "saves: the app's callbacks keep them", the_apps_callbacks_keep_the_backups },
     { "saves: the library's own store keeps them in memory", the_librarys_own_store_keeps_them_in_memory },
     { "saves: no_encrypted_saves refuses an encrypted backup",

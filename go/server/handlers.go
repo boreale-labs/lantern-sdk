@@ -110,6 +110,10 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 	if s.saves != nil {
 		body, size, kept := s.saveLimits.Body, s.saveLimits.Size, int64(s.saveLimits.Kept)
 		limits.SaveBody, limits.SaveSize, limits.SavesKeptPerTitle = &body, &size, &kept
+		limits.SavesTotalSize = ptr(s.saveLimits.Total)
+		if s.lineageStore() != nil {
+			limits.SaveLineage = ptr(true)
+		}
 	}
 	if s.allow(c, "app_backups") == nil {
 		s.announceAppBackups(limits)

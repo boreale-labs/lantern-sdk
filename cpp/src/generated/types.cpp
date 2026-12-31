@@ -322,139 +322,149 @@ bool bind(BindContext& c, HandshakeLimits& out)
             if (!c.once(seen, 3, "HandshakeLimits.saves_kept_per_title") || !c.u64(out.saves_kept_per_title, 1U, UINT64_MAX, "HandshakeLimits.saves_kept_per_title"))
                 return false;
         }
+        else if (key == "save_lineage")
+        {
+            if (!c.once(seen, 4, "HandshakeLimits.save_lineage") || !c.boolean(out.save_lineage, "HandshakeLimits.save_lineage"))
+                return false;
+        }
+        else if (key == "saves_total_size")
+        {
+            if (!c.once(seen, 5, "HandshakeLimits.saves_total_size") || !c.u64(out.saves_total_size, 0U, 9007199254740991U, "HandshakeLimits.saves_total_size"))
+                return false;
+        }
         else if (key == "heartbeat")
         {
-            if (!c.once(seen, 4, "HandshakeLimits.heartbeat") || !c.u64(out.heartbeat, 5U, 60U, "HandshakeLimits.heartbeat"))
+            if (!c.once(seen, 6, "HandshakeLimits.heartbeat") || !c.u64(out.heartbeat, 5U, 60U, "HandshakeLimits.heartbeat"))
                 return false;
         }
         else if (key == "event_streams")
         {
-            if (!c.once(seen, 5, "HandshakeLimits.event_streams") || !c.u64(out.event_streams, 1U, UINT64_MAX, "HandshakeLimits.event_streams"))
+            if (!c.once(seen, 7, "HandshakeLimits.event_streams") || !c.u64(out.event_streams, 1U, UINT64_MAX, "HandshakeLimits.event_streams"))
                 return false;
         }
         else if (key == "wait")
         {
-            if (!c.once(seen, 6, "HandshakeLimits.wait") || !c.u64(out.wait, 30U, 300U, "HandshakeLimits.wait"))
+            if (!c.once(seen, 8, "HandshakeLimits.wait") || !c.u64(out.wait, 30U, 300U, "HandshakeLimits.wait"))
                 return false;
         }
         else if (key == "sync_items")
         {
-            if (!c.once(seen, 7, "HandshakeLimits.sync_items") || !c.u64(out.sync_items, 1U, 100000U, "HandshakeLimits.sync_items"))
+            if (!c.once(seen, 9, "HandshakeLimits.sync_items") || !c.u64(out.sync_items, 1U, 100000U, "HandshakeLimits.sync_items"))
                 return false;
         }
         else if (key == "activity_days")
         {
-            if (!c.once(seen, 8, "HandshakeLimits.activity_days") || !c.u64(out.activity_days, 0U, 90U, "HandshakeLimits.activity_days"))
+            if (!c.once(seen, 10, "HandshakeLimits.activity_days") || !c.u64(out.activity_days, 0U, 90U, "HandshakeLimits.activity_days"))
                 return false;
         }
         else if (key == "message_size")
         {
-            if (!c.once(seen, 9, "HandshakeLimits.message_size") || !c.u64(out.message_size, 512U, 4096U, "HandshakeLimits.message_size"))
+            if (!c.once(seen, 11, "HandshakeLimits.message_size") || !c.u64(out.message_size, 512U, 4096U, "HandshakeLimits.message_size"))
                 return false;
         }
         else if (key == "messages_per_minute")
         {
-            if (!c.once(seen, 10, "HandshakeLimits.messages_per_minute") || !c.u64(out.messages_per_minute, 1U, UINT64_MAX, "HandshakeLimits.messages_per_minute"))
+            if (!c.once(seen, 12, "HandshakeLimits.messages_per_minute") || !c.u64(out.messages_per_minute, 1U, UINT64_MAX, "HandshakeLimits.messages_per_minute"))
                 return false;
         }
         else if (key == "messages_per_day")
         {
-            if (!c.once(seen, 11, "HandshakeLimits.messages_per_day") || !c.u64(out.messages_per_day, 1U, UINT64_MAX, "HandshakeLimits.messages_per_day"))
+            if (!c.once(seen, 13, "HandshakeLimits.messages_per_day") || !c.u64(out.messages_per_day, 1U, UINT64_MAX, "HandshakeLimits.messages_per_day"))
                 return false;
         }
         else if (key == "messages_kept")
         {
-            if (!c.once(seen, 12, "HandshakeLimits.messages_kept") || !c.u64(out.messages_kept, 1U, UINT64_MAX, "HandshakeLimits.messages_kept"))
+            if (!c.once(seen, 14, "HandshakeLimits.messages_kept") || !c.u64(out.messages_kept, 1U, UINT64_MAX, "HandshakeLimits.messages_kept"))
                 return false;
         }
         else if (key == "message_days")
         {
-            if (!c.once(seen, 13, "HandshakeLimits.message_days") || !c.u64(out.message_days, 1U, 365U, "HandshakeLimits.message_days"))
+            if (!c.once(seen, 15, "HandshakeLimits.message_days") || !c.u64(out.message_days, 1U, 365U, "HandshakeLimits.message_days"))
                 return false;
         }
         else if (key == "message_levels")
         {
-            if (!c.once(seen, 14, "HandshakeLimits.message_levels") || !c.strings(out.message_levels, 32, 4096, "HandshakeLimits.message_levels"))
+            if (!c.once(seen, 16, "HandshakeLimits.message_levels") || !c.strings(out.message_levels, 32, 4096, "HandshakeLimits.message_levels"))
                 return false;
         }
         else if (key == "message_displays")
         {
-            if (!c.once(seen, 15, "HandshakeLimits.message_displays") || !c.strings(out.message_displays, 32, 4096, "HandshakeLimits.message_displays"))
+            if (!c.once(seen, 17, "HandshakeLimits.message_displays") || !c.strings(out.message_displays, 32, 4096, "HandshakeLimits.message_displays"))
                 return false;
         }
         else if (key == "message_actions")
         {
-            if (!c.once(seen, 16, "HandshakeLimits.message_actions") || !c.strings(out.message_actions, 32, 4096, "HandshakeLimits.message_actions"))
+            if (!c.once(seen, 18, "HandshakeLimits.message_actions") || !c.strings(out.message_actions, 32, 4096, "HandshakeLimits.message_actions"))
                 return false;
         }
         else if (key == "message_rich")
         {
-            if (!c.once(seen, 17, "HandshakeLimits.message_rich") || !c.u64(out.message_rich, 1U, 64U, "HandshakeLimits.message_rich"))
+            if (!c.once(seen, 19, "HandshakeLimits.message_rich") || !c.u64(out.message_rich, 1U, 64U, "HandshakeLimits.message_rich"))
                 return false;
         }
         else if (key == "message_image")
         {
-            if (!c.once(seen, 18, "HandshakeLimits.message_image") || !c.u64(out.message_image, 65536U, 524288U, "HandshakeLimits.message_image"))
+            if (!c.once(seen, 20, "HandshakeLimits.message_image") || !c.u64(out.message_image, 65536U, 524288U, "HandshakeLimits.message_image"))
                 return false;
         }
         else if (key == "message_views")
         {
-            if (!c.once(seen, 19, "HandshakeLimits.message_views") || !c.boolean(out.message_views, "HandshakeLimits.message_views"))
+            if (!c.once(seen, 21, "HandshakeLimits.message_views") || !c.boolean(out.message_views, "HandshakeLimits.message_views"))
                 return false;
         }
         else if (key == "app_backup_size")
         {
-            if (!c.once(seen, 20, "HandshakeLimits.app_backup_size") || !c.u64(out.app_backup_size, 1048576U, 67108864U, "HandshakeLimits.app_backup_size"))
+            if (!c.once(seen, 22, "HandshakeLimits.app_backup_size") || !c.u64(out.app_backup_size, 1048576U, 67108864U, "HandshakeLimits.app_backup_size"))
                 return false;
         }
         else if (key == "app_backups_kept")
         {
-            if (!c.once(seen, 21, "HandshakeLimits.app_backups_kept") || !c.u64(out.app_backups_kept, 1U, UINT64_MAX, "HandshakeLimits.app_backups_kept"))
+            if (!c.once(seen, 23, "HandshakeLimits.app_backups_kept") || !c.u64(out.app_backups_kept, 1U, UINT64_MAX, "HandshakeLimits.app_backups_kept"))
                 return false;
         }
         else if (key == "app_backup_parts")
         {
-            if (!c.once(seen, 22, "HandshakeLimits.app_backup_parts") || !c.string(out.app_backup_parts, 4096, "HandshakeLimits.app_backup_parts"))
+            if (!c.once(seen, 24, "HandshakeLimits.app_backup_parts") || !c.string(out.app_backup_parts, 4096, "HandshakeLimits.app_backup_parts"))
                 return false;
         }
         else if (key == "app_backups_new")
         {
-            if (!c.once(seen, 23, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
+            if (!c.once(seen, 25, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
                 return false;
         }
         else if (key == "telemetry_size")
         {
-            if (!c.once(seen, 24, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
+            if (!c.once(seen, 26, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
                 return false;
         }
         else if (key == "telemetry_days")
         {
-            if (!c.once(seen, 25, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
+            if (!c.once(seen, 27, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
                 return false;
         }
         else if (key == "telemetry_history_days")
         {
-            if (!c.once(seen, 26, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
+            if (!c.once(seen, 28, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
                 return false;
         }
         else if (key == "rankings_accounts")
         {
-            if (!c.once(seen, 27, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
+            if (!c.once(seen, 29, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
                 return false;
         }
         else if (key == "pickup_days")
         {
-            if (!c.once(seen, 28, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
+            if (!c.once(seen, 30, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
                 return false;
         }
         else if (key == "pickups_per_console")
         {
-            if (!c.once(seen, 29, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
+            if (!c.once(seen, 31, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
                 return false;
         }
         else if (key == "pickups_per_account")
         {
-            if (!c.once(seen, 30, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
+            if (!c.once(seen, 32, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
                 return false;
         }
         else if (!c.skip())
@@ -2949,6 +2959,16 @@ bool bind(BindContext& c, Save& out)
         else if (key == "encryption")
         {
             if (!c.once(seen, 12, "Save.encryption") || !(out.encryption.emplace(c.allocator()), bind(c, *out.encryption)))
+                return false;
+        }
+        else if (key == "parents")
+        {
+            if (!c.once(seen, 13, "Save.parents") || !(out.parents.emplace(c.allocator()), c.strings(*out.parents, 8, 512, "Save.parents")))
+                return false;
+        }
+        else if (key == "sealed")
+        {
+            if (!c.once(seen, 14, "Save.sealed") || !c.string(out.sealed, 1536, "Save.sealed"))
                 return false;
         }
         else if (!c.skip())
@@ -6431,6 +6451,16 @@ bool bind(BindContext& c, UploadRequest& out)
             if (!c.once(seen, 7, "UploadRequest.encryption") || !(out.encryption.emplace(c.allocator()), bind(c, *out.encryption)))
                 return false;
         }
+        else if (key == "parents")
+        {
+            if (!c.once(seen, 8, "UploadRequest.parents") || !(out.parents.emplace(c.allocator()), c.strings(*out.parents, 8, 512, "UploadRequest.parents")))
+                return false;
+        }
+        else if (key == "sealed")
+        {
+            if (!c.once(seen, 9, "UploadRequest.sealed") || !c.string(out.sealed, 1536, "UploadRequest.sealed"))
+                return false;
+        }
         else if (!c.skip())
             return false;
     }
@@ -8029,6 +8059,21 @@ void write(json::Writer& w, const UploadRequest& value)
     {
         w.key("encryption");
         write(w, *value.encryption);
+    }
+    if (value.parents)
+    {
+        w.key("parents");
+        w.begin_array();
+        for (const auto& item : *value.parents)
+        {
+            w.string(item);
+        }
+        w.end_array();
+    }
+    if (!value.sealed.empty())
+    {
+        w.key("sealed");
+        w.string(value.sealed);
     }
     w.end_object();
 }

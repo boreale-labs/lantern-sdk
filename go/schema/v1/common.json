@@ -1210,6 +1210,22 @@
         "other"
       ]
     },
+    "save_parents": {
+      "description": "The backups a save backup was made from (SPEC.md § 9.6).",
+      "type": "array",
+      "maxItems": 8,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "common.json#/$defs/opaque"
+      }
+    },
+    "save_sealed": {
+      "description": "An encrypted backup's sealed block, lantern-save-seal-1, in Base64 (SPEC.md § 9.6).",
+      "type": "string",
+      "minLength": 140,
+      "maxLength": 1536,
+      "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+    },
     "save": {
       "description": "A save backup (SPEC.md § 9.1).",
       "type": "object",
@@ -1252,6 +1268,12 @@
         },
         "encryption": {
           "$ref": "common.json#/$defs/encryption"
+        },
+        "parents": {
+          "$ref": "common.json#/$defs/save_parents"
+        },
+        "sealed": {
+          "$ref": "common.json#/$defs/save_sealed"
         }
       },
       "required": [

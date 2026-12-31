@@ -1,6 +1,8 @@
 //! Save backups (SPEC.md § 9): list, download, delete, upload in one request
 //! or resumable, and the encrypted variants (§ 9.4).
 
+use crate::lineage::SaveDetails;
+
 use super::{
     Call, Client, DownloadSink, Encryption, Error, Expected, ProblemKind, Result, SCHEMA, Save,
     Saves, Transport, Upload, UploadRequest, check_id, document, quote,
@@ -19,6 +21,17 @@ pub struct SaveMeta {
     pub profile: Option<String>,
     /// A note, 120 bytes at most.
     pub note: Option<String>,
+    /// The `save_id`s of the backups it was made from, 8 at most (SPEC.md
+    /// § 9.6). An empty list says it starts a line of its own; `None` says
+    /// nothing of its line.
+    pub parents: Option<Vec<String>>,
+    /// A sealed block already made, in Base64, sent as it is: only on an
+    /// encrypted backup. The encrypted sends of this client make their own from
+    /// [`details`](Self::details).
+    pub sealed: Option<String>,
+    /// What the encrypted sends seal with the backup's `sha256` and
+    /// [`parents`](Self::parents) (`e2e::SaveBlock`); refused by a send in clear.
+    pub details: Option<SaveDetails>,
 }
 
 impl SaveMeta {
@@ -56,6 +69,36 @@ impl SaveMeta {
             if value.as_ref().is_some_and(|v| v.len() > cap) {
                 return Err(Error::field(format!("{name} is {cap} bytes at most"), name));
             }
+        }
+        if let Some(parents) = &self.parents {
+            if parents.len() > crate::lineage::PARENTS_MAX
+                || parents
+                    .iter()
+                    .enumerate()
+                    .any(|(i, p)| parents.iter().skip(i + 1).any(|q| q == p))
+            {
+                return Err(Error::field(
+                    "parents is 8 save_ids at most, each once",
+                    "parents",
+                ));
+            }
+            if !parents
+                .iter()
+                .all(|p| crate::vocabulary::CORE_ID.is_match(p))
+            {
+                return Err(Error::field("a parent is a save_id", "parents"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The meta of a send in clear, which seals nothing.
+    fn in_clear(&self) -> Result<()> {
+        if self.details.is_some() {
+            return Err(Error::field(
+                "only an encrypted backup has a sealed block",
+                "details",
+            ));
         }
         Ok(())
     }
@@ -178,6 +221,7 @@ impl<T: Transport> Client<T> {
         meta: &SaveMeta,
         platform: Option<&str>,
     ) -> Result<Save> {
+        meta.in_clear()?;
         self.save_upload_with(title_id, archive, meta, platform, None)
     }
 
@@ -222,6 +266,17 @@ impl<T: Transport> Client<T> {
         if let Some(v) = &meta.note {
             call.headers.push(("Lantern-Note", quote(v)));
         }
+        if let Some(parents) = &meta.parents {
+            let value = if parents.is_empty() {
+                "none".to_owned()
+            } else {
+                parents.join(",")
+            };
+            call.headers.push(("Lantern-Save-Parents", value));
+        }
+        if let Some(v) = &meta.sealed {
+            call.headers.push(("Lantern-Save-Sealed", v.clone()));
+        }
         let reply = self.send(&call)?;
         document(&reply.body, "save upload")
     }
@@ -239,6 +294,7 @@ impl<T: Transport> Client<T> {
         meta: &SaveMeta,
         platform: Option<&str>,
     ) -> Result<Upload> {
+        meta.in_clear()?;
         let size = archive.len() as u64;
         let sha256 = crate::digest::sha256_hex(archive);
         self.upload_start_with(title_id, size, &sha256, meta, platform, None)
@@ -264,6 +320,8 @@ impl<T: Transport> Client<T> {
             game_version_code: meta.game_version_code,
             profile: meta.profile.clone(),
             note: meta.note.clone(),
+            parents: meta.parents.clone(),
+            sealed: meta.sealed.clone(),
             encryption: key_id.map(|id| Encryption {
                 scheme: crate::documents::E2E_SCHEME.to_owned(),
                 key_id: id.to_owned(),
@@ -416,6 +474,7 @@ impl<T: Transport> Client<T> {
         platform: Option<&str>,
         retries: u32,
     ) -> Result<Save> {
+        meta.in_clear()?;
         let size = archive.len() as u64;
         let sha256 = crate::digest::sha256_hex(archive);
         let mut slice = |offset: u64, max: usize| -> Result<Vec<u8>> {
@@ -503,12 +562,53 @@ impl<T: Transport> Client<T> {
 
     // Encrypted backups (SPEC.md § 9.4).
 
+    /// The meta of an encrypted send of the bytes of this `sha256`: its
+    /// [`details`](SaveMeta::details) sealed with them and its parents
+    /// (SPEC.md § 9.6).
+    #[cfg(feature = "e2e")]
+    fn sealing(
+        &self,
+        meta: &SaveMeta,
+        key: &crate::e2e::SaveKey,
+        title_id: &str,
+        platform: Option<&str>,
+        sha256: &str,
+    ) -> Result<SaveMeta> {
+        let mut meta = meta.clone();
+        let Some(details) = meta.details.take() else {
+            return Ok(meta);
+        };
+        if meta.sealed.is_some() {
+            return Err(Error::field("sealed or details, not both", "sealed"));
+        }
+        let Some(platform) = platform.or(self.options.platform.as_deref()) else {
+            return Err(Error::field(
+                "a save needs a platform (SPEC.md § 4.3)",
+                "platform",
+            ));
+        };
+        let mut block = crate::e2e::SaveBlock::new(sha256, meta.parents.clone());
+        block.person = details.person;
+        block.name = details.name;
+        block.content_sha256 = details.content_sha256;
+        meta.sealed = Some(crate::e2e::seal_block(
+            key,
+            platform,
+            title_id,
+            &block,
+            self.options.entropy.as_ref(),
+        )?);
+        Ok(meta)
+    }
+
     /// Sends a backup encrypted on the device, in one request: `archive` is
     /// sealed with `key` (a new file key and nonce each time, from the
     /// client's entropy), the bytes and `Content-Digest` are the encrypted
     /// ones, the key id goes in `Lantern-Save-Encryption`. `meta.profile` and
     /// `meta.note` stay in clear: leave them out unless the user wants them
     /// shown (L-9.4-6). The key never leaves the device (L-9.4-2).
+    /// `meta.details` are sealed with the backup's `sha256` and `meta.parents`,
+    /// in this and the other encrypted sends (SPEC.md § 9.6).
     ///
     /// # Errors
     ///
@@ -524,7 +624,9 @@ impl<T: Transport> Client<T> {
     ) -> Result<Save> {
         let header = crate::e2e::new_header(key, self.options.entropy.as_ref())?;
         let sealed = crate::e2e::encrypt(key, archive, &header)?;
-        self.save_upload_with(title_id, &sealed, meta, platform, Some(&key.key_id()))
+        let sha256 = crate::digest::sha256_hex(&sealed);
+        let meta = self.sealing(meta, key, title_id, platform, &sha256)?;
+        self.save_upload_with(title_id, &sealed, &meta, platform, Some(&key.key_id()))
     }
 
     /// Sends a backup encrypted on the device by resumable upload (SPEC.md
@@ -577,13 +679,14 @@ impl<T: Transport> Client<T> {
         let mut sealed = crate::e2e::SealedSource::new(key, &header, source)?;
         let size = sealed.size();
         let sha256 = sealed.sha256_hex()?;
+        let meta = self.sealing(meta, key, title_id, platform, &sha256)?;
         let mut body = |offset: u64, max: usize| sealed.read_at(offset, max);
         self.save_upload_resumable_with(
             title_id,
             size,
             &sha256,
             &mut body,
-            meta,
+            &meta,
             platform,
             retries,
             Some(&key.key_id()),

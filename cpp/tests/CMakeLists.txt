@@ -93,6 +93,7 @@ if (LANTERN_BUILD_TESTS)
         unit/url_tests.cpp
         unit/static_export_tests.cpp
         unit/v04_client_tests.cpp
+        unit/save_lineage_tests.cpp
         unit/v05_client_tests.cpp
         unit/v05_vectors_tests.cpp
         unit/v07_tests.cpp
