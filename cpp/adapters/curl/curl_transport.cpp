@@ -186,6 +186,7 @@ std::optional<std::string> leaf_pem(CURL* handle)
 
 // Before the request is sent, on the connection made: the server's key,
 // through the app's ServerTrust (SPEC.md § 5.3).
+// NOLINTNEXTLINE(readability-non-const-parameter): libcurl's signature
 int on_connected(void* user, char* primary_ip, char* /*local_ip*/, int /*primary_port*/, int /*local_port*/)
 {
     auto& transfer = *static_cast<Transfer*>(user);
