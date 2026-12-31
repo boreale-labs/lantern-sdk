@@ -1,7 +1,15 @@
 import { SCHEMA } from "../base.ts";
 import * as models from "../generated/models.ts";
 import * as ratings from "../ratings.ts";
-import { AccountError, type Accounts, type Device, type DeviceChange, orderedScopes, type User } from "./accounts.ts";
+import {
+  AccountError,
+  type Accounts,
+  type Device,
+  type DeviceChange,
+  isFrozen,
+  orderedScopes,
+  type User,
+} from "./accounts.ts";
 import { activityDoc } from "./activity.ts";
 import { AppBase } from "./app_base.ts";
 import { clientApp, deviceName, epoch, parse } from "./app_common.ts";
@@ -138,7 +146,7 @@ export abstract class AppAccount extends AppRequests {
     const accounts = this.accounts as Accounts;
     if (accounts.hold !== undefined) {
       const [, device] = await this.me(account);
-      if (device.suspended === true) await accounts.hold(device);
+      if (isFrozen(device)) await accounts.hold(device);
     }
     await this.revokeDevice(account.device ?? "");
     return emptyResponse(request);

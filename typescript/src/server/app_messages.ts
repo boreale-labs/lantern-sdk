@@ -394,7 +394,8 @@ export abstract class AppMessages extends AppAccount {
       hidden = ratings.hidden(entry?.ratings, account.ratingCap);
     }
     if (account.ratingCap !== undefined && (hidden || name === undefined)) return undefined;
-    if (name !== undefined && account.scopes.has("library")) doc.name = name;
+    // A suspended access reads its messages as one without the scope library (L-5.11-10).
+    if (name !== undefined && account.scopes.has("library") && account.state !== "frozen") doc.name = name;
     return doc;
   }
 
@@ -427,6 +428,7 @@ export abstract class AppMessages extends AppAccount {
     const actions: Record<string, unknown>[] = [];
     for (const action of m.actions ?? []) {
       if (!offered.actions.includes(action.kind)) continue;
+      if (account.state === "frozen" && action.kind !== "answer" && action.kind !== "link") continue; // L-5.11-10
       const doc = await this.actionDoc(account, action);
       if (doc === undefined) continue;
       if (action.kind === "answer" && chosen !== undefined) doc["chosen"] = chosen;

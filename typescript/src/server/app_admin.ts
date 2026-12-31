@@ -9,13 +9,25 @@ import {
   type Accounts,
   type Device,
   type Invitation,
+  isFrozen,
   keySuspended,
   orderedScopes,
   parseTime,
   SCOPES,
+  type UserChange,
   utc,
 } from "./accounts.ts";
-import { cap, clientApp, deviceKey, deviceName, INVITATION_DAYS, INVITATIONS_LIMIT, parse } from "./app_common.ts";
+import {
+  cap,
+  clientApp,
+  deviceKey,
+  deviceName,
+  INVITATION_DAYS,
+  INVITATIONS_LIMIT,
+  parse,
+  suspensionDoc,
+  suspensionGiven,
+} from "./app_common.ts";
 import { AppTelemetry } from "./app_telemetry.ts";
 import {
   badRequest,
@@ -133,13 +145,19 @@ export abstract class AppAdmin extends AppTelemetry {
     const accounts = this.accounts as Accounts;
     const user = await accounts.user(name);
     if (user === undefined) throw notFound("No such account.");
-    return {
+    const doc: Record<string, unknown> = {
       name: user.name,
-      state: user.state === "frozen" ? "frozen" : "active",
+      state: isFrozen(user) ? "frozen" : "active",
       scopes: [...user.scopes],
       devices: (await accounts.devices(user.name)).length,
       created: user.created,
     };
+    if (isFrozen(user))
+      doc["suspension"] = {
+        ...suspensionDoc({ ...user.suspension, of: "account" }),
+        messages: user.suspension?.messages !== false,
+      };
+    return doc;
   }
 
   static scopes(values: readonly string[] | undefined, what = "scopes"): string[] {
@@ -178,14 +196,20 @@ export abstract class AppAdmin extends AppTelemetry {
   async hAdminUser(request: ServerRequest, account: Account, args: string[]): Promise<ServerResponse> {
     const accounts = this.accounts as Accounts;
     if (request.method === "DELETE") return this.deleteUser(request, account, args[0] ?? "");
-    const doc = parse(models.readAdminUserUpdate, readDocument(request), "A change is {schema, state?, scopes?}");
+    const raw = readDocument(request);
+    const given = Object.hasOwn(raw, "suspension") ? raw["suspension"] : undefined;
+    const doc = parse(models.readAdminUserUpdate, raw, "A change is {schema, state?, scopes?}");
     if (doc.state === undefined && doc.scopes === undefined)
       throw badRequest("Give state (active or frozen), scopes, or both.");
     if (doc.state !== undefined && doc.state !== "active" && doc.state !== "frozen")
       throw badRequest("state is active or frozen.");
-    const change: { state?: "active" | "frozen"; scopes?: string[] } = {};
+    const change: UserChange = {};
     if (doc.state !== undefined) change.state = doc.state as "active" | "frozen";
     if (doc.scopes !== undefined) change.scopes = AppAdmin.scopes(doc.scopes);
+    if (given !== undefined) {
+      if (doc.state !== "frozen") throw badRequest("suspension comes with state: frozen (SPEC.md § 5.11).");
+      change.suspension = suspensionGiven(given);
+    }
     const name = args[0] ?? "";
     try {
       await accounts.updateUser(name, change);

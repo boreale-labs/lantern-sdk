@@ -10,7 +10,7 @@ import type { Check } from "../model.ts";
 import * as ratings from "../ratings.ts";
 import { WORDS_MAX } from "../variants.ts";
 import type { LocalText, ServerAbout } from "./about.ts";
-import type { Accounts } from "./accounts.ts";
+import { type Accounts, parseTime, type Suspension, suspensionOver, utc } from "./accounts.ts";
 import type { ActivityStore } from "./activity.ts";
 import type { AppBackupLimits, AppBackupStore, AppBackupsMode } from "./app_backups.ts";
 import type { Deprecated } from "./deprecation.ts";
@@ -303,6 +303,62 @@ export function cap(value: RatingCap | undefined): RatingCap | undefined {
   const problem = ratings.capProblem(value);
   if (problem !== undefined) throw badRequest(`${problem} (SPEC.md § 5.6).`);
   return value;
+}
+
+/** The longest reason of a suspension, in bytes of UTF-8 (SPEC.md § 5.11). */
+const REASON_SIZE = 512;
+const LANGUAGE_TAG = /^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$/;
+
+/** `account.suspension`: what the operator wrote for the one suspended to read, and no more. */
+export function suspensionDoc(kept: Suspension): Record<string, unknown> {
+  const doc: Record<string, unknown> = { of: kept.of ?? "account" };
+  for (const name of ["reason", "language", "until"] as const) if (kept[name] !== undefined) doc[name] = kept[name];
+  return doc;
+}
+
+/** Whether `text` is a reason: not blank, short enough, a line feed its only control character. */
+function isReason(text: unknown): text is string {
+  return (
+    typeof text === "string" &&
+    text.trim() !== "" &&
+    Buffer.byteLength(text) <= REASON_SIZE &&
+    !/[\p{Cc}\p{Cs}]/u.test(text.replaceAll("\n", ""))
+  );
+}
+
+/** Whether `text` is a time to come, as 2026-12-07T00:00:00Z. */
+function isUntil(text: unknown): text is string {
+  if (typeof text !== "string") return false;
+  const time = parseTime(text);
+  // A day that is not one of its month would be read as another.
+  return time !== undefined && utc(new Date(time)) === text && !suspensionOver({ until: text });
+}
+
+/** The `suspension` an administrator gives with `state: frozen`; 400 on another form (L-5.11-3). */
+export function suspensionGiven(value: unknown): Suspension {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    throw badRequest("suspension is an object (SPEC.md § 5.11).");
+  const { reason, language, until, messages } = value as Record<string, unknown>;
+  const out: Suspension = {};
+  if (reason != null) {
+    if (!isReason(reason))
+      throw badRequest(`reason is a text of 1 to ${REASON_SIZE} bytes, a line feed its only control character.`);
+    out.reason = reason;
+  }
+  if (language != null) {
+    if (typeof language !== "string" || language.length > 35 || !LANGUAGE_TAG.test(language))
+      throw badRequest("language is a language tag.");
+    out.language = language;
+  }
+  if (until != null) {
+    if (!isUntil(until)) throw badRequest("until is a time to come, as 2026-12-07T00:00:00Z.");
+    out.until = until;
+  }
+  if (messages != null) {
+    if (typeof messages !== "boolean") throw badRequest("messages is true or false.");
+    if (!messages) out.messages = false;
+  }
+  return out;
 }
 
 /** A device's public key from a pairing request (SPEC.md § 5.4): 400 unless it decodes canonically and is not of small order. */

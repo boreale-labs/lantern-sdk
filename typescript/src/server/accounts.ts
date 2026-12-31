@@ -8,7 +8,7 @@
  * reference to read. What is kept follows SPEC.md § 5: a token's hash only
  * (never the token), the device's public key when it paired with one, the
  * scopes approved (never more than its account's), its rating cap, and the
- * invitation it came by.
+ * invitation it came by, and why an account or a device is suspended (§ 5.11).
  */
 
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
@@ -92,6 +92,64 @@ export function orderedScopes(scopes: Iterable<string>): string[] {
 }
 
 /**
+ * Why an access is suspended and until when (SPEC.md § 5.11), as its account or its device keeps it. `reason` is
+ * what the person who runs the server wrote for the one suspended to read, in `language`: never a private note.
+ * `messages` false closes their messages, which a suspension keeps open otherwise. `of` says what is suspended:
+ * the server sets it when it answers, and no store keeps it.
+ */
+export interface Suspension {
+  reason?: string;
+  language?: string;
+  until?: string;
+  messages?: boolean;
+  of?: "account" | "device";
+}
+
+/** Whether the `until` of a suspension has passed: it is lifted then (L-5.11-4). */
+export function suspensionOver(
+  suspension: { until?: string | undefined } | undefined,
+  now: number = Date.now(),
+): boolean {
+  const until = parseTime(suspension?.until);
+  return until !== undefined && until <= now;
+}
+
+/**
+ * Whether an account (`state` `frozen`) or a device (`suspended`) is suspended now: ask this rather than those
+ * fields, which stay after the suspension's `until`.
+ */
+export function isFrozen(access: User | Device, now: number = Date.now()): boolean {
+  const held = "state" in access ? access.state === "frozen" : access.suspended === true;
+  return held && !suspensionOver(access.suspension, now);
+}
+
+/** `user` after a change of its state or suspension, for a store to keep. */
+export function suspendedUser(user: User, change: UserChange): User {
+  const out: User = { ...user };
+  if (change.state !== undefined) {
+    out.state = change.state;
+    delete out.suspension;
+  }
+  if (change.suspension === null) delete out.suspension;
+  else if (change.suspension !== undefined) out.suspension = change.suspension;
+  if (out.state !== "frozen") delete out.suspension; // its reason erased (L-5.11-13)
+  return out;
+}
+
+/** `device` after a change of `suspended` or of its suspension, for a store to keep. */
+export function suspendedDevice(device: Device, change: DeviceChange): Device {
+  const out: Device = { ...device };
+  if (change.suspended !== undefined) {
+    out.suspended = change.suspended;
+    delete out.suspension;
+  }
+  if (change.suspension === null) delete out.suspension;
+  else if (change.suspension !== undefined) out.suspension = change.suspension;
+  if (out.suspended !== true) delete out.suspension;
+  return out;
+}
+
+/**
  * An account (SPEC.md § 5.7): its name, state and scopes. No password: a server's own means may give it one.
  * Its `ratingCap` holds for every device of the account, whatever the cap a device carries: the stricter of
  * the two applies (`ratings.stricter`).
@@ -102,6 +160,8 @@ export interface User {
   state: "active" | "frozen";
   created: string;
   ratingCap?: RatingCap;
+  /** Why, with `state` `frozen` (SPEC.md § 5.11). */
+  suspension?: Suspension;
 }
 
 /** A paired device and its token (SPEC.md § 5.1, § 5.7), as kept: the token's hash, never the token. */
@@ -125,6 +185,8 @@ export interface Device {
    * lifted. Not in the specification; the wire shows it as `frozen` (SPEC.md § 5.1, § 5.7). Absent is false.
    */
   suspended?: boolean;
+  /** Why, with `suspended` (SPEC.md § 5.11). */
+  suspension?: Suspension;
 }
 
 /** An invitation (SPEC.md § 5.5). */
@@ -151,6 +213,8 @@ export interface Hold {
   device: string;
   key: Uint8Array;
   created: string;
+  /** When the suspension it keeps ends by itself; absent: when it is released (SPEC.md § 5.11). */
+  until?: string;
 }
 
 /**
@@ -159,9 +223,7 @@ export interface Hold {
  */
 export async function keySuspended(accounts: Accounts, key: Uint8Array): Promise<boolean> {
   if (accounts.keySuspended !== undefined) return accounts.keySuspended(key);
-  return (await accounts.devices()).some(
-    (d) => d.suspended === true && d.key !== undefined && Buffer.from(d.key).equals(key),
-  );
+  return (await accounts.devices()).some((d) => isFrozen(d) && d.key !== undefined && Buffer.from(d.key).equals(key));
 }
 
 export function live(device: Device, now: number = Date.now()): boolean {
@@ -192,23 +254,30 @@ export class AccountError extends Error {
 
 type Maybe<T> = T | Promise<T>;
 
-/** What changes in an account: what is not named is left as it is; a `ratingCap` of `null` removes the cap. */
+/**
+ * What changes in an account: what is not named is left as it is; a `ratingCap` of `null` removes the cap. `state`
+ * given replaces the suspension with `suspension` (none when absent); an active account keeps none (L-5.11-13).
+ * LanternApp names `suspension` only when an administrator gave one.
+ */
 export interface UserChange {
   state?: "active" | "frozen";
   scopes?: readonly string[];
   ratingCap?: RatingCap | null;
+  suspension?: Suspension | null;
 }
 
 /**
  * What changes in a device: its name, the scopes it keeps (never more than it has: the others are ignored),
  * its own cap (`null` removes it: its account's still holds), whether it is held back, and its client's name and
- * version. What is not named is left as it is.
+ * version. What is not named is left as it is. `suspended` given replaces the suspension with `suspension` (none
+ * when absent); a device that is not held back keeps none.
  */
 export interface DeviceChange {
   device?: string;
   scopes?: readonly string[];
   ratingCap?: RatingCap | null;
   suspended?: boolean;
+  suspension?: Suspension | null;
   app?: ClientApp;
 }
 
@@ -317,8 +386,7 @@ export class MemoryAccounts implements Accounts {
   updateUser(name: string, change: UserChange): User {
     const found = this.#users.get(name);
     if (found === undefined) throw new AccountError(404, "not_found", "No such account.");
-    const user: User = { ...found };
-    if (change.state !== undefined) user.state = change.state;
+    const user = suspendedUser(found, change);
     if (change.ratingCap === null) delete user.ratingCap;
     else if (change.ratingCap !== undefined) user.ratingCap = change.ratingCap;
     if (change.scopes !== undefined) {
@@ -384,12 +452,11 @@ export class MemoryAccounts implements Accounts {
   updateDevice(deviceId: string, change: DeviceChange): Device {
     for (const [h, d] of this.#devices) {
       if (d.id !== deviceId) continue;
-      const record: Device = { ...d };
+      const record = suspendedDevice(d, change);
       if (change.device !== undefined) record.device = change.device;
       if (change.scopes !== undefined) record.scopes = d.scopes.filter((s) => change.scopes?.includes(s));
       if (change.ratingCap === null) delete record.ratingCap;
       else if (change.ratingCap !== undefined) record.ratingCap = change.ratingCap;
-      if (change.suspended !== undefined) record.suspended = change.suspended;
       if (change.app !== undefined) record.app = change.app;
       this.#devices.set(h, record);
       return record;
@@ -414,13 +481,16 @@ export class MemoryAccounts implements Accounts {
 
   hold(device: Device): void {
     if (device.key === undefined) return;
-    this.#holds.set(device.id, {
+    const held: Hold = {
       id: device.id,
       user: device.user,
       device: device.device,
       key: device.key,
       created: utc(),
-    });
+    };
+    const until = device.suspension?.until;
+    if (until !== undefined) held.until = until;
+    this.#holds.set(device.id, held);
   }
 
   holds(): Hold[] {
@@ -434,8 +504,8 @@ export class MemoryAccounts implements Accounts {
   keySuspended(key: Uint8Array): boolean {
     const same = (other: Uint8Array | undefined): boolean => other !== undefined && Buffer.from(other).equals(key);
     return (
-      [...this.#holds.values()].some((h) => same(h.key)) ||
-      [...this.#devices.values()].some((d) => d.suspended === true && same(d.key))
+      [...this.#holds.values()].some((h) => !suspensionOver(h) && same(h.key)) ||
+      [...this.#devices.values()].some((d) => isFrozen(d) && same(d.key))
     );
   }
 
