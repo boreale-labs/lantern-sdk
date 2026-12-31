@@ -785,6 +785,10 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         return fail(Category::usage,
             "app_backup_limits: size 1 to 64 MiB, kept 1 or more, total size or more (SPEC.md 9.5)");
 
+    if ((options.services.app_backups != ServiceLevel::optional && options.app_backups == nullptr)
+        || (options.services.saves != ServiceLevel::optional && options.saves == nullptr))
+        return fail(Category::usage, "services: a level of a service needs its store");
+
     if (options.telemetry != nullptr && options.accounts == nullptr)
         return fail(Category::usage, "telemetry needs accounts: an entry belongs to one");
     if (const auto problem = telemetry_settings_problem(options.telemetry_settings); !problem.empty())
@@ -915,6 +919,9 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->app_backup_limits  = options.app_backup_limits;
     state->app_backups_mode   = options.app_backups_mode;
     state->app_backup_parts   = options.app_backup_parts;
+    state->saves_new          = options.saves_new;
+    state->app_backups_level  = options.services.app_backups;
+    state->saves_level        = options.services.saves;
     state->telemetry          = options.telemetry;
     state->telemetry_settings = options.telemetry_settings;
     state->requests           = options.requests;
@@ -982,6 +989,31 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
 std::string_view Server::base() const noexcept
 {
     return state_->base;
+}
+
+bool Server::saves_new() const noexcept
+{
+    return state_->saves_new.load();
+}
+
+void Server::set_saves_new(bool taken) const noexcept
+{
+    state_->saves_new.store(taken);
+}
+
+ServiceLevels Server::service_levels() const noexcept
+{
+    return { state_->app_backups_level.load(), state_->saves_level.load() };
+}
+
+Result<void> Server::set_service_levels(const ServiceLevels& levels) const
+{
+    if ((levels.app_backups != ServiceLevel::optional && state_->app_backups == nullptr)
+        || (levels.saves != ServiceLevel::optional && state_->saves == nullptr))
+        return fail(Category::usage, "services: a level of a service needs its store");
+    state_->app_backups_level.store(levels.app_backups);
+    state_->saves_level.store(levels.saves);
+    return {};
 }
 
 AppBackupsMode Server::app_backups_mode() const noexcept

@@ -32,6 +32,9 @@
     },
     "agreed": {
       "$ref": "common.json#/$defs/agreed"
+    },
+    "agreed_services": {
+      "$ref": "common.json#/$defs/agreed_services"
     }
   },
   "required": [

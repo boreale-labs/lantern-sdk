@@ -78,6 +78,37 @@ public sealed record AsksScreen
 /// </param>
 public sealed record PairingPlan(AsksScreen? Screen, bool Pair, IReadOnlyList<string>? Agreed = null, string? Why = null);
 
+/// <summary>
+/// What a client asks before the code, where a service that its app offers is required (L-5.12-6). It marks the lines of
+/// <see cref="Required"/>, saying that to refuse one is not to use this server; those of <see cref="Proposed"/> may be shown
+/// as made, saying that the server proposes them; those of <see cref="Optional"/> are the others.
+/// </summary>
+/// <param name="Required">The required services that the app offers.</param>
+/// <param name="Proposed">The proposed ones.</param>
+/// <param name="Optional">The others.</param>
+public sealed record ServicesScreen(IReadOnlyList<string> Required, IReadOnlyList<string> Proposed, IReadOnlyList<string> Optional)
+{
+    /// <summary>As the specification's vectors write it (<c>vectors/asks.json</c>).</summary>
+    public JsonObject ToJson()
+    {
+        static JsonArray List(IReadOnlyList<string> some) => new([.. some.Select(c => (JsonNode)c)]);
+        return new JsonObject { ["required"] = List(Required), ["proposed"] = List(Proposed), ["optional"] = List(Optional) };
+    }
+}
+
+/// <summary>
+/// What a client does of <c>asks.services</c> before it asks for a code (L-5.12-6 to L-5.12-8). It asks for one when this
+/// plan and <see cref="PairingPlan"/> both say so.
+/// </summary>
+/// <param name="Screen">What to ask first; <c>null</c> where nothing its app offers is required.</param>
+/// <param name="Pair">Whether it asks for a code now.</param>
+/// <param name="AgreedServices">What it sends with the request (<see cref="PairOptions.AgreedServices"/>); <c>null</c> for nothing.</param>
+/// <param name="Why">
+/// Why it never will: <c>older</c> (the server requires a service that this version does not know) or <c>refused</c> (its
+/// user refused a required one: no code is asked for, L-5.12-13); <c>null</c> otherwise.
+/// </param>
+public sealed record ServicesPlan(ServicesScreen? Screen, bool Pair, IReadOnlyList<string>? AgreedServices = null, string? Why = null);
+
 /// <summary>What a client shows while a device pairs (L-5.2-21).</summary>
 /// <param name="State">One of <see cref="AsksRules.PairingStates"/>, to say in words.</param>
 /// <param name="Left">The seconds left to the code; <c>null</c> once it is over.</param>
@@ -91,7 +122,8 @@ public sealed record PairingProgress(string State, int? Left = null)
 /// What a server asks for (SPEC.md § 5.10), and where a pairing stands (§ 5.2), on the client's side, with no input or
 /// output. A server's owner may propose a choice of telemetry, a section or a use, or require it: the handshake says so to
 /// every caller in <c>asks</c>, before any token. A client then asks its user before it asks for a code
-/// (<see cref="Plan(Asks?, IEnumerable{string}, IEnumerable{string}?)"/>), and shows where the pairing stands while the code
+/// (<see cref="Plan(Asks?, IEnumerable{string}, IEnumerable{string}?)"/>, and for the services it may require, § 5.12,
+/// <see cref="PlanServices(Asks?, IEnumerable{string}, IEnumerable{string}?)"/>), and shows where the pairing stands while the code
 /// is on the screen (<see cref="Pairing.Progress"/>, by the rule of <see cref="State"/>).
 /// </summary>
 public static class AsksRules
@@ -101,6 +133,12 @@ public static class AsksRules
 
     /// <summary>The states a client shows while a device pairs: the first two while it waits, the others once it is over.</summary>
     public static IReadOnlyList<string> PairingStates { get; } = ["waiting", "seen", "paired", "refused", "expired", "ended"];
+
+    /// <summary>The services of SPEC.md § 5.12 that this version knows.</summary>
+    public static IReadOnlyList<string> Services { get; } = ["app_backups", "saves", "telemetry", "messages"];
+
+    /// <summary>Those that may be required: telemetry says its own in <c>asks.telemetry</c>, and messages admit no level.</summary>
+    public static IReadOnlyList<string> RequirableServices { get; } = ["app_backups", "saves"];
 
     private static readonly string[] Known = [.. TelemetryRules.Sections, .. TelemetryRules.Uses];
 
@@ -119,6 +157,11 @@ public static class AsksRules
         var older = false;
         foreach (var (member, said) in asks as JsonObject ?? [])
         {
+            if (member == "services")
+            {
+                continue; // read by PlanServices (§ 5.12)
+            }
+
             var wanted = (said as JsonObject)?["required"];
             if (member != "telemetry" || said is not JsonObject telemetry)
             {
@@ -194,6 +237,59 @@ public static class AsksRules
     {
         ArgumentNullException.ThrowIfNull(hello);
         return Plan(hello.Asks, reads, answer);
+    }
+
+    /// <summary>
+    /// The plan of the services (SPEC.md § 5.12), from the handshake's <c>asks</c> (<c>null</c>: absent), the services its app
+    /// offers (those it has and asks the scope of), and its user's answer on the screen: the services they accepted, an
+    /// empty list when they refused, <c>null</c> while they have not answered. A service in <c>proposed</c> that this version
+    /// does not know is skipped; one in <c>required</c>, or that admits no requirement, means an app older than the server
+    /// (L-5.12-7). Nothing is sent for <c>saves</c> or <c>app_backups</c> before an act of its user for this server, proposed
+    /// or required (L-5.12-3): that is the app's to hold, each service on its own (L-5.12-5).
+    /// </summary>
+    public static ServicesPlan PlanServices(Asks? asks, IEnumerable<string> offers, IEnumerable<string>? answer = null) =>
+        PlanServices(asks?.ToJson(), offers, answer);
+
+    /// <summary><see cref="PlanServices(Asks?, IEnumerable{string}, IEnumerable{string}?)"/> for a document read without its model.</summary>
+    public static ServicesPlan PlanServices(JsonNode? asks, IEnumerable<string> offers, IEnumerable<string>? answer = null)
+    {
+        ArgumentNullException.ThrowIfNull(offers);
+        var said = (asks as JsonObject)?["services"] as JsonObject ?? [];
+        var required = Strings(said["required"]);
+        var proposed = Strings(said["proposed"]);
+        if (required.Exists(s => !RequirableServices.Contains(s)))
+        {
+            return new ServicesPlan(null, false, null, "older");
+        }
+
+        var offered = offers.ToHashSet(StringComparer.Ordinal);
+        List<string> mine = [.. RequirableServices.Where(offered.Contains)];
+        List<string> needed = [.. mine.Where(required.Contains)];
+        if (needed.Count == 0)
+        {
+            return new ServicesPlan(null, true);
+        }
+
+        var screen = new ServicesScreen(
+            needed,
+            [.. mine.Where(s => proposed.Contains(s) && !needed.Contains(s))],
+            [.. mine.Where(s => !needed.Contains(s) && !proposed.Contains(s))]);
+        if (answer is null)
+        {
+            return new ServicesPlan(screen, false);
+        }
+
+        var accepted = answer.ToHashSet(StringComparer.Ordinal);
+        return needed.TrueForAll(accepted.Contains)
+            ? new ServicesPlan(screen, true, needed)
+            : new ServicesPlan(screen, false, null, "refused");
+    }
+
+    /// <summary><see cref="PlanServices(Asks?, IEnumerable{string}, IEnumerable{string}?)"/> for the handshake a client read, with or without a token.</summary>
+    public static ServicesPlan PlanServicesOf(Handshake hello, IEnumerable<string> offers, IEnumerable<string>? answer = null)
+    {
+        ArgumentNullException.ThrowIfNull(hello);
+        return PlanServices(hello.Asks, offers, answer);
     }
 
     /// <summary>

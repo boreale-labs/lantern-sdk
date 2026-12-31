@@ -119,6 +119,8 @@ class Pending:
     app: ClientApp | None = None
     #: The choices the server requires that the device's user agreed to (SPEC.md § 5.10): shown to who approves.
     agreed: tuple[str, ...] = ()
+    #: The required services that the device's user agreed to (SPEC.md § 5.12): shown to who approves.
+    agreed_services: tuple[str, ...] = ()
     #: Whether someone gave its code on the server's side, and decides: the state `seen` of its polls (L-5.2-19).
     seen: bool = False
 
@@ -177,16 +179,25 @@ class PairingDesk:
         waiting: bool = True,
         app: ClientApp | None = None,
         agreed: Sequence[str] = (),
+        agreed_services: Sequence[str] = (),
     ) -> Pending:
         """A pairing waiting for its user; `waiting` False for one an invitation approves at once. `agreed`: what
-        the device's user agreed to of what the server requires (SPEC.md § 5.10)."""
-        entry = self._start(device, scopes, key, app, tuple(agreed))
+        the device's user agreed to of what the server requires (SPEC.md § 5.10); `agreed_services`, the required
+        services they agreed to (§ 5.12)."""
+        entry = self._start(device, scopes, key, app, agreed=tuple(agreed), agreed_services=tuple(agreed_services))
         if waiting and self.announce is not None:
             self.announce(entry)
         return entry
 
     def _start(
-        self, device: str, scopes: Sequence[str], key: bytes | None, app: ClientApp | None, agreed: tuple[str, ...]
+        self,
+        device: str,
+        scopes: Sequence[str],
+        key: bytes | None,
+        app: ClientApp | None,
+        *,
+        agreed: tuple[str, ...],
+        agreed_services: tuple[str, ...],
     ) -> Pending:
         with self._lock:
             self._purge()
@@ -208,6 +219,7 @@ class PairingDesk:
                 interval=self.interval,
                 app=app,
                 agreed=agreed,
+                agreed_services=agreed_services,
             )
             self._pending[entry.poll] = entry
             return entry

@@ -962,6 +962,26 @@ enum class AppBackupsMode : std::uint8_t
     closed, // no new one; those kept are listed, given and erased
 };
 
+// The level the server's owner gives a service that may be required (§ 5.12). Disabled is no level of its
+// own: that is the family at 0.
+enum class ServiceLevel : std::uint8_t
+{
+    optional, // said nowhere
+    proposed, // in `asks.services.proposed`: an app may show it as chosen
+    required, // in `asks.services.required`: a device that offers it does not pair without it
+};
+
+// The levels of the services that may be required. A level is said in `asks.services` only while the service
+// is offered and takes new ones (L-5.12-1). A required one is asked at pairing alone: no paired device is
+// held for it (L-5.12-10). Telemetry says its own in TelemetrySettings, and messages admit no level.
+struct ServiceLevels
+{
+    ServiceLevel app_backups = ServiceLevel::optional;
+    ServiceLevel saves       = ServiceLevel::optional;
+
+    friend bool operator==(const ServiceLevels&, const ServiceLevels&) = default;
+};
+
 // The limits of the apps' own backups (§ 9.5): the handshake's `limits.app_backup_size` and
 // `app_backups_kept`, and what an account keeps in all.
 struct AppBackupLimits
@@ -1221,6 +1241,15 @@ struct ServerOptions
     // How it asks what a backup holds (`limits.app_backup_parts`); `none` takes none of it, and erases what
     // the store kept when the server is made. Anything else needs `app_backups`.
     AppBackupParts app_backup_parts = AppBackupParts::none;
+    // False: closed to new saves (§ 9.1): those kept are listed, given and erased, the handshake says
+    // `limits.saves_new`, and a new one is a 403 `forbidden`. Server::set_saves_new() changes it while the
+    // server runs.
+    bool saves_new = true;
+    // What the server proposes and requires of `app_backups` and `saves` (§ 5.12): said in the handshake's
+    // `asks`, and a required one is agreed to at pairing (PendingPairing::agreed_services, for the approval
+    // page). A level other than `optional` needs the service's store. Server::set_service_levels() changes it
+    // while the server runs.
+    ServiceLevels services;
     AppBackupLimits app_backup_limits;
 
     // The telemetry of the accounts' consoles, once their user agreed to it (§ 5.10), for the scope
@@ -1393,6 +1422,14 @@ class Server
     // still has. It waits for the requests being handled: never call it from a method of a store or a
     // library.
     [[nodiscard]] Result<bool> delete_account(std::string_view name) const;
+
+    // Whether the server takes new saves (§ 9.1), from the next request on.
+    [[nodiscard]] bool saves_new() const noexcept;
+    void set_saves_new(bool taken) const noexcept;
+    // The levels of the services (§ 5.12), from the next request on. Category::usage for a level other than
+    // `optional` without the service's store.
+    [[nodiscard]] ServiceLevels service_levels() const noexcept;
+    [[nodiscard]] Result<void> set_service_levels(const ServiceLevels& levels) const;
 
     // What the server's owner says of the apps' own backups (§ 9.5), from the next request on.
     // Category::usage for a mode other than `off` without `app_backups`.

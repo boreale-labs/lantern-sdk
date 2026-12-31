@@ -33,6 +33,8 @@ JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSignOut(
     JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_clientNewClientId(
     JNIEnv* env, jobject self, jlong handle);
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSavesOpen(
+    JNIEnv* env, jobject self, jlong handle);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientMarkMessagesRead(
     JNIEnv* env, jobject self, jlong handle, jstring up_to);
 JNIEXPORT void JNICALL Java_dev_boreale_lantern_Native_clientFree(JNIEnv* env, jobject self, jlong handle);
@@ -563,6 +565,15 @@ JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientAccount(
         add_text(&out, lantern_account_details_get_scopes_at(account, i));
     lantern_account_details_free(account);
     return out.list;
+}
+
+JNIEXPORT jboolean JNICALL Java_dev_boreale_lantern_Native_clientSavesOpen(
+    JNIEnv* env, jobject self, jlong handle)
+{
+    (void)env;
+    (void)self;
+    native_client* native = (native_client*)(intptr_t)handle;
+    return lantern_client_saves_open(native->client) ? JNI_TRUE : JNI_FALSE;
 }
 
 /* No credential store: the app keeps the token itself, and erases it */

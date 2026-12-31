@@ -201,6 +201,11 @@ final class SaveOptions {
   /// (L-9.4-5).
   final bool encrypted;
 
+  /// Whether new backups are taken at first. `false`: those kept are listed,
+  /// given and erased, and the handshake says `limits.saves_new` (SPEC.md
+  /// § 9.1). [LanternServer.savesNew] changes it while the server runs.
+  final bool savesNew;
+
   /// The most bytes an account's backups take in all: `limits.total`, never
   /// below `limits.size`.
   int get total => limits.total < limits.size ? limits.size : limits.total;
@@ -210,6 +215,7 @@ final class SaveOptions {
     this.store, {
     this.limits = const SaveLimits(),
     this.encrypted = true,
+    this.savesNew = true,
   });
 }
 

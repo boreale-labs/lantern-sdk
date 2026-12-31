@@ -942,6 +942,7 @@ impl Server {
                 created: Some(format_rfc3339(p.created)),
                 expires: format_rfc3339(p.expires),
                 agreed: Some(p.agreed).filter(|agreed| !agreed.is_empty()),
+                agreed_services: Some(p.agreed_services).filter(|agreed| !agreed.is_empty()),
                 extra: Map::new(),
             })
             .collect();

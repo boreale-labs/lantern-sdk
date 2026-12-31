@@ -62,7 +62,7 @@ export abstract class AppAdmin extends AppTelemetry {
     const doc = parse(
       models.readPairingRequest,
       readDocument(request),
-      "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}",
+      "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?, agreed_services?}",
     );
     const device = deviceName(doc.device);
     const app = clientApp(doc.app);
@@ -87,6 +87,11 @@ export abstract class AppAdmin extends AppTelemetry {
     if (this.telemetry !== undefined && this.telemetry.lacking(doc.agreed).length > 0)
       throw this.agreementRequired("This server only pairs a device whose user agreed to what it requires.");
     const agreed = required.filter((c) => doc.agreed?.includes(c));
+    const services = this.servicesAsked().required;
+    // Likewise before an invitation is spent (L-5.12-9).
+    if (services.some((s) => known.includes(s) && !doc.agreed_services?.includes(s)))
+      throw this.agreementRequired("This server only pairs a device whose user agreed to the services it requires.");
+    const agreedServices = services.filter((s) => doc.agreed_services?.includes(s));
     // Before the invitation is spent (L-5.11-11).
     if (doc.invitation !== undefined && key !== undefined && (await keySuspended(accounts, key)))
       throw new HttpProblem(403, "account_frozen", "This device is suspended.", { title: "Account frozen" });
@@ -102,7 +107,7 @@ export abstract class AppAdmin extends AppTelemetry {
         });
       }
     }
-    const entry = desk.start(device, known, key, app, agreed);
+    const entry = desk.start(device, known, key, app, agreed, agreedServices);
     if (invitation !== undefined) {
       // Approved at once, as the invitation says (SPEC.md § 5.5).
       await desk.approve(entry, invitation.user, invitation.scopes, invitation.ratingCap, invitation.id);
@@ -325,6 +330,7 @@ export abstract class AppAdmin extends AppTelemetry {
       if (e.key !== undefined) doc["key"] = sig.shortFingerprint(e.key);
       if (e.app !== undefined) doc["app"] = e.app;
       if (e.agreed.length > 0) doc["agreed"] = [...e.agreed];
+      if (e.agreedServices.length > 0) doc["agreed_services"] = [...e.agreedServices];
       return doc;
     });
     return this.adminPage(request, docs, this.cursors.scope("admin-pairings"), (d) => [

@@ -352,6 +352,12 @@ public sealed partial class LanternServer
         _appBackups = options.AppBackups;
         _appBackupsMode = options.AppBackups?.Mode ?? AppBackupsMode.Off;
         _appBackupParts = options.AppBackups?.Parts ?? AppBackupPartsAsked.None;
+        _savesNew = options.Saves?.TakesNew ?? true;
+        if (options.Services is { } levels)
+        {
+            Services = levels;
+        }
+
         _requests = options.Requests;
         _sync = options.Sync;
         _syncItems = options.SyncItems;
@@ -775,6 +781,7 @@ public sealed partial class LanternServer
                 SaveSize = _saves?.Limits.Size,
                 SavesKeptPerTitle = _saves?.Limits.Kept,
                 SaveLineage = _saves?.Store is ISaveLineageStore ? true : null,
+                SavesNew = features["saves"] == Documents.Schema && !SavesNew ? false : null, // absent, true (§ 9.1)
                 SavesTotalSize = _saves?.Limits.Total,
                 Heartbeat = features["events"] == Documents.Schema ? _eventOptions?.Heartbeat : null,
                 EventStreams = features["events"] == Documents.Schema ? _eventOptions?.Streams : null,
@@ -802,7 +809,7 @@ public sealed partial class LanternServer
                 RankingsAccounts = telemetry?.Uses.Contains("rankings") == true ? telemetry.RankingsAccounts : null, // L-5.10-46
             },
             Telemetry = telemetry is null ? null : new HandshakeTelemetry { Sections = telemetry.Sections, Uses = telemetry.Uses },
-            Asks = _gate is null ? null : _telemetry?.Asks(), // the same for every caller, before any token (L-4.2-19)
+            Asks = _gate is null ? null : CurrentAsks(), // the same for every caller, before any token (L-4.2-19)
             Peers = features["peers"] == Documents.Schema && _grantKey is not null
                 ? new HandshakePeers { Key = _grantKey.PublicKeyBase64, GrantLifetime = _grantLifetime }
                 : null,

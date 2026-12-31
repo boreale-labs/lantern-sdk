@@ -701,6 +701,9 @@ func (s *Server) handleSavePost(w http.ResponseWriter, r *http.Request) *Problem
 	if p != nil {
 		return p
 	}
+	if p := s.savesOpen(); p != nil {
+		return p
+	}
 	announced, p := announcedDigest(r, "§ 9.2")
 	if p != nil {
 		return p
@@ -802,6 +805,9 @@ func (s *Server) handleUploadOpen(w http.ResponseWriter, r *http.Request) *Probl
 	titleID := argsOf(r)[0]
 	platform, p := s.saveTarget(r, titleID)
 	if p != nil {
+		return p
+	}
+	if p := s.savesOpen(); p != nil {
 		return p
 	}
 	if doc.Size < 0 || !lantern.SHA256Pattern.MatchString(doc.SHA256) {

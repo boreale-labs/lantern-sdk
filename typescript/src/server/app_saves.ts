@@ -250,10 +250,16 @@ export abstract class AppSaves extends AppCheats {
     return response;
   }
 
+  /** L-9.1-4: closed to new ones; those kept are still listed, given and erased. */
+  private needsSavesOpen(): void {
+    if (!this.savesNew) throw new HttpProblem(403, "forbidden", "This server takes no new save.");
+  }
+
   async hSavePost(request: ServerRequest, account: Account, args: string[]): Promise<ServerResponse> {
     const user = AppBase.owner(account);
     const titleId = args[0] ?? "";
     const platform = AppSaves.saveTarget(request, titleId);
+    this.needsSavesOpen();
     if (request.body.length > this.saveBody)
       throw new HttpProblem(
         413,
@@ -301,6 +307,7 @@ export abstract class AppSaves extends AppCheats {
     const doc = parse(models.readUploadRequest, readDocument(request), "An upload is {schema, size, sha256, …}");
     const titleId = args[0] ?? "";
     const platform = AppSaves.saveTarget(request, titleId);
+    this.needsSavesOpen();
     if (!Number.isSafeInteger(doc.size) || doc.size < 1 || !SHA256_HEX.test(doc.sha256))
       throw badRequest("size is a whole number from 1, and sha256 a lower-case hex SHA-256.");
     if (doc.size > this.saveSize)

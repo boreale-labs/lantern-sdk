@@ -1056,6 +1056,7 @@ Error Client::problem(
                 // The same members as the handshake's, in a type of its own
                 ServerAsks& said = asks_said_.emplace(allocator_);
                 said.telemetry   = std::move(asks->telemetry);
+                said.services    = std::move(asks->services);
                 said.extra       = std::move(asks->extra);
             }
             held_ = !token_.empty();

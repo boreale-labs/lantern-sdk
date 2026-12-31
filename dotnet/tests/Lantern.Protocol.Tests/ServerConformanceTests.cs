@@ -442,6 +442,41 @@ public sealed partial class ServerConformanceTests
     }
 
     /// <summary>
+    /// A server that requires a service and proposes another (SPEC.md § 5.12): the suite says <c>agreed_services</c> in its
+    /// own pairings. L-4.2-19, L-5.12-1, L-5.12-9
+    /// </summary>
+    [Fact]
+    public async Task TheSuitePassesAServerThatRequiresServices()
+    {
+        if (Python is null)
+        {
+            return; // LANTERN_PYTHON is not set
+        }
+
+        const string Token = "fictional-token-of-mila-0123456789abcdef";
+        string[] scopes = ["library", "account", "saves", "app_backups"];
+        var accounts = new MemoryAccounts();
+        accounts.Insert(new AccountInfo("mila", scopes));
+        var tokens = new MemoryTokens();
+        await tokens.InsertAsync(
+            TokenStore.Hash(Token), new TokenRecord { Id = "d_1", Account = "mila", Device = "console", Scopes = scopes, Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds() });
+        await using var served = await Served.StartAsync(Served.Options() with
+        {
+            Auth = new ServerAuth(accounts, tokens) { BearerOnly = true },
+            Saves = new SaveOptions(new MemorySaves()),
+            AppBackups = new AppBackupOptions(new MemoryAppBackups()) { Mode = AppBackupsMode.Open },
+            Services = new Dictionary<string, ServiceLevel> { ["app_backups"] = ServiceLevel.Required, ["saves"] = ServiceLevel.Proposed },
+        });
+        var output = await RunAsync([served.Url, "--token", Token]);
+        Assert.Matches(Passed(), output);
+        Assert.DoesNotContain("FAIL", output, StringComparison.Ordinal);
+        foreach (var id in new[] { "handshake.asks", "pairing.agreement", "pairing.state", "pairing.code" })
+        {
+            Assert.True(Regex.IsMatch(output, @"(?m)^PASS\s+§ \S+\s+" + Regex.Escape(id) + @"\s"), id + ":\n" + output);
+        }
+    }
+
+    /// <summary>
     /// A server that has rankings to give, of one account or of two. L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49, L-5.10-55,
     /// L-6.5-3
     /// </summary>

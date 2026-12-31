@@ -45,7 +45,7 @@ public sealed partial class LanternServer
 
     // What the server asks for (SPEC.md § 5.10).
 
-    private ServerProblemException AgreementRequired(string detail) => ServerProblemException.AgreementRequired(detail, _telemetry?.Asks());
+    private ServerProblemException AgreementRequired(string detail) => ServerProblemException.AgreementRequired(detail, CurrentAsks());
 
     /// <summary>
     /// Whether the caller's device is held to what the server requires (L-5.10-75): it no longer meets it, and is past what

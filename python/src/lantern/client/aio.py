@@ -841,6 +841,7 @@ class AsyncLanternClient:
         invitation: str | None = None,
         app: ClientApp | None = None,
         agreed: Sequence[str] | None = None,
+        agreed_services: Sequence[str] | None = None,
         store: ServerStore | None = None,
     ) -> Pairing:
         """LanternClient.pair(), awaited."""
@@ -850,7 +851,10 @@ class AsyncLanternClient:
             device_key: DeviceKey | None = device_key_for(self.core, store)
         else:
             device_key = key if isinstance(key, DeviceKey) else None
-        doc = await self._send(self.core.pairing(device, scopes, device_key, invitation, app, agreed=agreed))
+        call = self.core.pairing(
+            device, scopes, device_key, invitation, app, agreed=agreed, agreed_services=agreed_services
+        )
+        doc = await self._send(call)
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
         transport = self.transport
@@ -930,6 +934,8 @@ class AsyncLanternClient:
         parents: Sequence[str] | None = None,
         sealed: str | None = None,
     ) -> Save:
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            await self.handshake()
         return await self._send(
             self.core.save_post(
                 title_id,
@@ -1014,6 +1020,8 @@ class AsyncLanternClient:
         data = await asyncio.to_thread(e2e.encrypt, key, archive)
         if callable(sealed):
             sealed = sealed(sha256_hex(data))
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            await self.handshake()
         return await self._send(
             self.core.save_post(
                 title_id,
@@ -1147,6 +1155,12 @@ class AsyncLanternClient:
         return self._pages(
             self.core.app_backups(homebrew, platform, page_size, None), lambda p: p.items, lambda p: p.next
         )
+
+    async def saves_open(self) -> bool:
+        """LanternClient.saves_open(), awaited."""
+        if self.core.hello is None:
+            await self.handshake()
+        return self.core.saves_open()
 
     async def app_backups_open(self) -> bool:
         """LanternClient.app_backups_open(), awaited."""

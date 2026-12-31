@@ -54,6 +54,9 @@ pub struct PendingPairing {
     /// The choices the server requires that the device's user agreed to
     /// (SPEC.md § 5.10): shown to who approves.
     pub agreed: Vec<String>,
+    /// The required services that the device's user agreed to (SPEC.md
+    /// § 5.12): shown to who approves.
+    pub agreed_services: Vec<String>,
     /// Whether someone gave its code on the server's side, and decides
     /// ([`Server::pairing_seen`]): the state `seen` of its polls (L-5.2-19).
     pub seen: bool,
@@ -86,6 +89,7 @@ struct Entry {
     polled: Option<i64>,
     app: Option<ClientApp>,
     agreed: Vec<String>,
+    agreed_services: Vec<String>,
     seen: bool,
 }
 
@@ -105,6 +109,7 @@ impl Entry {
             expires: self.until,
             app: self.app.clone(),
             agreed: self.agreed.clone(),
+            agreed_services: self.agreed_services.clone(),
             seen: self.seen,
             left: self.left(now, self.until - self.created),
         }
@@ -264,25 +269,31 @@ pub(super) fn random(entropy: &dyn Entropy, bytes: usize) -> Vec<u8> {
     out
 }
 
-/// A device's public key from a pairing request (SPEC.md § 5.4): its 32
-/// bytes; `None` when it is not a canonical Ed25519 key, or is one of small
-/// order (a forgery would verify for it).
-/// A pairing request's `agreed` (SPEC.md § 5.10): a list of words, each once.
-fn agreed_of(raw: &Map<String, Value>) -> Result<Option<Vec<&str>>, Problem> {
-    let Some(value) = raw.get("agreed") else {
+/// A pairing request's `agreed` (SPEC.md § 5.10) or `agreed_services`
+/// (§ 5.12): a list of words, each once, `most` of them at most.
+fn words_of<'a>(
+    raw: &'a Map<String, Value>,
+    member: &str,
+    most: usize,
+    expected: &str,
+) -> Result<Option<Vec<&'a str>>, Problem> {
+    let Some(value) = raw.get(member) else {
         return Ok(None);
     };
     let words: Option<Vec<&str>> = value
         .as_array()
-        .filter(|list| list.len() <= 64)
+        .filter(|list| list.len() <= most)
         .and_then(|list| list.iter().map(Value::as_str).collect());
     let mut seen = std::collections::HashSet::new();
     words
         .filter(|words| words.iter().all(|w| WORD.is_match(w) && seen.insert(*w)))
         .map(Some)
-        .ok_or_else(|| Problem::bad_request("agreed is a list of sections and uses, each once."))
+        .ok_or_else(|| Problem::bad_request(expected))
 }
 
+/// A device's public key from a pairing request (SPEC.md § 5.4): its 32
+/// bytes; `None` when it is not a canonical Ed25519 key, or is one of small
+/// order (a forgery would verify for it).
 fn device_key(value: &Value) -> Option<Vec<u8>> {
     let object = value.as_object()?;
     if object.get("alg").and_then(Value::as_str) != Some("ed25519") {
@@ -369,6 +380,12 @@ fn pair_device(pairing: &PendingPairing) -> String {
         body.push_str(&format!(
             "<p>Its user agreed to share what this server requires: {}.</p>",
             html_escape(&pairing.agreed.join(", "))
+        ));
+    }
+    if !pairing.agreed_services.is_empty() {
+        body.push_str(&format!(
+            "<p>Its user agreed to the services this server requires: {}.</p>",
+            html_escape(&pairing.agreed_services.join(", "))
         ));
     }
     body
@@ -684,7 +701,18 @@ impl Server {
                 "This server binds every token to a device key: send one (key: {alg: ed25519, public_key}, SPEC.md § 5.4).",
             ));
         }
-        let agreed = agreed_of(&raw)?;
+        let agreed = words_of(
+            &raw,
+            "agreed",
+            64,
+            "agreed is a list of sections and uses, each once.",
+        )?;
+        let services = words_of(
+            &raw,
+            "agreed_services",
+            32,
+            "agreed_services is a list of services, each once.",
+        )?;
         let from = self.address_of(request).remote.map(limiter_key);
         let now = self.now();
         let mut table = gate.pairings.lock();
@@ -710,6 +738,21 @@ impl Server {
         let agreed: Vec<String> = required
             .into_iter()
             .filter(|c| said.contains(&c.as_str()))
+            .collect();
+        let said = services.unwrap_or_default();
+        let services = self.services_asked().0;
+        if services
+            .iter()
+            .any(|s| scopes.iter().any(|x| x == s) && !said.contains(&s.as_str()))
+        {
+            // Likewise before an invitation is spent (L-5.12-9).
+            return Err(self.agreement_required(
+                "This server only pairs a device whose user agreed to the services it requires.",
+            ));
+        }
+        let agreed_services: Vec<String> = services
+            .into_iter()
+            .filter(|s| said.contains(&s.as_str()))
             .collect();
         let mut invited: Option<super::admin::Redeemed> = None;
         let invitation = raw.get("invitation").filter(|v| !v.is_null());
@@ -807,6 +850,7 @@ impl Server {
             polled: None,
             app,
             agreed,
+            agreed_services,
             seen: false,
         };
         let waiting = matches!(entry.phase, Phase::Waiting).then(|| entry.view(now));

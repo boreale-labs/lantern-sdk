@@ -166,12 +166,13 @@ public sealed partial class LanternClient
         CancellationToken cancellationToken = default) =>
         SaveUploadCoreAsync(titleId, archive.ToArray(), meta ?? new SaveMeta(), platform, null, cancellationToken);
 
-    private Task<Save> SaveUploadCoreAsync(
+    private async Task<Save> SaveUploadCoreAsync(
         string titleId, byte[] archive, SaveMeta meta, string? platform, string? keyId, CancellationToken cancellationToken)
     {
         CheckId(titleId, "title_id");
         meta.Check();
         CheckSealable(meta, keyId);
+        await NeedsNewSavesAsync(cancellationToken).ConfigureAwait(false);
         var call = new Call("save upload", "/saves/" + Origins.Quote(titleId))
         {
             Method = "POST",
@@ -221,7 +222,28 @@ public sealed partial class LanternClient
             call.Headers.Add(("Lantern-Save-Sealed", meta.Sealed));
         }
 
-        return GetAsync(call, Save.FromJson, cancellationToken);
+        return await GetAsync(call, Save.FromJson, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Whether a save may be sent here (SPEC.md § 9.1): <c>false</c> where the server does not offer saves, and where it is
+    /// closed to new ones (<c>saves</c> is then still offered: those it has can be read and erased).
+    /// </summary>
+    public async Task<bool> SavesOpenAsync(CancellationToken cancellationToken = default) =>
+        await OffersAsync("saves", cancellationToken).ConfigureAwait(false) && Hello?.Limits?.SavesNew != false;
+
+    // Refuses, before it leaves, a save for a server closed to new ones (L-9.1-5).
+    private async Task NeedsNewSavesAsync(CancellationToken cancellationToken)
+    {
+        if (Hello is null)
+        {
+            await HandshakeAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        if (Hello?.Limits?.SavesNew == false)
+        {
+            throw new DocumentException("saves", "the server takes no more saves; those it has can be read and erased");
+        }
     }
 
     private static void CheckSealable(SaveMeta meta, string? keyId)
@@ -262,6 +284,7 @@ public sealed partial class LanternClient
         CheckId(titleId, "title_id");
         meta.Check();
         CheckSealable(meta, keyId);
+        await NeedsNewSavesAsync(cancellationToken).ConfigureAwait(false);
         var request = new UploadRequest
         {
             Schema = Documents.Schema,

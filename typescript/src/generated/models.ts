@@ -747,6 +747,7 @@ export interface AdminPairing {
   expires: string;
   app?: ClientApp;
   agreed?: string[];
+  agreed_services?: string[];
 }
 
 export function readAdminPairing(value: unknown, where = "AdminPairing"): AdminPairing {
@@ -760,6 +761,7 @@ export function readAdminPairing(value: unknown, where = "AdminPairing"): AdminP
   m.req(o, "expires", where, m.str);
   m.opt(o, "app", where, readClientApp);
   m.opt(o, "agreed", where, m.list(m.str));
+  m.opt(o, "agreed_services", where, m.list(m.str));
   return o as unknown as AdminPairing;
 }
 
@@ -1674,6 +1676,7 @@ export interface Limits {
   message_views?: boolean;
   app_backup_size?: number;
   app_backups_kept?: number;
+  saves_new?: boolean;
   app_backup_parts?: string;
   app_backups_new?: boolean;
   telemetry_size?: number;
@@ -1711,6 +1714,7 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "message_views", where, m.bool);
   m.opt(o, "app_backup_size", where, m.int);
   m.opt(o, "app_backups_kept", where, m.int);
+  m.opt(o, "saves_new", where, m.bool);
   m.opt(o, "app_backup_parts", where, m.str);
   m.opt(o, "app_backups_new", where, m.bool);
   m.opt(o, "telemetry_size", where, m.int);
@@ -1903,11 +1907,13 @@ export function readHandshakeOffline(value: unknown, where = "HandshakeOffline")
  */
 export interface Asks {
   telemetry?: TelemetryAsks;
+  services?: ServicesAsks;
 }
 
 export function readAsks(value: unknown, where = "Asks"): Asks {
   const o = m.obj(value, where);
   m.opt(o, "telemetry", where, readTelemetryAsks);
+  m.opt(o, "services", where, readServicesAsks);
   return o as unknown as Asks;
 }
 
@@ -1936,6 +1942,23 @@ export function readTelemetryAsks(value: unknown, where = "TelemetryAsks"): Tele
   m.opt(o, "rankings_accounts", where, m.int);
   m.opt(o, "held_from", where, m.str);
   return o as unknown as TelemetryAsks;
+}
+
+/**
+ * The services that a server requires and proposes (SPEC.md § 5.12), by their family's name.
+ *
+ * From common.json#/$defs/services_asks.
+ */
+export interface ServicesAsks {
+  required: string[];
+  proposed: string[];
+}
+
+export function readServicesAsks(value: unknown, where = "ServicesAsks"): ServicesAsks {
+  const o = m.obj(value, where);
+  m.req(o, "required", where, m.list(m.str));
+  m.req(o, "proposed", where, m.list(m.str));
+  return o as unknown as ServicesAsks;
 }
 
 /**
@@ -2773,6 +2796,7 @@ export interface PairingRequest {
   invitation?: string;
   app?: ClientApp;
   agreed?: string[];
+  agreed_services?: string[];
 }
 
 export function readPairingRequest(value: unknown, where = "PairingRequest"): PairingRequest {
@@ -2784,6 +2808,7 @@ export function readPairingRequest(value: unknown, where = "PairingRequest"): Pa
   m.opt(o, "invitation", where, m.str);
   m.opt(o, "app", where, readClientApp);
   m.opt(o, "agreed", where, m.list(m.str));
+  m.opt(o, "agreed_services", where, m.list(m.str));
   return o as unknown as PairingRequest;
 }
 

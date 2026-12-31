@@ -12,6 +12,13 @@ every caller in `asks`, before any token. A client then asks its user before it 
     if plan.pair:
         pairing = client.pair("Lea's Switch", ["library"], agreed=plan.agreed)
 
+A server may also require a **service** (§ 5.12), `app_backups` or `saves`: `services_plan()` says what to ask
+first, of the services the app offers, and `agreed_services` is what goes with the pairing:
+
+    services = services_plan_of(client.hello, offers=("saves",), answer=accepted)
+    if plan.pair and services.pair:
+        client.pair("Lea's Switch", scopes, agreed=plan.agreed, agreed_services=services.agreed_services)
+
 While the code is shown, `Pairing.progress` says the state in words and the seconds left (`pairing_state()` is the
 rule behind it).
 """
@@ -24,6 +31,11 @@ from dataclasses import dataclass
 from lantern._base import JSONObject, JSONValue
 from lantern._generated.models import Asks, Handshake
 from lantern.telemetry import SECTIONS, USES
+
+#: The services of SPEC.md § 5.12 that this version knows.
+SERVICES = ("app_backups", "saves", "telemetry", "messages")
+#: Those that may be required: telemetry says its own in `asks.telemetry`, and messages admit no level.
+SERVICES_REQUIRABLE = ("app_backups", "saves")
 
 #: The longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond it is not read.
 CODE_LIFE = 600
@@ -58,6 +70,8 @@ def read_asks(asks: Asks | Mapping[str, JSONValue] | None) -> AsksRead:
     proposed: tuple[str, ...] = ()
     older = False
     for member, said in doc.items():
+        if member == "services":  # read by services_plan() (§ 5.12)
+            continue
         wanted = said.get("required") if isinstance(said, dict) else None
         if member != "telemetry" or not isinstance(said, dict):
             older = older or bool(wanted)
@@ -160,6 +174,81 @@ def pairing_plan_of(hello: Handshake, reads: Collection[str], answer: Collection
     return pairing_plan(hello.asks, reads, answer)
 
 
+@dataclass(frozen=True, slots=True)
+class ServicesScreen:
+    """What a client asks before the code, where a service that its app offers is required (L-5.12-6): `required`,
+    the lines it marks, saying that to refuse one is not to use this server; `proposed`, those that may be shown as
+    made, saying that the server proposes them; `optional`, the others."""
+
+    required: tuple[str, ...]
+    proposed: tuple[str, ...]
+    optional: tuple[str, ...]
+
+    def to_json(self) -> JSONObject:
+        """As the specification's vectors write it (`vectors/asks.json`)."""
+        return {"required": [*self.required], "proposed": [*self.proposed], "optional": [*self.optional]}
+
+
+@dataclass(frozen=True, slots=True)
+class ServicesPlan:
+    """What a client does of `asks.services` before it asks for a code (L-5.12-6 to L-5.12-8): `screen`, what to ask
+    first, None where nothing its app offers is required; `pair`, whether it asks for a code now; `agreed_services`,
+    what it sends with the request, None for nothing; `why` it never will: `older` (the server requires a service
+    that this version does not know) or `refused` (its user refused a required one). A client asks for a code when
+    this plan and pairing_plan() both say so."""
+
+    screen: ServicesScreen | None
+    pair: bool
+    agreed_services: tuple[str, ...] | None = None
+    why: str | None = None
+
+
+def _services(asks: Asks | Mapping[str, JSONValue] | None) -> tuple[list[str], list[str]]:
+    """(required, proposed) of `asks.services`, as it is read: nothing where it is not one."""
+    if asks is None:
+        return [], []
+    doc: Mapping[str, JSONValue] = asks.to_json() if isinstance(asks, Asks) else asks
+    said = doc.get("services")
+    said = said if isinstance(said, dict) else {}
+    return _strings(said.get("required")), _strings(said.get("proposed"))
+
+
+def services_plan(
+    asks: Asks | Mapping[str, JSONValue] | None,
+    offers: Collection[str],
+    answer: Collection[str] | None = None,
+) -> ServicesPlan:
+    """The plan, from the handshake's `asks` (None: absent), the services its app offers (those it has and asks the
+    scope of), and its user's answer on the screen: the services they accepted, an empty collection when they
+    refused, None while they have not answered. A service in `proposed` that this version does not know is skipped;
+    one in `required`, or that admits no requirement, means an app older than the server (L-5.12-7).
+
+    Nothing is sent for `saves` or `app_backups` before an act of its user for this server, proposed or required
+    (L-5.12-3): that is the app's to hold, each service on its own (L-5.12-5)."""
+    required, proposed = _services(asks)
+    if any(s not in SERVICES_REQUIRABLE for s in required):
+        return ServicesPlan(None, False, None, "older")
+    needed = tuple(s for s in SERVICES_REQUIRABLE if s in required and s in offers)
+    if not needed:
+        return ServicesPlan(None, True)
+    mine = tuple(s for s in SERVICES_REQUIRABLE if s in offers)
+    screen = ServicesScreen(
+        required=needed,
+        proposed=tuple(s for s in mine if s in proposed and s not in needed),
+        optional=tuple(s for s in mine if s not in needed and s not in proposed),
+    )
+    if answer is None:
+        return ServicesPlan(screen, False)
+    if not set(needed) <= set(answer):
+        return ServicesPlan(screen, False, None, "refused")
+    return ServicesPlan(screen, True, needed)
+
+
+def services_plan_of(hello: Handshake, offers: Collection[str], answer: Collection[str] | None = None) -> ServicesPlan:
+    """`services_plan()` for the handshake a client read, with or without a token."""
+    return services_plan(hello.asks, offers, answer)
+
+
 def _days(value: JSONValue) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
@@ -204,12 +293,18 @@ def pairing_state(status: int, doc: JSONValue = None, left: int | None = None) -
 __all__ = [
     "CODE_LIFE",
     "PAIRING_STATES",
+    "SERVICES",
+    "SERVICES_REQUIRABLE",
     "AsksRead",
     "AsksScreen",
     "PairingPlan",
     "PairingProgress",
+    "ServicesPlan",
+    "ServicesScreen",
     "pairing_plan",
     "pairing_plan_of",
     "pairing_state",
     "read_asks",
+    "services_plan",
+    "services_plan_of",
 ]

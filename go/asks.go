@@ -23,8 +23,27 @@ import (
 //		pairing, err := c.Pair(ctx, "Lea's Switch", scopes, client.PairOptions{Agreed: plan.Agreed})
 //	}
 //
+// A server may also require a service (§ 5.12), `app_backups` or `saves`: PlanServices says what to ask first, of the
+// services the app offers, and AgreedServices is what goes with the pairing:
+//
+//	services := lantern.PlanServicesOf(hello, []string{"app_backups", "saves"})
+//	if services.Screen != nil {
+//		services = services.Answered(show(services.Screen))
+//	}
+//	if plan.Pair && services.Pair {
+//		pairing, err := c.Pair(ctx, "Lea's Switch", scopes,
+//			client.PairOptions{Agreed: plan.Agreed, AgreedServices: services.AgreedServices})
+//	}
+//
 // While the code is shown, the client's Pairing.Progress says the state in words and the seconds left
 // (ReadPairingState is the rule behind it). None of this does any input or output.
+
+// Services are the services of SPEC.md § 5.12 that this version knows, by their family's name.
+var Services = []string{"app_backups", "saves", "telemetry", "messages"}
+
+// ServicesRequirable are those that may be required: telemetry says its own in `asks.telemetry`, and messages admit
+// no level.
+var ServicesRequirable = []string{"app_backups", "saves"}
 
 // CodeLife is the longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond it is not read.
 const CodeLife = 600
@@ -197,6 +216,82 @@ func (p PairingPlan) Answered(accepted []string) PairingPlan {
 		}
 	}
 	return PairingPlan{Screen: p.Screen, Pair: true, Agreed: slices.Clone(p.Screen.Required)}
+}
+
+// ServicesScreen is what a client asks before the code, where a service that its app offers is required (L-5.12-6):
+// Required, the lines it marks, saying that to refuse one is not to use this server; Proposed, those that may be shown
+// as made, saying that the server proposes them; Optional, the others.
+type ServicesScreen struct {
+	Required, Proposed, Optional []string
+}
+
+// ServicesPlan is what a client does of `asks.services` before it asks for a code (L-5.12-6 to L-5.12-8): Screen,
+// what to ask first, nil where nothing its app offers is required; Pair, whether it asks for a code now;
+// AgreedServices, what it sends with the request (client.PairOptions.AgreedServices), nil for nothing; Why it never
+// will: "older" (the server requires a service that this version does not know) or "refused" (its user refused a
+// required one). A client asks for a code when this plan and PlanPairing's both say so.
+type ServicesPlan struct {
+	Screen         *ServicesScreen
+	Pair           bool
+	AgreedServices []string
+	Why            string
+}
+
+// PlanServices is the plan before its user answered, from the handshake's `asks` (nil: absent) and the services its
+// app offers: those it has and asks the scope of. A service in `proposed` that this version does not know is skipped;
+// one in `required`, or that admits no requirement, means an app older than the server (L-5.12-7).
+//
+// Nothing is sent for `saves` or `app_backups` before an act of its user for this server, proposed or required
+// (L-5.12-3): that is the app's to hold, each service on its own (L-5.12-5).
+func PlanServices(asks *Asks, offers []string) ServicesPlan {
+	if asks == nil || asks.Services == nil {
+		return ServicesPlan{Pair: true}
+	}
+	required, proposed := asks.Services.Required, asks.Services.Proposed
+	for _, name := range required {
+		if !slices.Contains(ServicesRequirable, name) {
+			return ServicesPlan{Why: "older"}
+		}
+	}
+	screen := &ServicesScreen{Required: []string{}, Proposed: []string{}, Optional: []string{}}
+	for _, name := range ServicesRequirable {
+		switch {
+		case !slices.Contains(offers, name):
+		case slices.Contains(required, name):
+			screen.Required = append(screen.Required, name)
+		case slices.Contains(proposed, name):
+			screen.Proposed = append(screen.Proposed, name)
+		default:
+			screen.Optional = append(screen.Optional, name)
+		}
+	}
+	if len(screen.Required) == 0 {
+		return ServicesPlan{Pair: true}
+	}
+	return ServicesPlan{Screen: screen}
+}
+
+// PlanServicesOf is PlanServices for the handshake a client read, with or without a token.
+func PlanServicesOf(hello *Handshake, offers []string) ServicesPlan {
+	if hello == nil {
+		return PlanServices(nil, offers)
+	}
+	return PlanServices(hello.Asks, offers)
+}
+
+// Answered is the plan once its user answered on the Screen: accepted are the services they accepted, none when they
+// refused. With every required one accepted, the client asks for a code and sends AgreedServices; otherwise it asks
+// for none (L-5.12-13). A plan without a Screen is unchanged.
+func (p ServicesPlan) Answered(accepted []string) ServicesPlan {
+	if p.Screen == nil {
+		return p
+	}
+	for _, name := range p.Screen.Required {
+		if !slices.Contains(accepted, name) {
+			return ServicesPlan{Screen: p.Screen, Why: "refused"}
+		}
+	}
+	return ServicesPlan{Screen: p.Screen, Pair: true, AgreedServices: slices.Clone(p.Screen.Required)}
 }
 
 // PairingProgress is what a client shows while a device pairs (L-5.2-21): State, one of PairingStates, to say in

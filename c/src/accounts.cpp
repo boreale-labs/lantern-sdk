@@ -244,11 +244,12 @@ struct PairingView
                 info.state = LANTERN_PAIRING_REFUSED;
                 break;
         }
-        info.agreed        = { bits_of(pairing.agreed.sections), bits_of(pairing.agreed.uses) };
-        info.user          = pairing.user.c_str();
-        info.granted       = granted.data();
-        info.granted_count = granted.size();
-        info.token         = pairing.token.c_str();
+        info.agreed          = { bits_of(pairing.agreed.sections), bits_of(pairing.agreed.uses) };
+        info.agreed_services = bits_of(pairing.agreed_services);
+        info.user            = pairing.user.c_str();
+        info.granted         = granted.data();
+        info.granted_count   = granted.size();
+        info.token           = pairing.token.c_str();
         if (pairing.token_lifetime)
         {
             info.has_token_lifetime = true;
@@ -816,7 +817,13 @@ LANTERN_API lantern_status lantern_pairing_sink_add(
     const auto agreed_uses     = uses_of(given.agreed.uses);
     if (!agreed_sections || !agreed_uses)
         return LANTERN_ERROR_USAGE;
-    out.agreed = { *agreed_sections, *agreed_uses };
+    out.agreed                 = { *agreed_sections, *agreed_uses };
+    const auto agreed_services = given.agreed_services <= UINT32_MAX
+        ? services_of(static_cast<std::uint32_t>(given.agreed_services))
+        : std::nullopt;
+    if (!agreed_services)
+        return LANTERN_ERROR_USAGE;
+    out.agreed_services = *agreed_services;
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }

@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 65).
+specification's **draft 0.11** (C API version 66).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -815,6 +815,27 @@ its user asks; the backup sent after a choice names the heads shown in `parents`
 app's that sets `lantern_save_callbacks.keeps_lineage` keeps `lantern_stored_save`'s new members, `device_id`
 among them, and the server then says `limits.save_lineage` and never drops a head nor a device's newest backup.
 One that does not works as before.
+
+Version 66 of the API added to version 65 the services a server requires and proposes (SPEC.md § 5.12) and saves
+closed to new ones (§ 9.1). On a client: `lantern_client_plan_services()`, asked beside `lantern_client_plan_pairing()`
+before a code, `lantern_pairing_options.agreed_services` and `lantern_client_saves_open()`. A required service is asked
+at pairing alone, and nothing is sent for `saves` or `app_backups` before an act of the user for that server. On a
+server: `lantern_server_options.saves_closed`, `app_backups_level` and `saves_level`
+(`LANTERN_SERVICE_LEVEL_OPTIONAL`, `_PROPOSED`, `_REQUIRED`), `lantern_server_set_saves_new()`,
+`lantern_server_set_service_levels()`, `lantern_waiting_pairing_get_agreed_services()` for the approval page and
+`lantern_pairing_info.agreed_services`, which an account store keeps.
+
+```c
+lantern_services_plan services = LANTERN_INIT(lantern_services_plan);
+const uint32_t offers = LANTERN_SERVICE_SAVES | LANTERN_SERVICE_APP_BACKUPS;
+lantern_client_plan_services(client, offers, NULL, &services, &error);
+if (services.has_screen) {
+    uint32_t accepted = ask(&services); /* 0: refused */
+    lantern_client_plan_services(client, offers, &accepted, &services, &error);
+}
+if (services.pair) /* and lantern_pairing_plan.pair */
+    options.agreed_services = services.agreed_services;
+```
 
 Version 65 added to version 64 the copy a backup is (SPEC.md § 9.6): `copy`, `has_copy_parents`, `copy_parents` and
 `copy_parent_count` of `lantern_save_block_info`. `copy` is 32 lower-case hex digits drawn at random when the copy is

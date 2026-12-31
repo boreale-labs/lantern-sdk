@@ -123,7 +123,8 @@ export class AgreementRequired extends Forbidden {
 /**
  * No code was asked for, and nothing was sent (L-5.10-70, L-5.10-71): the server requires choices that its user did
  * not agree to (`why` is `refused`: ask them first, `asks.pairingPlan()`), or one that this version does not know
- * (`older`: say that the app is older than what this server asks).
+ * (`older`: say that the app is older than what this server asks). Likewise for a required service (§ 5.12,
+ * `asks.servicesPlan()`).
  */
 export class NotAgreed extends LanternError {
   override name = "NotAgreed";

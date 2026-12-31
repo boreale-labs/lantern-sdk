@@ -563,3 +563,158 @@ TEST_CASE("asks client: a poll says where the pairing stands and the time left")
         CHECK(pairing->left().has_value());
     }
 }
+
+namespace
+{
+
+Services services_of(const json::Value& words)
+{
+    Services out;
+    for (const json::Value& word : words.items())
+    {
+        // A later version's service is offered by no app of this one
+        if (const auto service = find_service(word.text()))
+            out.insert(*service);
+    }
+    return out;
+}
+
+const std::string serving
+    = hello(R"(,"asks":{"services":{"required":["app_backups"],"proposed":["saves"]}})");
+
+} // namespace
+
+// L-5.12-6 to L-5.12-8, L-5.12-13
+TEST_CASE("asks: what a client does of the services before it asks for a code, by the vectors")
+{
+    const json::Document file = vectors();
+    for (const json::Value& item : file.root().find("services")->items())
+    {
+        CAPTURE(std::string(item.find("name")->text()));
+        const std::optional<ServerAsks> asks = asks_of(*item.find("asks"));
+        const json::Value& answered          = *item.find("answer");
+        const std::optional<Services> answer
+            = answered.kind() == json::Kind::null ? std::nullopt : std::optional(services_of(answered));
+        const ServicesPlan plan
+            = plan_services(asks ? &*asks : nullptr, services_of(*item.find("offers")), answer);
+
+        CHECK(plan.pair == item.find("pair")->boolean());
+        const json::Value& agreed = *item.find("agreed_services");
+        CHECK(plan.agreed_services
+            == (agreed.kind() == json::Kind::null ? std::nullopt : std::optional(services_of(agreed))));
+        const json::Value& why = *item.find("why");
+        CHECK(plan.why
+            == (why.kind() == json::Kind::null ? PairingRefusal::none
+                    : why.text() == "older"    ? PairingRefusal::older
+                                               : PairingRefusal::refused));
+        const json::Value& screen = *item.find("screen");
+        REQUIRE(plan.screen.has_value() == (screen.kind() != json::Kind::null));
+        if (!plan.screen)
+            continue;
+        CHECK(plan.screen->required == services_of(*screen.find("required")));
+        CHECK(plan.screen->proposed == services_of(*screen.find("proposed")));
+        CHECK(plan.screen->optional == services_of(*screen.find("optional")));
+    }
+}
+
+// L-5.10-71: `services` is a member this version reads, and telemetry's plan goes on
+TEST_CASE("asks: services are not a member of a later version")
+{
+    Setup s(serving);
+    const AsksRead read = read_asks(s.client->asks());
+    CHECK_FALSE(read.older);
+    CHECK(read.required.empty());
+    const auto plan = s.client->plan_pairing({ Part::system });
+    REQUIRE(plan);
+    CHECK(plan->pair);
+}
+
+// L-5.12-6 to L-5.12-8, L-5.12-13
+TEST_CASE("asks client: a required service is agreed to before a code, and only it is sent")
+{
+    Setup s(serving);
+    static constexpr std::array<std::string_view, 3> scopes { "library", "app_backups", "saves" };
+    PairingOptions options;
+    options.device   = "Lea's Switch";
+    options.scopes   = scopes;
+    options.bind_key = false;
+
+    const Services offers { Service::app_backups, Service::saves };
+    auto plan = s.client->plan_services(offers);
+    REQUIRE(plan);
+    REQUIRE(plan->screen);
+    CHECK_FALSE(plan->pair);
+
+    auto none = s.client->start_pairing(options);
+    REQUIRE_FALSE(none);
+    CHECK(none.error().reason() == Reason::agreement_needed);
+    options.agreed_services = Services { Service::saves };
+    CHECK_FALSE(s.client->start_pairing(options));
+    CHECK(s.transport.requests.empty());
+
+    plan = s.client->plan_services(offers, offers);
+    REQUIRE(plan);
+    REQUIRE(plan->pair);
+    options.agreed_services = offers; // more than required: only that is sent
+    REQUIRE(s.client->start_pairing(options));
+    REQUIRE(s.transport.requests.size() == 1);
+    const json::Document sent = parsed(s.transport.requests.front().body);
+    REQUIRE(sent.root().find("agreed_services") != nullptr);
+    CHECK(text_of(*sent.root().find("agreed_services")) == R"(["app_backups"])");
+
+    // Its scope is not asked: nothing to agree to, nothing sent
+    static constexpr std::array<std::string_view, 1> library { "library" };
+    options.scopes = library;
+    REQUIRE(s.client->start_pairing(options));
+    CHECK(parsed(s.transport.requests.back().body).root().find("agreed_services") == nullptr);
+}
+
+// L-5.12-8
+TEST_CASE("asks client: `agreed_services` goes to no server that requires none")
+{
+    Setup s(hello(R"(,"asks":{"services":{"required":[],"proposed":["saves"]}})"));
+    static constexpr std::array<std::string_view, 2> scopes { "library", "saves" };
+    PairingOptions options;
+    options.device          = "Lea's Switch";
+    options.scopes          = scopes;
+    options.bind_key        = false;
+    options.agreed_services = Services { Service::saves };
+    REQUIRE(s.client->start_pairing(options));
+    CHECK(parsed(s.transport.requests.back().body).root().find("agreed_services") == nullptr);
+}
+
+// L-5.12-7
+TEST_CASE("asks client: a required service of a later version is not paired with")
+{
+    Setup s(hello(R"(,"asks":{"services":{"required":["wishes"],"proposed":[]}})"));
+    const auto refused = s.pair();
+    REQUIRE_FALSE(refused);
+    CHECK(refused.error().category() == Category::unsupported);
+    CHECK(refused.error().reason() == Reason::asks_older);
+    CHECK(s.transport.requests.empty());
+}
+
+// L-9.1-5
+TEST_CASE("asks client: no save is sent to a server closed to new ones")
+{
+    std::string closed = serving;
+    closed.replace(closed.find(R"("saves":0)"), 9, R"("saves":1)");
+    closed.pop_back();
+    closed += R"(,"limits":{"page_size":100,"saves_new":false}})";
+    Setup s(closed);
+    REQUIRE(s.client->set_bearer_token("made-up-token"));
+    CHECK(s.client->offers(Family::saves) == 1);
+    CHECK_FALSE(s.client->saves_open());
+
+    static constexpr std::string_view title = "0100000000010000";
+    const std::array<std::byte, 4> archive {};
+    const auto sent = s.client->upload_save(title, archive, {});
+    REQUIRE_FALSE(sent);
+    CHECK(sent.error().category() == Category::unsupported);
+    UploadRequest request;
+    request.size      = 4;
+    const auto opened = s.client->open_upload(title, request);
+    REQUIRE_FALSE(opened);
+    CHECK(opened.error().category() == Category::unsupported);
+    CHECK(s.transport.requests.empty());
+}

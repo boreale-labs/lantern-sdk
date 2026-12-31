@@ -615,15 +615,16 @@ func (m AdminPairings) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From common.json#/$defs/admin_pairing.
 type AdminPairing struct {
-	ID      string     `json:"id" lantern:"required"`
-	Code    string     `json:"code" lantern:"required"`
-	Device  string     `json:"device" lantern:"required"`
-	Scopes  []string   `json:"scopes" lantern:"required"`
-	Key     *string    `json:"key"`
-	Created *string    `json:"created"`
-	Expires string     `json:"expires" lantern:"required"`
-	App     *ClientApp `json:"app"`
-	Agreed  []string   `json:"agreed"`
+	ID             string     `json:"id" lantern:"required"`
+	Code           string     `json:"code" lantern:"required"`
+	Device         string     `json:"device" lantern:"required"`
+	Scopes         []string   `json:"scopes" lantern:"required"`
+	Key            *string    `json:"key"`
+	Created        *string    `json:"created"`
+	Expires        string     `json:"expires" lantern:"required"`
+	App            *ClientApp `json:"app"`
+	Agreed         []string   `json:"agreed"`
+	AgreedServices []string   `json:"agreed_services"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1380,6 +1381,7 @@ type Limits struct {
 	MessageViews         *bool    `json:"message_views"`
 	AppBackupSize        *int64   `json:"app_backup_size"`
 	AppBackupsKept       *int64   `json:"app_backups_kept"`
+	SavesNew             *bool    `json:"saves_new"`
 	AppBackupParts       *string  `json:"app_backup_parts"`
 	AppBackupsNew        *bool    `json:"app_backups_new"`
 	TelemetrySize        *int64   `json:"telemetry_size"`
@@ -1558,6 +1560,7 @@ func (m HandshakeOffline) MarshalJSON() ([]byte, error) { return model.Encode(m)
 // From common.json#/$defs/asks.
 type Asks struct {
 	Telemetry *TelemetryAsks `json:"telemetry"`
+	Services  *ServicesAsks  `json:"services"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1588,6 +1591,22 @@ func (m *TelemetryAsks) UnmarshalJSON(data []byte) error { return model.Decode(d
 
 // MarshalJSON writes TelemetryAsks with the fields it kept.
 func (m TelemetryAsks) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// ServicesAsks is the services that a server requires and proposes (SPEC.md § 5.12), by their family's name.
+//
+// From common.json#/$defs/services_asks.
+type ServicesAsks struct {
+	Required []string `json:"required" lantern:"required"`
+	Proposed []string `json:"proposed" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads ServicesAsks, keeping the fields it does not know.
+func (m *ServicesAsks) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes ServicesAsks with the fields it kept.
+func (m ServicesAsks) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
 // Homebrew is A homebrew (SPEC.md § 8.1).
 //
@@ -2312,13 +2331,14 @@ func (m PairingCode) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 //
 // From pairing-request.
 type PairingRequest struct {
-	Schema     int64      `json:"schema" lantern:"required"`
-	Device     string     `json:"device" lantern:"required"`
-	Scopes     []string   `json:"scopes" lantern:"required"`
-	Key        *DeviceKey `json:"key"`
-	Invitation *string    `json:"invitation"`
-	App        *ClientApp `json:"app"`
-	Agreed     []string   `json:"agreed"`
+	Schema         int64      `json:"schema" lantern:"required"`
+	Device         string     `json:"device" lantern:"required"`
+	Scopes         []string   `json:"scopes" lantern:"required"`
+	Key            *DeviceKey `json:"key"`
+	Invitation     *string    `json:"invitation"`
+	App            *ClientApp `json:"app"`
+	Agreed         []string   `json:"agreed"`
+	AgreedServices []string   `json:"agreed_services"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }

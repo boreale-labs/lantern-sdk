@@ -128,6 +128,9 @@ class LanternApp(
       `save_limits`; a LineageSaveStore, as both are, also keeps what each backup was made from (§ 9.6);
       `encrypted_saves`: keep backups encrypted on the device
       as they come (§ 9.4), which the server never decrypts.
+      `saves_new=False` takes no new save and keeps those there are (§ 9.1).
+    - `services`: what the owner requires or proposes of `app_backups` and `saves` (SPEC.md § 5.12), as
+      {"saves": "proposed"}: said in the handshake's `asks`, and a required one is agreed to at pairing.
     - `requests`: a RequestStore (MemoryRequests), which offers requests
       (SPEC.md § 11) to the accounts with the scope requests;
       `answer_request()` decides one, `answer_requests()` many at once: done or declined.

@@ -472,6 +472,18 @@ Answer pairings_route(const ServerState& state, const ServerRequest& request)
             w.string(detail::utc_text(entry.created, state.allocator));
             w.key("expires");
             w.string(detail::utc_text(entry.expires, state.allocator));
+            // The required services that the device's user agreed to (§ 5.12)
+            if (!entry.agreed_services.empty())
+            {
+                w.key("agreed_services");
+                w.begin_array();
+                for (const Service service : all_services)
+                {
+                    if (entry.agreed_services.contains(service))
+                        w.string(service_word(service));
+                }
+                w.end_array();
+            }
             // What the device's user agreed to of what the server requires (§ 5.10)
             if (!entry.agreed.empty())
             {

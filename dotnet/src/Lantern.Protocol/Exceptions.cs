@@ -150,9 +150,10 @@ public sealed class ConsentRequiredException : LanternException
 }
 
 /// <summary>
-/// No code was asked for, and nothing was sent (SPEC.md § 5.10, L-5.10-70, L-5.10-71): the server requires choices that its
-/// user did not agree to (ask them first, <see cref="AsksRules.Plan(Asks?, IEnumerable{string}, IEnumerable{string}?)"/>),
-/// or one that this version does not know (say that the app is older than what this server asks).
+/// No code was asked for, and nothing was sent (SPEC.md § 5.10, § 5.12): the server requires choices or services that its
+/// user did not agree to (ask them first, <see cref="AsksRules.Plan(Asks?, IEnumerable{string}, IEnumerable{string}?)"/> and
+/// <see cref="AsksRules.PlanServices(Asks?, IEnumerable{string}, IEnumerable{string}?)"/>), or one that this version does not
+/// know (say that the app is older than what this server asks).
 /// </summary>
 public sealed class NotAgreedException : LanternException
 {

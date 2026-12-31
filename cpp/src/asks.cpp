@@ -128,6 +128,79 @@ PairingPlan plan_pairing(
     return plan;
 }
 
+std::string_view service_word(Service service) noexcept
+{
+    switch (service)
+    {
+        case Service::app_backups:
+            return "app_backups";
+        case Service::saves:
+            return "saves";
+        case Service::telemetry:
+            return "telemetry";
+        case Service::messages:
+            return "messages";
+    }
+    return {};
+}
+
+std::optional<Service> find_service(std::string_view word) noexcept
+{
+    for (const Service service : all_services)
+    {
+        if (word == service_word(service))
+            return service;
+    }
+    return std::nullopt;
+}
+
+ServicesPlan plan_services(const ServerAsks* asks, Services offers, const std::optional<Services>& answer)
+{
+    ServicesPlan plan;
+    Services required;
+    Services proposed;
+    if (asks != nullptr && asks->services)
+    {
+        for (const String& word : asks->services->required)
+        {
+            const auto service = find_service(word);
+            if (!service || !requirable_services.contains(*service))
+            {
+                plan.why = PairingRefusal::older;
+                return plan;
+            }
+            required.insert(*service);
+        }
+        for (const String& word : asks->services->proposed)
+        {
+            if (const auto service = find_service(word))
+                proposed.insert(*service);
+        }
+    }
+    const Services needed = required.common(offers);
+    if (needed.empty())
+    {
+        plan.pair = true;
+        return plan;
+    }
+    const Services mine = offers.common(requirable_services);
+    ServicesScreen screen;
+    screen.required = needed;
+    screen.proposed = mine.common(proposed).without(needed);
+    screen.optional = mine.without(needed).without(proposed);
+    plan.screen     = screen;
+    if (!answer)
+        return plan;
+    if (!answer->includes(needed))
+    {
+        plan.why = PairingRefusal::refused;
+        return plan;
+    }
+    plan.pair            = true;
+    plan.agreed_services = needed;
+    return plan;
+}
+
 PairingStanding pairing_standing(
     std::uint16_t status, std::string_view body, std::optional<std::uint32_t> counted)
 {

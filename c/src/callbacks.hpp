@@ -801,6 +801,9 @@ struct MessageJson
 [[nodiscard]] std::uint32_t bits_of(lantern::TelemetryUses uses) noexcept;
 [[nodiscard]] std::optional<lantern::TelemetrySections> sections_of(std::uint32_t bits) noexcept;
 [[nodiscard]] std::optional<lantern::TelemetryUses> uses_of(std::uint32_t bits) noexcept;
+// The services of § 5.12, as bits of LANTERN_SERVICE_*, the same way.
+[[nodiscard]] std::uint32_t bits_of(lantern::Services services) noexcept;
+[[nodiscard]] std::optional<lantern::Services> services_of(std::uint32_t bits) noexcept;
 // The lists of games, as bits, the same way.
 [[nodiscard]] std::uint32_t bits_of(lantern::Rankings rankings) noexcept;
 [[nodiscard]] std::optional<lantern::Rankings> rankings_of(std::uint32_t bits) noexcept;

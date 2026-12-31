@@ -190,6 +190,27 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     the code's own `expires`. At the end (`over`), stop, say which end it was
     and offer a new code: ask for none without that press. `pairingState` is
     the rule behind it, for a client that polls by itself.
+- **Services** (SPEC.md § 5.12): a server may propose or require
+  `app_backups` or `saves`, in `asks.services`. Before it asks for a code, a
+  client asks its user about the required ones that its app offers, and sends
+  what they accepted in `agreedServices`, beside `agreed`:
+
+  ```dart
+  final services = servicesPlanOf(hello, ['app_backups', 'saves'], accepted);
+  if (services.why != null) {
+    say('Pair without this server, or update the app.'); // no code is asked for
+  } else if (services.pair) {
+    await client.pair("Lea's console", scopes,
+        agreed: plan.agreed, agreedServices: services.agreedServices);
+  }
+  ```
+
+  `pair` throws a `NotAgreedException`, and sends nothing, where a required
+  service whose scope it asks is not in `agreedServices`. A requirement is for
+  pairing alone: nothing holds a paired device. Send nothing for `saves` or
+  `app_backups` before an act of the user for this server, proposed or
+  required. No save is sent to a server closed to new ones
+  (`client.savesOpen()`, `limits.saves_new`).
 - **Homebrew** (SPEC.md § 8): `homebrewList`, `homebrewEntry`,
   `homebrewUpdates`, `downloadPackage`. Before it installs anything, a client
   asks `checkPackage` (the manifest follows § 8.2 and is the one
@@ -797,6 +818,18 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `required`) asks what each backup holds, and `setAppBackupParts` changes it
   while the server runs; without it, the server takes none of it and erases what
   its store kept, at start too. A store of your own now has `forgetParts()`.
+
+  `ServerOptions.services` says what the owner proposes or requires of
+  `app_backups` and `saves` (§ 5.12), `{'saves': ServiceLevel.proposed}`, each
+  optional by default; `LanternServer.services` changes it while the server
+  runs. It is said to every caller in the handshake's `asks`, only for a
+  service that is offered and takes new ones. A pairing that asks the scope of
+  a required service without naming it in `agreed_services` gets `403`
+  `agreement_required`, an invitation's too, which is not spent;
+  `PendingPairing.agreedServices` is for your approval page, and
+  `/v1/admin/pairings` lists it. A paired device is never held for a service.
+  `SaveOptions(savesNew: false)`, or `LanternServer.savesNew`, takes no new
+  save and still lists, gives and erases those kept (§ 9.1).
 
   Given a `TelemetryStore` (`ServerOptions.telemetry`, `MemoryTelemetry`), it
   keeps the consoles' `telemetry` (§ 5.10) for the accounts that agreed. It is

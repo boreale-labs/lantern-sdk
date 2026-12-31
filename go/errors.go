@@ -251,8 +251,8 @@ func header(h map[string]string, name string) string {
 
 // NotAgreedError says that no code was asked for, and that nothing was sent (L-5.10-70, L-5.10-71): the server
 // requires choices that its user did not agree to (Why is "refused": ask them first, PlanPairing), or one that this
-// version does not know ("older": say that the app is older than what this server asks). errors.Is(err, ErrNotAgreed)
-// tells.
+// version does not know ("older": say that the app is older than what this server asks). The same goes for a service
+// that the server requires (SPEC.md § 5.12, PlanServices). errors.Is(err, ErrNotAgreed) tells.
 type NotAgreedError struct {
 	Why string
 }

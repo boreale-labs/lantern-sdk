@@ -315,6 +315,10 @@ private final class Memory {
 }
 
 extension Client {
+    /// Whether the server takes new saves (SPEC.md 9.1): false where it offers none, and where it is closed to
+    /// new ones, those it has being still listed, given and erased. `uploadSave()` then sends nothing.
+    public var savesOpen: Bool { lantern_client_saves_open(client) }
+
     /// The account's backups of a title, or of all of them, the newest first; nil for a document of a newer
     /// schema.
     public func saves(titleId: String? = nil) throws -> [Save]? {

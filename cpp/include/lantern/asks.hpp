@@ -1,4 +1,4 @@
-// What a server asks for (SPEC.md § 5.10), and where a pairing stands
+// What a server asks for (SPEC.md § 5.10, § 5.12), and where a pairing stands
 // (§ 5.2): the rules, without input or output.
 //
 // A server's owner may propose a choice of telemetry, a section or a use,
@@ -29,8 +29,25 @@
 // Once paired, the app asks its plan for telemetry as before
 // (telemetry.hpp): TelemetryPlan::answered() takes what its user accepted on
 // that screen, and the first document leaves at once.
+//
+// A server may also require a **service** (§ 5.12), `app_backups` or `saves`.
+// plan_services() says what to ask first of those the app offers, and what
+// goes with the pairing; a client asks for its code when both plans say so:
+//
+//     const lantern::Services offers { lantern::Service::saves };
+//     auto services = client.plan_services(offers);
+//     if (services->screen)
+//         services = client.plan_services(offers, ask(*services->screen));  // what they accepted
+//     if (!services->pair)                             // refused, or older: ask for no code
+//         return;
+//     options.agreed_services = services->agreed_services;
+//
+// A requirement is for pairing alone: nothing holds a paired device. Nothing
+// is sent for `saves` or `app_backups` before an act of the user for this
+// server, proposed or required (L-5.12-3), each service on its own.
 #pragma once
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -133,6 +150,65 @@ struct PairingPlan
 // screen: the choices they accepted, empty when they refused, nothing while they have not answered.
 [[nodiscard]] PairingPlan plan_pairing(const ServerAsks* asks, TelemetrySections reads,
     const std::optional<TelemetryChoices>& answer = std::nullopt);
+
+// The services of § 5.12 that this library knows.
+enum class Service : std::uint8_t
+{
+    app_backups,
+    saves,
+    telemetry, // says what it asks in `asks.telemetry`: never named in `asks.services`
+    messages, // admits no level
+};
+
+inline constexpr std::array all_services { Service::app_backups, Service::saves, Service::telemetry,
+    Service::messages };
+
+// The word a document has for it, the family's and the scope's name, and back; nothing for a word this
+// library does not know.
+[[nodiscard]] std::string_view service_word(Service service) noexcept;
+[[nodiscard]] std::optional<Service> find_service(std::string_view word) noexcept;
+
+// Some of them; walk all_services and ask contains().
+using Services = TelemetrySet<Service>;
+
+// Those that may be required or proposed by `asks.services`.
+inline constexpr Services requirable_services { Service::app_backups, Service::saves };
+
+// What a client asks before the code, where a service that its app offers is required (L-5.12-6).
+struct ServicesScreen
+{
+    // Marked as required by this server: to refuse one is not to use this server.
+    Services required;
+    // May be shown as made, saying that the server proposes them.
+    Services proposed;
+    // The others, not made.
+    Services optional;
+
+    friend bool operator==(const ServicesScreen&, const ServicesScreen&) = default;
+};
+
+// What a client does of `asks.services` before it asks for a code (L-5.12-6 to L-5.12-8, L-5.12-13).
+struct ServicesPlan
+{
+    // What to ask first; nothing where nothing the app offers is required.
+    std::optional<ServicesScreen> screen;
+    // Whether it asks for a code now.
+    bool pair = false;
+    // What goes in the pairing request's `agreed_services` (PairingOptions::agreed_services): the required
+    // services. Nothing where nothing is sent.
+    std::optional<Services> agreed_services;
+    // `older`: the server requires a service this library does not know, or one that admits no requirement
+    // (L-5.12-7); `refused`: its user refused a required one.
+    PairingRefusal why = PairingRefusal::none;
+
+    friend bool operator==(const ServicesPlan&, const ServicesPlan&) = default;
+};
+
+// From the handshake's `asks` (null: absent), the services the app offers (those it has and asks the scope
+// of), and its user's answer on the screen: the services they accepted, empty when they refused, nothing
+// while they have not answered. A proposed service this library does not know is skipped.
+[[nodiscard]] ServicesPlan plan_services(
+    const ServerAsks* asks, Services offers, const std::optional<Services>& answer = std::nullopt);
 
 // Where a pairing stands while a device shows its code (L-5.2-19 to L-5.2-21).
 enum class PairingStage : std::uint8_t

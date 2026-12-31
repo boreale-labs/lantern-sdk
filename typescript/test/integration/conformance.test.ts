@@ -579,6 +579,26 @@ describe("the conformance suite against a server that requires a choice of telem
   });
 });
 
+describe("the conformance suite against a server that requires services", () => {
+  test("the suite says agreed_services in its own pairings, and nothing fails (L-5.12-1, L-5.12-9)", async () => {
+    const app = await makeLantern({ services: { app_backups: "required", saves: "proposed" } });
+    const served = await listen(app);
+    let code: number;
+    let report: string;
+    try {
+      ({ code, report } = await suite(served.url, true));
+    } finally {
+      app.shutdown(1);
+      await served.close();
+    }
+    const status = new Map([...report.matchAll(/^(PASS|FAIL|WARN|SKIP)\s+§ \S+\s+(\S+)/gm)].map((m) => [m[2], m[1]]));
+    assert.equal(code, 0, report);
+    assert.equal([...status.values()].includes("FAIL"), false, report);
+    for (const check of ["handshake.asks", "pairing.agreement"])
+      assert.equal(status.get(check), "PASS", `${check}\n${report}`);
+  });
+});
+
 describe("the conformance suite against the demo, the apps' own backups closed or off", () => {
   for (const appBackupsMode of ["closed", "off"] as const)
     test(`${appBackupsMode} (L-9.5-1, L-9.5-22)`, async () => {

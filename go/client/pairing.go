@@ -123,6 +123,23 @@ type PairOptions struct {
 	// server; Pair gives a *lantern.NotAgreedError, and sends nothing, when a required use is not in it, or when
 	// the server requires a choice that this version does not know.
 	Agreed []string
+	// AgreedServices: where the server requires a service whose scope is asked for (SPEC.md § 5.12), those that its
+	// user accepted, lantern.ServicesPlan.AgreedServices. Only the required ones are sent; Pair gives a
+	// *lantern.NotAgreedError, and sends nothing, when one is not in it, or when the server requires a service that
+	// this version does not know.
+	AgreedServices []string
+}
+
+// agreedServicesFor is what a pairing request says in `agreed_services`: nothing to a server that requires no
+// service of those asked for (L-5.12-8), the required ones its user agreed to otherwise. A *lantern.NotAgreedError,
+// before anything is sent, where the server requires a service that this version does not know (L-5.12-7), or one
+// that agreed lacks (L-5.12-13).
+func agreedServicesFor(hello *lantern.Handshake, scopes, agreed []string) ([]string, error) {
+	plan := lantern.PlanServicesOf(hello, scopes).Answered(agreed)
+	if plan.Why != "" {
+		return nil, &lantern.NotAgreedError{Why: plan.Why}
+	}
+	return plan.AgreedServices, nil
 }
 
 // agreedFor is what a pairing request says in `agreed`, by the handshake's `asks`: nothing to a server that requires
@@ -175,6 +192,10 @@ func (c *Client) Pair(ctx context.Context, device string, scopes []string, opts 
 	if err != nil {
 		return nil, err
 	}
+	services, err := agreedServicesFor(c.Hello(), scopes, opts.AgreedServices)
+	if err != nil {
+		return nil, err
+	}
 	key := opts.Key
 	if key == nil && !opts.Bearer {
 		var err error
@@ -182,7 +203,8 @@ func (c *Client) Pair(ctx context.Context, device string, scopes []string, opts 
 			return nil, err
 		}
 	}
-	doc := lantern.PairingRequest{Schema: lantern.Schema, Device: device, Scopes: dedupe(scopes), App: opts.App, Agreed: agreed}
+	doc := lantern.PairingRequest{Schema: lantern.Schema, Device: device, Scopes: dedupe(scopes), App: opts.App, Agreed: agreed,
+		AgreedServices: services}
 	if key != nil {
 		doc.Key = key.Document()
 	}

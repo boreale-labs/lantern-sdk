@@ -34,6 +34,7 @@ typedef struct lantern_handshake_telemetry lantern_handshake_telemetry;
 typedef struct lantern_maintenance lantern_maintenance;
 typedef struct lantern_handshake_offline lantern_handshake_offline;
 typedef struct lantern_handshake_asks_telemetry lantern_handshake_asks_telemetry;
+typedef struct lantern_handshake_asks_services lantern_handshake_asks_services;
 typedef struct lantern_handshake_asks lantern_handshake_asks;
 typedef struct lantern_handshake lantern_handshake;
 typedef struct lantern_discovery_reply lantern_discovery_reply;
@@ -236,6 +237,7 @@ LANTERN_API bool lantern_handshake_limits_get_message_image(const lantern_handsh
 LANTERN_API bool lantern_handshake_limits_get_message_views(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backup_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_limits_get_saves_new(const lantern_handshake_limits* value, bool* out);
 LANTERN_API lantern_str lantern_handshake_limits_get_app_backup_parts(const lantern_handshake_limits* value);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out);
@@ -308,8 +310,15 @@ LANTERN_API bool lantern_handshake_asks_telemetry_get_history_days(const lantern
 LANTERN_API bool lantern_handshake_asks_telemetry_get_rankings_accounts(const lantern_handshake_asks_telemetry* value, uint64_t* out);
 LANTERN_API lantern_str lantern_handshake_asks_telemetry_get_held_from(const lantern_handshake_asks_telemetry* value);
 
+/* HandshakeAsksServices: The services that a server requires and proposes. */
+LANTERN_API size_t lantern_handshake_asks_services_get_required_count(const lantern_handshake_asks_services* value);
+LANTERN_API lantern_str lantern_handshake_asks_services_get_required_at(const lantern_handshake_asks_services* value, size_t index);
+LANTERN_API size_t lantern_handshake_asks_services_get_proposed_count(const lantern_handshake_asks_services* value);
+LANTERN_API lantern_str lantern_handshake_asks_services_get_proposed_at(const lantern_handshake_asks_services* value, size_t index);
+
 /* HandshakeAsks: What a server proposes to every device, and requires of it before it pairs. */
 LANTERN_API const lantern_handshake_asks_telemetry* lantern_handshake_asks_get_telemetry(const lantern_handshake_asks* value);
+LANTERN_API const lantern_handshake_asks_services* lantern_handshake_asks_get_services(const lantern_handshake_asks* value);
 LANTERN_API size_t lantern_handshake_asks_get_extra_count(const lantern_handshake_asks* value);
 LANTERN_API bool lantern_handshake_asks_get_extra_at(const lantern_handshake_asks* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -722,6 +731,7 @@ LANTERN_API bool lantern_queue_place_get_passes(const lantern_queue_place* value
 
 /* ProblemAsks: With the code agreement_required: what the handshake gives. */
 LANTERN_API const lantern_handshake_asks_telemetry* lantern_problem_asks_get_telemetry(const lantern_problem_asks* value);
+LANTERN_API const lantern_handshake_asks_services* lantern_problem_asks_get_services(const lantern_problem_asks* value);
 LANTERN_API size_t lantern_problem_asks_get_extra_count(const lantern_problem_asks* value);
 LANTERN_API bool lantern_problem_asks_get_extra_at(const lantern_problem_asks* value, size_t index, lantern_str* key, lantern_str* json);
 
@@ -833,6 +843,8 @@ LANTERN_API lantern_str lantern_admin_pairing_get_expires(const lantern_admin_pa
 LANTERN_API const lantern_client_app* lantern_admin_pairing_get_app(const lantern_admin_pairing* value);
 LANTERN_API size_t lantern_admin_pairing_get_agreed_count(const lantern_admin_pairing* value);
 LANTERN_API lantern_str lantern_admin_pairing_get_agreed_at(const lantern_admin_pairing* value, size_t index);
+LANTERN_API size_t lantern_admin_pairing_get_agreed_services_count(const lantern_admin_pairing* value);
+LANTERN_API lantern_str lantern_admin_pairing_get_agreed_services_at(const lantern_admin_pairing* value, size_t index);
 
 /* AdminPairings: GET <base>/v1/admin/pairings. */
 LANTERN_API size_t lantern_admin_pairings_get_items_count(const lantern_admin_pairings* value);

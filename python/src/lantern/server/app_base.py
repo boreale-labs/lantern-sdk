@@ -27,6 +27,7 @@ from lantern._generated.models import (
     Section,
     SectionsSectionsPeriod,
 )
+from lantern.asks import SERVICES_REQUIRABLE
 from lantern.digest import sha256_hex
 from lantern.grants import LIFETIME_LIMIT, make_grant
 from lantern.homebrew import packages_of
@@ -137,6 +138,9 @@ from lantern.vocabulary import (
     decimal_text,
 )
 
+#: The levels a server's owner gives a service that may be required (SPEC.md § 5.12).
+SERVICE_LEVELS = ("optional", "proposed", "required")
+
 
 class AppBase:
     """The state and the core routes of `LanternApp` (see its documentation); the route families are mixins over it."""
@@ -184,6 +188,8 @@ class AppBase:
         saves: SaveStore | None = None,
         save_limits: SaveLimits | None = None,
         encrypted_saves: bool = True,
+        saves_new: bool = True,
+        services: Mapping[str, str] | None = None,
         requests: RequestStore | None = None,
         activity: ActivityStore | None = None,
         activity_days: int = ACTIVITY_DAYS,
@@ -287,6 +293,9 @@ class AppBase:
         self.sync = sync
         self.saves, self.save_limits = saves, save_limits or SaveLimits()
         self.encrypted_saves = encrypted_saves
+        #: False: closed to new saves (SPEC.md § 9.1): those kept are listed, given and erased, and the handshake
+        #: says `limits.saves_new`. It may be set while the server runs.
+        self.saves_new = saves_new
         self.requests, self.cheat_writes = requests, cheat_writes
         #: Without a store, or with 0 days, no activity is kept: `limits.activity_days` is 0.
         self.activity = activity if activity_days else None
@@ -297,6 +306,7 @@ class AppBase:
         self.app_backups, self.app_backup_limits = app_backups, app_backup_limits or AppBackupLimits()
         self.app_backups_mode = app_backups_mode
         self.app_backup_parts = app_backup_parts
+        self.services = services or {}
         #: The telemetry of the accounts (SPEC.md § 5.10), for this server's own pages too; None without a store.
         self.telemetry = (
             TelemetryRecords(
@@ -382,6 +392,46 @@ class AppBase:
         if mode != "off" and self.app_backups is None:
             raise ValueError("app_backups_mode needs app_backups, a store")
         self._app_backups_mode = mode
+
+    @property
+    def services(self) -> dict[str, str]:
+        """The level of each service that the server's owner set (SPEC.md § 5.12): `app_backups` and `saves`, each
+        "optional" (the default), "proposed" or "required". A level is said in `asks.services` only while the service
+        is offered and takes new ones (L-5.12-1). A required one is asked at pairing alone: no paired device is held
+        for it (L-5.12-10). It may be set while the server runs."""
+        return dict(self._services)
+
+    @services.setter
+    def services(self, levels: Mapping[str, str]) -> None:
+        stores = {"app_backups": self.app_backups, "saves": self.saves}
+        for name, level in levels.items():
+            if name not in SERVICES_REQUIRABLE or level not in SERVICE_LEVELS:
+                raise ValueError(
+                    f"services maps {', '.join(SERVICES_REQUIRABLE)} to {', '.join(SERVICE_LEVELS)}: "
+                    "telemetry says its own in telemetry_settings, and messages admit no level"
+                )
+            if level != "optional" and stores[name] is None:
+                raise ValueError(f"services: {name} is {level} and has no store")
+        self._services = {name: level for name, level in levels.items() if level != "optional"}
+
+    def services_asked(self) -> tuple[list[str], list[str]]:
+        """(required, proposed) as `asks.services` says them now: what the owner set, of the services that are
+        offered and take new ones."""
+        taking = {
+            "app_backups": self.app_backups_mode == "open",
+            "saves": self.saves is not None and self.saves_new,
+        }
+        said = [(n, self._services.get(n)) for n in SERVICES_REQUIRABLE if taking[n]]
+        return [n for n, level in said if level == "required"], [n for n, level in said if level == "proposed"]
+
+    def asks(self) -> JSONObject | None:
+        """The handshake's `asks`, the same for every caller (L-4.2-19): what telemetry asks and the services that
+        are proposed or required; None when there is neither."""
+        said = dict((self.telemetry.asks() if self.telemetry is not None else None) or {})
+        required, proposed = self.services_asked()
+        if required or proposed:
+            said["services"] = {"required": [*required], "proposed": [*proposed]}
+        return said or None
 
     @property
     def message_parts(self) -> MessageParts:
@@ -827,7 +877,7 @@ class AppBase:
     def agreement_required(self, detail: str) -> ProblemError:
         """The `403` of a pairing without what the server requires, and of a device that no longer meets it, with
         `asks` as the handshake gives it (L-5.10-73, L-5.10-75)."""
-        asks = self.telemetry.asks() if self.telemetry is not None else None
+        asks = self.asks()
         return ProblemError(
             403,
             "agreement_required",
@@ -1000,6 +1050,8 @@ class AppBase:
             )
             if isinstance(self.saves, LineageSaveStore):
                 limits["save_lineage"] = True
+        if self.saves is not None and not self.saves_new and self._may(account, "saves"):
+            limits["saves_new"] = False  # closed to new ones (§ 9.1)
         if self.accounts is not None:
             limits["activity_days"] = self.activity_days  # the same for every caller (L-5.8-12)
         if self.messages is not None and (self._may(account, "messages") or self._may(account, "admin")):
@@ -1021,7 +1073,7 @@ class AppBase:
         if self.telemetry is not None and features["telemetry"]:
             limits.update(self.telemetry.limits())
             doc["telemetry"] = self.telemetry.announce()
-        asks = self.telemetry.asks() if self.telemetry is not None and self.desk is not None else None
+        asks = self.asks() if self.desk is not None else None
         if asks is not None:  # the same for every caller, before any token (L-4.2-19)
             doc["asks"] = asks
         if features["pickups"]:

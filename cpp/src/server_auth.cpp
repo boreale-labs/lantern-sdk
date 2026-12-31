@@ -561,8 +561,9 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     auto bound = read_document<PairingRequest>(prepared->text, known_schema, prepared->options,
         [](BindContext& c, PairingRequest& value) { return bind(c, value); });
     if (!bound || !*bound)
-        return std::unexpected(bad_request(
-            state, "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}."));
+        return std::unexpected(bad_request(state,
+            "A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?, "
+            "agreed_services?}."));
     const PairingRequest& doc = **bound;
 
     const auto device = device_name_of(state, doc.device);
@@ -612,6 +613,21 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     if (!telemetry_lacking(required, doc.agreed).empty())
         return std::unexpected(agreement_required(
             state, "This server only pairs a device whose user agreed to what it requires."));
+    // Likewise for the required services whose scope is asked for (L-5.12-9)
+    const Services required_services = detail::services_asked(state).required;
+    Services agreed_services;
+    for (const String& word : doc.agreed_services)
+    {
+        if (const auto service = find_service(word); service && required_services.contains(*service))
+            agreed_services.insert(*service);
+    }
+    for (const String& scope : scopes)
+    {
+        const auto service = find_service(scope);
+        if (service && required_services.contains(*service) && !agreed_services.contains(*service))
+            return std::unexpected(agreement_required(
+                state, "This server only pairs a device whose user agreed to the services it requires."));
+    }
     {
         const std::scoped_lock lock(state.runtime.mutex);
         // An invitation (§ 5.5) is counted when it is redeemed, even when devices redeem it at once; the
@@ -650,14 +666,15 @@ Answer pairing_start(const ServerState& state, const ServerRequest& request)
     }
 
     PendingPairing entry(state.allocator);
-    entry.device   = *device;
-    entry.app      = std::move(*app);
-    entry.scopes   = std::move(scopes);
-    entry.key      = key;
-    entry.created  = now;
-    entry.expires  = now + static_cast<std::int64_t>(state.pairing_expires);
-    entry.interval = state.pairing_interval;
-    entry.agreed   = telemetry_agreed(required, doc.agreed);
+    entry.device          = *device;
+    entry.app             = std::move(*app);
+    entry.scopes          = std::move(scopes);
+    entry.key             = key;
+    entry.created         = now;
+    entry.expires         = now + static_cast<std::int64_t>(state.pairing_expires);
+    entry.interval        = state.pairing_interval;
+    entry.agreed          = telemetry_agreed(required, doc.agreed);
+    entry.agreed_services = agreed_services;
     for (int attempt = 0; attempt < code_attempts; ++attempt)
     {
         std::array<std::uint8_t, code_symbols + poll_bytes + id_bytes> raw {};

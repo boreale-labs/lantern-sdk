@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { RequirableService } from "../asks.ts";
 import { DocumentError } from "../base.ts";
 import { fromBase64 } from "../bytes.ts";
 import { digestSha256 } from "../digest.ts";
@@ -448,6 +449,12 @@ export function archiveStarts(start: Uint8Array, encryption: Encryption | undefi
   return same(new Uint8Array([0x50, 0x4b, 3, 4])) || same(new Uint8Array([0x50, 0x4b, 5, 6]));
 }
 
+/** The levels a server's owner gives a service that may be required (SPEC.md § 5.12). */
+export const SERVICE_LEVELS = ["optional", "proposed", "required"] as const;
+export type ServiceLevel = (typeof SERVICE_LEVELS)[number];
+/** The level of each service that may be required, by its family's name. */
+export type ServiceLevels = Readonly<Partial<Record<RequirableService, ServiceLevel>>>;
+
 /** A body against its Content-Digest (RFC 9530): 400 when it is not one this server reads, 422 `digest_mismatch` when it does not match. */
 export function checkContentDigest(request: ServerRequest): void {
   const header = request.header("Content-Digest");
@@ -596,6 +603,17 @@ export interface LanternAppOptions {
   savesTotalSize?: number;
   /** Encrypted backups (SPEC.md § 9.4), kept as sent: on with saves, unless false. */
   encryptedSaves?: boolean;
+  /**
+   * False: closed to new saves (SPEC.md § 9.1): those kept are listed, given and erased, and the handshake says
+   * `limits.saves_new`. `app.savesNew` changes it while the server runs.
+   */
+  savesNew?: boolean;
+  /**
+   * What the owner proposes or requires of `app_backups` and `saves` (SPEC.md § 5.12), each `optional` by default:
+   * said in the handshake's `asks`, and a required one is agreed to at pairing. `app.services` changes it while the
+   * server runs.
+   */
+  services?: ServiceLevels;
   /** Requests (SPEC.md § 11): where they are kept (true: MemoryRequestStore). Without it, the family is off. */
   requests?: RequestStore | true;
   /**

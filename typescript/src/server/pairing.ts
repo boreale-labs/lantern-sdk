@@ -136,6 +136,8 @@ export interface Pending {
   app: ClientApp | undefined;
   /** The choices the server requires that the device's user agreed to (SPEC.md § 5.10): shown to who approves. */
   agreed: readonly string[];
+  /** The required services that the device's user agreed to (SPEC.md § 5.12): shown to who approves. */
+  agreedServices: readonly string[];
   /** Whether someone gave its code on the server's side, and decides: the state `seen` of its polls (L-5.2-19). */
   seen: boolean;
 }
@@ -196,7 +198,7 @@ export class PairingDesk {
 
   /**
    * A pairing waiting for its user. `agreed`: what the device's user agreed to of what the server requires
-   * (SPEC.md § 5.10).
+   * (SPEC.md § 5.10); `agreedServices`, the required services they agreed to (§ 5.12).
    */
   start(
     device: string,
@@ -204,6 +206,7 @@ export class PairingDesk {
     key: Uint8Array | undefined,
     app?: ClientApp,
     agreed: readonly string[] = [],
+    agreedServices: readonly string[] = [],
   ): Pending {
     this.#purge();
     if (this.#pending.size >= PENDING_LIMIT)
@@ -231,6 +234,7 @@ export class PairingDesk {
       user: undefined,
       app,
       agreed: [...agreed],
+      agreedServices: [...agreedServices],
       seen: false,
     };
     this.#pending.set(entry.poll, entry);

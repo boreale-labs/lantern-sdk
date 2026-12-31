@@ -376,6 +376,13 @@ LANTERN_API lantern_status lantern_client_start_pairing(lantern_client* client,
             return usage(error, "agreed: a section or a use that is not one of LANTERN_TELEMETRY_*");
         settings.agreed = lantern::TelemetryChoices { *sections, *uses };
     }
+    if (o.agreed_services != 0)
+    {
+        const auto services = services_of(o.agreed_services);
+        if (!services)
+            return usage(error, "agreed_services: a bit that is not one of LANTERN_SERVICE_*");
+        settings.agreed_services = *services;
+    }
     auto pairing = client->client.start_pairing(settings);
     if (!pairing)
         return fail(error, pairing.error());
@@ -768,6 +775,11 @@ LANTERN_API lantern_status lantern_client_app_backups(lantern_client* client,
 LANTERN_API bool lantern_client_app_backups_open(const lantern_client* client)
 {
     return client != nullptr && client->client.app_backups_open();
+}
+
+LANTERN_API bool lantern_client_saves_open(const lantern_client* client)
+{
+    return client != nullptr && client->client.saves_open();
 }
 
 LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client, const char* homebrew,

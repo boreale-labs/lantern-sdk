@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { type RequirableService, SERVICES_REQUIRABLE } from "../asks.ts";
 import { SCHEMA } from "../base.ts";
 import { toBase64 } from "../bytes.ts";
 import * as ed25519 from "../ed25519.ts";
@@ -43,6 +44,9 @@ import {
   ROUTES,
   type Route,
   SCOPE_OF,
+  SERVICE_LEVELS,
+  type ServiceLevel,
+  type ServiceLevels,
   type Streams,
   suspensionDoc,
   trimSlashes,
@@ -175,6 +179,12 @@ export abstract class AppBase {
   #appBackupWrites: Promise<unknown> = Promise.resolve();
   #appBackupsMode: AppBackupsMode = "off";
   #appBackupParts: AppBackupParts | undefined;
+  #services: ServiceLevels = {};
+  /**
+   * False: closed to new saves (SPEC.md § 9.1): those kept are listed, given and erased, and the handshake says
+   * `limits.saves_new`. It may be set while the server runs.
+   */
+  savesNew: boolean;
   /** The origins whose pages may read this server (SPEC.md § 2.5), `*` for every one. */
   readonly corsOrigins: ReadonlySet<string>;
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
@@ -355,6 +365,8 @@ export abstract class AppBase {
         },
         options.telemetrySettings,
       );
+    this.savesNew = options.savesNew ?? true;
+    this.services = options.services ?? {};
     const kinds: readonly string[] = RANKINGS;
     if (Object.keys(options.rankingTitles ?? {}).some((kind) => !kinds.includes(kind)))
       throw new RangeError(`rankingTitles are of ${RANKINGS.join(", ")}`);
@@ -374,6 +386,58 @@ export abstract class AppBase {
     this.deprecated = checkDeprecated(options.deprecated ?? {});
     if (this.hub !== undefined || this.requestStore !== undefined)
       library.subscribe?.((changes) => void this.libraryChanged(changes).catch((e) => this.onError(e)));
+  }
+
+  /**
+   * The level of each service that the server's owner set (SPEC.md § 5.12): `app_backups` and `saves`, each `optional`
+   * (the default), `proposed` or `required`. A level is said in `asks.services` only while the service is offered and
+   * takes new ones (L-5.12-1). A required one is asked at pairing alone: no paired device is held for it (L-5.12-10).
+   * It may be set while the server runs; a RangeError for another service or level, a TypeError without its store.
+   */
+  get services(): ServiceLevels {
+    return { ...this.#services };
+  }
+
+  set services(levels: ServiceLevels) {
+    const stores = { app_backups: this.appBackupStore, saves: this.saveStore };
+    const names: readonly string[] = SERVICES_REQUIRABLE;
+    const known: readonly string[] = SERVICE_LEVELS;
+    const kept: Partial<Record<RequirableService, ServiceLevel>> = {};
+    for (const [name, level] of Object.entries(levels) as [RequirableService, ServiceLevel][]) {
+      if (!names.includes(name) || !known.includes(level))
+        throw new RangeError(
+          `services maps ${SERVICES_REQUIRABLE.join(", ")} to ${SERVICE_LEVELS.join(", ")}: ` +
+            "telemetry says its own in telemetrySettings, and messages admit no level",
+        );
+      if (level === "optional") continue;
+      if (stores[name] === undefined) throw new TypeError(`services: ${name} is ${level} and has no store`);
+      kept[name] = level;
+    }
+    this.#services = kept;
+  }
+
+  /** `asks.services` as it is said now: what the owner set, of the services offered and taking new ones. */
+  servicesAsked(): { required: RequirableService[]; proposed: RequirableService[] } {
+    const taking = {
+      app_backups: this.offered("app_backups") && this.appBackupsMode === "open",
+      saves: this.offered("saves") && this.savesNew,
+    };
+    const open = SERVICES_REQUIRABLE.filter((name) => taking[name]);
+    return {
+      required: open.filter((name) => this.#services[name] === "required"),
+      proposed: open.filter((name) => this.#services[name] === "proposed"),
+    };
+  }
+
+  /**
+   * The handshake's `asks`, the same for every caller (L-4.2-19): what telemetry asks and the services that are
+   * proposed or required; undefined when there is neither.
+   */
+  asks(): Record<string, unknown> | undefined {
+    const said: Record<string, unknown> = { ...this.telemetry?.asks() };
+    const services = this.servicesAsked();
+    if (services.required.length > 0 || services.proposed.length > 0) said["services"] = services;
+    return Object.keys(said).length > 0 ? said : undefined;
   }
 
   /**
@@ -1184,7 +1248,7 @@ export abstract class AppBase {
       403,
       "agreement_required",
       `${detail} An app that does not ask for it is older than this server: update it.`,
-      { title: "Agreement required", members: { asks: this.telemetry?.asks() ?? {} } },
+      { title: "Agreement required", members: { asks: this.asks() ?? {} } },
     );
   }
 
@@ -1369,6 +1433,7 @@ export abstract class AppBase {
       limits["saves_kept_per_title"] = this.savesKept;
       if (this.saveStore?.lineage === true) limits["save_lineage"] = true;
       limits["saves_total_size"] = this.savesTotalSize;
+      if (!this.savesNew) limits["saves_new"] = false; // closed to new ones (§ 9.1)
     }
     if (this.accounts !== undefined) limits["activity_days"] = this.activityDays; // the same for all (L-5.8-12)
     if (this.may(account, "messages") || this.may(account, "admin.messages")) {
@@ -1391,7 +1456,7 @@ export abstract class AppBase {
       doc["telemetry"] = this.telemetry.announce();
     }
     // The same for every caller, before any token (L-4.2-19).
-    const asks = this.desk !== undefined ? this.telemetry?.asks() : undefined;
+    const asks = this.desk !== undefined ? this.asks() : undefined;
     if (asks !== undefined) doc["asks"] = asks;
     doc["limits"] = limits;
     return doc;

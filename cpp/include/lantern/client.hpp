@@ -165,6 +165,9 @@ struct PairingOptions
     // the screen that asks.hpp describes. Needed for a server whose `asks` requires something, and sent to
     // such a server alone (L-5.10-72).
     std::optional<TelemetryChoices> agreed;
+    // The services its user agreed to (§ 5.12): ServicesPlan::agreed_services. Needed for a server that
+    // requires a service whose scope is asked for; only the required ones are sent, to such a server alone.
+    std::optional<Services> agreed_services;
     // Where the app keeps its credentials. With `bind_key`, the device key it has for this server is sent
     // again, so that a suspension is not lifted by pairing again (§ 5.4, § 5.11, L-5.4-17): the key of
     // load(uid), else of kept_key(uid), when KeptKey::serves() this server. A new key is made for a server it
@@ -444,12 +447,20 @@ class Client
     // requires what this library does not know is not asked at all: Category::unsupported and
     // Reason::asks_older (L-5.10-71). A server answers 403 `agreement_required` to an `agreed` that lacks
     // what it requires: asks() is then what its problem says.
+    //
+    // Likewise for a required service (§ 5.12) whose scope is asked for and that
+    // PairingOptions::agreed_services lacks: Category::usage (Reason::agreement_needed without any); for one
+    // this library does not know, Reason::asks_older. Nothing is sent.
     [[nodiscard]] Result<Pairing> start_pairing(const PairingOptions& options);
     // What to do before asking for a code, from asks() (asks.hpp): the screen to show first
     // where the server requires something, then, with its user's answer, what start_pairing() sends. `reads`:
     // the sections of telemetry this app can read. Needs the handshake.
     [[nodiscard]] Result<PairingPlan> plan_pairing(
         TelemetrySections reads, const std::optional<TelemetryChoices>& answer = std::nullopt) const;
+    // The same for the services (§ 5.12): `offers`, those this app has and asks the scope of. Needs the
+    // handshake.
+    [[nodiscard]] Result<ServicesPlan> plan_services(
+        Services offers, const std::optional<Services>& answer = std::nullopt) const;
     // What the server proposes and requires, as its handshake said it, or the last 403 `agreement_required`
     // since; null when it asks for nothing, or before any handshake.
     [[nodiscard]] const ServerAsks* asks() const noexcept;
@@ -534,6 +545,11 @@ class Client
     // The archive, checked as any file (§ 6.6).
     [[nodiscard]] Result<void> download_save(const Save& save, DownloadState& state, DownloadSink& sink);
     [[nodiscard]] Result<void> delete_save(const Save& save);
+    // Whether the server takes new saves from this caller (§ 9.1): false where it does not offer them, and
+    // where it is closed to new ones (offers(Family::saves) is then above 0: those it has are still listed,
+    // read and erased). upload_save(), open_upload() and upload_resumable() then send nothing
+    // (Category::unsupported); an upload already open goes on.
+    [[nodiscard]] bool saves_open() const noexcept;
     // § 9.2: a save of at most limits.save_body bytes, in one request, with
     // its Content-Digest.
     [[nodiscard]] Read<Save> upload_save(

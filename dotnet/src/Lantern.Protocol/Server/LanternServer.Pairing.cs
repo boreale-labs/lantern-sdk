@@ -32,6 +32,9 @@ public sealed record PendingPairing(
     /// <summary>The choices the server requires that the device's user agreed to (SPEC.md § 5.10): shown to who approves.</summary>
     public IReadOnlyList<string> Agreed { get; init; } = [];
 
+    /// <summary>The required services that the device's user agreed to (SPEC.md § 5.12): shown to who approves.</summary>
+    public IReadOnlyList<string> AgreedServices { get; init; } = [];
+
     /// <summary>Whether someone gave its code on the server's side, and decides: the state <c>seen</c> of its polls (L-5.2-19).</summary>
     public bool Seen { get; init; }
 
@@ -447,6 +450,17 @@ public sealed partial class LanternServer
             said = [.. agreed.EnumerateArray().Select(c => c.GetString()!)];
         }
 
+        List<string> saidServices = [];
+        if (raw.TryGetProperty("agreed_services", out var services) && services.ValueKind != JsonValueKind.Null)
+        {
+            if (services.ValueKind != JsonValueKind.Array || services.EnumerateArray().Any(c => c.ValueKind != JsonValueKind.String))
+            {
+                throw ServerProblemException.BadRequest("agreed_services is the list of the services this server requires that the device's user agreed to (SPEC.md § 5.12).");
+            }
+
+            saidServices = [.. services.EnumerateArray().Select(c => c.GetString()!)];
+        }
+
         var from = Unmap(request.Remote);
         var now = Now();
         var table = gate.Table;
@@ -468,6 +482,15 @@ public sealed partial class LanternServer
         }
 
         List<string> accepted = [.. required.Where(c => said?.Contains(c) == true)];
+
+        // Likewise before an invitation is spent (L-5.12-9).
+        var requiredServices = ServicesAsked().Required;
+        if (requiredServices.Exists(s => wanted.Contains(s) && !saidServices.Contains(s)))
+        {
+            throw AgreementRequired("This server only pairs a device whose user agreed to the services it requires.");
+        }
+
+        List<string> acceptedServices = [.. requiredServices.Where(saidServices.Contains)];
 
         Redeemed? invited = null;
         if (raw.TryGetProperty("invitation", out var invitation) && invitation.ValueKind != JsonValueKind.Null)
@@ -545,7 +568,7 @@ public sealed partial class LanternServer
 
             poll = "p_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 24));
             id = "pr_" + Signatures.ToBase64Url(Random(gate.Auth.Entropy, 9));
-            table.Entries[poll] = new Entry(id, code, device, wanted, key, phase, now, now + table.Expires, app) { Agreed = accepted };
+            table.Entries[poll] = new Entry(id, code, device, wanted, key, phase, now, now + table.Expires, app) { Agreed = accepted, AgreedServices = acceptedServices };
         }
 
         if (invited is null)
@@ -807,6 +830,11 @@ public sealed partial class LanternServer
                 body.Append(CultureInfo.InvariantCulture, $"<dt>Its user agreed to share, as this server requires</dt><dd>{HtmlEscape(string.Join(", ", found.Agreed))}</dd>");
             }
 
+            if (found.AgreedServices.Count > 0)
+            {
+                body.Append(CultureInfo.InvariantCulture, $"<dt>Its user agreed to these services, which this server requires</dt><dd>{HtmlEscape(string.Join(", ", found.AgreedServices))}</dd>");
+            }
+
             if (PairingLeft(found.Id) is { } left)
             {
                 body.Append(CultureInfo.InvariantCulture, $"<dt>The code ends in</dt><dd>{left} seconds</dd>");
@@ -1011,6 +1039,9 @@ public sealed partial class LanternServer
         /// <summary>What the device's user agreed to of what the server requires (SPEC.md § 5.10).</summary>
         public IReadOnlyList<string> Agreed { get; init; } = [];
 
+        /// <summary>The required services the device's user agreed to (SPEC.md § 5.12).</summary>
+        public IReadOnlyList<string> AgreedServices { get; init; } = [];
+
         /// <summary>Whether someone gave its code on the server's side (L-5.2-19).</summary>
         public bool Seen { get; set; }
 
@@ -1025,6 +1056,7 @@ public sealed partial class LanternServer
         {
             App = App,
             Agreed = Agreed,
+            AgreedServices = AgreedServices,
             Seen = Seen,
         };
     }
