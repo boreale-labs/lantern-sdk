@@ -204,6 +204,7 @@ LANTERN_API bool lantern_handshake_features_get_app_backups(const lantern_handsh
 LANTERN_API bool lantern_handshake_features_get_telemetry(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_pickups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_queue(const lantern_handshake_features* value, uint64_t* out);
+LANTERN_API bool lantern_handshake_features_get_groups(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_companions(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_features_get_offline(const lantern_handshake_features* value, uint64_t* out);
 LANTERN_API size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features* value);
@@ -239,6 +240,7 @@ LANTERN_API bool lantern_handshake_limits_get_app_backup_size(const lantern_hand
 LANTERN_API bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_saves_new(const lantern_handshake_limits* value, bool* out);
 LANTERN_API lantern_str lantern_handshake_limits_get_app_backup_parts(const lantern_handshake_limits* value);
+LANTERN_API bool lantern_handshake_limits_get_groups_new(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out);

@@ -2054,7 +2054,8 @@ internal static class GeneratedSchemas
         "account",
         "messages",
         "app_backups",
-        "pickups"
+        "pickups",
+        "groups"
       ]
     },
     "app": {
@@ -7745,6 +7746,162 @@ internal static class GeneratedSchemas
   ]
 }
 """,
+        ["group-exchange-request"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/group-exchange-request.json",
+  "title": "A group's exchange, as sent",
+  "description": "The body of POST <base>/v1/groups/{homebrew} (SPEC.md § 28).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "since": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "documents": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "sealed": {
+            "type": "string",
+            "minLength": 76,
+            "maxLength": 21848,
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+            "description": "The base64 of a sealed document (lantern-group-e2e-1), 16,384 bytes at most."
+          }
+        },
+        "required": [
+          "name",
+          "seq",
+          "sealed"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "documents"
+  ]
+}
+""",
+        ["group-exchange"] = """
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/group-exchange.json",
+  "title": "A group's exchange, as answered",
+  "description": "The answer to POST <base>/v1/groups/{homebrew} (SPEC.md § 28).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "since": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "devices": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "device_id": {
+            "$ref": "common.json#/$defs/opaque"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "seen": {
+            "$ref": "common.json#/$defs/time"
+          },
+          "documents": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,31}$"
+                },
+                "seq": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                },
+                "sealed": {
+                  "type": "string",
+                  "minLength": 76,
+                  "maxLength": 21848,
+                  "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+                  "description": "The base64 of a sealed document (lantern-group-e2e-1), 16,384 bytes at most."
+                }
+              },
+              "required": [
+                "name",
+                "seq"
+              ]
+            }
+          }
+        },
+        "required": [
+          "device_id",
+          "current",
+          "documents"
+        ],
+        "if": {
+          "properties": {
+            "current": {
+              "const": false
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "documents": {
+              "items": {
+                "required": [
+                  "sealed"
+                ]
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "documents": {
+              "items": {
+                "properties": {
+                  "sealed": false
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "since",
+    "devices"
+  ]
+}
+""",
         ["handshake"] = """
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -7921,6 +8078,10 @@ internal static class GeneratedSchemas
           "minimum": 0
         },
         "queue": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "groups": {
           "type": "integer",
           "minimum": 0
         },
@@ -8103,6 +8264,10 @@ internal static class GeneratedSchemas
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,31}$",
           "description": "How the server asks what an app's backup holds: optional, proposed or required; absent, it takes none of it, as a reader reads another value (SPEC.md § 9.5)."
+        },
+        "groups_new": {
+          "type": "boolean",
+          "description": "false: the server takes no new device in a group, and goes on with those there; absent, true (SPEC.md § 28)."
         },
         "app_backups_new": {
           "type": "boolean",
@@ -8663,6 +8828,9 @@ internal static class GeneratedSchemas
                 "const": 0
               },
               "offline": {
+                "const": 0
+              },
+              "groups": {
                 "const": 0
               }
             }

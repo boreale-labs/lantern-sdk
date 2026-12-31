@@ -322,6 +322,15 @@ LANTERN_API bool lantern_handshake_features_get_queue(const lantern_handshake_fe
     return true;
 }
 
+LANTERN_API bool lantern_handshake_features_get_groups(const lantern_handshake_features* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->groups)
+        return false;
+    *out = *v->groups;
+    return true;
+}
+
 LANTERN_API bool lantern_handshake_features_get_companions(const lantern_handshake_features* value, uint64_t* out)
 {
     const auto* v = as(value);
@@ -602,6 +611,15 @@ LANTERN_API lantern_str lantern_handshake_limits_get_app_backup_parts(const lant
 {
     const auto* v = as(value);
     return v ? view(v->app_backup_parts) : empty_str();
+}
+
+LANTERN_API bool lantern_handshake_limits_get_groups_new(const lantern_handshake_limits* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr || !v->groups_new)
+        return false;
+    *out = *v->groups_new;
+    return true;
 }
 
 LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out)

@@ -294,7 +294,7 @@ static void where_a_nup_is_written(void)
 
 static void what_is_placed_for_a_launcher(void)
 {
-    CHECK(LANTERN_C_API_VERSION >= 66);
+    CHECK(LANTERN_C_API_VERSION >= 67);
     CHECK(COUNT(launcher_eligibilities) > 0);
     for (size_t i = 0; i < COUNT(launcher_eligibilities); ++i)
     {

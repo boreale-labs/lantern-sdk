@@ -272,7 +272,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 66
+define LANTERN_C_API_VERSION: 67
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -881,6 +881,7 @@ function lantern_handshake_features_get_encrypted_saves: bool lantern_handshake_
 function lantern_handshake_features_get_events: bool lantern_handshake_features_get_events(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_extra_at: bool lantern_handshake_features_get_extra_at(const lantern_handshake_features*value, size_t index, lantern_str*key, lantern_str*json)
 function lantern_handshake_features_get_extra_count: size_t lantern_handshake_features_get_extra_count(const lantern_handshake_features*value)
+function lantern_handshake_features_get_groups: bool lantern_handshake_features_get_groups(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_homebrew: bool lantern_handshake_features_get_homebrew(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_library: bool lantern_handshake_features_get_library(const lantern_handshake_features*value, uint64_t*out)
 function lantern_handshake_features_get_messages: bool lantern_handshake_features_get_messages(const lantern_handshake_features*value, uint64_t*out)
@@ -926,6 +927,7 @@ function lantern_handshake_limits_get_app_backup_size: bool lantern_handshake_li
 function lantern_handshake_limits_get_app_backups_kept: bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_app_backups_new: bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits*value, bool*out)
 function lantern_handshake_limits_get_event_streams: bool lantern_handshake_limits_get_event_streams(const lantern_handshake_limits*value, uint64_t*out)
+function lantern_handshake_limits_get_groups_new: bool lantern_handshake_limits_get_groups_new(const lantern_handshake_limits*value, bool*out)
 function lantern_handshake_limits_get_heartbeat: bool lantern_handshake_limits_get_heartbeat(const lantern_handshake_limits*value, uint64_t*out)
 function lantern_handshake_limits_get_message_actions_at: lantern_str lantern_handshake_limits_get_message_actions_at(const lantern_handshake_limits*value, size_t index)
 function lantern_handshake_limits_get_message_actions_count: size_t lantern_handshake_limits_get_message_actions_count(const lantern_handshake_limits*value)

@@ -45,6 +45,7 @@ pub const SCOPES: &[&str] = &[
     "messages",
     "app_backups",
     "pickups",
+    "groups",
 ];
 
 /// A save's kinds (SPEC.md § 9.1).
@@ -1268,6 +1269,80 @@ pub struct GrantSource {
     pub extra: Map<String, Value>,
 }
 
+/// The answer to POST \<base\>/v1/groups/{homebrew} (SPEC.md § 28).
+///
+/// From `group-exchange`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GroupExchange {
+    pub schema: i64,
+    pub since: String,
+    pub devices: Vec<GroupExchangeDevices>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GroupExchangeDevices.
+///
+/// From `group-exchange/devices[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GroupExchangeDevices {
+    pub device_id: String,
+    pub current: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<String>,
+    pub documents: Vec<GroupExchangeDevicesDocuments>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GroupExchangeDevicesDocuments.
+///
+/// From `group-exchange/devices[]/documents[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GroupExchangeDevicesDocuments {
+    pub name: String,
+    pub seq: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The body of POST \<base\>/v1/groups/{homebrew} (SPEC.md § 28).
+///
+/// From `group-exchange-request`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GroupExchangeRequest {
+    pub schema: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    pub documents: Vec<GroupExchangeRequestDocuments>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// GroupExchangeRequestDocuments.
+///
+/// From `group-exchange-request/documents[]`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GroupExchangeRequestDocuments {
+    pub name: String,
+    pub seq: i64,
+    pub sealed: String,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// GET /.well-known/lantern and GET \<base\>/v1/ (SPEC.md § 4.2).
 ///
 /// From `handshake`.
@@ -1407,6 +1482,8 @@ pub struct Limits {
     pub saves_new: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backup_parts: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groups_new: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_new: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3384,6 +3461,8 @@ pub fn round_trip(document: &str, value: Value) -> Option<Result<Value, serde_js
         "discovery-request" => go::<DiscoveryRequest>(value),
         "event" => go::<Event>(value),
         "grant" => go::<Grant>(value),
+        "group-exchange" => go::<GroupExchange>(value),
+        "group-exchange-request" => go::<GroupExchangeRequest>(value),
         "handshake" => go::<Handshake>(value),
         "homebrew" => go::<Homebrew>(value),
         "homebrew-page" => go::<HomebrewPage>(value),

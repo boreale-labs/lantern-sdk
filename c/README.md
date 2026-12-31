@@ -778,7 +778,7 @@ Each family maps onto the C++ client's, with the rules above:
   L-A.1-4), read with `lantern_nup_files_get_count()`, `_get_path_at()` and
   `_get_size_at()`. The file is written as `<path>.part` and renamed once its
   SHA-256 is checked (L-A.1-3).
-- **Since API 66.** `lantern_nup_folder_files_create()` gives a `nup`'s parts
+- **Since API 67.** `lantern_nup_folder_files_create()` gives a `nup`'s parts
   as a folder (`….nup/00`, `01`), for a launcher that reads no `.001`. A
   client that cannot install may place an `nsp`, `nsz`, `xci` or `xcz` of the
   first Switch with no `requires` for a launcher:

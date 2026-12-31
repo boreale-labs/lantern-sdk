@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lantern.boreale.dev/schemas/v1/group-exchange-request.json",
+  "title": "A group's exchange, as sent",
+  "description": "The body of POST <base>/v1/groups/{homebrew} (SPEC.md § 28).",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "$ref": "common.json#/$defs/schema1"
+    },
+    "since": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "documents": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "sealed": {
+            "type": "string",
+            "minLength": 76,
+            "maxLength": 21848,
+            "pattern": "^[A-Za-z0-9+/]+={0,2}$",
+            "description": "The base64 of a sealed document (lantern-group-e2e-1), 16,384 bytes at most."
+          }
+        },
+        "required": [
+          "name",
+          "seq",
+          "sealed"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "documents"
+  ]
+}

@@ -37,6 +37,8 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("discovery", include_str!("schemas/v1/discovery.json")),
     ("event", include_str!("schemas/v1/event.json")),
     ("grant", include_str!("schemas/v1/grant.json")),
+    ("group-exchange-request", include_str!("schemas/v1/group-exchange-request.json")),
+    ("group-exchange", include_str!("schemas/v1/group-exchange.json")),
     ("handshake", include_str!("schemas/v1/handshake.json")),
     ("homebrew-page", include_str!("schemas/v1/homebrew-page.json")),
     ("homebrew-updates-request", include_str!("schemas/v1/homebrew-updates-request.json")),

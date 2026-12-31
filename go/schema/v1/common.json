@@ -160,7 +160,8 @@
         "account",
         "messages",
         "app_backups",
-        "pickups"
+        "pickups",
+        "groups"
       ]
     },
     "app": {

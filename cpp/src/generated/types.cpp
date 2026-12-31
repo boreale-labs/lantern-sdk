@@ -276,14 +276,19 @@ bool bind(BindContext& c, HandshakeFeatures& out)
             if (!c.once(seen, 21, "HandshakeFeatures.queue") || !c.u64(out.queue, 0U, UINT64_MAX, "HandshakeFeatures.queue"))
                 return false;
         }
+        else if (key == "groups")
+        {
+            if (!c.once(seen, 22, "HandshakeFeatures.groups") || !c.u64(out.groups, 0U, UINT64_MAX, "HandshakeFeatures.groups"))
+                return false;
+        }
         else if (key == "companions")
         {
-            if (!c.once(seen, 22, "HandshakeFeatures.companions") || !c.u64(out.companions, 0U, UINT64_MAX, "HandshakeFeatures.companions"))
+            if (!c.once(seen, 23, "HandshakeFeatures.companions") || !c.u64(out.companions, 0U, UINT64_MAX, "HandshakeFeatures.companions"))
                 return false;
         }
         else if (key == "offline")
         {
-            if (!c.once(seen, 23, "HandshakeFeatures.offline") || !c.u64(out.offline, 0U, UINT64_MAX, "HandshakeFeatures.offline"))
+            if (!c.once(seen, 24, "HandshakeFeatures.offline") || !c.u64(out.offline, 0U, UINT64_MAX, "HandshakeFeatures.offline"))
                 return false;
         }
         else if (!c.keep_member(out.extra, key, "HandshakeFeatures"))
@@ -432,44 +437,49 @@ bool bind(BindContext& c, HandshakeLimits& out)
             if (!c.once(seen, 25, "HandshakeLimits.app_backup_parts") || !c.string(out.app_backup_parts, 4096, "HandshakeLimits.app_backup_parts"))
                 return false;
         }
+        else if (key == "groups_new")
+        {
+            if (!c.once(seen, 26, "HandshakeLimits.groups_new") || !c.boolean(out.groups_new, "HandshakeLimits.groups_new"))
+                return false;
+        }
         else if (key == "app_backups_new")
         {
-            if (!c.once(seen, 26, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
+            if (!c.once(seen, 27, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
                 return false;
         }
         else if (key == "telemetry_size")
         {
-            if (!c.once(seen, 27, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
+            if (!c.once(seen, 28, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
                 return false;
         }
         else if (key == "telemetry_days")
         {
-            if (!c.once(seen, 28, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
+            if (!c.once(seen, 29, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
                 return false;
         }
         else if (key == "telemetry_history_days")
         {
-            if (!c.once(seen, 29, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
+            if (!c.once(seen, 30, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
                 return false;
         }
         else if (key == "rankings_accounts")
         {
-            if (!c.once(seen, 30, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
+            if (!c.once(seen, 31, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
                 return false;
         }
         else if (key == "pickup_days")
         {
-            if (!c.once(seen, 31, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
+            if (!c.once(seen, 32, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
                 return false;
         }
         else if (key == "pickups_per_console")
         {
-            if (!c.once(seen, 32, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
+            if (!c.once(seen, 33, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
                 return false;
         }
         else if (key == "pickups_per_account")
         {
-            if (!c.once(seen, 33, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
+            if (!c.once(seen, 34, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
                 return false;
         }
         else if (!c.skip())
