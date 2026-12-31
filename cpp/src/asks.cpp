@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <span>
+#include <utility>
 
 #include <lantern/json.hpp>
 
@@ -252,7 +253,7 @@ std::optional<std::uint32_t> PairingCountdown::left(Time now) const noexcept
     const auto passed = std::chrono::duration_cast<std::chrono::seconds>(now - *from_).count();
     if (passed <= 0)
         return seconds_;
-    return passed >= static_cast<std::int64_t>(seconds_) ? 0U : seconds_ - static_cast<std::uint32_t>(passed);
+    return std::cmp_greater_equal(passed, seconds_) ? 0U : seconds_ - static_cast<std::uint32_t>(passed);
 }
 
 } // namespace lantern
