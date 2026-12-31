@@ -2,7 +2,7 @@
 // sealed and opened by encrypted_save.cpp.
 #include <algorithm>
 #include <array>
-#include <charconv>
+#include <string>
 
 #include <lantern/client.hpp>
 #include <lantern/digest.hpp>
@@ -268,14 +268,7 @@ AppBackupParts Client::app_backup_parts() const noexcept
 Result<void> Client::fetch_backup_range(std::string_view url, std::uint64_t size, const Digest& sha256,
     const ByteRange& range, DownloadSink& sink)
 {
-    std::array<char, 48> buffer {};
-    constexpr std::string_view unit = "bytes=";
-    std::ranges::copy(unit, buffer.begin());
-    char* const end = buffer.data() + buffer.size();
-    char* at        = std::to_chars(buffer.data() + unit.size(), end, range.first).ptr;
-    *at++           = '-';
-    at              = std::to_chars(at, end, range.last).ptr;
-    const std::string_view text(buffer.data(), static_cast<std::size_t>(at - buffer.data()));
+    const std::string text = "bytes=" + std::to_string(range.first) + '-' + std::to_string(range.last);
     const std::array<Header, 1> extra { Header { "Range", text } };
     Call call;
     call.method = Method::get;
