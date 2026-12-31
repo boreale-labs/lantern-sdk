@@ -54,6 +54,7 @@ class CurlTransport final : public Transport
 
     [[nodiscard]] Result<void> send(const Request& request, ResponseHandler& handler) override;
     [[nodiscard]] bool streams_bodies() const noexcept override { return true; }
+    [[nodiscard]] bool checks_addresses() const noexcept override { return true; }
 
     // The lowest TLS version set on every request (CURLOPT_SSLVERSION,
     // CURL_SSLVERSION_TLSv1_2; no maximum), as SPEC.md § 2 asks (L-2-9).

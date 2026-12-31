@@ -6281,7 +6281,7 @@ internal static class GeneratedSchemas
       ]
     },
     "consoles": {
-      "description": "The consoles of its platform a package is made for (SPEC.md § 6.1, Annex A), given only when the package states it: a warning before the download. Absent: not known.",
+      "description": "The consoles of its platform a package is made for (SPEC.md § 6.1, Annex A), given only when the package states it, or for a homebrew its publisher (§ 8.2): a warning before the download. Absent: not known.",
       "type": "array",
       "minItems": 1,
       "maxItems": 8,
@@ -9872,6 +9872,7 @@ internal static class GeneratedSchemas
       "enum": [
         "bad_request",
         "key_required",
+        "https_required",
         "unauthorized",
         "signature_required",
         "signature_invalid",

@@ -41,6 +41,16 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
         return fail(
             Category::usage, "an app's name and version are 1 to 512 bytes without control characters");
 
+    // § 2.6: a token bound to a key, or no pairing (L-2.6-12, L-2.6-14)
+    if (plain_)
+    {
+        if (!options.bind_key)
+            return fail(Category::usage, "over plain HTTP a pairing is bound to a device key (SPEC.md 2.6)");
+        if (offers(Family::signatures) == 0)
+            return fail(Category::refused,
+                "this server binds no token to a key: it is not paired over plain HTTP (SPEC.md 2.6)");
+    }
+
     // § 5.10: where the server requires something, its user answered first, or no code is asked for
     const AsksRead asked = read_asks(asks());
     if (asked.older)
@@ -145,7 +155,7 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
         { std::string_view(document.verify), std::string_view(document.verify_complete) })
     {
         const auto parts = split_url(link);
-        if (parts && check_scheme(*parts))
+        if (parts && (check_scheme(*parts) || (plain_ && same_origin(*parts, origin()))))
             continue;
         // The words stay as they are: apps compared them before there was a reason
         Error error = Error::make(Category::invalid_response, "a verify address that is not an https URL");
@@ -158,7 +168,13 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
 
     // § 5.3: the key seen while asking is shown with the code, and the polls
     // go over that key alone
-    if (trust_ != nullptr && trust_->seen())
+    if (plain_)
+    {
+        // L-2.6-15: the device's own key takes the place of the server's
+        pairing.fingerprint = short_form(Sha256::of(std::as_bytes(std::span(pairing.key->public_key()))));
+        pairing.own_key     = true;
+    }
+    else if (trust_ != nullptr && trust_->seen())
     {
         pairing.spki        = *trust_->seen();
         pairing.fingerprint = short_form(*pairing.spki);
@@ -260,6 +276,8 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
     // A server that did not bind the token (bound: false) issued a
     // bearer-only one: the key is dropped
     const bool bound = pairing.key && token.bound.value_or(true);
+    if (!bound && plain_)
+        return fail(Category::refused, "a bearer-only token over plain HTTP is not taken (SPEC.md 2.6)");
     if (bound)
     {
         if (auto set = set_credentials(token.token, *pairing.key); !set)
@@ -275,7 +293,7 @@ Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)
         credentials.origin = origin_text_;
         if (bound)
             credentials.key = pairing.key->seed();
-        if (trust_ != nullptr && trust_->mode() == ServerTrust::Mode::pinned)
+        if (!plain_ && trust_ != nullptr && trust_->mode() == ServerTrust::Mode::pinned)
             credentials.spki = trust_->pinned();
         // A record without a key takes the place of one with: its key is kept apart (L-5.4-17)
         if (!credentials.key)

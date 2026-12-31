@@ -1319,7 +1319,9 @@ the accounts that hold it:
   minutes, unguessable poll addresses, `verify_complete`, limits per
   address (`429 slow_down`); a device key that is not canonical or of small
   order is refused; `bound_only=True` refuses tokens without a key
-  (`key_required`);
+  (`key_required`). A server that also takes plain HTTP of a local network
+  (§ 2.6) overrides `is_plain_lan(request)` to get the same for those requests
+  alone; refusing the others (`403 https_required`) is its own to do;
 - signed requests (§ 5.4): every request of a bound token is checked
   (components, parameters, the token's key, the window `skew`, a replay
   cache of nonces kept twice the window, `nonce_limit` of them, 200 000 unless told (some 300 bytes each), of which one key may

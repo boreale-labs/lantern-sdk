@@ -32,6 +32,8 @@ struct Transfer
 {
     ResponseHandler* handler = nullptr;
     ServerTrust* trust       = nullptr;
+    AddressCheck* plain      = nullptr; // plain HTTP on a local network (SPEC.md § 2.6)
+    bool address_refused     = false;
     ConnectionCheck* check   = nullptr; // a peer's connection (SPEC.md § 19.6), or a mirror's (§ 27.4)
     CURL* handle             = nullptr;
     bool informational       = false; // headers of a 1xx answer, skipped
@@ -184,10 +186,16 @@ std::optional<std::string> leaf_pem(CURL* handle)
 
 // Before the request is sent, on the connection made: the server's key,
 // through the app's ServerTrust (SPEC.md § 5.3).
-int on_connected(
-    void* user, char* /*primary_ip*/, char* /*local_ip*/, int /*primary_port*/, int /*local_port*/)
+int on_connected(void* user, char* primary_ip, char* /*local_ip*/, int /*primary_port*/, int /*local_port*/)
 {
     auto& transfer = *static_cast<Transfer*>(user);
+    if (transfer.plain != nullptr)
+    {
+        if (primary_ip != nullptr && transfer.plain->accept(primary_ip))
+            return CURL_PREREQFUNC_OK;
+        transfer.address_refused = true;
+        return CURL_PREREQFUNC_ABORT;
+    }
     if (transfer.check != nullptr)
     {
         // Such a connection is never a kept one (send() forbids it), so a
@@ -313,8 +321,10 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     const auto url = split_url(request.url);
     if (!url)
         return std::unexpected(url.error());
-    if (auto scheme = check_scheme(*url); !scheme)
-        return scheme;
+    AddressCheck* const plain = url->scheme == "http" ? request.plain : nullptr;
+    if (plain == nullptr)
+        if (auto scheme = check_scheme(*url); !scheme)
+            return scheme;
     CURL* handle = static_cast<CURL*>(handle_);
     curl_easy_reset(handle);
 
@@ -337,8 +347,9 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     const std::string target(request.url);
     Transfer transfer;
     transfer.handler = &handler;
-    transfer.trust   = request.check != nullptr || request.by_ca ? nullptr : options_.trust;
-    transfer.check   = request.check;
+    transfer.trust = request.check != nullptr || request.by_ca || plain != nullptr ? nullptr : options_.trust;
+    transfer.plain = plain;
+    transfer.check = request.check;
     if (transfer.check == nullptr && request.by_ca)
         transfer.check = request.witness;
     transfer.handle = handle;
@@ -413,7 +424,14 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     // to the TLS library
     curl_easy_setopt(handle, CURLOPT_SSLVERSION, static_cast<long>(CURL_SSLVERSION_TLSv1_2));
 
-    if (transfer.check != nullptr)
+    if (plain != nullptr)
+    {
+        // The connection is checked, not a proxy's: none is used
+        curl_easy_setopt(handle, CURLOPT_PROXY, "");
+        curl_easy_setopt(handle, CURLOPT_PREREQFUNCTION, on_connected);
+        curl_easy_setopt(handle, CURLOPT_PREREQDATA, &transfer);
+    }
+    else if (transfer.check != nullptr)
     {
         // A peer's key (SPEC.md § 19.6): the check decides, whatever the CA
         // store says, on a connection of its own with a full handshake. A
@@ -453,6 +471,9 @@ Result<void> CurlTransport::send(const Request& request, ResponseHandler& handle
     }
 
     const CURLcode code = curl_easy_perform(handle);
+    if (transfer.address_refused)
+        return fail(
+            Category::refused, "plain HTTP to an address that is not on a local network (SPEC.md 2.6)");
     if (transfer.key_refused)
         return fail(Category::refused,
             transfer.check != nullptr

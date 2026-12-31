@@ -64,6 +64,7 @@ var GPUNames = []string{
 var ErrorCodes = []string{
 	"bad_request",
 	"key_required",
+	"https_required",
 	"unauthorized",
 	"signature_required",
 	"signature_invalid",

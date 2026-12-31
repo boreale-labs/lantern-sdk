@@ -211,7 +211,7 @@ void _check(
   expect(out, matches(RegExp(r'\d+ passed, 0 failed')));
   expect(
     out,
-    contains('Levels reached (SPEC.md § 17, draft 0.11): $reached\n'),
+    contains('Levels reached (SPEC.md § 17, draft 0.12): $reached\n'),
   );
   final lines = out.split('\n');
   for (final id in [...required, ...extra]) {

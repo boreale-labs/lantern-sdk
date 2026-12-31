@@ -67,6 +67,7 @@ const List<String> gpuNames = <String>[
 const List<String> errorCodes = <String>[
   'bad_request',
   'key_required',
+  'https_required',
   'unauthorized',
   'signature_required',
   'signature_invalid',

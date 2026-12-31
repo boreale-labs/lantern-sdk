@@ -506,7 +506,7 @@ for (const adapter of ["node:http", "fetchHandler"]) {
           ["transport.https"],
           report,
         );
-        if (token) assert.ok(report.includes(`Levels reached (SPEC.md § 17, draft 0.11): ${LEVELS}`), report);
+        if (token) assert.ok(report.includes(`Levels reached (SPEC.md § 17, draft 0.12): ${LEVELS}`), report);
       });
     }
   });

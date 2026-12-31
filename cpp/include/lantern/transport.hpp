@@ -59,6 +59,23 @@ class ConnectionCheck
     [[nodiscard]] virtual bool accept(std::span<const std::uint8_t> spki_der) = 0;
 };
 
+// What a transport asks about a plain HTTP connection to a server of a local
+// network (§ 2.6, L-2.6-7), before it sends a byte.
+class AddressCheck
+{
+  public:
+    AddressCheck()                               = default;
+    AddressCheck(const AddressCheck&)            = default;
+    AddressCheck(AddressCheck&&)                 = default;
+    AddressCheck& operator=(const AddressCheck&) = default;
+    AddressCheck& operator=(AddressCheck&&)      = default;
+    virtual ~AddressCheck()                      = default;
+
+    // The numeric address that the connection is, or is about to be, made to
+    // ("192.168.1.20", "fe80::1%wlan0"): true to go on, false to close it.
+    [[nodiscard]] virtual bool accept(std::string_view address) = 0;
+};
+
 // Where an upload reads its bytes from (a resumable one, § 9.3; a request's body,
 // Request::source). It is read more than once (the digest, the sending, each resumption): of an encrypted
 // backup the bytes must stay the same, byte for byte, through all of them (§ 9.4, L-9.4-10), as a chunk's
@@ -118,6 +135,12 @@ struct Request
     // 0 for no limit. A server that sends a byte now and then never trips
     // `patience`.
     std::chrono::milliseconds within { 0 };
+    // Plain HTTP to a server that its user chose it for (§ 2.6): the transport
+    // gives this the address of the connection, on every one, a kept one
+    // included, before anything is sent, and connects to that very address. It
+    // goes through no proxy. Only given to a transport whose
+    // checks_addresses() says true; null otherwise.
+    AddressCheck* plain = nullptr;
 };
 
 class ResponseHandler
@@ -157,6 +180,9 @@ class Transport
     // Whether send() reads Request::source. False unless a transport says so:
     // the client then gives it the whole body, in memory.
     [[nodiscard]] virtual bool streams_bodies() const noexcept { return false; }
+    // Whether send() asks Request::plain. False unless a transport says so: no
+    // client of plain HTTP on a local network is made with it then.
+    [[nodiscard]] virtual bool checks_addresses() const noexcept { return false; }
 };
 
 // Where a request signer adds its headers.

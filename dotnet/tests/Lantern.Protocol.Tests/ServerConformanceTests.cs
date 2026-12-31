@@ -268,7 +268,7 @@ public sealed partial class ServerConformanceTests
             "--fetch-mirrors", "--dns-sd", "127.0.0.1:" + mdns.ToString(System.Globalization.CultureInfo.InvariantCulture),
         ]);
         Assert.Matches(Passed(), output);
-        Assert.Contains("Levels reached (SPEC.md § 17, draft 0.11): " + AnonymousLevels + "\n", output, StringComparison.Ordinal);
+        Assert.Contains("Levels reached (SPEC.md § 17, draft 0.12): " + AnonymousLevels + "\n", output, StringComparison.Ordinal);
         foreach (var id in Required.Concat(Discovery).Concat(OfSources).Append("cheats.write"))
         {
             var lines = output.Split('\n').Where(l => Regex.IsMatch(l, @"^\w+\s+§ \S+\s+" + Regex.Escape(id) + @"\s")).ToList();
@@ -345,7 +345,7 @@ public sealed partial class ServerConformanceTests
             ]);
             Assert.Matches(Passed(), output);
             Assert.DoesNotContain("FAIL", output, StringComparison.Ordinal);
-            Assert.Contains("Levels reached (SPEC.md § 17, draft 0.11): " + Levels + "\n", output, StringComparison.Ordinal);
+            Assert.Contains("Levels reached (SPEC.md § 17, draft 0.12): " + Levels + "\n", output, StringComparison.Ordinal);
             foreach (var id in Required.Concat(RequiredWithWrite).Concat(RequiredOfTelemetry))
             {
                 var lines = output.Split('\n').Where(l => Regex.IsMatch(l, @"^\w+\s+§ \S+\s+" + Regex.Escape(id) + @"\s")).ToList();

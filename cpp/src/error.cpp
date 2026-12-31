@@ -15,7 +15,7 @@ struct CodeName
     std::string_view name;
 };
 
-constexpr std::array<CodeName, 22> code_names { {
+constexpr std::array<CodeName, 23> code_names { {
     { Code::bad_request, "bad_request" },
     { Code::key_required, "key_required" },
     { Code::unauthorized, "unauthorized" },
@@ -38,6 +38,7 @@ constexpr std::array<CodeName, 22> code_names { {
     { Code::maintenance, "maintenance" },
     { Code::queued, "queued" },
     { Code::agreement_required, "agreement_required" },
+    { Code::https_required, "https_required" },
 } };
 
 // The length of a UTF-8 sequence from its first byte, 0 when it is not one.

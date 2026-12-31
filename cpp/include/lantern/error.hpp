@@ -62,6 +62,7 @@ enum class Code : std::uint8_t
     // 403: a pairing without what the server requires, or a device that no longer meets it (§ 5.10): see
     // Client::asks() and Client::held()
     agreement_required,
+    https_required, // 403: a server that does not take plain HTTP from here (§ 2.6)
 };
 
 // Why a local error came, where an app has something of its own to say of it: the detail is for a log.

@@ -447,6 +447,26 @@ LANTERN_API bool lantern_is_private_host(const char* host)
     return lantern::is_private_host(text(host));
 }
 
+LANTERN_API bool lantern_local_network_address(const char* address, bool* local)
+{
+    const auto said = lantern::is_local_network_address(text(address));
+    if (said && local != nullptr)
+        *local = *said;
+    return said.has_value();
+}
+
+LANTERN_API lantern_plain_decision lantern_plain_http_decision_of(
+    const char* address, lantern_address_source source, lantern_plain_choice choice, bool signatures)
+{
+    if (source < LANTERN_ADDRESS_SOURCE_TYPED || source > LANTERN_ADDRESS_SOURCE_REDIRECT)
+        return LANTERN_PLAIN_DECISION_REFUSE;
+    const auto chosen = choice >= LANTERN_PLAIN_CHOICE_NONE && choice <= LANTERN_PLAIN_CHOICE_OTHER
+        ? static_cast<lantern::PlainChoice>(choice)
+        : lantern::PlainChoice::none;
+    return static_cast<lantern_plain_decision>(lantern::plain_http_decision(
+        text(address), static_cast<lantern::AddressSource>(source), chosen, signatures));
+}
+
 LANTERN_API lantern_peer_address lantern_peer_address_of(const char* host)
 {
     const auto stands = lantern::peer_address(text(host));

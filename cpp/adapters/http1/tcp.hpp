@@ -32,8 +32,8 @@ class TcpSocket final : public Stream
 
     // Connects to `host` (an address; a name too unless `numeric_only`),
     // with `timeout` for the connection and for each read and write after.
-    [[nodiscard]] static Result<TcpSocket> connect(
-        std::string_view host, std::uint16_t port, std::chrono::milliseconds timeout, bool numeric_only);
+    [[nodiscard]] static Result<TcpSocket> connect(std::string_view host, std::uint16_t port,
+        std::chrono::milliseconds timeout, bool numeric_only, AddressCheck* check = nullptr);
 
     [[nodiscard]] Result<void> write(std::span<const char> bytes) override;
     [[nodiscard]] Result<std::size_t> read(std::span<char> buffer) override;

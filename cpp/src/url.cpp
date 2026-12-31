@@ -3,6 +3,7 @@
 #include <lantern/transport.hpp>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <system_error>
 
@@ -160,6 +161,91 @@ Result<void> check_scheme(const UrlParts& url) noexcept
 namespace
 {
 
+// Four decimal parts of 0 to 255, without leading zeros.
+std::optional<std::array<std::uint8_t, 4>> local_ipv4(std::string_view text) noexcept
+{
+    std::array<std::uint8_t, 4> parts {};
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        const std::size_t end = i == 3 ? text.size() : text.find('.', start);
+        if (end == std::string_view::npos)
+            return std::nullopt;
+        const std::string_view part = text.substr(start, end - start);
+        unsigned value              = 0;
+        const auto result           = std::from_chars(part.data(), part.data() + part.size(), value);
+        if (part.empty() || part.size() > 3 || (part.size() > 1 && part.front() == '0')
+            || result.ec != std::errc {} || result.ptr != part.data() + part.size() || value > 255)
+            return std::nullopt;
+        parts[i] = static_cast<std::uint8_t>(value);
+        start    = end + 1;
+    }
+    return parts;
+}
+
+// An IPv6 address as RFC 4291 writes it: groups of 1 to 4 hex digits, one `::`,
+// and an IPv4 tail.
+std::optional<std::array<std::uint8_t, 16>> local_ipv6(std::string_view text) noexcept
+{
+    std::array<std::uint16_t, 8> groups {};
+    std::size_t count = 0;
+    std::optional<std::size_t> gap;
+    if (text.starts_with("::"))
+    {
+        gap = 0;
+        text.remove_prefix(2);
+    }
+    while (!text.empty())
+    {
+        const std::size_t colon     = text.find(':');
+        const std::string_view part = text.substr(0, colon);
+        if (part.contains('.'))
+        {
+            const auto v4 = local_ipv4(part);
+            if (colon != std::string_view::npos || !v4 || count > 6)
+                return std::nullopt;
+            groups[count++] = static_cast<std::uint16_t>(((*v4)[0] << 8U) | (*v4)[1]);
+            groups[count++] = static_cast<std::uint16_t>(((*v4)[2] << 8U) | (*v4)[3]);
+            break;
+        }
+        unsigned value    = 0;
+        const auto result = std::from_chars(part.data(), part.data() + part.size(), value, 16);
+        if (part.empty() || part.size() > 4 || result.ec != std::errc {}
+            || result.ptr != part.data() + part.size() || count > 7)
+            return std::nullopt;
+        groups[count++] = static_cast<std::uint16_t>(value);
+        if (colon == std::string_view::npos)
+            break;
+        text.remove_prefix(colon + 1);
+        if (text.starts_with(':'))
+        {
+            if (gap)
+                return std::nullopt;
+            gap = count;
+            text.remove_prefix(1);
+        }
+        else if (text.empty())
+            return std::nullopt;
+    }
+    if (gap ? count > 7 : count != 8)
+        return std::nullopt;
+    std::array<std::uint8_t, 16> out {};
+    const std::size_t head = gap.value_or(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const std::size_t at = i < head ? i : 8 - (count - i);
+        out[2 * at]          = static_cast<std::uint8_t>(groups[i] >> 8U);
+        out[2 * at + 1]      = static_cast<std::uint8_t>(groups[i] & 0xFFU);
+    }
+    return out;
+}
+
+bool local(const std::array<std::uint8_t, 4>& a) noexcept
+{
+    return a[0] == 10 || a[0] == 127 || (a[0] == 172 && a[1] >= 16 && a[1] <= 31)
+        || (a[0] == 192 && a[1] == 168) || (a[0] == 100 && a[1] >= 64 && a[1] <= 127);
+}
+
 bool equal_ignoring_case(std::string_view a, std::string_view b) noexcept
 {
     return a.size() == b.size()
@@ -173,6 +259,32 @@ bool equal_ignoring_case(std::string_view a, std::string_view b) noexcept
 }
 
 } // namespace
+
+std::optional<bool> is_local_network_address(std::string_view address) noexcept
+{
+    if (const auto v4 = local_ipv4(address))
+        return local(*v4);
+    // A zone says which interface, not which address
+    const auto v6 = local_ipv6(address.substr(0, address.find('%')));
+    if (!v6)
+        return std::nullopt;
+    const auto& a    = *v6;
+    const auto zeros = [&a](std::size_t from, std::size_t to)
+    { return std::all_of(a.begin() + from, a.begin() + to, [](std::uint8_t b) { return b == 0; }); };
+    if (zeros(0, 10) && a[10] == 0xFF && a[11] == 0xFF)
+        return local({ a[12], a[13], a[14], a[15] });
+    return (a[0] & 0xFEU) == 0xFCU || (a[0] == 0xFE && (a[1] & 0xC0U) == 0x80U)
+        || (zeros(0, 15) && a[15] == 1);
+}
+
+PlainDecision plain_http_decision(
+    std::string_view address, AddressSource source, PlainChoice choice, bool signatures) noexcept
+{
+    if (!is_local_network_address(address).value_or(false) || source != AddressSource::typed || !signatures)
+        return PlainDecision::refuse;
+    return choice == PlainChoice::once || choice == PlainChoice::kept ? PlainDecision::connect
+                                                                      : PlainDecision::ask;
+}
 
 bool same_origin(const UrlParts& a, const UrlParts& b) noexcept
 {

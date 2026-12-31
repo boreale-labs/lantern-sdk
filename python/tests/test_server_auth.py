@@ -200,6 +200,25 @@ def test_a_bearer_only_token_on_a_server_that_wants_keys() -> None:
     assert call(open_app, "GET", BASE + "/apps", token="et_old-console-token-0000000000000000").status == 200
 
 
+def test_plain_http_of_a_local_network_takes_bound_tokens_alone() -> None:
+    """§ 2.6 (L-2.6-19, L-2.6-20): a server says which requests came so; the same server keeps the others."""
+    accounts = demo_accounts()
+    accounts.add_token("et_old-console-token-0000000000000000", "noor", "Noor's old console", ["library"])
+    app = lantern(accounts=accounts)
+    app.is_plain_lan = lambda request: request.remote == "192.168.1.20"  # type: ignore[method-assign]
+    home = "192.168.1.20"
+    body = {"schema": 1, "device": "x", "scopes": ["library"]}
+    refused = call(app, "POST", BASE + "/pairing", body=body, remote=home)
+    assert refused.status == 400 and code(refused) == "key_required"
+    assert call(app, "POST", BASE + "/pairing", body=body).status == 200
+    assert doc(call(app, "GET", BASE, remote=home))["auth"]["bearer_only"] is False
+    assert doc(call(app, "GET", BASE))["auth"]["bearer_only"] is True
+    token = "et_old-console-token-0000000000000000"
+    r = call(app, "GET", BASE + "/apps", token=token, remote=home)
+    assert r.status == 401 and code(r) == "signature_required"
+    assert call(app, "GET", BASE + "/apps", token=token).status == 200
+
+
 def test_a_body_is_checked_against_its_digest() -> None:
     app = lantern()
     body = {"schema": 1, "installed": [], "want": ["base"]}

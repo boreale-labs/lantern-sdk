@@ -86,6 +86,10 @@ class FakeTransport final : public Transport
     // Whether it reads Request::source, as the adapters do
     bool streams = false;
     [[nodiscard]] bool streams_bodies() const noexcept override { return streams; }
+    // Whether it asks Request::plain, and the address its connections go to
+    bool checks         = false;
+    std::string address = "192.168.1.20";
+    [[nodiscard]] bool checks_addresses() const noexcept override { return checks; }
 
     Result<void> send(const Request& request, ResponseHandler& handler) override
     {
@@ -111,6 +115,8 @@ class FakeTransport final : public Transport
                     return fail(Category::refused, "the mirror's key was not accepted");
             }
         }
+        if (request.plain != nullptr && !request.plain->accept(address))
+            return fail(Category::refused, "the address was not accepted");
         Recorded recorded;
         recorded.method = std::string(method_name(request.method));
         recorded.url    = std::string(request.url);
