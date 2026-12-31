@@ -351,8 +351,10 @@ Answer user_route(
     if (suspension && !changed && changed.error().category() == Category::unsupported)
     {
         // A plain freeze says nothing a store without suspensions would lose
-        if (!suspension->reason.empty() || !suspension->language.empty() || suspension->until || !suspension->messages)
-            return std::unexpected(detail::bad_request(state, "This server keeps no reason for a suspension."));
+        if (!suspension->reason.empty() || !suspension->language.empty() || suspension->until
+            || !suspension->messages)
+            return std::unexpected(
+                detail::bad_request(state, "This server keeps no reason for a suspension."));
         changed = state.accounts->change_account(name, frozen, given);
     }
     if (!changed)
