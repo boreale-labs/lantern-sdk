@@ -231,12 +231,17 @@ std::optional<std::array<std::uint8_t, 16>> local_ipv6(std::string_view text) no
     if (gap ? count > 7 : count != 8)
         return std::nullopt;
     std::array<std::uint8_t, 16> out {};
+    // The groups before `::` stay first, those after it go last
     const std::size_t head = gap.value_or(count);
-    for (std::size_t i = 0; i < count; ++i)
+    for (std::size_t at = 0; at < 8; ++at)
     {
-        const std::size_t at = i < head ? i : 8 - (count - i);
-        out[2 * at]          = static_cast<std::uint8_t>(groups[i] >> 8U);
-        out[2 * at + 1]      = static_cast<std::uint8_t>(groups[i] & 0xFFU);
+        std::uint16_t group = 0;
+        if (at < head)
+            group = groups[at];
+        else if (at + count >= 8 + head)
+            group = groups[at + count - 8];
+        out[2 * at]     = static_cast<std::uint8_t>(group >> 8U);
+        out[2 * at + 1] = static_cast<std::uint8_t>(group & 0xFFU);
     }
     return out;
 }
