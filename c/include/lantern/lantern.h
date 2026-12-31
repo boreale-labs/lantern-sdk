@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 66
+#define LANTERN_C_API_VERSION 67
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -1779,6 +1779,32 @@ LANTERN_API void lantern_nup_files_free(lantern_nup_files* files);
 LANTERN_API size_t lantern_nup_files_get_count(const lantern_nup_files* files);
 LANTERN_API lantern_str lantern_nup_files_get_path_at(const lantern_nup_files* files, size_t index);
 LANTERN_API uint64_t lantern_nup_files_get_size_at(const lantern_nup_files* files, size_t index);
+
+/* Since API 67. lantern_nup_files_create() for a launcher that reads no `.001`:
+ * the parts are `....nup/00`, `01` and so on, in a folder of that name
+ * (L-A.1-4), which keeps `.part` until the whole is checked. Read and free the
+ * result as the other's. */
+LANTERN_API lantern_status lantern_nup_folder_files_create(const char* title, const char* app_id,
+    int64_t version_code, uint64_t size, bool fat32, const lantern_allocator* allocator,
+    lantern_nup_files** out, lantern_error* error);
+
+/* Since API 67. Whether a client may place `app` in a launcher's folder instead
+ * of installing it (Annex A.1, L-A.1-7): only where it cannot install
+ * (`can_install` false), an `nsp`, `nsz`, `xci` or `xcz` of the first Switch
+ * with no `requires`. False for a NULL app. */
+LANTERN_API bool lantern_app_launcher_placeable(const lantern_app* app, bool can_install);
+
+/* Since API 67. Where a client places such a package (L-A.1-8 to L-A.1-11):
+ * one file `<folder>/<name> [<app_id>][v<version_code>].<format>`, or on FAT32
+ * a file over LANTERN_NUP_PART bytes in parts, `....001`, `....002` and so on,
+ * or with `as_folder` `00`, `01`... in a folder of that name, whichever the
+ * launcher reads. `folder` is the one the user agreed to, `title` the base
+ * game's, for its updates and add-ons too. What is written keeps `.part` until
+ * the SHA-256 of the whole file is checked, which these paths do not show.
+ * Read and free the result as lantern_nup_files_create()'s. */
+LANTERN_API lantern_status lantern_launcher_files_create(const char* folder, const char* title,
+    const char* app_id, int64_t version_code, const char* format, uint64_t size, bool fat32, bool as_folder,
+    const lantern_allocator* allocator, lantern_nup_files** out, lantern_error* error);
 
 /* Paths on the device (§ 8.2, § 8.6). */
 typedef int32_t lantern_path_problem;

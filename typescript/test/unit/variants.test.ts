@@ -15,6 +15,8 @@ import {
   included,
   installDecision,
   LanternClient,
+  launcherFiles,
+  launcherPlaceable,
   missing,
   nupFiles,
   preferVariant,
@@ -59,6 +61,53 @@ const nup = vectors<{
     files: { path: string; size: number }[];
   }[];
 }>("nup-placement");
+
+const launcher = vectors<{
+  eligibility: { name: string; app: VariantApp; can_install: boolean; place: boolean }[];
+  cases: {
+    name: string;
+    folder: string;
+    title: string;
+    app_id: string;
+    version_code: number;
+    format: string;
+    size: number;
+    fat32: boolean;
+    as_folder: boolean;
+    files: { path: string; size: number }[];
+  }[];
+  nup_folder: {
+    name: string;
+    title: string;
+    app_id: string;
+    version_code: number;
+    size: number;
+    fat32: boolean;
+    files: { path: string; size: number }[];
+  }[];
+}>("launcher-placement");
+
+describe("launcher-placement.json: what is placed for a launcher, and where (Annex A.1)", () => {
+  for (const c of launcher.eligibility)
+    test(`[L-A.1-7] ${c.name}`, () => assert.equal(launcherPlaceable(c.app, c.can_install), c.place));
+  for (const c of launcher.cases)
+    test(`[L-A.1-8] [L-A.1-9] [L-A.1-11] ${c.name}`, () => {
+      const got = launcherFiles({
+        folder: c.folder,
+        title: c.title,
+        appId: c.app_id,
+        versionCode: c.version_code,
+        format: c.format,
+        size: c.size,
+        fat32: c.fat32,
+        asFolder: c.as_folder,
+      });
+      assert.deepEqual(got, c.files);
+    });
+  for (const c of launcher.nup_folder)
+    test(`[L-A.1-4] ${c.name}`, () =>
+      assert.deepEqual(nupFiles(c.title, c.app_id, c.version_code, c.size, c.fat32, true), c.files));
+});
 
 describe("nup-placement.json: where a nup is written (Annex A.1)", () => {
   for (const c of nup.cases)

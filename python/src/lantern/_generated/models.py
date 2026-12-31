@@ -48,6 +48,7 @@ SCOPES: tuple[str, ...] = (
     "messages",
     "app_backups",
     "pickups",
+    "groups",
 )
 
 #: A save's kinds (SPEC.md § 9.1).
@@ -2702,6 +2703,177 @@ class GrantSource:
 
 
 @dataclass(kw_only=True, slots=True)
+class GroupExchange:
+    """The answer to POST <base>/v1/groups/{homebrew} (SPEC.md § 28).
+
+    From group-exchange.
+    """
+
+    schema: int
+    since: str
+    devices: list[GroupExchangeDevices]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "since", "devices"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "GroupExchange") -> GroupExchange:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            since=_m.req(o, "since", where, _m.as_str),
+            devices=_m.req(o, "devices", where, lambda v, w: _m.as_list(v, w, GroupExchangeDevices.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        out["since"] = self.since
+        out["devices"] = _m.json_list(x.to_json() for x in self.devices)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class GroupExchangeDevices:
+    """GroupExchangeDevices..
+
+    From group-exchange/devices[].
+    """
+
+    device_id: str
+    current: bool
+    seen: str | None = None
+    documents: list[GroupExchangeDevicesDocuments]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"device_id", "current", "seen", "documents"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "GroupExchangeDevices") -> GroupExchangeDevices:
+        o = _m.obj(data, where)
+        return cls(
+            device_id=_m.req(o, "device_id", where, _m.as_str),
+            current=_m.req(o, "current", where, _m.as_bool),
+            seen=_m.opt(o, "seen", where, _m.as_str),
+            documents=_m.req(o, "documents", where, lambda v, w: _m.as_list(v, w, GroupExchangeDevicesDocuments.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["device_id"] = self.device_id
+        out["current"] = self.current
+        if self.seen is not None:
+            out["seen"] = self.seen
+        out["documents"] = _m.json_list(x.to_json() for x in self.documents)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class GroupExchangeDevicesDocuments:
+    """GroupExchangeDevicesDocuments..
+
+    From group-exchange/devices[]/documents[].
+    """
+
+    name: str
+    seq: int
+    sealed: str | None = None
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"name", "seq", "sealed"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "GroupExchangeDevicesDocuments") -> GroupExchangeDevicesDocuments:
+        o = _m.obj(data, where)
+        return cls(
+            name=_m.req(o, "name", where, _m.as_str),
+            seq=_m.req(o, "seq", where, _m.as_int),
+            sealed=_m.opt(o, "sealed", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["name"] = self.name
+        out["seq"] = self.seq
+        if self.sealed is not None:
+            out["sealed"] = self.sealed
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class GroupExchangeRequest:
+    """The body of POST <base>/v1/groups/{homebrew} (SPEC.md § 28).
+
+    From group-exchange-request.
+    """
+
+    schema: int
+    since: str | None = None
+    documents: list[GroupExchangeRequestDocuments]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "since", "documents"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "GroupExchangeRequest") -> GroupExchangeRequest:
+        o = _m.obj(data, where)
+        return cls(
+            schema=_m.req(o, "schema", where, _m.as_int),
+            since=_m.opt(o, "since", where, _m.as_str),
+            documents=_m.req(o, "documents", where, lambda v, w: _m.as_list(v, w, GroupExchangeRequestDocuments.from_json)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["schema"] = self.schema
+        if self.since is not None:
+            out["since"] = self.since
+        out["documents"] = _m.json_list(x.to_json() for x in self.documents)
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class GroupExchangeRequestDocuments:
+    """GroupExchangeRequestDocuments..
+
+    From group-exchange-request/documents[].
+    """
+
+    name: str
+    seq: int
+    sealed: str
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"name", "seq", "sealed"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "GroupExchangeRequestDocuments") -> GroupExchangeRequestDocuments:
+        o = _m.obj(data, where)
+        return cls(
+            name=_m.req(o, "name", where, _m.as_str),
+            seq=_m.req(o, "seq", where, _m.as_int),
+            sealed=_m.req(o, "sealed", where, _m.as_str),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["name"] = self.name
+        out["seq"] = self.seq
+        out["sealed"] = self.sealed
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
 class Handshake:
     """GET /.well-known/lantern and GET <base>/v1/ (SPEC.md § 4.2).
 
@@ -2912,6 +3084,7 @@ class Limits:
     app_backups_kept: int | None = None
     saves_new: bool | None = None
     app_backup_parts: str | None = None
+    groups_new: bool | None = None
     app_backups_new: bool | None = None
     telemetry_size: int | None = None
     telemetry_days: int | None = None
@@ -2922,7 +3095,7 @@ class Limits:
     pickups_per_account: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "save_lineage", "saves_total_size", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "saves_new", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "save_lineage", "saves_total_size", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "saves_new", "app_backup_parts", "groups_new", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2954,6 +3127,7 @@ class Limits:
             app_backups_kept=_m.opt(o, "app_backups_kept", where, _m.as_int),
             saves_new=_m.opt(o, "saves_new", where, _m.as_bool),
             app_backup_parts=_m.opt(o, "app_backup_parts", where, _m.as_str),
+            groups_new=_m.opt(o, "groups_new", where, _m.as_bool),
             app_backups_new=_m.opt(o, "app_backups_new", where, _m.as_bool),
             telemetry_size=_m.opt(o, "telemetry_size", where, _m.as_int),
             telemetry_days=_m.opt(o, "telemetry_days", where, _m.as_int),
@@ -3019,6 +3193,8 @@ class Limits:
             out["saves_new"] = self.saves_new
         if self.app_backup_parts is not None:
             out["app_backup_parts"] = self.app_backup_parts
+        if self.groups_new is not None:
+            out["groups_new"] = self.groups_new
         if self.app_backups_new is not None:
             out["app_backups_new"] = self.app_backups_new
         if self.telemetry_size is not None:
@@ -7266,6 +7442,8 @@ DOCUMENTS: dict[str, type[Any]] = {
     "discovery-request": DiscoveryRequest,
     "event": Event,
     "grant": Grant,
+    "group-exchange": GroupExchange,
+    "group-exchange-request": GroupExchangeRequest,
     "handshake": Handshake,
     "homebrew": Homebrew,
     "homebrew-page": HomebrewPage,
@@ -7378,6 +7556,11 @@ __all__ = [
     "GPU_NAMES",
     "Grant",
     "GrantSource",
+    "GroupExchange",
+    "GroupExchangeDevices",
+    "GroupExchangeDevicesDocuments",
+    "GroupExchangeRequest",
+    "GroupExchangeRequestDocuments",
     "Handshake",
     "HandshakeAuth",
     "HandshakeOffline",

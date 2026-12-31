@@ -107,6 +107,8 @@ for app, err := range lib.Apps(ctx, "switch") { /* … */ }
 todo, _ := lib.Missing(ctx, "switch", installed, []string{"update", "dlc"}, nil, nil) // computed from the pages
 err := lib.DownloadApp(ctx, todo[0], "frostline.nsz", nil)                          // checked as it comes
 parts := lantern.NupFiles("Frostline Tales", app.AppID, app.VersionCode, app.Size, true)        // where a `nup` is placed, and in which parts (Annex A.1)
+// NupFolderFiles: the parts as a folder. LauncherPlaceable and LauncherFiles: a package placed for a launcher
+// by a client that cannot install (L-A.1-7 to L-A.1-11)
 
 src, _ := static.FromServer(ctx, library) // a server.Library; or static.Source{Apps: …, Titles: …, File: …}
 _, err = static.Export("out/", src, static.ExportOptions{UID: uid, Name: "Living room shelf"})

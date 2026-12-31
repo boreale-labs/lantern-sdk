@@ -42,6 +42,7 @@ export const SCOPES = [
   "messages",
   "app_backups",
   "pickups",
+  "groups",
 ] as const;
 
 /** A save's kinds (SPEC.md § 9.1). */
@@ -1550,6 +1551,103 @@ export function readGrantSource(value: unknown, where = "GrantSource"): GrantSou
 }
 
 /**
+ * The answer to POST <base>/v1/groups/{homebrew} (SPEC.md § 28).
+ *
+ * From group-exchange.
+ */
+export interface GroupExchange {
+  schema: number;
+  since: string;
+  devices: GroupExchangeDevices[];
+}
+
+export function readGroupExchange(value: unknown, where = "GroupExchange"): GroupExchange {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.req(o, "since", where, m.str);
+  m.req(o, "devices", where, m.list(readGroupExchangeDevices));
+  return o as unknown as GroupExchange;
+}
+
+/**
+ * GroupExchangeDevices.
+ *
+ * From group-exchange/devices[].
+ */
+export interface GroupExchangeDevices {
+  device_id: string;
+  current: boolean;
+  seen?: string;
+  documents: GroupExchangeDevicesDocuments[];
+}
+
+export function readGroupExchangeDevices(value: unknown, where = "GroupExchangeDevices"): GroupExchangeDevices {
+  const o = m.obj(value, where);
+  m.req(o, "device_id", where, m.str);
+  m.req(o, "current", where, m.bool);
+  m.opt(o, "seen", where, m.str);
+  m.req(o, "documents", where, m.list(readGroupExchangeDevicesDocuments));
+  return o as unknown as GroupExchangeDevices;
+}
+
+/**
+ * GroupExchangeDevicesDocuments.
+ *
+ * From group-exchange/devices[]/documents[].
+ */
+export interface GroupExchangeDevicesDocuments {
+  name: string;
+  seq: number;
+  sealed?: string;
+}
+
+export function readGroupExchangeDevicesDocuments(value: unknown, where = "GroupExchangeDevicesDocuments"): GroupExchangeDevicesDocuments {
+  const o = m.obj(value, where);
+  m.req(o, "name", where, m.str);
+  m.req(o, "seq", where, m.int);
+  m.opt(o, "sealed", where, m.str);
+  return o as unknown as GroupExchangeDevicesDocuments;
+}
+
+/**
+ * The body of POST <base>/v1/groups/{homebrew} (SPEC.md § 28).
+ *
+ * From group-exchange-request.
+ */
+export interface GroupExchangeRequest {
+  schema: number;
+  since?: string;
+  documents: GroupExchangeRequestDocuments[];
+}
+
+export function readGroupExchangeRequest(value: unknown, where = "GroupExchangeRequest"): GroupExchangeRequest {
+  const o = m.obj(value, where);
+  m.req(o, "schema", where, m.int);
+  m.opt(o, "since", where, m.str);
+  m.req(o, "documents", where, m.list(readGroupExchangeRequestDocuments));
+  return o as unknown as GroupExchangeRequest;
+}
+
+/**
+ * GroupExchangeRequestDocuments.
+ *
+ * From group-exchange-request/documents[].
+ */
+export interface GroupExchangeRequestDocuments {
+  name: string;
+  seq: number;
+  sealed: string;
+}
+
+export function readGroupExchangeRequestDocuments(value: unknown, where = "GroupExchangeRequestDocuments"): GroupExchangeRequestDocuments {
+  const o = m.obj(value, where);
+  m.req(o, "name", where, m.str);
+  m.req(o, "seq", where, m.int);
+  m.req(o, "sealed", where, m.str);
+  return o as unknown as GroupExchangeRequestDocuments;
+}
+
+/**
  * GET /.well-known/lantern and GET <base>/v1/ (SPEC.md § 4.2).
  *
  * From handshake.
@@ -1678,6 +1776,7 @@ export interface Limits {
   app_backups_kept?: number;
   saves_new?: boolean;
   app_backup_parts?: string;
+  groups_new?: boolean;
   app_backups_new?: boolean;
   telemetry_size?: number;
   telemetry_days?: number;
@@ -1716,6 +1815,7 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "app_backups_kept", where, m.int);
   m.opt(o, "saves_new", where, m.bool);
   m.opt(o, "app_backup_parts", where, m.str);
+  m.opt(o, "groups_new", where, m.bool);
   m.opt(o, "app_backups_new", where, m.bool);
   m.opt(o, "telemetry_size", where, m.int);
   m.opt(o, "telemetry_days", where, m.int);
@@ -4090,6 +4190,8 @@ export interface Documents {
   "discovery-request": DiscoveryRequest;
   "event": Event;
   "grant": Grant;
+  "group-exchange": GroupExchange;
+  "group-exchange-request": GroupExchangeRequest;
   "handshake": Handshake;
   "homebrew": Homebrew;
   "homebrew-page": HomebrewPage;
@@ -4177,6 +4279,8 @@ export const DOCUMENTS: { readonly [K in keyof Documents]: m.Check<Documents[K]>
   "discovery-request": readDiscoveryRequest,
   "event": readEvent,
   "grant": readGrant,
+  "group-exchange": readGroupExchange,
+  "group-exchange-request": readGroupExchangeRequest,
   "handshake": readHandshake,
   "homebrew": readHomebrew,
   "homebrew-page": readHomebrewPage,

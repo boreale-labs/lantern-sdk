@@ -184,6 +184,66 @@ TEST_CASE("nup: where a package is placed, and in which parts (L-A.1-2, L-A.1-4)
     CHECK(count > 0);
 }
 
+TEST_CASE("launcher: what is placed, where, and in which parts (L-A.1-4, L-A.1-7 to L-A.1-11)")
+{
+    const std::string text = spec_file("vectors/launcher-placement.json");
+    REQUIRE(!text.empty());
+    auto parsed = json::parse(text);
+    REQUIRE(parsed);
+    const auto same = [](const Vector<NupFile>& files, const json::Value& want)
+    {
+        std::size_t at = 0;
+        for (const json::Value& f : want.items())
+        {
+            REQUIRE(at < files.size());
+            CHECK(files[at].path == f.find("path")->text());
+            CHECK(files[at].size == *f.find("size")->to_u64());
+            ++at;
+        }
+        CHECK(at == files.size());
+    };
+    std::size_t count = 0;
+    for (const json::Value& c : parsed->root().find("eligibility")->items())
+    {
+        ++count;
+        INFO(c.find("name")->text());
+        const json::Value& from = *c.find("app");
+        App app;
+        app.format.assign(from.find("format")->text());
+        app.app_id.assign(from.find("app_id")->text());
+        if (const json::Value* requires_ = from.find("requires"))
+            for (const json::Value& t : requires_->items())
+                app.requires_.emplace_back(t.text());
+        if (const json::Value* consoles = from.find("consoles"))
+            for (const json::Value& console : consoles->items())
+                app.consoles.emplace_back(console.text());
+        CHECK(launcher_placeable(app, c.find("can_install")->boolean()) == c.find("place")->boolean());
+    }
+    for (const json::Value& c : parsed->root().find("cases")->items())
+    {
+        ++count;
+        INFO(c.find("name")->text());
+        const LauncherPackage package { .folder = c.find("folder")->text(),
+            .title                              = c.find("title")->text(),
+            .app_id                             = c.find("app_id")->text(),
+            .version_code                       = *c.find("version_code")->to_i64(),
+            .format                             = c.find("format")->text(),
+            .size                               = *c.find("size")->to_u64(),
+            .fat32                              = c.find("fat32")->boolean(),
+            .form = c.find("as_folder")->boolean() ? PartsForm::folder : PartsForm::numbered };
+        same(launcher_files(package), *c.find("files"));
+    }
+    for (const json::Value& c : parsed->root().find("nup_folder")->items())
+    {
+        ++count;
+        INFO(c.find("name")->text());
+        same(nup_files(c.find("title")->text(), c.find("app_id")->text(), *c.find("version_code")->to_i64(),
+                 *c.find("size")->to_u64(), c.find("fat32")->boolean(), PartsForm::folder),
+            *c.find("files"));
+    }
+    CHECK(count > 0);
+}
+
 TEST_CASE("variants: reasons say the format, the token and the update already inside")
 {
     const auto doc  = vectors();

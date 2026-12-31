@@ -41,6 +41,7 @@ var Scopes = []string{
 	"messages",
 	"app_backups",
 	"pickups",
+	"groups",
 }
 
 // SaveKinds A save's kinds (SPEC.md § 9.1).
@@ -1282,6 +1283,96 @@ func (m *GrantSource) UnmarshalJSON(data []byte) error { return model.Decode(dat
 // MarshalJSON writes GrantSource with the fields it kept.
 func (m GrantSource) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
+// GroupExchange is the answer to POST <base>/v1/groups/{homebrew} (SPEC.md § 28).
+//
+// From group-exchange.
+type GroupExchange struct {
+	Schema  int64                  `json:"schema" lantern:"required"`
+	Since   string                 `json:"since" lantern:"required"`
+	Devices []GroupExchangeDevices `json:"devices" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GroupExchange, keeping the fields it does not know.
+func (m *GroupExchange) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes GroupExchange with the fields it kept.
+func (m GroupExchange) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// GroupExchangeDevices is groupExchangeDevices.
+//
+// From group-exchange/devices[].
+type GroupExchangeDevices struct {
+	DeviceID  string                          `json:"device_id" lantern:"required"`
+	Current   bool                            `json:"current" lantern:"required"`
+	Seen      *string                         `json:"seen"`
+	Documents []GroupExchangeDevicesDocuments `json:"documents" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GroupExchangeDevices, keeping the fields it does not know.
+func (m *GroupExchangeDevices) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes GroupExchangeDevices with the fields it kept.
+func (m GroupExchangeDevices) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// GroupExchangeDevicesDocuments is groupExchangeDevicesDocuments.
+//
+// From group-exchange/devices[]/documents[].
+type GroupExchangeDevicesDocuments struct {
+	Name   string  `json:"name" lantern:"required"`
+	Seq    int64   `json:"seq" lantern:"required"`
+	Sealed *string `json:"sealed"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GroupExchangeDevicesDocuments, keeping the fields it does not know.
+func (m *GroupExchangeDevicesDocuments) UnmarshalJSON(data []byte) error {
+	return model.Decode(data, m)
+}
+
+// MarshalJSON writes GroupExchangeDevicesDocuments with the fields it kept.
+func (m GroupExchangeDevicesDocuments) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// GroupExchangeRequest is the body of POST <base>/v1/groups/{homebrew} (SPEC.md § 28).
+//
+// From group-exchange-request.
+type GroupExchangeRequest struct {
+	Schema    int64                           `json:"schema" lantern:"required"`
+	Since     *string                         `json:"since"`
+	Documents []GroupExchangeRequestDocuments `json:"documents" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GroupExchangeRequest, keeping the fields it does not know.
+func (m *GroupExchangeRequest) UnmarshalJSON(data []byte) error { return model.Decode(data, m) }
+
+// MarshalJSON writes GroupExchangeRequest with the fields it kept.
+func (m GroupExchangeRequest) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
+// GroupExchangeRequestDocuments is groupExchangeRequestDocuments.
+//
+// From group-exchange-request/documents[].
+type GroupExchangeRequestDocuments struct {
+	Name   string `json:"name" lantern:"required"`
+	Seq    int64  `json:"seq" lantern:"required"`
+	Sealed string `json:"sealed" lantern:"required"`
+	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
+	Extra map[string]json.RawMessage `json:"-"`
+}
+
+// UnmarshalJSON reads GroupExchangeRequestDocuments, keeping the fields it does not know.
+func (m *GroupExchangeRequestDocuments) UnmarshalJSON(data []byte) error {
+	return model.Decode(data, m)
+}
+
+// MarshalJSON writes GroupExchangeRequestDocuments with the fields it kept.
+func (m GroupExchangeRequestDocuments) MarshalJSON() ([]byte, error) { return model.Encode(m) }
+
 // Handshake is GET /.well-known/lantern and GET <base>/v1/ (SPEC.md § 4.2).
 //
 // From handshake.
@@ -1383,6 +1474,7 @@ type Limits struct {
 	AppBackupsKept       *int64   `json:"app_backups_kept"`
 	SavesNew             *bool    `json:"saves_new"`
 	AppBackupParts       *string  `json:"app_backup_parts"`
+	GroupsNew            *bool    `json:"groups_new"`
 	AppBackupsNew        *bool    `json:"app_backups_new"`
 	TelemetrySize        *int64   `json:"telemetry_size"`
 	TelemetryDays        *int64   `json:"telemetry_days"`
@@ -3462,6 +3554,8 @@ var DocumentNames = []string{
 	"discovery-request",
 	"event",
 	"grant",
+	"group-exchange",
+	"group-exchange-request",
 	"handshake",
 	"homebrew",
 	"homebrew-page",
@@ -3583,6 +3677,10 @@ func NewDocument(name string) any {
 		return new(Event)
 	case "grant":
 		return new(Grant)
+	case "group-exchange":
+		return new(GroupExchange)
+	case "group-exchange-request":
+		return new(GroupExchangeRequest)
 	case "handshake":
 		return new(Handshake)
 	case "homebrew":

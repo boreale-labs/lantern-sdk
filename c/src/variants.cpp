@@ -116,6 +116,58 @@ LANTERN_API lantern_status lantern_nup_files_create(const char* title, const cha
     return ok(error);
 }
 
+LANTERN_API lantern_status lantern_nup_folder_files_create(const char* title, const char* app_id,
+    int64_t version_code, uint64_t size, bool fat32, const lantern_allocator* allocator,
+    lantern_nup_files** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    if (title == nullptr || app_id == nullptr)
+        return usage(error, "a NULL argument");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const lantern::Allocator memory(resource.get());
+    auto files = lantern::nup_files(
+        text(title), text(app_id), version_code, size, fat32, lantern::PartsForm::folder, memory);
+    *out = reinterpret_cast<lantern_nup_files*>(
+        box_new<lantern::Vector<lantern::NupFile>>(resource.get(), std::move(files)));
+    return ok(error);
+}
+
+LANTERN_API bool lantern_app_launcher_placeable(const lantern_app* app, bool can_install)
+{
+    return app != nullptr && lantern::launcher_placeable(*as(app), can_install);
+}
+
+LANTERN_API lantern_status lantern_launcher_files_create(const char* folder, const char* title,
+    const char* app_id, int64_t version_code, const char* format, uint64_t size, bool fat32, bool as_folder,
+    const lantern_allocator* allocator, lantern_nup_files** out, lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    if (folder == nullptr || title == nullptr || app_id == nullptr || format == nullptr)
+        return usage(error, "a NULL argument");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    const lantern::Allocator memory(resource.get());
+    const lantern::LauncherPackage package { .folder = text(folder),
+        .title                                       = text(title),
+        .app_id                                      = text(app_id),
+        .version_code                                = version_code,
+        .format                                      = text(format),
+        .size                                        = size,
+        .fat32                                       = fat32,
+        .form = as_folder ? lantern::PartsForm::folder : lantern::PartsForm::numbered };
+    auto files = lantern::launcher_files(package, memory);
+    *out       = reinterpret_cast<lantern_nup_files*>(
+        box_new<lantern::Vector<lantern::NupFile>>(resource.get(), std::move(files)));
+    return ok(error);
+}
+
 LANTERN_API void lantern_nup_files_free(lantern_nup_files* files)
 {
     unbox(reinterpret_cast<lantern::Vector<lantern::NupFile>*>(files));

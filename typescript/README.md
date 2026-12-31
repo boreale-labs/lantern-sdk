@@ -919,6 +919,25 @@ for (const { path, size } of nupFiles(app.name, app.app_id, app.version_code, ap
 }
 ```
 
+With a sixth argument `true` the parts are `….nup/00`, `01` in a folder (that folder then takes `.part`), for a
+launcher that reads no `.001`. A client that cannot install may also place an `nsp`, `nsz`, `xci` or `xcz` of the
+first Switch with no `requires` in a launcher's folder, chosen or accepted by its user (L-A.1-7 to L-A.1-11):
+
+```ts
+if (launcherPlaceable(app, false)) {
+  const files = launcherFiles({
+    folder,
+    title: baseGameTitle,
+    appId: app.app_id,
+    versionCode: app.version_code,
+    format: app.format,
+    size: app.size,
+    fat32: true,
+    asFolder: false,
+  });
+}
+```
+
 The toolkit's server lists every variant, filters `GET /v1/apps?format=` (an
 unknown format gives an empty list), reads `formats` and `satisfies` in a
 missing request (400 unless an array of at most 16 words), counts what an

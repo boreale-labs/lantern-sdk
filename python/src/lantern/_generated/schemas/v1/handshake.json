@@ -176,6 +176,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "groups": {
+          "type": "integer",
+          "minimum": 0
+        },
         "companions": {
           "type": "integer",
           "minimum": 0
@@ -355,6 +359,10 @@
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,31}$",
           "description": "How the server asks what an app's backup holds: optional, proposed or required; absent, it takes none of it, as a reader reads another value (SPEC.md § 9.5)."
+        },
+        "groups_new": {
+          "type": "boolean",
+          "description": "false: the server takes no new device in a group, and goes on with those there; absent, true (SPEC.md § 28)."
         },
         "app_backups_new": {
           "type": "boolean",
@@ -915,6 +923,9 @@
                 "const": 0
               },
               "offline": {
+                "const": 0
+              },
+              "groups": {
                 "const": 0
               }
             }

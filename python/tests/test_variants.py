@@ -20,11 +20,19 @@ from lantern.client.core import ClientCore
 from lantern.missing import missing
 from lantern.models import App, MissingRequest
 from lantern.server import LanternApp, MemoryLibrary, ServerResponse
-from lantern.variants import included, install_decision, nup_files, prefer_variant
+from lantern.variants import (
+    included,
+    install_decision,
+    launcher_files,
+    launcher_placeable,
+    nup_files,
+    prefer_variant,
+)
 from test_server import BASE, body, call, problem
 
 VECTORS = json.loads((SPEC / "vectors" / "app-requires.json").read_text(encoding="utf-8"))
 NUP = json.loads((SPEC / "vectors" / "nup-placement.json").read_text(encoding="utf-8"))
+LAUNCHER = json.loads((SPEC / "vectors" / "launcher-placement.json").read_text(encoding="utf-8"))
 NSP = ["nsp", "nsz", "xci", "xcz"]
 
 
@@ -52,6 +60,48 @@ def test_nup_files_vectors(case: dict[str, Any]) -> None:
     assert got == [(f["path"], f["size"]) for f in case["files"]]
     assert sum(n for _, n in got) == case["size"]
     assert all(len(p.rsplit("/", 1)[1].encode()) <= 255 for p, _ in got)
+
+
+@pytest.mark.parametrize("case", LAUNCHER["eligibility"], ids=lambda c: c["name"])
+def test_launcher_placeable_vectors(case: dict[str, Any]) -> None:
+    """[L-A.1-7] What may be placed for a launcher."""
+    app = app_of(
+        {
+            "id": "a",
+            "platform": "switch",
+            "title_id": "t",
+            "type": "game",
+            "name": "x",
+            "version_code": 0,
+            "size": 1,
+            **case["app"],
+        }
+    )
+    assert launcher_placeable(app, case["can_install"]) is case["place"]
+
+
+@pytest.mark.parametrize("case", LAUNCHER["cases"], ids=lambda c: c["name"])
+def test_launcher_files_vectors(case: dict[str, Any]) -> None:
+    """[L-A.1-8] [L-A.1-9] [L-A.1-11] Where a package is placed for a launcher, and in which parts."""
+    got = launcher_files(
+        case["folder"],
+        case["title"],
+        case["app_id"],
+        case["version_code"],
+        fmt=case["format"],
+        size=case["size"],
+        fat32=case["fat32"],
+        as_folder=case["as_folder"],
+    )
+    assert got == [(f["path"], f["size"]) for f in case["files"]]
+    assert sum(n for _, n in got) == case["size"]
+
+
+@pytest.mark.parametrize("case", LAUNCHER["nup_folder"], ids=lambda c: c["name"])
+def test_nup_folder_vectors(case: dict[str, Any]) -> None:
+    """[L-A.1-4] A `nup`'s parts as a folder."""
+    got = nup_files(case["title"], case["app_id"], case["version_code"], case["size"], case["fat32"], as_folder=True)
+    assert got == [(f["path"], f["size"]) for f in case["files"]]
 
 
 def test_nup_requires_the_launcher_token() -> None:

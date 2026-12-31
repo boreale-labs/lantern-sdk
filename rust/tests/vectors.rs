@@ -169,6 +169,76 @@ fn nup_placement_vectors() {
 }
 
 #[test]
+fn launcher_placement_vectors() {
+    // [L-A.1-4] [L-A.1-7] [L-A.1-8] [L-A.1-9] [L-A.1-11] What is placed for a
+    // launcher, and where.
+    use lantern_protocol::generated::models::App;
+    use lantern_protocol::variants::{
+        LauncherPackage, NupFile, launcher_files, launcher_placeable, nup_folder_files,
+    };
+    let file = vectors("launcher-placement");
+    let number = |v: &Value| v.as_u64().unwrap();
+    let flag = |v: &Value| v.as_bool().unwrap();
+    let files = |case: &Value| -> Vec<NupFile> {
+        case["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| NupFile {
+                path: text(f, "path").to_owned(),
+                size: number(&f["size"]),
+            })
+            .collect()
+    };
+    for case in file["eligibility"].as_array().unwrap() {
+        let mut app = case["app"].clone();
+        for (key, value) in [
+            ("id", "a"),
+            ("platform", "switch"),
+            ("title_id", "t"),
+            ("type", "game"),
+            ("name", "x"),
+            ("sha256", &"0".repeat(64)),
+            ("file", "file"),
+        ] {
+            app[key] = Value::from(value);
+        }
+        app["version_code"] = Value::from(0);
+        app["size"] = Value::from(1);
+        let app: App = serde_json::from_value(app).unwrap();
+        assert_eq!(
+            launcher_placeable(&app, flag(&case["can_install"])),
+            flag(&case["place"]),
+            "{}",
+            text(case, "name")
+        );
+    }
+    for case in file["cases"].as_array().unwrap() {
+        let got = launcher_files(&LauncherPackage {
+            folder: text(case, "folder"),
+            title: text(case, "title"),
+            app_id: text(case, "app_id"),
+            version_code: number(&case["version_code"]),
+            format: text(case, "format"),
+            size: number(&case["size"]),
+            fat32: flag(&case["fat32"]),
+            as_folder: flag(&case["as_folder"]),
+        });
+        assert_eq!(got, files(case), "{}", text(case, "name"));
+    }
+    for case in file["nup_folder"].as_array().unwrap() {
+        let got = nup_folder_files(
+            text(case, "title"),
+            text(case, "app_id"),
+            number(&case["version_code"]),
+            number(&case["size"]),
+            flag(&case["fat32"]),
+        );
+        assert_eq!(got, files(case), "{}", text(case, "name"));
+    }
+}
+
+#[test]
 fn app_install_vectors() {
     // The vectors give an app's decisive fields only: the others are filled in.
     fn app_of(mut value: Value) -> lantern_protocol::generated::models::App {

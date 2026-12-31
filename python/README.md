@@ -754,7 +754,22 @@ for path, size in nup_files(app.name, app.app_id, app.version_code, app.size, fa
     ...  # /Games/<name> [<app_id>][v<version_code>].nup, then .nup.001, .nup.002 on FAT32 (L-A.1-2, L-A.1-4)
 ```
 
-Write each file as `<path>.part` first, check the SHA-256 of the whole, and only then rename (L-A.1-3).
+Write each file as `<path>.part` first, check the SHA-256 of the whole, and only then rename (L-A.1-3). With
+`as_folder=True` the parts are `….nup/00`, `01` in a folder (that folder then takes `.part`), for a launcher that
+reads no `.001`.
+
+A client that cannot install may also place an `nsp`, `nsz`, `xci` or `xcz` of the first Switch with no `requires` in
+a launcher's folder (L-A.1-7 to L-A.1-11). `launcher_placeable()` says whether, `launcher_files()` where:
+
+```python
+from lantern.variants import launcher_files, launcher_placeable
+
+if launcher_placeable(app, can_install=False):
+    for path, size in launcher_files(
+        folder, base_game_title, app.app_id, app.version_code, fmt=app.format, size=app.size, fat32=True
+    ):
+        ...  # <folder>/<title> [<app_id>][v<version_code>].<format>, in parts above 4 GiB
+```
 
 An app lists the `format` it is in, the `requires` tokens a device must
 provide (on the Switch `fs-compression`, `sigpatch`, `ncz-sparse`,

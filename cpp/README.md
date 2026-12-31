@@ -232,8 +232,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   never installs it, and its app says `requires` `sd-launcher`;
   `nup_files()` says where to write it and in which parts (`/Games/<name>
   [<app_id>][v<version_code>].nup`, on FAT32 `nup_part` bytes at most each,
-  `.nup.001`, `.nup.002`; L-A.1-2, L-A.1-4). The unit tests
-  pass `vectors/app-requires.json` and `vectors/nup-placement.json`; the integration tests list the
+  `.nup.001`, `.nup.002`; L-A.1-2, L-A.1-4). `PartsForm::folder` gives the
+  parts as a folder (`….nup/00`, `01`), for a launcher that reads no `.001`.
+  A client that cannot install may place an `nsp`, `nsz`, `xci` or `xcz` of the
+  first Switch with no `requires` for a launcher: `launcher_placeable()` says
+  whether, and `launcher_files()` where and in which parts, under the folder
+  the user agreed to (L-A.1-7 to L-A.1-11). The unit tests
+  pass `vectors/app-requires.json` and `vectors/nup-placement.json` and
+  `vectors/launcher-placement.json`; the integration tests list the
   reference server's `[LZ4]` variants.
 - **Discovery** (§ 4.1): the datagram to UDP 47115, the replies read
   bounded and with the `schema` rule, each server once, through a

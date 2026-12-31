@@ -292,6 +292,58 @@ static void where_a_nup_is_written(void)
     }
 }
 
+static void what_is_placed_for_a_launcher(void)
+{
+    CHECK(LANTERN_C_API_VERSION >= 67);
+    CHECK(COUNT(launcher_eligibilities) > 0);
+    for (size_t i = 0; i < COUNT(launcher_eligibilities); ++i)
+    {
+        const launcher_eligibility* c = &launcher_eligibilities[i];
+        lantern_error error           = LANTERN_INIT(lantern_error);
+        lantern_apps_page* page       = NULL;
+        fprintf(stderr, "  vector: %s\n", c->name);
+        REQUIRE_CALL(
+            lantern_read_apps_page(c->app, strlen(c->app), NULL, NULL, &page, &error), LANTERN_OK, &error);
+        const lantern_app* app = lantern_apps_page_get_items_at(page, 0);
+        REQUIRE(app != NULL);
+        CHECK(lantern_app_launcher_placeable(app, c->can_install) == c->place);
+        lantern_apps_page_free(page);
+    }
+    CHECK(!lantern_app_launcher_placeable(NULL, false));
+
+    CHECK(COUNT(launcher_cases) > 0);
+    for (size_t i = 0; i < COUNT(launcher_cases); ++i)
+    {
+        const launcher_case* c   = &launcher_cases[i];
+        lantern_error error      = LANTERN_INIT(lantern_error);
+        lantern_nup_files* files = NULL;
+        fprintf(stderr, "  vector: %s\n", c->name);
+        if (c->folder == NULL)
+            REQUIRE_CALL(lantern_nup_folder_files_create(
+                             c->title, c->app_id, c->version_code, c->size, c->fat32, NULL, &files, &error),
+                LANTERN_OK, &error);
+        else
+            REQUIRE_CALL(lantern_launcher_files_create(c->folder, c->title, c->app_id, c->version_code,
+                             c->format, c->size, c->fat32, c->as_folder, NULL, &files, &error),
+                LANTERN_OK, &error);
+        REQUIRE(lantern_nup_files_get_count(files) == c->file_count);
+        for (size_t f = 0; f < c->file_count; ++f)
+        {
+            CHECK(STR_EQ(lantern_nup_files_get_path_at(files, f), c->files[f].path));
+            CHECK(lantern_nup_files_get_size_at(files, f) == c->files[f].size);
+        }
+        lantern_nup_files_free(files);
+    }
+    lantern_error error      = LANTERN_INIT(lantern_error);
+    lantern_nup_files* files = (lantern_nup_files*)&files;
+    CHECK_STATUS(lantern_launcher_files_create(
+                     NULL, "x", "0100ABCD00010000", 0, "nsp", 1, false, false, NULL, &files, &error),
+        LANTERN_ERROR_USAGE);
+    CHECK(files == NULL);
+    CHECK_STATUS(lantern_nup_folder_files_create(NULL, "0100ABCD00010000", 0, 1, false, NULL, &files, &error),
+        LANTERN_ERROR_USAGE);
+}
+
 static void a_nup_of_nothing(void)
 {
     lantern_error error      = LANTERN_INIT(lantern_error);
@@ -310,6 +362,7 @@ const test_case v09_tests[] = {
     { "v09: an install decision of nothing", decisions_of_nothing },
     { "v09: where a nup is written, and in which parts (nup-placement.json)", where_a_nup_is_written },
     { "v09: a nup of nothing", a_nup_of_nothing },
+    { "v09: what is placed for a launcher (launcher-placement.json)", what_is_placed_for_a_launcher },
     { "v09: the preferred variant (Annex B.15)", the_preferred_variant },
     { "v09: what is missing for a device's formats and tokens, in a static library",
         what_is_missing_in_the_vectors },

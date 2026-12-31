@@ -42,6 +42,7 @@ public static partial class Vocabulary
         "messages",
         "app_backups",
         "pickups",
+        "groups",
     ];
 
     /// <summary>A save's kinds (SPEC.md § 9.1).</summary>

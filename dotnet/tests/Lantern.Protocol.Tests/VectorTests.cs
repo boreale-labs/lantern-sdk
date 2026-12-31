@@ -89,6 +89,63 @@ public class VectorTests
     }
 
     [Fact]
+    public void LauncherPlacement()
+    {
+        // [L-A.1-4] [L-A.1-7] [L-A.1-8] [L-A.1-9] [L-A.1-11] What is placed for a launcher, and where
+        var file = Spec.Vectors("launcher-placement");
+        static NupFile[] Want(JsonElement c) =>
+            [.. c.GetProperty("files").EnumerateArray()
+                .Select(f => new NupFile(f.GetProperty("path").GetString()!, f.GetProperty("size").GetInt64()))];
+        var eligibility = file.GetProperty("eligibility").EnumerateArray().ToArray();
+        Assert.NotEmpty(eligibility);
+        foreach (var c in eligibility)
+        {
+            var node = JsonNode.Parse(c.GetProperty("app").GetRawText())!.AsObject();
+            node["id"] = "a";
+            node["platform"] = "switch";
+            node["title_id"] = "t";
+            node["type"] = "game";
+            node["name"] = "x";
+            node["version_code"] = 0;
+            node["size"] = 1;
+            node["sha256"] = new string('0', 64);
+            node["file"] = "file";
+            var app = App.FromJson(JsonDocument.Parse(node.ToJsonString()).RootElement);
+            Assert.True(
+                c.GetProperty("place").GetBoolean() == Variants.LauncherPlaceable(app, c.GetProperty("can_install").GetBoolean()),
+                c.GetProperty("name").GetString());
+        }
+
+        var cases = file.GetProperty("cases").EnumerateArray().ToArray();
+        Assert.NotEmpty(cases);
+        foreach (var c in cases)
+        {
+            var got = Variants.LauncherFiles(
+                c.GetProperty("folder").GetString()!,
+                c.GetProperty("title").GetString()!,
+                c.GetProperty("app_id").GetString()!,
+                c.GetProperty("version_code").GetInt64(),
+                c.GetProperty("format").GetString()!,
+                c.GetProperty("size").GetInt64(),
+                c.GetProperty("fat32").GetBoolean(),
+                c.GetProperty("as_folder").GetBoolean());
+            Assert.True(Want(c).SequenceEqual(got), c.GetProperty("name").GetString());
+        }
+
+        foreach (var c in file.GetProperty("nup_folder").EnumerateArray())
+        {
+            var got = Variants.NupFiles(
+                c.GetProperty("title").GetString()!,
+                c.GetProperty("app_id").GetString()!,
+                c.GetProperty("version_code").GetInt64(),
+                c.GetProperty("size").GetInt64(),
+                c.GetProperty("fat32").GetBoolean(),
+                asFolder: true);
+            Assert.True(Want(c).SequenceEqual(got), c.GetProperty("name").GetString());
+        }
+    }
+
+    [Fact]
     public void AppInstallDecisions()
     {
         var file = Spec.Vectors("app-requires");

@@ -211,6 +211,7 @@ struct HandshakeFeatures
     std::optional<std::uint64_t> telemetry;
     std::optional<std::uint64_t> pickups;
     std::optional<std::uint64_t> queue;
+    std::optional<std::uint64_t> groups;
     std::optional<std::uint64_t> companions;
     std::optional<std::uint64_t> offline;
     Vector<std::pair<String, String>> extra;
@@ -243,6 +244,7 @@ struct HandshakeFeatures
           telemetry(other.telemetry),
           pickups(other.pickups),
           queue(other.queue),
+          groups(other.groups),
           companions(other.companions),
           offline(other.offline),
           extra(other.extra, allocator)
@@ -271,6 +273,7 @@ struct HandshakeFeatures
           telemetry(other.telemetry),
           pickups(other.pickups),
           queue(other.queue),
+          groups(other.groups),
           companions(other.companions),
           offline(other.offline),
           extra(std::move(other.extra), allocator)
@@ -313,6 +316,7 @@ struct HandshakeLimits
     std::optional<std::uint64_t> app_backups_kept;
     std::optional<bool> saves_new;
     String app_backup_parts;
+    std::optional<bool> groups_new;
     std::optional<bool> app_backups_new;
     std::optional<std::uint64_t> telemetry_size;
     std::optional<std::uint64_t> telemetry_days;
@@ -357,6 +361,7 @@ struct HandshakeLimits
           app_backups_kept(other.app_backups_kept),
           saves_new(other.saves_new),
           app_backup_parts(other.app_backup_parts, allocator),
+          groups_new(other.groups_new),
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
@@ -394,6 +399,7 @@ struct HandshakeLimits
           app_backups_kept(other.app_backups_kept),
           saves_new(other.saves_new),
           app_backup_parts(std::move(other.app_backup_parts), allocator),
+          groups_new(other.groups_new),
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
