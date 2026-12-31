@@ -50,8 +50,8 @@ inline constexpr std::array<std::string_view, 11> known_scopes { "library", "sav
 // Whether `text` is a suspension's reason (§ 5.11, L-5.11-3): not blank, 512 bytes at most, a line feed its
 // only control character.
 [[nodiscard]] bool is_suspension_reason(std::string_view text) noexcept;
-// Whether `text` is a language tag, of 35 characters at most.
-[[nodiscard]] bool is_suspension_language(std::string_view text) noexcept;
+// Whether `tag` is a language tag, of 35 characters at most.
+[[nodiscard]] bool is_suspension_language(std::string_view tag) noexcept;
 
 // Why an access is suspended and until when (§ 5.11). `reason` is what the person who runs the server wrote
 // for the one suspended to read, in `language`: never a private note. `messages` false closes their messages,
@@ -110,7 +110,7 @@ struct StoredAccount
     // Frozen at `now` (Unix seconds): `frozen`, and its suspension not over.
     [[nodiscard]] bool suspended(std::int64_t now) const noexcept
     {
-        return frozen && !(suspension && suspension->until && *suspension->until <= now);
+        return frozen && (!suspension || !suspension->until || *suspension->until > now);
     }
 
     StoredAccount()
