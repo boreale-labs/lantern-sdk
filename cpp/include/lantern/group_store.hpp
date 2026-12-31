@@ -140,9 +140,9 @@ class MemoryGroupStore : public GroupStore
     Allocator allocator_;
     std::mutex mutex_;
     // From the clock: a `since` from before a restart stays behind what is kept after it.
-    std::uint64_t change_ = static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-            .count());
+    std::uint64_t change_ = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch())
+                                                           .count());
     Vector<StoredGroupDocument> kept_;
     Vector<Seen> seen_;
 
