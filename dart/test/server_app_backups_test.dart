@@ -40,6 +40,7 @@ final class _Shelf {
     AppBackupLimits limits = const AppBackupLimits(),
     AppBackupStore? store,
     bool public = false,
+    AppBackupParts? parts,
   }) async {
     final running = await start(
       pairs: true,
@@ -49,6 +50,7 @@ final class _Shelf {
         store ?? MemoryAppBackups(),
         mode: mode,
         limits: limits,
+        parts: parts,
       ),
     );
     addTearDown(running.stop);
@@ -152,6 +154,8 @@ final class _Broken implements AppBackupStore {
   Never drop(String user, Set<String> ids) => throw StateError('no');
   @override
   Never forget(String user) => throw StateError('no');
+  @override
+  Never forgetParts() => throw StateError('no');
 }
 
 /// A store that answers later, as one on a disk does.
@@ -173,6 +177,8 @@ final class _Slow implements AppBackupStore {
   @override
   Future<void> drop(String user, Set<String> ids) =>
       _later(() => inner.drop(user, ids));
+  @override
+  Future<void> forgetParts() => _later(inner.forgetParts);
   @override
   Future<void> forget(String user) => _later(() => inner.forget(user));
 }
@@ -483,6 +489,94 @@ void main() {
     final r = await shelf.send('lea', _sealed());
     expect(r.status, 500);
     expect(r.text, isNot(contains('disk')));
+  });
+
+  const told = {
+    'Lantern-App-Backup-Parts': 'activity, settings',
+    'Lantern-App-Version': '1.5.0',
+  };
+
+  // L-9.5-32, L-9.5-33, L-9.5-35, L-9.5-37
+  for (final asked in [null, ...AppBackupParts.values]) {
+    test('what a backup holds, asked: ${asked?.name ?? 'no'}', () async {
+      final shelf = await _Shelf.begin(parts: asked);
+      final limits = map((await shelf.hello('lea'))['limits']);
+      expect(limits['app_backup_parts'], asked?.name);
+      final bare = await shelf.send('lea', _sealed(1));
+      expect(bare.status, asked == AppBackupParts.required ? 403 : 201);
+      final kept = (await shelf.send('lea', _sealed(2), but: told)).json;
+      expect(kept['parts'], asked == null ? null : ['activity', 'settings']);
+      expect(kept['app_version'], asked == null ? null : '1.5.0');
+      // The same bytes again: the entry the server has, unchanged (L-9.5-9)
+      final again = await shelf.send(
+        'lea',
+        _sealed(2),
+        but: {...told, 'Lantern-App-Version': '2.0.0'},
+      );
+      expect(again.status, 200);
+      expect(again.json, kept);
+      final listed = items(await shelf.call('lea', 'GET', '/app-backups'));
+      expect(listed.first, {...kept}..remove('schema'));
+      var n = 3;
+      for (final bad in [
+        {'Lantern-App-Version': '1.5.0'},
+        {'Lantern-App-Backup-Parts': 'activity'},
+        {...told, 'Lantern-App-Backup-Parts': 'Activity'},
+        {...told, 'Lantern-App-Backup-Parts': 'activity, activity'},
+        {...told, 'Lantern-App-Backup-Parts': 'activity,'},
+        {
+          ...told,
+          'Lantern-App-Backup-Parts': [
+            for (var i = 0; i < 33; i++) 'p$i',
+          ].join(','),
+        },
+        {...told, 'Lantern-App-Version': 'a' * 65},
+      ]) {
+        final r = await shelf.send('lea', _sealed(n++), but: bad);
+        expect(r.status, asked == null ? 201 : 400, reason: '$bad');
+      }
+    });
+  }
+
+  // L-9.5-36
+  test('a server that asks no more erases what it was told', () async {
+    final store = MemoryAppBackups();
+    final shelf = await _Shelf.begin(
+      store: store,
+      parts: AppBackupParts.optional,
+    );
+    final id = await shelf.kept('lea', _sealed(1), but: told);
+    expect(store.backups('lea').single.entry.parts, ['activity', 'settings']);
+    await shelf.server.setAppBackupParts(null);
+    expect(shelf.server.appBackupParts, isNull);
+    final kept = store.backups('lea').single.entry;
+    expect((kept.backupId, kept.parts, kept.appVersion), (id, null, null));
+    await shelf.server.setAppBackupParts(AppBackupParts.required);
+    expect((await shelf.send('lea', _sealed(2))).status, 403);
+    final limits = map((await shelf.hello('lea'))['limits']);
+    expect(limits['app_backup_parts'], 'required');
+    final asksNone = LanternServer(
+      await demoLibrary(),
+      ServerOptions(uid: demoUid, name: 'S'),
+    );
+    await expectLater(
+      asksNone.setAppBackupParts(AppBackupParts.optional),
+      throwsA(isA<DocumentException>()),
+    );
+  });
+
+  // L-9.5-36
+  test('a server that starts without asking erases too', () async {
+    final store = MemoryAppBackups();
+    final first = await _Shelf.begin(
+      store: store,
+      parts: AppBackupParts.proposed,
+    );
+    await first.kept('lea', _sealed(1), but: told);
+    await _Shelf.begin(store: store);
+    await pumpEventQueue();
+    final kept = store.backups('lea').single.entry;
+    expect((kept.parts, kept.appVersion), (null, null));
   });
 
   test('the options of the server', () async {

@@ -6,6 +6,35 @@ part of 'server.dart';
 /// The least an app's backup may be: a header, and the tag of an empty chunk.
 const int _appBackupLeast = e2eHeader + e2eTag;
 
+/// The forms of what is said of a backup's content (SPEC.md § 9.5).
+final RegExp _partId = RegExp(r'^[a-z][a-z0-9_]{0,31}$');
+final RegExp _versionSaid = RegExp(r'^[!-~]([ -~]{0,62}[!-~])?$');
+final RegExp _listSpace = RegExp(r'^[ \t]+|[ \t]+$');
+
+/// `Lantern-App-Backup-Parts` and `Lantern-App-Version`, both or neither
+/// (`null`); 400 otherwise (L-9.5-37).
+(List<String>, String)? _told(ServerRequest request) {
+  final parts = request.headers['Lantern-App-Backup-Parts'];
+  final version = request.headers['Lantern-App-Version'];
+  if (parts == null && version == null) {
+    return null;
+  }
+  final ids = [
+    for (final id in (parts ?? '').split(',')) id.replaceAll(_listSpace, ''),
+  ];
+  if (version == null ||
+      !_versionSaid.hasMatch(version) ||
+      ids.length > 32 ||
+      ids.toSet().length != ids.length ||
+      !ids.every(_partId.hasMatch)) {
+    throw ServerProblem.badRequest(
+      'Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with '
+      'Lantern-App-Version, 1 to 64 printable characters (SPEC.md § 9.5).',
+    );
+  }
+  return (ids, version);
+}
+
 /// The routes of the apps' own backups (SPEC.md § 9.5): the caller's account's,
 /// and nobody else's, administrators included (L-9.5-4).
 extension _AppBackupRoutes on LanternServer {
@@ -37,17 +66,29 @@ extension _AppBackupRoutes on LanternServer {
     }
   }
 
+  /// Erases what was said of the backups' content, once the server asks none
+  /// (L-9.5-36). Called under the lock of these backups.
+  Future<void> _eraseUntold() async {
+    if (_partsToErase) {
+      await _appBackups?.store.forgetParts();
+      _partsToErase = false;
+    }
+  }
+
   /// The account's, the oldest first. Called under the lock of these backups.
   Future<List<StoredAppBackup>> _appBackupsKept(
     String user,
     String? homebrew,
     String? platform,
-  ) async => [
-    for (final b in await _appBackupsOf().store.backups(user))
-      if ((homebrew == null || b.entry.homebrew == homebrew) &&
-          (platform == null || b.entry.platform == platform))
-        b,
-  ];
+  ) async {
+    await _eraseUntold();
+    return [
+      for (final b in await _appBackupsOf().store.backups(user))
+        if ((homebrew == null || b.entry.homebrew == homebrew) &&
+            (platform == null || b.entry.platform == platform))
+          b,
+    ];
+  }
 
   Map<String, Object?> _appBackupDocument(AppBackup entry) => {
     'schema': docs.schema,
@@ -125,6 +166,17 @@ extension _AppBackupRoutes on LanternServer {
         '$e2eAppScheme; key_id=<16 hex digits> (SPEC.md § 9.5).',
       );
     }
+    // Ignored by a server that asks none (L-9.5-35)
+    final told = _appBackupParts == null ? null : _told(request);
+    if (told == null && _appBackupParts == AppBackupParts.required) {
+      // L-9.5-33
+      throw ServerProblem(
+        403,
+        'forbidden',
+        'This server keeps a backup of an app only when it is told what kinds '
+            'of data it holds: allow it in the app, or update the app.',
+      );
+    }
     final data = request.body;
     if (data.length > limits.size) {
       throw ServerProblem(
@@ -145,6 +197,9 @@ extension _AppBackupRoutes on LanternServer {
     final user = _owner(caller);
     final deviceId = caller.deviceId ?? '';
     final (entry, first) = await _appBackupsLock.run(() async {
+      await _eraseUntold();
+      // Asked no more since the headers were read: nothing of them is kept
+      final said = _appBackupParts == null ? null : told;
       final every = await store.backups(user);
       final same = [
         for (final b in every)
@@ -185,6 +240,8 @@ extension _AppBackupRoutes on LanternServer {
         device: caller.device ?? deviceId,
         deviceId: deviceId,
         encryption: AppEncryption(scheme: e2eAppScheme, keyId: keyId),
+        parts: said?.$1,
+        appVersion: said?.$2,
       );
       await store.keep(user, made, data);
       if (going.isNotEmpty) {
@@ -273,5 +330,28 @@ extension AppBackupsAdministration on LanternServer {
       );
     }
     _appBackupsMode = mode;
+  }
+
+  /// How the server asks what an app's backup holds (SPEC.md § 9.5); `null`
+  /// when it takes none of it.
+  AppBackupParts? get appBackupParts => _appBackupParts;
+
+  /// Changes [appBackupParts] while the server runs. `null` erases the parts
+  /// and versions that the store kept; the backups stay (L-9.5-36).
+  ///
+  /// Throws a [DocumentException] for another value than `null` without
+  /// [ServerOptions.appBackups].
+  Future<void> setAppBackupParts(AppBackupParts? parts) async {
+    if (parts != null && _appBackups == null) {
+      throw const DocumentException(
+        "the apps' own backups need a store: give appBackups",
+        'app_backups',
+      );
+    }
+    await _appBackupsLock.run(() async {
+      _appBackupParts = parts;
+      _partsToErase = parts == null && _appBackups != null;
+      await _eraseUntold();
+    });
   }
 }

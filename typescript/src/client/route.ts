@@ -535,7 +535,7 @@ class Watch {
  * range, or 200 when the range is the whole file (RFC 9110 § 14.2), no Content-Encoding, and a Repr-Digest, if there is
  * one, that is the document's. An origin that sends the whole file for a part of it is not read further (L-22.3-3).
  */
-function checkRange(
+export function checkRange(
   url: string,
   response: TransportResponse,
   start: number,

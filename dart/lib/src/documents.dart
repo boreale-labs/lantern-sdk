@@ -15,6 +15,20 @@ import 'limits.dart';
 /// The `schema` this version of the library writes and reads.
 const int schema = 1;
 
+/// How a server asks what an app's backup holds (SPEC.md § 9.5,
+/// `limits.app_backup_parts`), by the name it says it with. A server that takes
+/// none of it says nothing.
+enum AppBackupParts {
+  /// Offered, with nothing ticked.
+  optional,
+
+  /// May be shown ticked, saying that the server proposes it.
+  proposed,
+
+  /// No backup is kept without them.
+  required,
+}
+
 /// A document's `schema`: an integer, 1 or more.
 ///
 /// Throws a [DocumentException] when [data] is not an object with one.

@@ -15,6 +15,12 @@
 
 using namespace lantern_c;
 
+// An app's backup opened in part.
+struct lantern_app_backup_chunks
+{
+    lantern::AppBackupChunks chunks;
+};
+
 namespace
 {
 
@@ -377,6 +383,86 @@ LANTERN_API lantern_status lantern_decrypt_app_backup(const lantern_save_key* ke
     if (!done)
         return fail(error, done.error());
     return ok(error);
+}
+
+LANTERN_API lantern_status lantern_app_backup_chunk_count(
+    uint64_t size, uint64_t* count, lantern_error* error)
+{
+    if (count == nullptr)
+        return usage(error, "count is NULL");
+    const auto made = lantern::app_backup_chunk_count(size);
+    if (!made)
+        return fail(error, made.error());
+    *count = *made;
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_app_backup_chunk_range(
+    uint64_t size, uint64_t index, uint64_t* first, uint64_t* last, lantern_error* error)
+{
+    if (first == nullptr || last == nullptr)
+        return usage(error, "a NULL argument");
+    const auto range = lantern::app_backup_chunk_range(size, index);
+    if (!range)
+        return fail(error, range.error());
+    *first = range->first;
+    *last  = range->last;
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_app_backup_chunks_create(const lantern_save_key* key,
+    const uint8_t* header, size_t header_size, uint64_t size, const uint8_t* last, size_t last_size,
+    const char* homebrew, const lantern_allocator* allocator, lantern_app_backup_chunks** out,
+    lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (key == nullptr || header == nullptr || (last == nullptr && last_size != 0))
+        return usage(error, "a NULL argument");
+    const ScopedResource resource(allocator);
+    if (!resource)
+        return usage(error, "an allocator without its functions");
+    auto made = lantern::AppBackupChunks::open(*as_key(key), std::as_bytes(span_of(header, header_size)),
+        size, std::as_bytes(span_of(last, last_size)), text(homebrew), lantern::Allocator(resource.get()));
+    if (!made)
+        return fail(error, made.error());
+    *out = box_new<lantern_app_backup_chunks>(resource.get(), lantern_app_backup_chunks { std::move(*made) });
+    return ok(error);
+}
+
+LANTERN_API uint64_t lantern_app_backup_chunks_content_size(const lantern_app_backup_chunks* chunks)
+{
+    return chunks == nullptr ? 0 : chunks->chunks.content_size();
+}
+
+LANTERN_API const uint8_t* lantern_app_backup_chunks_last(
+    const lantern_app_backup_chunks* chunks, size_t* size)
+{
+    if (size != nullptr)
+        *size = chunks == nullptr ? 0 : chunks->chunks.last().size();
+    return chunks == nullptr ? nullptr : reinterpret_cast<const uint8_t*>(chunks->chunks.last().data());
+}
+
+LANTERN_API lantern_status lantern_app_backup_chunks_open(lantern_app_backup_chunks* chunks, uint64_t index,
+    const uint8_t* sealed, size_t sealed_size, uint8_t* out, size_t capacity, size_t* written,
+    lantern_error* error)
+{
+    if (chunks == nullptr || written == nullptr || (sealed == nullptr && sealed_size != 0)
+        || (out == nullptr && capacity != 0))
+        return usage(error, "a NULL argument");
+    *written        = 0;
+    const auto done = chunks->chunks.open_chunk(index, std::as_bytes(span_of(sealed, sealed_size)),
+        std::as_writable_bytes(std::span(out, out == nullptr ? 0 : capacity)));
+    if (!done)
+        return fail(error, done.error());
+    *written = *done;
+    return ok(error);
+}
+
+LANTERN_API void lantern_app_backup_chunks_free(lantern_app_backup_chunks* chunks)
+{
+    unbox(chunks);
 }
 
 LANTERN_API bool lantern_hkdf_sha256(const uint8_t* salt, size_t salt_size, const uint8_t* ikm,

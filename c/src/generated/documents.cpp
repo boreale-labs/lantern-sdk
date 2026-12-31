@@ -571,6 +571,12 @@ LANTERN_API bool lantern_handshake_limits_get_app_backups_kept(const lantern_han
     return true;
 }
 
+LANTERN_API lantern_str lantern_handshake_limits_get_app_backup_parts(const lantern_handshake_limits* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->app_backup_parts) : empty_str();
+}
+
 LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out)
 {
     const auto* v = as(value);
@@ -4750,6 +4756,26 @@ LANTERN_API const lantern_app_backup_encryption* lantern_app_backup_get_encrypti
 {
     const auto* v = as(value);
     return v ? wrap(&v->encryption) : nullptr;
+}
+
+LANTERN_API size_t lantern_app_backup_get_parts_count(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? v->parts.size() : 0;
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_parts_at(const lantern_app_backup* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->parts.size())
+        return empty_str();
+    return view(v->parts[index]);
+}
+
+LANTERN_API lantern_str lantern_app_backup_get_app_version(const lantern_app_backup* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->app_version) : empty_str();
 }
 
 LANTERN_API size_t lantern_app_backups_get_items_count(const lantern_app_backups* value)

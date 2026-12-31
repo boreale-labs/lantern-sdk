@@ -462,6 +462,85 @@ TEST_CASE("app backups: every one the vectors refuse is refused (L-9.4-1)")
     CHECK(seen == 8);
 }
 
+TEST_CASE("app backups: the partial reads of the vectors (L-9.5-24)")
+{
+    const auto doc         = vectors("app-backups.json");
+    const json::Value& all = *doc.root().find("backups");
+    std::size_t seen       = 0;
+    for (const json::Value& v : doc.root().find("partial")->items())
+    {
+        CAPTURE(text_of(v, "name"));
+        ++seen;
+        const json::Value* b = nullptr;
+        for (const json::Value& one : all.items())
+        {
+            if (text_of(one, "name") == text_of(v, "backup"))
+                b = &one;
+        }
+        REQUIRE(b != nullptr);
+        const auto homebrew = text_of(*b, "homebrew");
+        const auto key      = SaveKey::from_bytes(fixed<32>(text_of(*b, "save_key")));
+        const auto header   = make_save_header(
+            key, fixed<32>(text_of(*b, "file_key")), fixed<24>(text_of(*b, "wrap_nonce")), homebrew);
+        REQUIRE(header);
+        Vector<std::byte> data;
+        REQUIRE(encrypt_save(key, *header, archive_of(*b, "content"), data, homebrew));
+        const std::uint64_t size = number_of(v, "size");
+        if (text_of(v, "name") == "A chunk given for another")
+        {
+            const auto first = app_backup_chunk_range(data.size(), 0);
+            REQUIRE(first);
+            const auto one = static_cast<std::size_t>(first->last + 1);
+            Vector<std::byte> moved(data.begin(), data.begin() + save_header_size);
+            moved.insert(moved.end(), data.begin() + static_cast<std::ptrdiff_t>(one), data.end());
+            moved.resize(one);
+            moved.insert(moved.end(), data.begin() + static_cast<std::ptrdiff_t>(one), data.end());
+            data = std::move(moved);
+        }
+        else if (size > data.size())
+            data.resize(static_cast<std::size_t>(size));
+
+        const auto read_of = [&](std::uint64_t index) -> std::span<const std::byte>
+        {
+            const json::Value* range = v.find("ranges")->find(std::to_string(index));
+            if (range == nullptr)
+                return {};
+            const auto ends = range->items();
+            const auto from = *ends[0].to_u64();
+            const auto to   = *ends[1].to_u64();
+            return std::span<const std::byte>(data).subspan(
+                static_cast<std::size_t>(from), static_cast<std::size_t>(to - from + 1));
+        };
+        const auto count = app_backup_chunk_count(size);
+        REQUIRE(count);
+        auto chunks = AppBackupChunks::open(
+            key, std::span<const std::byte>(data), size, read_of(*count - 1), homebrew);
+        bool opens = chunks.has_value();
+        Vector<std::byte> plain(save_chunk_size);
+        for (std::uint64_t i = 0; opens && i < *count; ++i)
+        {
+            if (read_of(i).empty())
+                continue;
+            const auto done = chunks->open_chunk(i, read_of(i), plain);
+            if (!done)
+            {
+                opens = false;
+                // Refused for good
+                CHECK_FALSE(chunks->open_chunk(*count - 1, read_of(*count - 1), plain));
+                break;
+            }
+            const auto digest = to_hex(Sha256::of(std::span<const std::byte>(plain).first(*done)));
+            CHECK(std::string_view(digest.data(), digest.size())
+                == text_of(*v.find("sha256"), std::to_string(i)));
+        }
+        CHECK(opens == v.find("opens")->boolean());
+    }
+    CHECK(seen == 6);
+    CHECK_FALSE(app_backup_chunk_count(103));
+    CHECK_FALSE(app_backup_chunk_count(save_header_size + save_chunk_size + save_tag_size + 15));
+    CHECK_FALSE(app_backup_chunk_range(104, 1));
+}
+
 TEST_CASE("encrypted saves: a new header for each backup, from the random source")
 {
     class Counting final : public RandomSource

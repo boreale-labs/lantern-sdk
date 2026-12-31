@@ -346,6 +346,16 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         w.number(state.app_backup_limits.size);
         w.key("app_backups_kept");
         w.number(static_cast<std::uint64_t>(state.app_backup_limits.kept));
+        if (const AppBackupParts asked = state.app_backup_parts.load(); asked != AppBackupParts::none)
+        {
+            w.key("app_backup_parts");
+            std::string_view level = "required";
+            if (asked == AppBackupParts::optional)
+                level = "optional";
+            else if (asked == AppBackupParts::proposed)
+                level = "proposed";
+            w.string(level);
+        }
         if (offered->backups_mode == AppBackupsMode::closed)
         {
             w.key("app_backups_new");

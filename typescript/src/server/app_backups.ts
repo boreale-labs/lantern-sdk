@@ -72,6 +72,8 @@ export interface AppBackupStore {
   drop(user: string, backupIds: ReadonlySet<string>): Maybe<void>;
   /** Erases every backup of an account (SPEC.md § 5.7). */
   forget(user: string): Maybe<void>;
+  /** Erases the parts and versions kept of every backup, of every account; the backups stay (SPEC.md § 9.5). */
+  forgetParts(): Maybe<void>;
 }
 
 /** A backup as clients see it: without what another writer kept beside it. */
@@ -86,6 +88,8 @@ function publicEntry(e: AppBackup): AppBackup {
     device: e.device,
     device_id: e.device_id,
     encryption: { scheme: e.encryption.scheme, key_id: e.encryption.key_id },
+    ...(e.parts !== undefined ? { parts: [...e.parts] } : {}),
+    ...(e.app_version !== undefined ? { app_version: e.app_version } : {}),
   };
 }
 
@@ -118,6 +122,14 @@ export class MemoryAppBackupStore implements AppBackupStore {
 
   forget(user: string): void {
     this.#kept.delete(user);
+  }
+
+  forgetParts(): void {
+    for (const kept of this.#kept.values())
+      for (const b of kept) {
+        const { parts: _p, app_version: _v, ...entry } = b.entry;
+        b.entry = entry;
+      }
   }
 }
 
@@ -235,6 +247,18 @@ export class FileAppBackupStore implements AppBackupStore {
 
   forget(user: string): Promise<void> {
     return this.#erase(user, () => true);
+  }
+
+  async forgetParts(): Promise<void> {
+    if (!this.writable) return; // a newer writer's index is never written over
+    let told = false;
+    const backups = this.#entries.map((raw) => {
+      if (!isObject(raw) || (!("parts" in raw) && !("app_version" in raw))) return raw;
+      told = true;
+      const { parts: _p, app_version: _v, ...rest } = raw;
+      return rest;
+    });
+    if (told) await this.#write({ backups });
   }
 
   async #erase(user: string, chosen: (backupId: string) => boolean): Promise<void> {

@@ -19,6 +19,7 @@
 #include <span>
 #include <string_view>
 
+#include <lantern/app_backup_parts.hpp>
 #include <lantern/asks.hpp>
 #include <lantern/chunks.hpp>
 #include <lantern/credentials.hpp>
@@ -376,6 +377,9 @@ struct EventsQuery
     std::string_view platform;
 };
 
+class AppBackupChunks; // encrypted_save.hpp
+class AppBackupReader; // encrypted_save.hpp
+
 class Client
 {
   public:
@@ -547,14 +551,30 @@ class Client
     // bytes again, never a new encryption: the server answers with the entry it has (L-9.5-9). Nothing leaves
     // when the server takes none (Category::unsupported), when the bytes are not an app's encrypted backup
     // (unsupported), or above limits.app_backup_size (Category::limit).
-    [[nodiscard]] Read<AppBackup> send_app_backup(
-        std::string_view homebrew, std::span<const std::byte> sealed, std::string_view platform = {});
+    //
+    // `told`: what the backup holds, given only once the user agreed for this server (L-9.5-26). It leaves
+    // only when app_backup_parts() is not none; one of its two members alone, or a wrong form, is
+    // Category::usage. At `required` nothing is sent without it (unsupported). After a 403 `forbidden`, the
+    // handshake is read again, the server perhaps asking more now.
+    [[nodiscard]] Read<AppBackup> send_app_backup(std::string_view homebrew,
+        std::span<const std::byte> sealed, std::string_view platform = {}, const AppBackupTold& told = {});
     // The same read a piece at a time, such as from an EncryptingSource made with the homebrew's id: with an
     // adapter that streams bodies (the three of adapters/ do), neither the content nor its encryption is
     // whole in memory. To send the same bytes again, make the source again from the header kept and the same
     // content.
-    [[nodiscard]] Read<AppBackup> send_app_backup(
-        std::string_view homebrew, UploadSource& sealed, std::uint64_t size, std::string_view platform = {});
+    [[nodiscard]] Read<AppBackup> send_app_backup(std::string_view homebrew, UploadSource& sealed,
+        std::uint64_t size, std::string_view platform = {}, const AppBackupTold& told = {});
+    // How the server asks what an app's backup holds, as the last handshake() said (`none` before one, and
+    // for a value this library does not know). Where it asks, say that the server will read the kinds of data
+    // and the app's version, and name the kinds (L-9.5-27); ask again before the next backup once it asks
+    // more than when the user answered (L-9.5-29).
+    [[nodiscard]] AppBackupParts app_backup_parts() const noexcept;
+    // A backup read in part, to restore one kind of data without the rest: the header and the last chunk are
+    // fetched by ranges and opened first, so a backup cut short, or longer than it was, is refused like a
+    // whole one (L-9.5-24). The same checks as open_app_backup() before anything is asked. The reader keeps a
+    // reference to this Client, which must outlive it. Include <lantern/encrypted_save.hpp>.
+    [[nodiscard]] Result<AppBackupReader> app_backup_reader(
+        std::string_view homebrew, const AppBackup& backup, const SaveKey& key);
     // Downloads a backup of `homebrew` and hands what it holds to `out`, a chunk at a time. A backup of
     // another homebrew, scheme or key is refused before anything is downloaded (L-9.5-15; Category::refused).
     // Only a success says that `out` holds the content: on an error, `out` is told to restart() and nothing
@@ -953,7 +973,13 @@ class Client
     [[nodiscard]] Result<Response> expect(const Call& call);
     // `whole`: the same bytes as `sealed`, when they are in memory already.
     [[nodiscard]] Read<AppBackup> post_app_backup(std::string_view homebrew, UploadSource& sealed,
-        std::uint64_t size, std::span<const std::byte> whole, std::string_view platform);
+        std::uint64_t size, std::span<const std::byte> whole, std::string_view platform,
+        const AppBackupTold& told);
+    friend class AppBackupReader;
+    // The bytes `range` of a backup of `size` bytes at `url`, into `sink` as they come: a 206 of that very
+    // range (or a 200 when it is the whole file), of that length, its Repr-Digest the entry's.
+    [[nodiscard]] Result<void> fetch_backup_range(std::string_view url, std::uint64_t size,
+        const Digest& sha256, const ByteRange& range, DownloadSink& sink);
     // One of a homebrew's backups, or all of them.
     [[nodiscard]] Result<void> erase_app_backups(
         std::string_view homebrew, std::optional<std::string_view> backup_id, std::string_view platform);

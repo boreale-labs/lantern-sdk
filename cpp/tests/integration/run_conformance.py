@@ -111,7 +111,7 @@ ENCRYPTED_SAVES = ["e2e.upload"]
 # refused, one sent, listed, read back and opened, the oldest dropped, those of a homebrew erased.
 APP_BACKUPS = [
     "features.app_backups", "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle",
-    "app-backups.kept", "app-backups.erase",
+    "app-backups.parts", "app-backups.kept", "app-backups.erase",
 ]
 # A server that takes no new one says so, and still lists those it has (L-9.5-22).
 CLOSED_APP_BACKUPS = ["features.app_backups", "app-backups.limits", "app-backups.list", "app-backups.closed"]
@@ -225,7 +225,7 @@ RUNS = [
     ("token", ["--source", "{source}", *LIMITED], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SOURCES + PACE + SYNC + OFFLINE),
-    ("private, with a token", ["--private", "--telemetry", "view,history"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
+    ("private, with a token", ["--private", "--telemetry", "view,history", "--app-backup-parts", "required"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
      + PEERS + SYNC + OFFLINE
      + PRIVATE),

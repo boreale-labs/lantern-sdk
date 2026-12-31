@@ -763,6 +763,75 @@ LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client
         out, error);
 }
 
+LANTERN_API lantern_app_backup_parts lantern_client_app_backup_parts(const lantern_client* client)
+{
+    return client == nullptr ? LANTERN_APP_BACKUP_PARTS_NONE
+                             : static_cast<lantern_app_backup_parts>(client->client.app_backup_parts());
+}
+
+LANTERN_API lantern_status lantern_client_send_app_backup_told(lantern_client* client, const char* homebrew,
+    lantern_upload_source* sealed, uint64_t size, const char* platform, const lantern_app_backup_told* told,
+    lantern_app_backup** out, lantern_error* error)
+{
+    if (client == nullptr || sealed == nullptr || out == nullptr)
+        return usage(error, "a NULL argument");
+    *out                            = nullptr;
+    const lantern_app_backup_told t = copy_struct(told);
+    std::array<std::string_view, lantern::detail::max_app_parts> parts {};
+    if (t.part_count > parts.size() || (t.parts == nullptr && t.part_count != 0))
+        return usage(error, "parts are 1 to 32 ids");
+    for (std::size_t i = 0; i < t.part_count; ++i)
+        parts[i] = text(t.parts[i]);
+    lantern::AppBackupTold said;
+    said.parts       = std::span(parts).first(t.part_count);
+    said.app_version = text(t.app_version);
+    return give(client,
+        client->client.send_app_backup(text(homebrew), *sealed->impl, size, text(platform), said), out,
+        error);
+}
+
+LANTERN_API lantern_status lantern_client_app_backup_reader(lantern_client* client, const char* homebrew,
+    const lantern_app_backup* backup, const lantern_save_key* key, lantern_app_backup_reader** out,
+    lantern_error* error)
+{
+    if (out == nullptr)
+        return usage(error, "out is NULL");
+    *out = nullptr;
+    if (client == nullptr || homebrew == nullptr || backup == nullptr || key == nullptr)
+        return usage(error, "a NULL argument");
+    auto made = client->client.app_backup_reader(
+        text(homebrew), *as(backup), *reinterpret_cast<const lantern::SaveKey*>(key));
+    if (!made)
+        return fail(error, made.error());
+    *out = box_new<lantern_app_backup_reader>(
+        resource_of(client), lantern_app_backup_reader { std::move(*made) });
+    return ok(error);
+}
+
+LANTERN_API uint64_t lantern_app_backup_reader_size(const lantern_app_backup_reader* reader)
+{
+    return reader == nullptr ? 0 : reader->reader.size();
+}
+
+LANTERN_API lantern_status lantern_app_backup_reader_read(lantern_app_backup_reader* reader, uint64_t offset,
+    uint8_t* out, size_t size, size_t* read, lantern_error* error)
+{
+    if (reader == nullptr || read == nullptr || (out == nullptr && size != 0))
+        return usage(error, "a NULL argument");
+    *read = 0;
+    const auto got
+        = reader->reader.read(offset, std::as_writable_bytes(std::span(out, out == nullptr ? 0 : size)));
+    if (!got)
+        return fail(error, got.error());
+    *read = *got;
+    return ok(error);
+}
+
+LANTERN_API void lantern_app_backup_reader_free(lantern_app_backup_reader* reader)
+{
+    unbox(reader);
+}
+
 LANTERN_API lantern_status lantern_client_open_app_backup(lantern_client* client, const char* homebrew,
     const lantern_app_backup* backup, const lantern_save_key* key, lantern_download_sink* out,
     lantern_error* error)

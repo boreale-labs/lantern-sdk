@@ -52,6 +52,61 @@ void write_backup(json::Writer& w, const AppBackup& backup)
     w.key("key_id");
     w.string(backup.encryption.key_id);
     w.end_object();
+    if (!backup.parts.empty())
+    {
+        w.key("parts");
+        w.begin_array();
+        for (const String& part : backup.parts)
+            w.string(part);
+        w.end_array();
+    }
+    if (!backup.app_version.empty())
+    {
+        w.key("app_version");
+        w.string(backup.app_version);
+    }
+}
+
+// `Lantern-App-Backup-Parts` and `Lantern-App-Version`: the ids and the version, or nothing when neither is
+// there.
+struct Told
+{
+    std::array<std::string_view, max_app_parts> parts {};
+    std::size_t count = 0;
+    std::string_view version;
+};
+
+// Both or neither, of their form; a 400 otherwise (L-9.5-37).
+std::expected<Told, ProblemError> told_of(const ServerState& state, const ServerRequest& request)
+{
+    const auto list    = request.header("Lantern-App-Backup-Parts");
+    const auto version = request.header("Lantern-App-Version");
+    Told told;
+    if (!list && !version)
+        return told;
+    bool fits = list && version && is_app_version(*version);
+    for (std::string_view rest = list.value_or(std::string_view {}); fits;)
+    {
+        const std::size_t comma = rest.find(',');
+        std::string_view id     = rest.substr(0, comma);
+        while (!id.empty() && (id.front() == ' ' || id.front() == '\t'))
+            id.remove_prefix(1);
+        while (!id.empty() && (id.back() == ' ' || id.back() == '\t'))
+            id.remove_suffix(1);
+        if (told.count == told.parts.size())
+            fits = false;
+        else
+            told.parts[told.count++] = id;
+        if (comma == std::string_view::npos)
+            break;
+        rest.remove_prefix(comma + 1);
+    }
+    if (!fits || !are_app_parts(std::span(told.parts).first(told.count)))
+        return std::unexpected(bad_request(state,
+            "Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with Lantern-App-Version, "
+            "1 to 64 printable characters (SPEC.md § 9.5)."));
+    told.version = *version;
+    return told;
 }
 
 Answer backup_answer(
@@ -158,6 +213,18 @@ Answer app_backup_post_route(
         return std::unexpected(bad_request(state,
             "An app's backup is encrypted on the device: Lantern-Save-Encryption is lantern-app-e2e-1; "
             "key_id=<16 hex digits> (SPEC.md § 9.5)."));
+    Told told;
+    if (state.app_backup_parts.load() != AppBackupParts::none) // otherwise ignored (L-9.5-35)
+    {
+        auto said = told_of(state, request);
+        if (!said)
+            return std::unexpected(std::move(said.error()));
+        told = *said;
+        if (told.count == 0 && state.app_backup_parts.load() == AppBackupParts::required) // L-9.5-33
+            return std::unexpected(make_problem(state, 403, Code::forbidden,
+                "This server keeps a backup of an app only when it is told what kinds of data it holds: "
+                "allow it in the app, or update the app."));
+    }
     const AppBackupLimits& limits = state.app_backup_limits;
     if (request.body_size() > limits.size)
         return std::unexpected(too_large(state, "An app's backup is ", limits.size, " bytes at most here."));
@@ -227,6 +294,13 @@ Answer app_backup_post_route(
     entry.device_id         = caller.device_id;
     entry.encryption.scheme = encryption.scheme;
     entry.encryption.key_id = encryption.key_id;
+    // Under the lock: a server that stopped asking meanwhile keeps none of it
+    if (state.app_backup_parts.load() != AppBackupParts::none && told.count != 0)
+    {
+        for (const std::string_view part : std::span(told.parts).first(told.count))
+            entry.parts.emplace_back(part);
+        entry.app_version.assign(told.version);
+    }
     if (!state.app_backups->keep(caller.name, entry, bytes)
         || (!going.empty() && !state.app_backups->drop(caller.name, going)))
         return std::unexpected(internal_error(state));

@@ -776,6 +776,15 @@ await client.deleteAppBackups(APP); // all of them, from every device
   `appBackupsOpen()` `false`.
 - `openAppBackup()` compares the key's id before it downloads anything (L-9.5-15). A backup of another homebrew, or a
   save's, does not open.
+- **What a backup holds** is said only once the user agreed, for this server: `await client.appBackupParts()` is how it
+  asks (`"optional"`, `"proposed"`, `"required"`, or `undefined`: offer nothing). Where it asks, say that the server
+  will read the kinds of data and the app's version, name them (L-9.5-27), and ask again once it asks more than when the
+  user answered (L-9.5-29). Then `sendAppBackup(APP, sealed, { parts: ["activity", "settings"], appVersion: "1.5.0" })`:
+  ids of kinds of data, never a name, a count or a size. At `"required"` nothing leaves without them.
+- **One part at a time.** `const reader = await client.appBackupReader(APP, backup, key)` opens the header and the last
+  chunk; `await reader.read(offset, length)` then fetches only the chunks that hold those bytes, `reader.size` being all
+  of them; `reader.wipe()` once done. Where the parts are is the app's format: restore one only once its digest, read
+  from inside the backup, matches (L-9.5-25).
 - What only the app can do is the app's: ask before the first backup, naming the server (L-9.5-12), and before a
   restored one replaces what the device holds (L-9.5-18); show the phrase of a key it made before the first backup
   (L-9.5-16); ask for the phrase before it makes a new key when backups are already there (L-9.5-15); put no token and
@@ -1376,6 +1385,10 @@ What a homebrew keeps of its user (§ 9.5), for the accounts with the scope `app
   activity and no event. Deleting the account erases them, whatever the mode;
 - `FileAppBackupStore` keeps an `index.json` with its `schema` (one of a newer schema is read as empty and never
   written over) and the bytes as sent, in the same folder as the Python toolkit's `FileAppBackups`.
+
+`appBackupParts: "optional"` (or `"proposed"`, `"required"`) asks what each backup holds, and may be set while the
+server runs (`await app.setAppBackupParts("required")`); without it, the server takes none of it and erases what its
+store kept, at start too. A store of your own now has `forgetParts()`.
 
 #### Telemetry on a server
 

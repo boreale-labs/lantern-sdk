@@ -35,6 +35,10 @@ typedef struct kept_backup
     uint8_t* bytes;
     size_t size;
     uint64_t seq;
+    char part_text[4][33];
+    const char* parts[4];
+    size_t part_count;
+    char app_version[65];
 } kept_backup;
 
 typedef struct kept_blob
@@ -108,6 +112,9 @@ static lantern_status cb_backups(
             entry.device_id         = b->device_id;
             entry.encryption_scheme = b->scheme;
             entry.encryption_key_id = b->key_id;
+            entry.parts             = b->parts;
+            entry.part_count        = b->part_count;
+            entry.app_version       = b->app_version;
             CHECK_STATUS(lantern_app_backup_sink_add(sink, &entry), LANTERN_ERROR_USAGE); /* no `seq` */
             entry.seq = b->seq;
             if (lantern_app_backup_sink_add(sink, &entry) != LANTERN_OK)
@@ -176,6 +183,15 @@ static lantern_status cb_keep(void* user, lantern_str account, const lantern_sto
         snprintf(b->scheme, sizeof(b->scheme), "%s", backup->encryption_scheme);
         snprintf(b->key_id, sizeof(b->key_id), "%s", backup->encryption_key_id);
         memcpy(b->sha256, backup->sha256, 32);
+        CHECK(backup->part_count <= 4);
+        b->part_count = backup->part_count <= 4 ? backup->part_count : 4;
+        for (size_t p = 0; p < b->part_count; ++p)
+        {
+            snprintf(b->part_text[p], sizeof(b->part_text[p]), "%s", backup->parts[p]);
+            b->parts[p] = b->part_text[p];
+        }
+        snprintf(b->app_version, sizeof(b->app_version), "%s",
+            backup->app_version == NULL ? "" : backup->app_version);
         b->bytes = copy_of(bytes, size);
         b->size  = size;
         b->seq   = ++state->next;
@@ -218,6 +234,19 @@ static lantern_status cb_forget(void* user, lantern_str account, lantern_error* 
     return LANTERN_OK;
 }
 
+static lantern_status cb_forget_parts(void* user, lantern_error* error)
+{
+    app_state* state = user;
+    if (fails(state, error) != LANTERN_OK)
+        return state->failing;
+    for (size_t i = 0; i < KEPT_MAX; ++i)
+    {
+        state->backups[i].part_count     = 0;
+        state->backups[i].app_version[0] = '\0';
+    }
+    return LANTERN_OK;
+}
+
 static lantern_app_backup_callbacks store_callbacks(app_state* state)
 {
     lantern_app_backup_callbacks callbacks = LANTERN_INIT(lantern_app_backup_callbacks);
@@ -227,6 +256,7 @@ static lantern_app_backup_callbacks store_callbacks(app_state* state)
     callbacks.keep                         = cb_keep;
     callbacks.drop                         = cb_drop;
     callbacks.forget                       = cb_forget;
+    callbacks.forget_parts                 = cb_forget_parts;
     callbacks.release                      = released;
     return callbacks;
 }
@@ -485,14 +515,14 @@ static void content_digest(const uint8_t* bytes, size_t size, char* out, size_t 
     snprintf(out, out_size, "sha-256=:%s:", text);
 }
 
-static lantern_server_response* ask(const rig* r, const char* method, const char* target, const char* token,
-    const uint8_t* body, size_t body_size)
+static lantern_server_response* ask_told(const rig* r, const char* method, const char* target,
+    const char* token, const uint8_t* body, size_t body_size, const char* parts, const char* app_version)
 {
     char bearer[80];
     char digest[96];
     snprintf(bearer, sizeof(bearer), "Bearer %s", token);
     content_digest(body, body_size, digest, sizeof(digest));
-    const lantern_header headers[] = {
+    lantern_header headers[8] = {
         { str_of("Host"), str_of("shelf.example.org") },
         { str_of("Authorization"), str_of(bearer) },
         { str_of("Lantern-Platform"), str_of("switch") },
@@ -500,11 +530,21 @@ static lantern_server_response* ask(const rig* r, const char* method, const char
         { str_of("Content-Digest"), str_of(digest) },
         { str_of("Lantern-Save-Encryption"), str_of("lantern-app-e2e-1; key_id=" KEY_ID) },
     };
-    lantern_server_request request    = LANTERN_INIT(lantern_server_request);
-    request.method                    = str_of(method);
-    request.target                    = str_of(target);
-    request.headers                   = headers;
-    request.header_count              = body == NULL ? 3 : 6;
+    lantern_server_request request = LANTERN_INIT(lantern_server_request);
+    request.method                 = str_of(method);
+    request.target                 = str_of(target);
+    request.headers                = headers;
+    request.header_count           = body == NULL ? 3 : 6;
+    if (parts != NULL)
+    {
+        headers[request.header_count].name    = str_of("Lantern-App-Backup-Parts");
+        headers[request.header_count++].value = str_of(parts);
+    }
+    if (app_version != NULL)
+    {
+        headers[request.header_count].name    = str_of("Lantern-App-Version");
+        headers[request.header_count++].value = str_of(app_version);
+    }
     request.body                      = body;
     request.body_size                 = body_size;
     request.scheme                    = str_of("https");
@@ -513,6 +553,12 @@ static lantern_server_response* ask(const rig* r, const char* method, const char
     lantern_server_response* response = NULL;
     CHECK_CALL(lantern_server_handle(r->server, &request, &response, &error), LANTERN_OK, &error);
     return response;
+}
+
+static lantern_server_response* ask(const rig* r, const char* method, const char* target, const char* token,
+    const uint8_t* body, size_t body_size)
+{
+    return ask_told(r, method, target, token, body, body_size, NULL, NULL);
 }
 
 /* A request's status, its answer freed */
@@ -880,6 +926,174 @@ static void an_account_deleted_takes_them_along(void)
     rig_close(&r);
 }
 
+/* Sends one of `fill` with what it holds: its status, and the entry's parts and version as answered */
+static int send_parts(
+    const rig* r, uint8_t fill, const char* parts, const char* version, char* said, size_t said_size)
+{
+    uint8_t sealed[SIZE];
+    make_sealed(sealed, sizeof(sealed), fill);
+    lantern_server_response* response
+        = ask_told(r, "POST", BACKUPS "/" SELF, MIRA, sealed, sizeof(sealed), parts, version);
+    const int status          = lantern_server_response_status(response);
+    const lantern_str body    = lantern_server_response_body(response);
+    lantern_app_backup* entry = NULL;
+    if (said != NULL)
+        said[0] = '\0';
+    if (status < 300 && said != NULL
+        && CHECK_STATUS(lantern_read_app_backup(body.data, body.size, NULL, NULL, &entry, NULL), LANTERN_OK))
+    {
+        size_t at = 0;
+        for (size_t i = 0; i < lantern_app_backup_get_parts_count(entry); ++i)
+        {
+            const lantern_str part = lantern_app_backup_get_parts_at(entry, i);
+            at += (size_t)snprintf(said + at, said_size - at, "%.*s,", (int)part.size, part.data);
+        }
+        const lantern_str given = lantern_app_backup_get_app_version(entry);
+        snprintf(said + at, said_size - at, "%.*s", (int)given.size, given.data);
+        lantern_app_backup_free(entry);
+    }
+    lantern_server_response_free(response);
+    return status;
+}
+
+/* How many of mira's listed backups say what they hold */
+static size_t telling(const rig* r)
+{
+    lantern_server_response* response = ask(r, "GET", BACKUPS, MIRA, NULL, 0);
+    const lantern_str body            = lantern_server_response_body(response);
+    lantern_app_backups* page         = NULL;
+    size_t count                      = 0;
+    if (CHECK_STATUS(lantern_read_app_backups(body.data, body.size, NULL, NULL, &page, NULL), LANTERN_OK))
+        for (size_t i = 0; i < lantern_app_backups_get_items_count(page); ++i)
+        {
+            const lantern_app_backup* entry = lantern_app_backups_get_items_at(page, i);
+            count += lantern_app_backup_get_parts_count(entry) > 0
+                    || lantern_app_backup_get_app_version(entry).size > 0
+                ? 1
+                : 0;
+        }
+    lantern_app_backups_free(page);
+    lantern_server_response_free(response);
+    return count;
+}
+
+static bool handshake_says(const rig* r, const char* text)
+{
+    lantern_server_response* response = ask(r, "GET", "/.well-known/lantern", MIRA, NULL, 0);
+    const lantern_str body            = lantern_server_response_body(response);
+    const bool said                   = body.data != NULL && strstr(body.data, text) != NULL;
+    lantern_server_response_free(response);
+    return said;
+}
+
+/* L-9.5-32, L-9.5-33, L-9.5-34, L-9.5-35, L-9.5-37 */
+static void what_a_backup_holds_over(store_kind kind)
+{
+    rig r;
+    if (rig_open(&r, kind, LANTERN_APP_BACKUPS_OPEN))
+    {
+        lantern_error error = LANTERN_INIT(lantern_error);
+        char said[128];
+        /* Not asked: ignored, whatever their form */
+        CHECK(lantern_server_app_backup_parts(r.server) == LANTERN_APP_BACKUP_PARTS_NONE);
+        CHECK(!handshake_says(&r, "app_backup_parts"));
+        CHECK(send_parts(&r, 'a', "Activity", NULL, said, sizeof(said)) == 201);
+        CHECK(strcmp(said, "") == 0);
+
+        CHECK_CALL(lantern_server_set_app_backup_parts(r.server, LANTERN_APP_BACKUP_PARTS_REQUIRED, &error),
+            LANTERN_OK, &error);
+        CHECK(lantern_server_app_backup_parts(r.server) == LANTERN_APP_BACKUP_PARTS_REQUIRED);
+        CHECK(handshake_says(&r, "\"app_backup_parts\":\"required\""));
+        CHECK(send_parts(&r, 'b', NULL, NULL, NULL, 0) == 403);
+        CHECK(send_parts(&r, 'b', "activity", NULL, NULL, 0) == 400);
+        CHECK(send_parts(&r, 'b', NULL, "1.5.0", NULL, 0) == 400);
+        CHECK(send_parts(&r, 'b', "activity, activity", "1.5.0", NULL, 0) == 400);
+        CHECK(send_parts(&r, 'b', "Frostline", "1.5.0", NULL, 0) == 400);
+        CHECK(send_parts(&r, 'b', "activity, settings", "1.5.0", said, sizeof(said)) == 201);
+        CHECK(strcmp(said, "activity,settings,1.5.0") == 0);
+        /* The same bytes again: the entry as it is */
+        CHECK(send_parts(&r, 'b', "settings", "1.6.0", said, sizeof(said)) == 200);
+        CHECK(strcmp(said, "activity,settings,1.5.0") == 0);
+        CHECK(telling(&r) == 1);
+
+        CHECK_CALL(lantern_server_set_app_backup_parts(r.server, LANTERN_APP_BACKUP_PARTS_OPTIONAL, &error),
+            LANTERN_OK, &error);
+        CHECK(handshake_says(&r, "\"app_backup_parts\":\"optional\""));
+        CHECK(telling(&r) == 1);
+        CHECK_CALL(lantern_server_set_app_backup_parts(r.server, LANTERN_APP_BACKUP_PARTS_NONE, &error),
+            LANTERN_OK, &error);
+        CHECK(!handshake_says(&r, "app_backup_parts"));
+        CHECK(telling(&r) == 0);
+        CHECK_STATUS(lantern_server_set_app_backup_parts(r.server, 4, &error), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_set_app_backup_parts(NULL, LANTERN_APP_BACKUP_PARTS_NONE, &error),
+            LANTERN_ERROR_USAGE);
+    }
+    rig_close(&r);
+}
+
+static void what_a_backup_holds(void)
+{
+    what_a_backup_holds_over(STORE_CALLBACKS);
+    what_a_backup_holds_over(STORE_MEMORY);
+    what_a_backup_holds_over(STORE_DURABLE);
+}
+
+/* L-9.5-36: a server that starts asking nothing erases what its store kept */
+static void a_start_that_asks_nothing_erases(void)
+{
+    rig r;
+    if (rig_open(&r, STORE_CALLBACKS, LANTERN_APP_BACKUPS_OPEN))
+    {
+        lantern_error error = LANTERN_INIT(lantern_error);
+        lantern_server_free(r.server);
+        r.server                   = NULL;
+        r.options.app_backup_parts = LANTERN_APP_BACKUP_PARTS_PROPOSED;
+        REQUIRE_CALL(
+            lantern_server_create(&r.options, r.library, r.random, r.clock, &r.allocator, &r.server, &error),
+            LANTERN_OK, &error);
+        CHECK(send_parts(&r, 'a', "activity", "1.5.0", NULL, 0) == 201);
+        CHECK(r.app.backups[0].part_count == 1);
+        lantern_server_free(r.server);
+        r.server                   = NULL;
+        r.options.app_backup_parts = LANTERN_APP_BACKUP_PARTS_NONE;
+        REQUIRE_CALL(
+            lantern_server_create(&r.options, r.library, r.random, r.clock, &r.allocator, &r.server, &error),
+            LANTERN_OK, &error);
+        CHECK(r.app.backups[0].used && r.app.backups[0].part_count == 0);
+        CHECK(r.app.backups[0].app_version[0] == '\0');
+    }
+    rig_close(&r);
+}
+
+/* A store of the app's that cannot erase them: the server over it cannot ask */
+static void a_store_that_cannot_erase_them_cannot_be_asked(void)
+{
+    rig r;
+    if (rig_open(&r, STORE_NONE, LANTERN_APP_BACKUPS_OFF))
+    {
+        lantern_error error                    = LANTERN_INIT(lantern_error);
+        lantern_app_backup_callbacks callbacks = store_callbacks(&r.app);
+        callbacks.forget_parts                 = NULL;
+        lantern_app_backup_store* store        = NULL;
+        REQUIRE_CALL(
+            lantern_app_backup_store_create(&callbacks, &r.allocator, &store, &error), LANTERN_OK, &error);
+        lantern_server_options options = r.options;
+        options.app_backups            = store;
+        options.app_backup_parts       = LANTERN_APP_BACKUP_PARTS_OPTIONAL;
+        lantern_server* server         = NULL;
+        CHECK_STATUS(lantern_server_create(&options, r.library, r.random, r.clock, NULL, &server, &error),
+            LANTERN_ERROR_USAGE);
+        options.app_backup_parts = LANTERN_APP_BACKUP_PARTS_NONE;
+        REQUIRE_CALL(lantern_server_create(&options, r.library, r.random, r.clock, NULL, &server, &error),
+            LANTERN_OK, &error);
+        CHECK_STATUS(lantern_server_set_app_backup_parts(server, LANTERN_APP_BACKUP_PARTS_OPTIONAL, &error),
+            LANTERN_ERROR_USAGE);
+        lantern_server_free(server);
+        lantern_app_backup_store_free(store);
+    }
+    rig_close(&r);
+}
+
 const test_case app_backups_server_tests[] = {
     { "app backups server: over the app's callbacks", over_the_apps_callbacks },
     { "app backups server: in memory", in_memory },
@@ -887,6 +1101,10 @@ const test_case app_backups_server_tests[] = {
     { "app backups server: the blobs come back", the_blobs_come_back },
     { "app backups server: blobs that remove nothing are refused", blobs_that_remove_nothing_are_refused },
     { "app backups server: the owner decides", the_owner_decides },
+    { "app backups server: what a backup holds", what_a_backup_holds },
+    { "app backups server: a start that asks nothing erases", a_start_that_asks_nothing_erases },
+    { "app backups server: a store that cannot erase cannot be asked",
+        a_store_that_cannot_erase_them_cannot_be_asked },
     { "app backups server: the limits are the options", the_limits_are_the_options },
     { "app backups server: refuses what is misused", refuses_what_is_misused },
     { "app backups server: a failing store is a 500", a_failing_store_is_a_500 },

@@ -4,6 +4,7 @@ and both clients over HTTP."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import io
@@ -644,6 +645,149 @@ def test_the_client_awaited() -> None:
 
     with serve("flask", app) as url:
         asyncio.run(use(url))
+
+
+# What a backup holds, and reading part of one.
+
+
+@needs_crypto
+@pytest.mark.parametrize("case", VECTORS["partial"], ids=lambda c: c["name"])
+def test_the_partial_reads_of_the_vectors(case: dict[str, Any]) -> None:
+    """L-9.5-24"""
+    b = next(b for b in VECTORS["backups"] if b["name"] == case["backup"])
+    key = e2e.SaveKey(bytes.fromhex(b["save_key"]))
+    data = e2e.encrypt(
+        key,
+        content_of(b),
+        header=e2e.make_header(
+            key, bytes.fromhex(b["file_key"]), bytes.fromhex(b["wrap_nonce"]), homebrew=b["homebrew"]
+        ),
+        homebrew=b["homebrew"],
+    )
+    if case["name"] == "A chunk given for another":
+        one = e2e.app_chunk_range(len(data), 0)[1] + 1
+        data = data[: e2e.HEADER] + data[one:].ljust(one - e2e.HEADER, b"\0") + data[one:]
+    elif case["size"] > len(data):
+        data += bytes(case["size"] - len(data))
+    chunks = {int(i): data[a : z + 1] for i, (a, z) in case["ranges"].items()}
+    size, last = case["size"], e2e.app_chunk_count(case["size"]) - 1
+
+    def open_all() -> dict[str, str]:
+        if last not in chunks:
+            raise e2e.RefusedBackup("the last chunk was not read")
+        reader = e2e.AppBackupChunks(key, data[: e2e.HEADER], size, chunks[last], homebrew=b["homebrew"])
+        return {str(i): hashlib.sha256(reader.chunk(i, c)).hexdigest() for i, c in chunks.items()}
+
+    if case["opens"]:
+        assert open_all() == case["sha256"]
+    else:
+        with pytest.raises(e2e.RefusedBackup):
+            open_all()
+
+
+@needs_crypto
+def test_a_part_is_read_by_ranges() -> None:
+    """L-9.5-24"""
+    key, content = e2e.SaveKey.generate(), bytes(i % 251 for i in range(3 * e2e.CHUNK + 100))
+    app = make_lantern(build_library(), accounts=demo_accounts(), app_backups=MemoryAppBackups())
+    with serve("flask", app) as url, LanternClient(url, platform="switch", token=DEMO_TOKEN, key=DEMO_KEY) as c:
+        kept = c.send_app_backup(FROSTLINE, e2e.encrypt(key, content, homebrew=FROSTLINE))
+        ranges: list[str] = []
+        inner = c.transport.send
+
+        def send(request: Request, *, timeout: float) -> Any:
+            ranges.extend(v for k, v in request.headers.items() if k.lower() == "range")
+            return inner(request, timeout=timeout)
+
+        c.transport.send = send  # type: ignore[method-assign]
+        reader = c.app_backup_reader(FROSTLINE, kept, key)
+        assert reader.size == len(content) and len(ranges) == 2
+        for offset, length in ((0, 10), (e2e.CHUNK - 5, 10), (len(content) - 7, 50), (len(content), 4), (0, 0)):
+            assert reader.read(offset, length) == content[offset : offset + length]
+        assert len(ranges) == 4  # chunk 0, then chunk 1: what was opened is not asked again
+        assert reader.read(0, reader.size) == content
+        assert len(ranges) == 5
+        with pytest.raises(e2e.RefusedBackup, match="of the key"):
+            c.app_backup_reader(FROSTLINE, kept, e2e.SaveKey(key.raw[::-1]))
+
+
+@needs_crypto
+def test_a_part_read_awaited() -> None:
+    key = e2e.SaveKey.generate()
+    app = make_lantern(build_library(), accounts=demo_accounts(), app_backups=MemoryAppBackups())
+
+    async def use(url: str) -> None:
+        async with AsyncLanternClient(url, platform="switch", token=DEMO_TOKEN, key=DEMO_KEY) as c:
+            kept = await c.send_app_backup(FROSTLINE, e2e.encrypt(key, b"history", homebrew=FROSTLINE))
+            reader = await c.app_backup_reader(FROSTLINE, kept, key)
+            assert await reader.read(2, 3) == b"sto"
+
+    with serve("flask", app) as url:
+        asyncio.run(use(url))
+
+
+TOLD = {"Lantern_App_Backup_Parts": "activity, settings", "Lantern_App_Version": "1.5.0"}
+
+
+@pytest.mark.parametrize("asked", [None, "optional", "proposed", "required"])
+def test_what_it_holds_is_kept_when_asked(asked: str | None) -> None:
+    """L-9.5-32, L-9.5-33, L-9.5-35, L-9.5-37"""
+    shelf = Shelf(app_backup_parts=asked)
+    assert shelf.hello("lea")["limits"].get("app_backup_parts") == asked
+    assert shelf.send("lea", looks_sealed(1)).status == (403 if asked == "required" else 201)
+    entry = read(shelf.send("lea", looks_sealed(2), **TOLD))
+    assert entry.get("parts") == (["activity", "settings"] if asked else None)
+    assert entry.get("app_version") == ("1.5.0" if asked else None)
+    for n, bad in enumerate(
+        (
+            {"Lantern_App_Version": "1.5.0"},
+            {"Lantern_App_Backup_Parts": "activity"},
+            {**TOLD, "Lantern_App_Backup_Parts": "Activity"},
+            {**TOLD, "Lantern_App_Backup_Parts": "activity, activity"},
+            {**TOLD, "Lantern_App_Backup_Parts": ",".join(f"p{n}" for n in range(33))},
+            {**TOLD, "Lantern_App_Version": "a" * 65},
+        ),
+        3,
+    ):
+        assert shelf.send("lea", looks_sealed(n), **bad).status == (400 if asked else 201)
+
+
+@pytest.mark.parametrize("folder", [False, True])
+def test_a_server_that_asks_no_more_erases_what_it_was_told(folder: bool, tmp_path: Path) -> None:
+    """L-9.5-36"""
+    store = FileAppBackups(tmp_path / "apps") if folder else MemoryAppBackups()
+    shelf = Shelf(app_backups=store, app_backup_parts="optional")
+    backup_id = read(shelf.send("lea", looks_sealed(1), **TOLD))["backup_id"]
+    shelf.app.app_backup_parts = None
+    kept = store.backups("lea")[0].entry
+    assert (kept.backup_id, kept.parts, kept.app_version) == (backup_id, None, None)
+    with pytest.raises(ValueError, match="app_backup_parts"):
+        shelf.app.app_backup_parts = "always"
+
+
+def test_parts_leave_only_when_asked_for_and_agreed() -> None:
+    """L-9.5-26, L-9.5-28, L-9.5-31"""
+    limits = {"app_backup_size": 1 << 20, "app_backups_kept": 2}
+    for asked, told in ((None, False), ("a_new_value", False), ("optional", True), ("required", True)):
+        t = FakeTransport(fake_server(**limits, **({} if asked is None else {"app_backup_parts": asked})))
+        c = client_of(t)
+        with contextlib.suppress(LanternError, AssertionError):
+            c.send_app_backup(FROSTLINE, looks_sealed(), parts=["activity"], app_version="1.5.0")
+        post = next(r for r in t.requests if r.method == "POST")
+        assert ("Lantern-App-Backup-Parts" in post.headers) is told
+        assert c.app_backup_parts() == (asked if told else None)
+    required = client_of(FakeTransport(fake_server(**limits, app_backup_parts="required")))
+    with pytest.raises(LanternError, match="unless told"):
+        required.send_app_backup(FROSTLINE, looks_sealed())
+    for bad in (
+        {"parts": ["activity"]},
+        {"app_version": "1"},
+        {"parts": [], "app_version": "1"},
+        {"parts": ["Name"], "app_version": "1"},
+        {"parts": ["a", "a"], "app_version": "1"},
+    ):
+        with pytest.raises(ValueError, match="parts are"):
+            required.send_app_backup(FROSTLINE, looks_sealed(), **bad)
 
 
 # The conformance suite of the specification, on what its run of every level does not reach.

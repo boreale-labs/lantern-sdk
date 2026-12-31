@@ -665,6 +665,10 @@ options.app_backups_mode  = lantern::AppBackupsMode::open;
 options.app_backup_limits = {.size = 8U << 20U, .kept = 10, .total = 256U << 20U};   // the defaults
 ```
 
+`options.app_backup_parts` (`AppBackupParts::optional`, `proposed` or `required`) asks what each backup holds, and
+`Server::set_app_backup_parts()` changes it while the server runs; at `none`, the default, the server takes none of it
+and erases what its store kept, at start too. A store of your own now has `forget_parts()`.
+
 `POST <base>/v1/app-backups/{homebrew}` keeps what the device encrypted, byte for byte. Its size, its digest, the first
 bytes and key id of `lantern-app-e2e-1` are checked, and what is not encrypted is refused (`400`), not kept, and never
 repeated in the error. The same bytes from the same device are answered with the backup already there (`200`). Past
@@ -983,7 +987,7 @@ signature's window (`auth.skew`).
 and the conformance run: a thread for each connection (`ListenOptions::max_connections`, 64, then a
 429), a whole-request `deadline` (30 s) on top of the `timeout` of each read, `Connection: close`, a body
 of `Content-Length` bytes, plain HTTP on loopback by default; the connections the
-server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] [--state DIR] [--maintenance]`
+server holds (event streams, long polls) go on in their thread, 64 at most. It is not for an app, and has no TLS. `lantern_demo_server [port] [--private] [--no-encrypted-saves] [--app-backups open|closed|off] [--app-backup-parts optional|proposed|required] [--telemetry USES] [--rankings-accounts N] [--state DIR] [--maintenance]`
 (`examples/`) serves a small fictional library through it, says who runs it (`examples/demo_about.hpp`), keeps backups
 (`MemorySaveStore`), the apps' own ones (`MemoryAppBackupStore`), activity, messages and telemetry (`--telemetry view,history`, or `off`; `--rankings-accounts N`), requests (`MemoryRequestStore`) and sync data (`MemorySyncStore`) in
 memory (`--state DIR`: the accounts, their activity, messages, telemetry and apps' backups, requests, sync data, journal of events and secret in
@@ -1000,7 +1004,7 @@ python3 ../spec/conformance/run.py http://127.0.0.1:8080/ --origin https://app.e
 `ctest -R conformance` plays the suite ten times, each against a demo of its
 own: anonymously, with the console's token and its device key (and
 `--admin-writes`: the suite makes an account of its own and deletes it), with
-the token against `--private --telemetry view,history`, with the token against
+the token against `--private --telemetry view,history --app-backup-parts required`, with the token against
 `--no-encrypted-saves --app-backups off --telemetry off --fixed-chunks`, with the token against `--app-backups closed --telemetry statistics,rankings --rankings-accounts 1`, with the token against `--telemetry-required system,view --telemetry-proposed play` (what a server asks for, and where a pairing stands), twice with it against `--state` (on an empty folder, then on
 the folder the first left: a restart), and against `--maintenance`, without and with it (what a maintenance says and closes). In the second, a console that shares the same files (`examples/demo_peer.cpp`: `PeerGate` and
 `OfflineHolder`) gives them on grants and permits, then again once started again from its file while the server is away (L-27.4-7, L-27.5-10). No check fails; the two warnings are plain HTTP on
@@ -2118,6 +2122,16 @@ Put no token and no key in the content (L-9.5-13). `app_backups_open()` is false
 while `offers(Family::app_backups)` still says that those it has can be read and erased. A backup of another homebrew,
 scheme or key is refused before anything is downloaded, and `open_app_backup()` tells `file` to `restart()` when it
 fails.
+
+- **What a backup holds** is said only once the user agreed, for this server: `client->app_backup_parts()` is how it
+  asks (`optional`, `proposed`, `required`, or `none`: offer nothing). Where it asks, say that the server will read the
+  kinds of data and the app's version, name them (L-9.5-27), and ask again once it asks more than when the user
+  answered (L-9.5-29). Then `send_app_backup(self, *sealed, sealed->size(), {}, {parts, "1.5.0"})`, `parts` being ids
+  of kinds of data (`activity`, `settings`), never a name, a count or a size. At `required` nothing leaves without them.
+- **One part at a time.** `auto reader = client->app_backup_reader(self, backup, *key)` opens the header and the last
+  chunk; `reader->read(offset, buffer)` then fetches only the chunks that hold those bytes, `reader->size()` being all
+  of them. The chunks opened are kept in memory until the reader goes. Where the parts are is the app's format:
+  restore one only once its digest, read from inside the backup, matches (L-9.5-25).
 
 ## Differential updates
 

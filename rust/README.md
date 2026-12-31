@@ -161,6 +161,21 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   and putting no token and no key in the content (L-9.5-13) are the app's to do.
   Checked byte for byte against `vectors/app-backups.json`, and with the Python
   library both ways (`tests/app_backups_cross.rs`).
+  - **What a backup holds** is said only once the user agreed, for this server:
+    `client.app_backup_parts()` is how it asks (`AppBackupPartsAsk::Optional`,
+    `Proposed`, `Required`, or `None`: offer nothing). Where it asks, say that
+    the server will read the kinds of data and the app's version, name them
+    (L-9.5-27), and ask again once it asks more than when the user answered
+    (L-9.5-29). Then `client.send_app_backup_with(APP, &sealed, None,
+    &AppBackupHolds { parts: &["activity", "settings"], app_version: "1.5.0" })`:
+    ids of kinds of data, never a name, a count or a size. At `Required`
+    nothing leaves without them.
+  - **One part at a time.** `let mut reader = client.app_backup_reader(APP,
+    &backup, &key)?` opens the header and the last chunk;
+    `reader.read(offset, length)` then fetches only the chunks that hold those
+    bytes, `reader.size()` being all of them. Where the parts are is the app's
+    format: restore one only once its digest, read from inside the backup,
+    matches (L-9.5-25).
 
 - **What a server asks for, and where a pairing stands** (SPEC.md § 5.2,
   § 5.10; module `asks`): a server's owner may **propose** a choice of
@@ -1088,6 +1103,12 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     are the backup already kept (`200`). An account sees its own alone, an
     administrator nobody's, and deleting the account erases them, whatever the
     mode. `FileAppBackups` keeps them across a restart.
+
+    `Options::app_backup_parts` (`AppBackupPartsAsk::Optional`, `Proposed` or
+    `Required`) asks what each backup holds, and
+    `Server::set_app_backup_parts` changes it while the server runs; without it,
+    the server takes none of it and erases what its store kept, at start too. A
+    store of your own now has `forget_parts()`.
   - **Requests** (`Options::requests`, `RequestStore`, `MemoryRequests`,
     `SqliteRequests`;
     SPEC.md § 11): the table of states, and a request done when its title

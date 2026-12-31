@@ -4,8 +4,13 @@ package lantern
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"crypto/rand"
+	"fmt"
 	"io"
+	"sync"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 // An app's own backups, scheme lantern-app-e2e-1 (SPEC.md § 9.5): what a homebrew holds of its user and no game's save
@@ -71,3 +76,136 @@ func DecryptAppBytes(key *SaveKey, homebrew string, backup []byte) ([]byte, erro
 
 // AppKeyIDOf is the key id the header of an app's encrypted backup names, or "" when the bytes do not begin with one.
 func AppKeyIDOf(header []byte) string { return forApp("").keyIDOf(header) }
+
+// Reading part of a backup (SPEC.md § 9.5): the header and some chunks, read by ranges, the last one among them.
+
+// AppChunkCount is the number of chunks of an app's encrypted backup of size bytes; ErrDecryption when no backup has
+// that size.
+func AppChunkCount(size int64) (int64, error) {
+	body := size - SaveHeader
+	if body >= SaveTag {
+		count := (body-1)/(SaveChunk+SaveTag) + 1
+		if body-(count-1)*(SaveChunk+SaveTag) >= SaveTag {
+			return count, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: no backup is %d bytes long", ErrDecryption, size)
+}
+
+// AppChunkRange is the first and last byte of chunk index, from 0, of an app's encrypted backup of size bytes, as a
+// Range asks for them.
+func AppChunkRange(size, index int64) (first, last int64, err error) {
+	count, err := AppChunkCount(size)
+	if err != nil {
+		return 0, 0, err
+	}
+	if index < 0 || index >= count {
+		return 0, 0, fmt.Errorf("lantern: no chunk %d in a backup of %d bytes", index, size)
+	}
+	first = SaveHeader + index*(SaveChunk+SaveTag)
+	return first, first + min(size-first, SaveChunk+SaveTag) - 1, nil
+}
+
+// AppBackupChunks opens an app's backup read in part. It is made of the header, the entry's size and the last chunk,
+// which opens as the one marked last, so that a backup cut short, or longer than it was, is refused like a whole one
+// (L-9.5-24). Once a chunk did not open, nothing more is given. Restore a part only once it is known to be whole, by a
+// digest read from inside the backup (L-9.5-25): that is the app's format. It may be used from several goroutines.
+type AppBackupChunks struct {
+	size, count int64
+	header      []byte
+	aead        cipher.AEAD
+	last        []byte
+
+	mu      sync.Mutex
+	refused bool
+}
+
+// NewAppBackupChunks opens the header and the last chunk of a backup of the homebrew, of size bytes; header is the 88
+// bytes that begin it (more are passed over). ErrDecryption for another key's, another homebrew's, a size no backup has,
+// or a header or last chunk that does not open.
+func NewAppBackupChunks(key *SaveKey, homebrew string, header []byte, size int64, last []byte) (*AppBackupChunks, error) {
+	count, err := AppChunkCount(size)
+	if err != nil {
+		return nil, err
+	}
+	if err := key.derive(); err != nil {
+		return nil, err
+	}
+	use := forApp(homebrew)
+	wrapping, err := use.wrappingKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if len(header) < SaveHeader || string(header[:8]) != use.magic {
+		return nil, fmt.Errorf("%w: not an encrypted backup of %s", ErrDecryption, use.scheme)
+	}
+	head := append([]byte(nil), header[:SaveHeader]...)
+	if use.keyIDOf(head) != key.keyID {
+		return nil, fmt.Errorf("%w: a backup of another key", ErrDecryption)
+	}
+	wrap, err := chacha20poly1305.NewX(wrapping)
+	if err != nil {
+		return nil, err
+	}
+	fileKey, err := wrap.Open(nil, head[16:40], head[40:], head[:16])
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrDecryption, use.unopened)
+	}
+	aead, err := chacha20poly1305.NewX(fileKey)
+	clear(fileKey)
+	if err != nil {
+		return nil, err
+	}
+	c := &AppBackupChunks{size: size, count: count, header: head, aead: aead}
+	if c.last, err = c.Chunk(count-1, last); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// Size is the length of the encrypted backup, the entry's.
+func (c *AppBackupChunks) Size() int64 { return c.size }
+
+// Count is the number of its chunks.
+func (c *AppBackupChunks) Count() int64 { return c.count }
+
+// ContentSize is the number of bytes the backup holds, decrypted.
+func (c *AppBackupChunks) ContentSize() int64 { return c.size - SaveHeader - c.count*SaveTag }
+
+// Last is the last chunk, opened.
+func (c *AppBackupChunks) Last() []byte { return append([]byte(nil), c.last...) }
+
+// StillOpens is ErrDecryption once a chunk did not open: nothing of the backup is restored from then on.
+func (c *AppBackupChunks) StillOpens() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stillOpens()
+}
+
+func (c *AppBackupChunks) stillOpens() error {
+	if c.refused {
+		return fmt.Errorf("%w: a chunk of this backup did not open: nothing of it is restored", ErrDecryption)
+	}
+	return nil
+}
+
+// Chunk opens chunk index, from 0, of the bytes read at AppChunkRange. ErrDecryption when it is not of its size or does
+// not open, and for every chunk from then on.
+func (c *AppBackupChunks) Chunk(index int64, sealed []byte) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.stillOpens(); err != nil {
+		return nil, err
+	}
+	first, end, err := AppChunkRange(c.size, index)
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(sealed)) == end-first+1 {
+		if plain, err := c.aead.Open(nil, chunkNonce(index, index == c.count-1), sealed, c.header); err == nil {
+			return plain, nil
+		}
+	}
+	c.refused = true
+	return nil, fmt.Errorf("%w: chunk %d does not open (cut, changed, moved, or of another backup)", ErrDecryption, index)
+}

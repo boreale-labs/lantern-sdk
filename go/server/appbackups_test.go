@@ -732,3 +732,150 @@ func TestTheClientOnAppBackups(t *testing.T) {
 	}
 	a.lists("et_lea", "")
 }
+
+// What a backup holds, when its user says.
+
+var told = []string{"Lantern-App-Backup-Parts", "activity, settings", "Lantern-App-Version", "1.5.0"}
+
+// L-9.5-32, L-9.5-33, L-9.5-35, L-9.5-37
+func TestWhatAnAppBackupHoldsIsKeptWhenAsked(t *testing.T) {
+	ids := make([]string, 33)
+	for n := range ids {
+		ids[n] = fmt.Sprintf("p%d", n)
+	}
+	for _, asked := range []string{"", server.AppBackupPartsOptional, server.AppBackupPartsProposed, server.AppBackupPartsRequired} {
+		t.Run("asked "+asked, func(t *testing.T) {
+			a := newAppShelf(t, server.Options{AppBackupParts: asked})
+			if got := a.hello("et_lea").Limits.AppBackupParts; (asked == "") != (got == nil) || (got != nil && *got != asked) {
+				t.Errorf("announced %v", got)
+			}
+			if r := a.send("et_lea", aFrostline, sealed(1, 200)); asked == server.AppBackupPartsRequired {
+				r.problem(t, 403, "forbidden")
+				a.lists("et_lea", "")
+			} else {
+				r.status(t, 201)
+			}
+			entry := a.kept("et_lea", aFrostline, sealed(2, 200), told...)
+			var parts []string
+			version := ""
+			if asked != "" {
+				parts, version = []string{"activity", "settings"}, "1.5.0"
+			}
+			if got := deref(entry.AppVersion); !slices.Equal(entry.Parts, parts) || got != version {
+				t.Errorf("kept %v %q", entry.Parts, got)
+			}
+			// the same bytes again give the entry there is, unchanged
+			again := a.entry(a.send("et_lea", aFrostline, sealed(2, 200), "Lantern-App-Backup-Parts", "profiles", "Lantern-App-Version", "2"), 200)
+			if !slices.Equal(again.Parts, parts) || deref(again.AppVersion) != version {
+				t.Errorf("changed: %v %v", again.Parts, again.AppVersion)
+			}
+			for n, bad := range [][]string{
+				{"Lantern-App-Version", "1.5.0"},
+				{"Lantern-App-Backup-Parts", "activity"},
+				{"Lantern-App-Backup-Parts", "Activity", "Lantern-App-Version", "1.5.0"},
+				{"Lantern-App-Backup-Parts", "activity, activity", "Lantern-App-Version", "1.5.0"},
+				{"Lantern-App-Backup-Parts", strings.Join(ids, ","), "Lantern-App-Version", "1.5.0"},
+				{"Lantern-App-Backup-Parts", "activity", "Lantern-App-Version", strings.Repeat("a", 65)},
+			} {
+				r := a.send("et_lea2", aFrostline, sealed(byte(n+3), 200), bad...)
+				if asked == "" {
+					r.status(t, 201)
+				} else {
+					r.problem(t, 400, "bad_request")
+				}
+			}
+		})
+	}
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// L-9.5-36: set so while the server runs, or started so.
+func TestAServerThatAsksNoMoreErasesWhatItWasTold(t *testing.T) {
+	for name, open := range map[string]func(t *testing.T) server.AppBackupStore{
+		"memory": func(*testing.T) server.AppBackupStore { return server.NewMemoryAppBackups() },
+		"folder": func(t *testing.T) server.AppBackupStore { return openFolder(t, t.TempDir()) },
+	} {
+		for _, restart := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, restart %v", name, restart), func(t *testing.T) {
+				store := open(t)
+				a := newAppShelf(t, server.Options{AppBackups: store, AppBackupParts: server.AppBackupPartsOptional})
+				first := a.kept("et_lea", aFrostline, sealed(1, 200), told...)
+				if restart {
+					newAppShelf(t, server.Options{AppBackups: store})
+				} else if err := a.s.SetAppBackupParts(server.AppBackupPartsNone); err != nil {
+					t.Fatal(err)
+				}
+				kept, err := store.Backups(t.Context(), "lea")
+				if err != nil || len(kept) != 1 || kept[0].Backup.BackupID != first.BackupID || kept[0].Backup.Parts != nil || kept[0].Backup.AppVersion != nil {
+					t.Errorf("kept %+v %v", kept, err)
+				}
+			})
+		}
+	}
+}
+
+// L-9.5-36: the keys it does not know are kept, and a newer index is never written over.
+func TestAppBackupsFolderForgetsPartsAlone(t *testing.T) {
+	folder := t.TempDir()
+	writeIndex(t, folder, `{"schema": 1, "count": 1, "later": true, "backups": ["not an entry", {"user": "lea", "seq": 1, "backup_id": "b_1", "colour": "amber", "parts": ["activity"], "app_version": "1.5.0"}]}`)
+	if err := openFolder(t, folder).ForgetParts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	doc := readIndex(t, folder)
+	entries := doc["backups"].([]any)
+	entry := entries[1].(map[string]any)
+	if doc["later"] != true || entries[0] != "not an entry" || entry["colour"] != "amber" || entry["parts"] != nil || entry["app_version"] != nil {
+		t.Errorf("the index: %v", doc)
+	}
+
+	const newer = `{"schema": 2, "backups": [{"parts": ["activity"]}]}`
+	writeIndex(t, folder, newer)
+	newAppShelf(t, server.Options{AppBackups: openFolder(t, folder)})
+	if raw, err := os.ReadFile(filepath.Join(folder, "index.json")); err != nil || string(raw) != newer {
+		t.Errorf("written over: %s %v", raw, err)
+	}
+}
+
+func TestAppBackupPartsOptions(t *testing.T) {
+	a := newAppShelf(t, server.Options{})
+	if err := a.s.SetAppBackupParts("always"); err == nil || a.s.AppBackupParts() != server.AppBackupPartsNone {
+		t.Errorf("a value that is none: %v", err)
+	}
+	if _, err := server.New(server.NewMemoryLibrary("/lantern"), server.Options{AppBackupParts: server.AppBackupPartsOptional}); err == nil {
+		t.Error("asked without a store")
+	}
+}
+
+// L-9.5-24: one part read by ranges from this server, what a backup holds being said at "required".
+func TestTheClientReadsPartOfAnAppBackup(t *testing.T) {
+	ctx := t.Context()
+	a := newAppShelf(t, server.Options{AppBackupParts: server.AppBackupPartsRequired})
+	c, err := client.New(a.ts.URL, client.Options{Token: "et_lea", Platform: "switch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, content := saveKey(t), bytes.Repeat([]byte("lists and settings"), 12000)
+	data, err := lantern.EncryptAppBytes(key, aFrostline, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := c.SendAppBackup(ctx, aFrostline, "", data, client.AppBackupTold{Parts: []string{"activity"}, Version: "1.5.0"})
+	if err != nil || !slices.Equal(kept.Parts, []string{"activity"}) {
+		t.Fatalf("%+v %v", kept, err)
+	}
+	reader, err := c.AppBackupReader(ctx, key, aFrostline, kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, at := range [][2]int64{{lantern.SaveChunk - 5, 10}, {0, reader.Size()}} {
+		if got, err := reader.ReadRange(ctx, at[0], at[1]); err != nil || !bytes.Equal(got, content[at[0]:at[0]+at[1]]) {
+			t.Errorf("%v: %d bytes, %v", at, len(got), err)
+		}
+	}
+}

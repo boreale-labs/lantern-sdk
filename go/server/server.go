@@ -154,6 +154,10 @@ type Options struct {
 	AppBackups      AppBackupStore
 	AppBackupsMode  string
 	AppBackupLimits AppBackupLimits
+	// AppBackupParts asks what each backup holds (`limits.app_backup_parts`): AppBackupPartsOptional, Proposed or
+	// Required; Server.SetAppBackupParts changes it while the server runs. Without it (AppBackupPartsNone, the default)
+	// the server takes none of it and erases what the store kept, at start too.
+	AppBackupParts string
 	// Requests is where the server keeps its accounts' requests for games (SPEC.md § 11), offered with the scope
 	// `requests` when Accounts is set.
 	Requests RequestStore
@@ -281,6 +285,7 @@ type Server struct {
 	appBackups      AppBackupStore
 	appBackupLimits AppBackupLimits
 	appBackupsMode  atomic.Value // a string
+	appBackupParts  atomic.Value // a string
 	appBackupsMu    sync.Mutex   // serializes what the store of the apps' backups keeps
 
 	activity     ActivityStore

@@ -778,6 +778,8 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         return fail(Category::usage, "app_backups need accounts: a backup belongs to one");
     if (options.app_backups_mode != AppBackupsMode::off && options.app_backups == nullptr)
         return fail(Category::usage, "app_backups_mode needs app_backups, a store");
+    if (options.app_backup_parts != AppBackupParts::none && options.app_backups == nullptr)
+        return fail(Category::usage, "app_backup_parts needs app_backups, a store");
     if (const AppBackupLimits& limits = options.app_backup_limits; limits.size < (std::uint64_t { 1 } << 20U)
         || limits.size > max_app_backup_size || limits.kept < 1 || limits.total < limits.size)
         return fail(Category::usage,
@@ -910,6 +912,7 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
     state->app_backups         = options.app_backups;
     state->app_backup_limits   = options.app_backup_limits;
     state->app_backups_mode    = options.app_backups_mode;
+    state->app_backup_parts    = options.app_backup_parts;
     state->telemetry           = options.telemetry;
     state->telemetry_settings  = options.telemetry_settings;
     state->requests            = options.requests;
@@ -958,6 +961,12 @@ Result<Server> Server::create(Library& library, const ServerOptions& options, Ra
         if (auto opened = detail::open_event_log(*state, random); !opened)
             return std::unexpected(opened.error());
     }
+    // A server that starts without asking keeps nothing of what was told (§ 9.5, L-9.5-36)
+    if (state->app_backup_parts == AppBackupParts::none && state->app_backups != nullptr)
+    {
+        if (auto erased = state->app_backups->forget_parts(); !erased)
+            return std::unexpected(erased.error());
+    }
     if (state->events || state->auto_settle)
     {
         library.observe(state.get());
@@ -983,6 +992,23 @@ Result<void> Server::set_app_backups_mode(AppBackupsMode mode) const
     if (mode != AppBackupsMode::off && state_->app_backups == nullptr)
         return fail(Category::usage, "app_backups_mode needs app_backups, a store");
     state_->app_backups_mode.store(mode);
+    return {};
+}
+
+AppBackupParts Server::app_backup_parts() const noexcept
+{
+    return state_->app_backup_parts.load();
+}
+
+Result<void> Server::set_app_backup_parts(AppBackupParts asked) const
+{
+    if (asked != AppBackupParts::none && state_->app_backups == nullptr)
+        return fail(Category::usage, "app_backup_parts needs app_backups, a store");
+    // With the store's lock: no backup is kept with its parts between the two
+    const std::scoped_lock lock(state_->app_backups_mutex);
+    state_->app_backup_parts.store(asked);
+    if (asked == AppBackupParts::none && state_->app_backups != nullptr)
+        return state_->app_backups->forget_parts();
     return {};
 }
 

@@ -309,6 +309,7 @@ struct HandshakeLimits
     std::optional<bool> message_views;
     std::optional<std::uint64_t> app_backup_size;
     std::optional<std::uint64_t> app_backups_kept;
+    String app_backup_parts;
     std::optional<bool> app_backups_new;
     std::optional<std::uint64_t> telemetry_size;
     std::optional<std::uint64_t> telemetry_days;
@@ -322,7 +323,8 @@ struct HandshakeLimits
     explicit HandshakeLimits(const allocator_type& allocator)
         : message_levels(allocator),
           message_displays(allocator),
-          message_actions(allocator)
+          message_actions(allocator),
+          app_backup_parts(allocator)
     {
     }
     HandshakeLimits(const HandshakeLimits& other, const allocator_type& allocator)
@@ -348,6 +350,7 @@ struct HandshakeLimits
           message_views(other.message_views),
           app_backup_size(other.app_backup_size),
           app_backups_kept(other.app_backups_kept),
+          app_backup_parts(other.app_backup_parts, allocator),
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
@@ -381,6 +384,7 @@ struct HandshakeLimits
           message_views(other.message_views),
           app_backup_size(other.app_backup_size),
           app_backups_kept(other.app_backups_kept),
+          app_backup_parts(std::move(other.app_backup_parts), allocator),
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
           telemetry_days(other.telemetry_days),
@@ -4436,6 +4440,8 @@ struct AppBackup
     String device;
     String device_id;
     AppBackupEncryption encryption;
+    Vector<String> parts;
+    String app_version;
 
     AppBackup() : AppBackup(allocator_type{}) {}
     explicit AppBackup(const allocator_type& allocator)
@@ -4445,7 +4451,9 @@ struct AppBackup
           created(allocator),
           device(allocator),
           device_id(allocator),
-          encryption(allocator)
+          encryption(allocator),
+          parts(allocator),
+          app_version(allocator)
     {
     }
     AppBackup(const AppBackup& other, const allocator_type& allocator)
@@ -4457,7 +4465,9 @@ struct AppBackup
           sha256(other.sha256),
           device(other.device, allocator),
           device_id(other.device_id, allocator),
-          encryption(other.encryption, allocator)
+          encryption(other.encryption, allocator),
+          parts(other.parts, allocator),
+          app_version(other.app_version, allocator)
     {
     }
     AppBackup(AppBackup&& other, const allocator_type& allocator)
@@ -4469,7 +4479,9 @@ struct AppBackup
           sha256(other.sha256),
           device(std::move(other.device), allocator),
           device_id(std::move(other.device_id), allocator),
-          encryption(std::move(other.encryption), allocator)
+          encryption(std::move(other.encryption), allocator),
+          parts(std::move(other.parts), allocator),
+          app_version(std::move(other.app_version), allocator)
     {
     }
     AppBackup(const AppBackup&)            = default;

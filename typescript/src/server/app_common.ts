@@ -9,6 +9,7 @@ import { NAME, printable } from "../limits.ts";
 import type { Check } from "../model.ts";
 import * as ratings from "../ratings.ts";
 import { WORDS_MAX } from "../variants.ts";
+import type { AppBackupParts } from "../vocabulary.ts";
 import type { LocalText, ServerAbout } from "./about.ts";
 import { type Accounts, parseTime, type Suspension, suspensionOver, utc } from "./accounts.ts";
 import type { ActivityStore } from "./activity.ts";
@@ -70,6 +71,8 @@ export const CORS_HEADERS = [
   "Lantern-Profile",
   "Lantern-Note",
   "Lantern-Save-Encryption",
+  "Lantern-App-Backup-Parts",
+  "Lantern-App-Version",
   "Upload-Offset",
   "If-Match",
   "If-None-Match",
@@ -618,6 +621,12 @@ export interface LanternAppOptions {
    * one; those kept are listed, given and erased). `app.appBackupsMode` changes it while the server runs.
    */
   appBackupsMode?: AppBackupsMode;
+  /**
+   * Asks what each app's backup holds (SPEC.md § 9.5): `optional`, `proposed` or `required`. Without it (the default),
+   * the server takes none of it, and erases what the store had kept, at start too. `app.setAppBackupParts()` changes it
+   * while the server runs.
+   */
+  appBackupParts?: AppBackupParts;
   /** The largest backup, how many are kept per homebrew, platform and device, and an account's bytes in all. */
   appBackupLimits?: Partial<AppBackupLimits>;
   /**

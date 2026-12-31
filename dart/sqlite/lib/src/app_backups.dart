@@ -111,7 +111,8 @@ final class FileAppBackups implements AppBackupStore {
             'user': user,
             'seq': seq,
             for (final key in AppBackup.keys)
-              if (key != 'schema') key: document[key],
+              if (key != 'schema' && document.containsKey(key))
+                key: document[key],
           },
         ],
       });
@@ -127,6 +128,31 @@ final class FileAppBackups implements AppBackupStore {
 
   @override
   Future<void> forget(String user) => _erase(user, (_) => true);
+
+  @override
+  Future<void> forgetParts() async {
+    // An index of a newer schema is never written over: it lists nothing here
+    if (!writable) {
+      return;
+    }
+    var told = false;
+    final entries = [
+      for (final raw in _entries)
+        if (raw is Map<Object?, Object?> &&
+            (raw.containsKey('parts') || raw.containsKey('app_version')))
+          () {
+            told = true;
+            return {...raw}
+              ..remove('parts')
+              ..remove('app_version');
+          }()
+        else
+          raw,
+    ];
+    if (told) {
+      await _index.write({'backups': entries});
+    }
+  }
 
   Future<void> _erase(String user, bool Function(String) chosen) async {
     _index.checkWritable();

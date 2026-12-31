@@ -609,7 +609,107 @@ public static class E2e
         return output.ToArray();
     }
 
+    /// <summary>The chunks of an app's encrypted backup of <paramref name="size"/> bytes (SPEC.md § 9.5).</summary>
+    /// <exception cref="RefusedBackupException">No backup has that size.</exception>
+    public static long AppChunkCount(long size)
+    {
+        const long span = ChunkSize + TagSize;
+        var body = size - HeaderSize;
+        if (size >= HeaderSize + TagSize)
+        {
+            var count = (body / span) + (body % span == 0 ? 0 : 1);
+            if (body - ((count - 1) * span) >= TagSize)
+            {
+                return count;
+            }
+        }
+
+        throw new RefusedBackupException(Text.Format($"no backup is {size} bytes long"));
+    }
+
+    /// <summary>The first and last byte of chunk <paramref name="index"/> of a backup of <paramref name="size"/> bytes, as a <c>Range</c> asks for them.</summary>
+    /// <exception cref="RefusedBackupException">No backup has that size.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">It has no chunk of that index.</exception>
+    public static (long First, long Last) AppChunkRange(long size, long index)
+    {
+        var count = AppChunkCount(size);
+        ArgumentOutOfRangeException.ThrowIfNegative(index);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(index, count);
+        var first = HeaderSize + (index * (ChunkSize + TagSize));
+        return (first, Math.Min(size, first + ChunkSize + TagSize) - 1);
+    }
+
     /// <summary>The <c>Lantern-Save-Encryption</c> header's value for a key id, of a save's backup or of an <paramref name="app"/>'s own.</summary>
     public static string EncryptionHeader(string keyId, bool app = false) =>
         (app ? Documents.E2eAppScheme : Documents.E2eScheme) + "; key_id=" + keyId;
+}
+
+/// <summary>
+/// An app's backup opened in part (SPEC.md § 9.5), without input or output: made of its header, its entry's size and its last
+/// chunk, which must open as the one marked last, so that a backup cut short, or longer than it was, is refused like a whole
+/// one (L-9.5-24). Once a chunk did not open, nothing more is opened. A part is restored only once it is known to be whole, by
+/// a digest read from inside the backup (L-9.5-25): that is the app's format.
+/// </summary>
+public sealed class AppBackupChunks
+{
+    private readonly byte[] _head;
+    private readonly byte[] _fileKey;
+    private readonly byte[] _last;
+    private bool _refused;
+
+    /// <summary>Opens the header and the last chunk of a backup of <paramref name="size"/> bytes.</summary>
+    /// <param name="key">The save key.</param>
+    /// <param name="header">The backup's first <see cref="E2e.HeaderSize"/> bytes.</param>
+    /// <param name="size">The size its entry says.</param>
+    /// <param name="last">Its last chunk, as <see cref="E2e.AppChunkRange"/> places it.</param>
+    /// <param name="homebrew">The id of the app whose own backup it is.</param>
+    /// <exception cref="RefusedBackupException">No backup has that size, or the header or the last chunk does not open.</exception>
+    public AppBackupChunks(SaveKey key, ReadOnlySpan<byte> header, long size, ReadOnlySpan<byte> last, string homebrew)
+    {
+        ArgumentNullException.ThrowIfNull(homebrew);
+        Size = size;
+        Count = E2e.AppChunkCount(size);
+        _head = header[..Math.Min(header.Length, E2e.HeaderSize)].ToArray();
+        _fileKey = E2e.OpenHeader(key, _head, homebrew);
+        _last = Chunk(Count - 1, last);
+    }
+
+    /// <summary>The backup's size, encrypted.</summary>
+    public long Size { get; }
+
+    /// <summary>Its chunks.</summary>
+    public long Count { get; }
+
+    /// <summary>The bytes it holds, decrypted.</summary>
+    public long ContentSize => Size - E2e.HeaderSize - (Count * E2e.TagSize);
+
+    /// <summary>The last chunk, opened.</summary>
+    public byte[] LastChunk => [.. _last];
+
+    internal void ThrowIfRefused()
+    {
+        if (_refused)
+        {
+            throw new RefusedBackupException("a chunk of this backup did not open: nothing of it is restored");
+        }
+    }
+
+    /// <summary>Chunk <paramref name="index"/>, from 0, opened.</summary>
+    /// <exception cref="RefusedBackupException">It is not of its size or does not open, or an earlier one did not.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">The backup has no chunk of that index.</exception>
+    public byte[] Chunk(long index, ReadOnlySpan<byte> sealedChunk)
+    {
+        ThrowIfRefused();
+        var (first, end) = E2e.AppChunkRange(Size, index);
+        var piece = sealedChunk.Length == end - first + 1
+            ? E2e.Open(_fileKey, E2e.ChunkNonce(index, index == Count - 1), sealedChunk.ToArray(), _head)
+            : null;
+        if (piece is null)
+        {
+            _refused = true;
+            throw new RefusedBackupException(Text.Format($"chunk {index} does not open: cut, changed, moved, or of another backup"));
+        }
+
+        return piece;
+    }
 }

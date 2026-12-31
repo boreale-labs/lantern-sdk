@@ -1323,8 +1323,8 @@ namespace
 {
 
 constexpr std::array<std::string_view, 3> backups_root { "schema", "seq", "backups" };
-constexpr std::array<std::string_view, 11> backup_keys { "user", "seq", "platform", "homebrew", "backup_id",
-    "created", "size", "sha256", "device", "device_id", "encryption" };
+constexpr std::array<std::string_view, 13> backup_keys { "user", "seq", "platform", "homebrew", "backup_id",
+    "created", "size", "sha256", "device", "device_id", "encryption", "parts", "app_version" };
 constexpr std::array<std::string_view, 2> encryption_keys { "scheme", "key_id" };
 constexpr std::size_t backups_name_limit = 24;
 
@@ -1423,10 +1423,16 @@ Result<void> DurableAppBackupStore::load()
             || !read_texts(*encryption, sealing, sealing.size(), allocator_)
             || !detail::hex_decode(sha256, entry.sha256) || !is_blob_name(blob_of(entry.backup_id)))
             return std::unexpected(malformed("an app's backup"));
-        entry.size      = static_cast<std::uint64_t>(*size);
-        kept.backup.seq = *seq;
-        seq_            = std::max(seq_, *seq);
-        String path     = path_of("backup", entry.backup_id, allocator_);
+        auto parts   = strings_of(item, "parts", allocator_);
+        auto version = text_of(item, "app_version", false, allocator_);
+        if (!parts || !version)
+            return std::unexpected(malformed("an app's backup"));
+        entry.parts       = std::move(*parts);
+        entry.app_version = std::move(*version);
+        entry.size        = static_cast<std::uint64_t>(*size);
+        kept.backup.seq   = *seq;
+        seq_              = std::max(seq_, *seq);
+        String path       = path_of("backup", entry.backup_id, allocator_);
         extras_->keep(path, item, backup_keys);
         path.append("/encryption");
         extras_->keep(path, *encryption, encryption_keys);
@@ -1474,6 +1480,13 @@ Result<void> DurableAppBackupStore::save()
         w.string(entry.device);
         w.key("device_id");
         w.string(entry.device_id);
+        if (!entry.parts.empty())
+            write_strings(w, "parts", entry.parts);
+        if (!entry.app_version.empty())
+        {
+            w.key("app_version");
+            w.string(entry.app_version);
+        }
         extras_->write(w, path);
         w.key("encryption");
         w.begin_object();
@@ -1563,6 +1576,28 @@ Result<void> DurableAppBackupStore::drop(std::string_view user, std::span<const 
 Result<void> DurableAppBackupStore::forget(std::string_view user)
 {
     return erase(user, std::nullopt);
+}
+
+Result<void> DurableAppBackupStore::forget_parts()
+{
+    const std::scoped_lock lock(mutex_);
+    if (state_ == DurableState::newer) // never written over
+        return {};
+    for (auto& [user, backup] : kept_)
+    {
+        AppBackup& entry = backup.entry;
+        if (entry.parts.empty() && entry.app_version.empty())
+            continue;
+        entry.parts.clear();
+        entry.app_version.clear();
+        parts_unsaved_ = true;
+    }
+    if (!parts_unsaved_)
+        return {};
+    if (auto saved = save(); !saved)
+        return saved;
+    parts_unsaved_ = false;
+    return {};
 }
 
 Result<void> DurableAppBackupStore::erase(

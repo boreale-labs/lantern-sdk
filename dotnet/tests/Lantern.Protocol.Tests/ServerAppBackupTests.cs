@@ -45,12 +45,12 @@ public sealed class ServerAppBackupTests
     /// </summary>
     private sealed class House
     {
-        private House(IAppBackupStore store, AppBackupsMode mode, AppBackupLimits limits, bool open) =>
+        private House(IAppBackupStore store, AppBackupsMode mode, AppBackupLimits limits, bool open, AppBackupPartsAsked parts) =>
             Server = new LanternServer(DemoLibrary.Create(), Served.Options() with
             {
                 Auth = new ServerAuth(Accounts, Tokens) { BearerOnly = true, Admin = Accounts, Public = open },
                 Saves = new SaveOptions(new MemorySaves()),
-                AppBackups = new AppBackupOptions(store) { Mode = mode, Limits = limits },
+                AppBackups = new AppBackupOptions(store) { Mode = mode, Limits = limits, Parts = parts },
             });
 
         private MemoryAccounts Accounts { get; } = new();
@@ -60,9 +60,10 @@ public sealed class ServerAppBackupTests
         public LanternServer Server { get; }
 
         public static async Task<House> CreateAsync(
-            AppBackupsMode mode = AppBackupsMode.Open, AppBackupLimits? limits = null, IAppBackupStore? store = null, bool open = false)
+            AppBackupsMode mode = AppBackupsMode.Open, AppBackupLimits? limits = null, IAppBackupStore? store = null, bool open = false,
+            AppBackupPartsAsked parts = AppBackupPartsAsked.None)
         {
-            var house = new House(store ?? new MemoryAppBackups(), mode, limits ?? new AppBackupLimits(), open);
+            var house = new House(store ?? new MemoryAppBackups(), mode, limits ?? new AppBackupLimits(), open, parts);
             foreach (var (user, device, scopes) in new[]
                      {
                          ("lea", "lea", Apps), ("lea", "lea-2", Apps), ("noa", "noa", Apps), ("sam", "sam", ["library", "saves", "account", "admin"]),
@@ -329,6 +330,8 @@ public sealed class ServerAppBackupTests
         public ValueTask DropAsync(string user, IReadOnlySet<string> backupIds, CancellationToken cancellationToken = default) =>
             _inner.DropAsync(user, backupIds, cancellationToken);
 
+        public ValueTask ForgetPartsAsync(CancellationToken cancellationToken = default) => _inner.ForgetPartsAsync(cancellationToken);
+
         public ValueTask ForgetAsync(string user, CancellationToken cancellationToken = default) => _inner.ForgetAsync(user, cancellationToken);
     }
 
@@ -490,6 +493,9 @@ public sealed class ServerAppBackupTests
         public ValueTask DropAsync(string user, IReadOnlySet<string> backupIds, CancellationToken cancellationToken = default) => throw Gone;
 
         public ValueTask ForgetAsync(string user, CancellationToken cancellationToken = default) => throw Gone;
+
+        // Asked when the server is made, so it answers
+        public ValueTask ForgetPartsAsync(CancellationToken cancellationToken = default) => ValueTask.CompletedTask;
     }
 
     [Fact]
@@ -499,6 +505,98 @@ public sealed class ServerAppBackupTests
         var answer = await house.SendAsync("lea", Sealed());
         Assert.Equal(500, answer.Status);
         Assert.DoesNotContain("disk", answer.Text, StringComparison.Ordinal);
+    }
+
+    private static readonly (string, string)[] Told = [("Lantern-App-Backup-Parts", "activity, settings"), ("Lantern-App-Version", "1.5.0")];
+
+    // L-9.5-32, L-9.5-33, L-9.5-35, L-9.5-37
+    [Theory]
+    [InlineData(AppBackupPartsAsked.None, null)]
+    [InlineData(AppBackupPartsAsked.Optional, "optional")]
+    [InlineData(AppBackupPartsAsked.Proposed, "proposed")]
+    [InlineData(AppBackupPartsAsked.Required, "required")]
+    public async Task WhatABackupHoldsIsKeptWhenAsked(AppBackupPartsAsked asked, string? word)
+    {
+        var house = await House.CreateAsync(parts: asked);
+        var asks = asked != AppBackupPartsAsked.None;
+        Assert.Equal(word, (await house.HelloAsync("lea")).Limits!.AppBackupParts);
+        var without = await house.SendAsync("lea", Sealed(1));
+        Assert.Equal(asked == AppBackupPartsAsked.Required ? 403 : 201, without.Status);
+        if (asked == AppBackupPartsAsked.Required)
+        {
+            Assert.Equal("forbidden", without.Code);
+            Assert.Empty(await house.IdsAsync("lea"));
+        }
+
+        var entry = (await house.SendAsync("lea", Sealed(2), but: Told)).Json;
+        Assert.Equal(asks ? """["activity","settings"]""" : null, entry["parts"]?.ToJsonString());
+        Assert.Equal(asks ? "1.5.0" : null, (string?)entry["app_version"]);
+        var listed = (await house.ListAsync("lea"))["items"]![0]!;
+        Assert.Equal(entry["parts"]?.ToJsonString(), listed["parts"]?.ToJsonString());
+
+        // The same bytes again give the entry there is, unchanged (L-9.5-9)
+        var again = await house.SendAsync(
+            "lea", Sealed(2), but: [("Lantern-App-Backup-Parts", "activity"), ("Lantern-App-Version", "2.0")]);
+        Assert.Equal(200, again.Status);
+        Assert.Equal(entry["parts"]?.ToJsonString(), again.Json["parts"]?.ToJsonString());
+
+        (string, string) parts = Told[0], version = Told[1];
+        (string, string)[][] bad =
+        [
+            [version],
+            [parts],
+            [("Lantern-App-Backup-Parts", "Activity"), version],
+            [("Lantern-App-Backup-Parts", "activity, activity"), version],
+            [("Lantern-App-Backup-Parts", string.Join(",", Enumerable.Range(0, 33).Select(n => "p" + n))), version],
+            [parts, ("Lantern-App-Version", new string('a', 65))],
+            [parts, ("Lantern-App-Version", "1.0\u00e9")],
+        ];
+        for (var n = 0; n < bad.Length; n++)
+        {
+            Assert.Equal(asks ? 400 : 201, (await house.SendAsync("lea", Sealed(3 + n), but: bad[n])).Status);
+        }
+    }
+
+    // L-9.5-36
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AServerThatAsksNoMoreErasesWhatItWasTold(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var store = stores.AppBackups;
+        var house = await House.CreateAsync(store: store, parts: AppBackupPartsAsked.Optional);
+        var id = await house.KeptAsync("lea", Sealed(1), but: Told);
+        await house.Server.SetAppBackupPartsAsync(AppBackupPartsAsked.None);
+        Assert.Equal(AppBackupPartsAsked.None, house.Server.AppBackupParts);
+        var kept = Assert.Single(await store.BackupsAsync("lea")).Entry;
+        Assert.Equal((id, null, null), (kept.BackupId, kept.Parts, kept.AppVersion));
+
+        // And at start
+        await house.Server.SetAppBackupPartsAsync(AppBackupPartsAsked.Required);
+        await house.KeptAsync("lea", Sealed(2), but: Told);
+        await House.CreateAsync(store: store);
+        Assert.All(await store.BackupsAsync("lea"), b => Assert.Equal((null, null), (b.Entry.Parts, b.Entry.AppVersion)));
+
+        await Assert.ThrowsAsync<DocumentException>(() => house.Server.SetAppBackupPartsAsync((AppBackupPartsAsked)9));
+    }
+
+    // L-9.5-36: a newer writer's index is never written over, and what a rewritten one holds besides stays
+    [Fact]
+    public async Task ErasingPartsKeepsWhatAFolderHoldsBesides()
+    {
+        using var folder = new TempFolder();
+        var index = Path.Combine(folder.Path, "index.json");
+        const string Entry = """{"user":"lea","seq":1,"mine":7,"parts":["activity"],"app_version":"1.0"}""";
+        await System.IO.File.WriteAllTextAsync(index, $$"""{"schema":9,"backups":[{{Entry}}]}""");
+        var before = await System.IO.File.ReadAllBytesAsync(index);
+        await new FileAppBackups(folder.Path).ForgetPartsAsync();
+        Assert.Equal(before, await System.IO.File.ReadAllBytesAsync(index));
+
+        await System.IO.File.WriteAllTextAsync(index, $$"""{"schema":1,"other":true,"backups":[{{Entry}}]}""");
+        await new FileAppBackups(folder.Path).ForgetPartsAsync();
+        Assert.Equal(
+            """{"schema":1,"other":true,"backups":[{"user":"lea","seq":1,"mine":7}]}""", await System.IO.File.ReadAllTextAsync(index));
     }
 
     [Fact]

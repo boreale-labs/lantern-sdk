@@ -4517,7 +4517,7 @@ internal static class GeneratedSchemas
       ]
     },
     "app_backup": {
-      "description": "An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.",
+      "description": "An app's own backup (SPEC.md § 9.5), always encrypted on the device: of what it holds, only what its user agreed to say.",
       "type": "object",
       "properties": {
         "platform": {
@@ -4550,6 +4550,22 @@ internal static class GeneratedSchemas
         "encryption": {
           "$ref": "common.json#/$defs/app_encryption"
         },
+        "parts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "description": "The kinds of data it holds, where its user agreed to say (SPEC.md § 9.5)."
+        },
+        "app_version": {
+          "type": "string",
+          "pattern": "^[!-~]([ -~]{0,62}[!-~])?$",
+          "description": "The version of the app that made it, with parts (SPEC.md § 9.5)."
+        },
         "title_id": false,
         "profile": false,
         "note": false
@@ -4564,7 +4580,15 @@ internal static class GeneratedSchemas
         "device",
         "device_id",
         "encryption"
-      ]
+      ],
+      "dependentRequired": {
+        "parts": [
+          "app_version"
+        ],
+        "app_version": [
+          "parts"
+        ]
+      }
     },
     "week": {
       "description": "An ISO 8601 week, of the console's own time zone (SPEC.md § 5.10).",
@@ -7994,6 +8018,11 @@ internal static class GeneratedSchemas
           "type": "integer",
           "minimum": 1,
           "description": "An app's backups kept per homebrew, platform and device (SPEC.md § 9.5)."
+        },
+        "app_backup_parts": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "description": "How the server asks what an app's backup holds: optional, proposed or required; absent, it takes none of it, as a reader reads another value (SPEC.md § 9.5)."
         },
         "app_backups_new": {
           "type": "boolean",

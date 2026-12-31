@@ -241,6 +241,19 @@ struct Shelf
             std::move(extra), stream);
     }
 
+    // The same with headers of their own added.
+    [[nodiscard]] ServerResponse send_with(
+        std::string_view token, std::string_view bytes, const Headers& more) const
+    {
+        Headers extra { { "Content-Type", "application/octet-stream" },
+            { "Content-Digest", digest_field(bytes) },
+            { "Lantern-Save-Encryption", "lantern-app-e2e-1; key_id=" + std::string(key_id) },
+            { "Lantern-Platform", "switch" } };
+        extra.insert(extra.end(), more.begin(), more.end());
+        return go(token, "POST", std::string(base) + "/app-backups/" + std::string(frostline), bytes,
+            std::move(extra));
+    }
+
     [[nodiscard]] std::string kept(std::string_view token, std::string_view bytes,
         std::string_view homebrew = frostline, std::string_view platform = "switch") const
     {
@@ -597,6 +610,139 @@ TEST_CASE("app backups: the options are checked when the server is made")
         options.app_backup_limits = limits;
         CHECK(fails(options));
     }
+}
+
+TEST_CASE("app backups: what one holds is kept when asked, ignored otherwise (L-9.5-32 to L-9.5-37)")
+{
+    const Headers told { { "Lantern-App-Backup-Parts", "activity, settings" },
+        { "Lantern-App-Version", "1.5.0" } };
+    for (const auto& [asked, said] : { std::pair { AppBackupParts::none, std::string_view {} },
+             std::pair { AppBackupParts::optional, std::string_view { "optional" } },
+             std::pair { AppBackupParts::proposed, std::string_view { "proposed" } },
+             std::pair { AppBackupParts::required, std::string_view { "required" } } })
+    {
+        CAPTURE(said);
+        Shelf shelf;
+        REQUIRE(shelf.server->set_app_backup_parts(asked));
+        CHECK(shelf.server->app_backup_parts() == asked);
+        const Handshake hello = shelf.hello(lea);
+        REQUIRE(hello.limits);
+        CHECK(hello.limits->app_backup_parts == said);
+        const bool asks = asked != AppBackupParts::none;
+
+        const auto silent = shelf.send(lea, sealed(1));
+        CHECK(silent.status == (asked == AppBackupParts::required ? 403 : 201));
+        const auto kept = shelf.send_with(lea, sealed(2), told);
+        REQUIRE(kept.status == 201);
+        const auto entry = read_app_backup(kept.body);
+        REQUIRE(entry);
+        REQUIRE(*entry);
+        CHECK((*entry)->parts.size() == (asks ? 2 : 0));
+        CHECK((*entry)->app_version == (asks ? "1.5.0" : ""));
+        // The same bytes again: the entry as it is
+        const auto again = shelf.send_with(
+            lea, sealed(2), { { "Lantern-App-Backup-Parts", "other" }, { "Lantern-App-Version", "2" } });
+        CHECK(again.status == 200);
+        CHECK(again.body == kept.body);
+        CHECK(shelf.page(lea).items[0].parts.size() == (asks ? 2 : 0));
+
+        std::string many = "p0";
+        for (int i = 1; i < 33; ++i)
+            many += ",p" + std::to_string(i);
+        const std::string long_version(65, 'a');
+        int n = 3;
+        for (const Headers& bad : { Headers { { "Lantern-App-Version", "1.5.0" } },
+                 Headers { { "Lantern-App-Backup-Parts", "activity" } },
+                 Headers { { "Lantern-App-Backup-Parts", "Activity" }, { "Lantern-App-Version", "1" } },
+                 Headers { { "Lantern-App-Backup-Parts", "a, a" }, { "Lantern-App-Version", "1" } },
+                 Headers { { "Lantern-App-Backup-Parts", "a," }, { "Lantern-App-Version", "1" } },
+                 Headers { { "Lantern-App-Backup-Parts", many }, { "Lantern-App-Version", "1" } },
+                 Headers { { "Lantern-App-Backup-Parts", "a" }, { "Lantern-App-Version", long_version } } })
+        {
+            const auto response = shelf.send_with(lea, sealed(n++), bad);
+            if (asks)
+                refused(response, 400, "bad_request");
+            else
+                CHECK(response.status == 201);
+        }
+    }
+}
+
+TEST_CASE("app backups: a server that asks no more erases what it was told, in every store (L-9.5-36)")
+{
+    const Headers told { { "Lantern-App-Backup-Parts", "activity" }, { "Lantern-App-Version", "1.5.0" } };
+    MemoryBlobStore blobs;
+    MemoryAppBackupStore memory;
+    auto durable = DurableAppBackupStore::open(blobs);
+    REQUIRE(durable);
+    for (AppBackupStore* store :
+        { static_cast<AppBackupStore*>(&memory), static_cast<AppBackupStore*>(durable->get()) })
+    {
+        Shelf shelf({}, store);
+        REQUIRE(shelf.server->set_app_backup_parts(AppBackupParts::optional));
+        REQUIRE(shelf.send_with(lea, sealed(1), told).status == 201);
+        CHECK(shelf.page(lea).items[0].app_version == "1.5.0");
+        REQUIRE(shelf.server->set_app_backup_parts(AppBackupParts::none));
+        REQUIRE(store->forget_parts()); // twice is once
+        const auto kept = shelf.page(lea);
+        REQUIRE(kept.items.size() == 1);
+        CHECK(kept.items[0].parts.empty());
+        CHECK(kept.items[0].app_version.empty());
+        CHECK(text_of(shelf.call(lea, "GET", route_of(frostline, kept.items[0].backup_id))) == sealed(1));
+
+        // A server made without asking erases too
+        REQUIRE(shelf.server->set_app_backup_parts(AppBackupParts::required));
+        REQUIRE(shelf.send_with(lea, sealed(2), told).status == 201);
+        shelf.remake();
+        CHECK(shelf.page(lea).items[0].parts.empty());
+        shelf.options.app_backup_parts = AppBackupParts::required;
+        shelf.remake();
+        REQUIRE(shelf.send_with(lea, sealed(3), told).status == 201);
+        shelf.remake(); // still asking: kept
+        CHECK(shelf.page(lea).items[0].parts.size() == 1);
+    }
+    // Across a restart, with the keys a later version added
+    std::string text(**blobs.read("app_backups", 10000, {}));
+    const std::size_t at = text.find(R"("platform")");
+    REQUIRE(at != std::string::npos);
+    text.insert(at, R"("colour":"amber",)");
+    REQUIRE(blobs.write("app_backups", text));
+    auto again = DurableAppBackupStore::open(blobs);
+    REQUIRE(again);
+    const auto told_of = [&]
+    {
+        const auto kept = (*again)->backups("lea", {});
+        REQUIRE(kept);
+        return std::ranges::count_if(*kept, [](const StoredAppBackup& b) { return !b.entry.parts.empty(); });
+    };
+    CHECK(told_of() == 1);
+    REQUIRE((*again)->forget_parts());
+    const String after = **blobs.read("app_backups", 10000, {});
+    CHECK(after.contains(R"("colour":"amber")"));
+    CHECK_FALSE(after.contains("app_version"));
+    CHECK_FALSE(after.contains("activity"));
+
+    // A list of a later version is never written over
+    constexpr std::string_view newer = R"({"schema":2,"backups":[{"parts":["activity"]}]})";
+    REQUIRE(blobs.write("app_backups", newer));
+    auto later = DurableAppBackupStore::open(blobs);
+    REQUIRE(later);
+    REQUIRE((*later)->forget_parts());
+    const Shelf shelf({}, later->get()); // and a server starts with it
+    CHECK(**blobs.read("app_backups", 1000, {}) == newer);
+
+    ServerOptions options    = shelf.options;
+    options.app_backups      = nullptr;
+    options.app_backups_mode = AppBackupsMode::off;
+    options.app_backup_parts = AppBackupParts::optional;
+    MemoryLibrary library("/api/lantern");
+    CountingRandom random;
+    FakeClock clock;
+    CHECK_FALSE(Server::create(library, options, random, clock));
+    options.app_backup_parts = AppBackupParts::none;
+    auto without             = Server::create(library, options, random, clock);
+    REQUIRE(without);
+    CHECK_FALSE(without->set_app_backup_parts(AppBackupParts::optional));
 }
 
 TEST_CASE("app backups: a durable store brings them back, and keeps what a later version added")

@@ -116,6 +116,8 @@ CORS_HEADERS = (
     "Lantern-Profile",
     "Lantern-Note",
     "Lantern-Save-Encryption",
+    "Lantern-App-Backup-Parts",
+    "Lantern-App-Version",
     "Upload-Offset",
     "If-Match",
     "If-None-Match",

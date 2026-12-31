@@ -26,6 +26,7 @@ use lantern_protocol::server::{
     SaveOptions, Server, StoreError, StoredAppBackup, TokenRecord, Tokens, token_hash,
 };
 use lantern_protocol::transport::Headers;
+use lantern_protocol::vocabulary::AppBackupPartsAsk;
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_797_967_800; // 2026-12-22T19:30:00Z
@@ -691,6 +692,10 @@ impl AppBackupStore for Odd {
         self.check()?;
         self.kept.forget(user)
     }
+    fn forget_parts(&self) -> Result<(), StoreError> {
+        self.check()?;
+        self.kept.forget_parts()
+    }
 }
 
 #[test]
@@ -870,4 +875,276 @@ fn the_store_in_memory_keeps_order_and_accounts_apart() {
     store.forget("nobody").unwrap();
     assert!(store.backups("lea").unwrap().is_empty());
     assert_eq!(store.backups("noa").unwrap().len(), 1);
+}
+
+// What a backup holds, and reading part of one.
+
+const TOLD: [(&str, &str); 2] = [
+    ("Lantern-App-Backup-Parts", "activity, settings"),
+    ("Lantern-App-Version", "1.5.0"),
+];
+
+impl Shelf {
+    /// Sends `data` with these headers beside the right ones.
+    fn tell(&self, data: &[u8], more: &[(&str, &str)]) -> Answer {
+        let digest = content_digest(data);
+        let encryption = format!("lantern-app-e2e-1; key_id={KEY_ID}");
+        let mut headers = vec![
+            ("Content-Type", "application/octet-stream"),
+            ("Content-Digest", digest.as_str()),
+            ("Lantern-Save-Encryption", encryption.as_str()),
+            ("Lantern-Platform", "switch"),
+        ];
+        headers.extend_from_slice(more);
+        let target = format!("/app-backups/{FROSTLINE}");
+        self.call("lea", "POST", &target, &headers, data)
+    }
+}
+
+#[test]
+fn what_it_holds_is_kept_when_asked() {
+    // L-9.5-32, L-9.5-33, L-9.5-35, L-9.5-37
+    use AppBackupPartsAsk::{Optional, Proposed, Required};
+    let many = (0..33)
+        .map(|n| format!("p{n}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let long = "a".repeat(65);
+    for asked in [None, Some(Optional), Some(Proposed), Some(Required)] {
+        let shelf = shelf_with(|o| o.app_backup_parts = asked);
+        let limit = &shelf.hello("lea")["limits"]["app_backup_parts"];
+        assert_eq!(limit, &json!(asked.map(AppBackupPartsAsk::as_str)));
+        let bare = shelf.tell(&sealed(1, 200), &[]);
+        if asked == Some(Required) {
+            bare.problem(403, "forbidden");
+            assert!(shelf.listed("lea", "").is_empty());
+        } else {
+            assert_eq!(bare.status, 201);
+        }
+        let entry = shelf.tell(&sealed(2, 200), &TOLD).json();
+        let wanted = asked.map(|_| (json!(["activity", "settings"]), json!("1.5.0")));
+        let (parts, version) = wanted.unwrap_or_default();
+        assert_eq!((&entry["parts"], &entry["app_version"]), (&parts, &version));
+        // The same bytes again give the entry there is, unchanged.
+        let again = shelf.tell(
+            &sealed(2, 200),
+            &[
+                ("Lantern-App-Backup-Parts", "profiles"),
+                ("Lantern-App-Version", "2.0.0"),
+            ],
+        );
+        assert_eq!((again.status, again.json()), (200, entry.clone()));
+        let listed = shelf.get("lea", "/app-backups").json();
+        assert_eq!(listed["items"][0]["parts"], parts);
+        for (n, bad) in [
+            vec![TOLD[1]],
+            vec![TOLD[0]],
+            vec![("Lantern-App-Backup-Parts", "Activity"), TOLD[1]],
+            vec![("Lantern-App-Backup-Parts", "activity, activity"), TOLD[1]],
+            vec![("Lantern-App-Backup-Parts", many.as_str()), TOLD[1]],
+            vec![TOLD[0], ("Lantern-App-Version", long.as_str())],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let answer = shelf.tell(&sealed(u8::try_from(n).unwrap() + 10, 200), &bad);
+            assert_eq!(
+                answer.status,
+                if asked.is_some() { 400 } else { 201 },
+                "{bad:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_server_that_asks_no_more_erases_what_it_was_told() {
+    // L-9.5-36
+    let store = Arc::new(MemoryAppBackups::new());
+    let shelf = shelf_with(|o| {
+        o.app_backups = Some(Arc::clone(&store) as _);
+        o.app_backup_parts = Some(AppBackupPartsAsk::Optional);
+    });
+    let told = |store: &MemoryAppBackups| {
+        let kept = &store.backups("lea").unwrap()[0].entry;
+        (kept.parts.is_some(), kept.app_version.is_some())
+    };
+    assert_eq!(shelf.tell(&sealed(1, 200), &TOLD).status, 201);
+    assert_eq!(told(&store), (true, true));
+    shelf.server.set_app_backup_parts(None).unwrap();
+    assert_eq!(shelf.server.app_backup_parts(), None);
+    assert_eq!(told(&store), (false, false));
+    let limits = &shelf.hello("lea")["limits"];
+    assert_eq!(limits["app_backup_parts"], Value::Null);
+
+    // At start too.
+    shelf
+        .server
+        .set_app_backup_parts(Some(AppBackupPartsAsk::Required))
+        .unwrap();
+    assert_eq!(shelf.tell(&sealed(2, 200), &TOLD).status, 201);
+    let kept = Arc::clone(&store);
+    let _restarted = shelf_with(|o| o.app_backups = Some(kept as _));
+    assert!(
+        store
+            .backups("lea")
+            .unwrap()
+            .iter()
+            .all(|b| b.entry.parts.is_none() && b.entry.app_version.is_none())
+    );
+
+    // It needs a store.
+    let without = shelf_with(|o| {
+        o.app_backups = None;
+        o.app_backups_mode = AppBackupsMode::Off;
+    });
+    assert!(without.server.set_app_backup_parts(None).is_ok());
+    let asked = Some(AppBackupPartsAsk::Optional);
+    assert!(without.server.set_app_backup_parts(asked).is_err());
+}
+
+#[test]
+fn a_browser_may_send_what_it_holds() {
+    let shelf = shelf_with(|o| o.cors_origins = vec!["*".to_owned()]);
+    let answer = shelf.call(
+        "",
+        "OPTIONS",
+        &format!("/app-backups/{FROSTLINE}"),
+        &[
+            ("Origin", "https://app.example.org"),
+            ("Access-Control-Request-Method", "POST"),
+        ],
+        b"",
+    );
+    let allowed = answer
+        .headers
+        .get("Access-Control-Allow-Headers")
+        .unwrap_or_default();
+    for name in ["Lantern-App-Backup-Parts", "Lantern-App-Version"] {
+        assert!(allowed.contains(name), "{allowed}");
+    }
+}
+
+/// The client against this server, without a network.
+#[cfg(feature = "e2e")]
+mod read_in_part {
+    use std::io::Cursor;
+    use std::time::Duration;
+
+    use lantern_protocol::client::{AppBackupHolds, Client, ClientOptions};
+    use lantern_protocol::e2e::{CHUNK, SaveKey, encrypt_app, new_app_header};
+    use lantern_protocol::transport::{Response, Transport};
+
+    use super::*;
+
+    struct Direct {
+        shelf: Arc<Shelf>,
+        ranges: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl Transport for Direct {
+        fn send(
+            &self,
+            request: &lantern_protocol::transport::Request,
+            _timeout: Duration,
+        ) -> lantern_protocol::Result<Response> {
+            let target = request
+                .url
+                .strip_prefix("https://shelf.example.org")
+                .unwrap();
+            let (path, query) = target.split_once('?').unwrap_or((target, ""));
+            let mut headers = request.headers.clone();
+            headers.set("Host", "shelf.example.org");
+            if let Some(range) = headers.get("Range") {
+                self.ranges.lock().unwrap().push(range.to_owned());
+            }
+            let reply = self.shelf.server.handle(&Request {
+                method: request.method.clone(),
+                path: path.to_owned(),
+                query: query.to_owned(),
+                headers,
+                body: request.body.clone(),
+                secure: true,
+                remote: None,
+            });
+            let status = reply.status;
+            let mut headers = Headers::new();
+            for (name, value) in reply.headers.iter() {
+                headers.add(name, value);
+            }
+            Ok(Response {
+                status,
+                headers,
+                spki: None,
+                body: Box::new(Cursor::new(reply.into_bytes().unwrap())),
+            })
+        }
+    }
+
+    #[test]
+    fn a_part_is_read_by_ranges() {
+        // L-9.5-24
+        let shelf = Arc::new(shelf_with(|o| {
+            o.app_backup_parts = Some(AppBackupPartsAsk::Required);
+        }));
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let transport = Direct {
+            shelf,
+            ranges: Arc::clone(&ranges),
+        };
+        let mut options = ClientOptions::new(Arc::new(Counter));
+        options.platform = Some("switch".to_owned());
+        let mut client = Client::new("https://shelf.example.org", transport, options).unwrap();
+        client.set_token(Some(&token_of("lea")), None).unwrap();
+
+        let key = SaveKey::generate(&Counter);
+        let content: Vec<u8> = (0..3 * CHUNK + 100)
+            .map(|i| u8::try_from(i % 251).unwrap())
+            .collect();
+        let header = new_app_header(&key, FROSTLINE, &Counter).unwrap();
+        let data = encrypt_app(&key, FROSTLINE, &content, &header).unwrap();
+        let holds = AppBackupHolds {
+            parts: &["activity"],
+            app_version: "1.5.0",
+        };
+        let kept = client
+            .send_app_backup_with(FROSTLINE, &data, None, &holds)
+            .unwrap();
+        assert_eq!(kept.parts.as_deref(), Some(&["activity".to_owned()][..]));
+
+        let asked = || ranges.lock().unwrap().len();
+        let mut reader = client.app_backup_reader(FROSTLINE, &kept, &key).unwrap();
+        assert_eq!((reader.size(), asked()), (content.len() as u64, 2));
+        for (offset, length) in [
+            (0, 10),
+            (CHUNK - 5, 10),
+            (content.len() - 7, 50),
+            (content.len(), 4),
+            (0, 0),
+        ] {
+            let end = content.len().min(offset + length);
+            let got = reader.read(offset as u64, length).unwrap();
+            assert_eq!(got, content[offset..end], "{offset} {length}");
+        }
+        // Chunk 0, then chunk 1: what was opened is not asked again.
+        assert_eq!(asked(), 4);
+        assert_eq!(reader.read(0, content.len()).unwrap(), content);
+        assert_eq!(asked(), 5);
+        drop(reader);
+
+        // Contiguous chunks go in one range.
+        ranges.lock().unwrap().clear();
+        let mut reader = client.app_backup_reader(FROSTLINE, &kept, &key).unwrap();
+        assert_eq!(reader.read(0, content.len()).unwrap(), content);
+        assert_eq!(
+            ranges.lock().unwrap().last().unwrap(),
+            &format!("bytes=88-{}", 88 + 3 * (CHUNK + 16) - 1)
+        );
+        drop(reader);
+
+        let other = SaveKey::generate(&Counter);
+        let refused = client.app_backup_reader(FROSTLINE, &kept, &other);
+        assert!(matches!(refused, Err(Error::RefusedBackup(_))));
+        assert!(client.app_backup_reader(LAMP, &kept, &key).is_err());
+    }
 }

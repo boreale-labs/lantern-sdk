@@ -170,6 +170,10 @@ USER_AGENT = f"LanternPython/{__version__}"
 KNOWN: Mapping[str, int] = dict.fromkeys(FAMILIES, SCHEMA)
 #: The largest backup of an app that a server may take (SPEC.md § 9.5).
 APP_BACKUP_MOST = 64 << 20
+#: The values of `limits.app_backup_parts` (SPEC.md § 9.5); another reads as absent.
+APP_BACKUP_PARTS = ("optional", "proposed", "required")
+APP_PART_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+APP_VERSION = re.compile(r"[!-~](?:[ -~]{0,62}[!-~])?\Z")
 MISSING_WANTS = ("base", "update", "dlc")
 #: A client asks for a permit once in these seconds at most (SPEC.md § 27.6).
 PERMIT_EVERY = 86400
@@ -1045,8 +1049,23 @@ class ClientCore:
         limits = self.hello.limits if self.hello is not None else None
         return limits is None or limits.app_backups_new is not False
 
-    def app_backup_post(self, homebrew: str, sealed: bytes, platform: str | None) -> Call[AppBackup]:
-        """Bytes already encrypted, and nothing else about them but the scheme and the key's id (L-9.5-3)."""
+    def app_backup_parts(self) -> str | None:
+        """How the server asks what an app's backup holds: "optional", "proposed", "required", or None when it takes
+        none of it (SPEC.md § 9.5)."""
+        limits = self.hello.limits if self.hello is not None else None
+        asked = limits.app_backup_parts if limits is not None else None
+        return asked if asked in APP_BACKUP_PARTS else None
+
+    def app_backup_post(
+        self,
+        homebrew: str,
+        sealed: bytes,
+        platform: str | None,
+        parts: Sequence[str] | None = None,
+        app_version: str | None = None,
+    ) -> Call[AppBackup]:
+        """Bytes already encrypted, and nothing else about them but the scheme, the key's id and, when the server
+        asks and the user agreed, the kinds of data and the app's version (L-9.5-3, L-9.5-26)."""
         path = self.app_backup_path(homebrew)
         self._needs_platform(platform, "an app's backup")
         if not self.offers("app_backups"):  # L-9.5-2
@@ -1056,6 +1075,21 @@ class ClientCore:
         key_id = e2e.key_id_of(sealed, app=True)  # refuses what is not encrypted, before anything leaves
         if len(sealed) < e2e.HEADER + e2e.TAG:
             raise e2e.RefusedBackup("not a whole encrypted backup")
+        told: dict[str, str] = {}
+        if parts is not None or app_version is not None:  # L-9.5-30, L-9.5-31
+            ids = list(parts or ())
+            if (
+                app_version is None
+                or not APP_VERSION.match(app_version)
+                or not 1 <= len(ids) <= 32
+                or len(set(ids)) != len(ids)
+                or not all(APP_PART_ID.match(p) for p in ids)
+            ):
+                raise ValueError("parts are 1 to 32 ids, each once, with app_version, 1 to 64 printable characters")
+            if self.app_backup_parts() is not None:
+                told = {"Lantern-App-Backup-Parts": ", ".join(ids), "Lantern-App-Version": app_version}
+        if not told and self.app_backup_parts() == "required":  # L-9.5-28
+            raise LanternError("the server keeps no backup of an app unless told what kinds of data it holds")
         limits = self.hello.limits if self.hello is not None else None
         most = limits.app_backup_size if limits is not None else None
         if most is not None and len(sealed) > most:
@@ -1071,6 +1105,7 @@ class ClientCore:
                 "Content-Type": "application/octet-stream",
                 "Content-Digest": format_digest(sha256_hex(sealed)),
                 "Lantern-Save-Encryption": e2e.encryption_header(key_id, app=True),
+                **told,
             },
             statuses=(200, 201),
         )

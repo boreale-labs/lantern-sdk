@@ -458,6 +458,91 @@ Result<void> SaveCipher::unseal(std::uint64_t index, bool last, std::span<const 
     return {};
 }
 
+// An app's backup read in part.
+
+Result<std::uint64_t> app_backup_chunk_count(std::uint64_t size) noexcept
+{
+    if (size >= save_header_size + save_tag_size)
+    {
+        const std::uint64_t body = size - save_header_size;
+        const std::uint64_t rest = body % sealed_chunk;
+        if (rest == 0 || rest >= save_tag_size)
+            return body / sealed_chunk + (rest != 0 ? 1 : 0);
+    }
+    return fail(Category::refused, "no backup is of that size (SPEC.md 9.5)");
+}
+
+Result<ByteRange> app_backup_chunk_range(std::uint64_t size, std::uint64_t index) noexcept
+{
+    const auto count = app_backup_chunk_count(size);
+    if (!count)
+        return std::unexpected(count.error());
+    if (index >= *count)
+        return fail(Category::usage, "a backup has no chunk of that index");
+    const std::uint64_t first = save_header_size + index * sealed_chunk;
+    return ByteRange { first, first + std::min<std::uint64_t>(sealed_chunk, size - first) - 1 };
+}
+
+AppBackupChunks::AppBackupChunks(
+    SaveCipher cipher, std::uint64_t size, std::uint64_t count, const Allocator& allocator)
+    : cipher_(std::move(cipher))
+    , size_(size)
+    , count_(count)
+    , last_(allocator)
+{
+}
+
+AppBackupChunks::~AppBackupChunks()
+{
+    secure_wipe(std::span(last_));
+}
+
+Result<AppBackupChunks> AppBackupChunks::open(const SaveKey& key, std::span<const std::byte> header,
+    std::uint64_t size, std::span<const std::byte> last, std::string_view homebrew, Allocator allocator)
+{
+    const auto count = app_backup_chunk_count(size);
+    if (!count)
+        return std::unexpected(count.error());
+    if (header.size() < save_header_size)
+        return fail(Category::integrity, "a backup cut inside its header (SPEC.md 9.5)");
+    SaveHeader head {};
+    std::copy_n(reinterpret_cast<const std::uint8_t*>(header.data()), head.size(), head.begin());
+    auto cipher = SaveCipher::open(key, head, homebrew);
+    if (!cipher)
+        return std::unexpected(cipher.error());
+    AppBackupChunks chunks(std::move(*cipher), size, *count, allocator);
+    Vector<std::byte> plain(
+        static_cast<std::size_t>(chunks.content_size() - (*count - 1) * save_chunk_size), allocator);
+    if (auto opened = chunks.open_chunk(*count - 1, last, plain); !opened)
+        return std::unexpected(opened.error());
+    chunks.last_ = std::move(plain);
+    return chunks;
+}
+
+Result<std::size_t> AppBackupChunks::open_chunk(
+    std::uint64_t index, std::span<const std::byte> sealed, std::span<std::byte> plain) noexcept
+{
+    if (refused_)
+        return fail(Category::integrity, "a chunk of this backup did not open: restore nothing of it");
+    const auto range = app_backup_chunk_range(size_, index);
+    if (!range)
+        return std::unexpected(range.error());
+    if (sealed.size() != range->length())
+    {
+        refused_ = true;
+        return fail(Category::integrity, "a backup's chunk cut short or too long (SPEC.md 9.5)");
+    }
+    const std::size_t length = sealed.size() - save_tag_size;
+    if (plain.size() < length)
+        return fail(Category::usage, "a buffer shorter than the chunk");
+    if (auto done = cipher_.unseal(index, index + 1 == count_, sealed, plain.first(length)); !done)
+    {
+        refused_ = true;
+        return std::unexpected(done.error());
+    }
+    return length;
+}
+
 // Encrypting for an upload.
 
 EncryptingSource::EncryptingSource(

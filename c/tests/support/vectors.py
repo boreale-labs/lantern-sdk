@@ -602,6 +602,29 @@ def main():
                      f"{c_string(r['data'])} }},")
         assert r["opens"] is False
     lines.append("};")
+    # A backup read in part: the chunks of the ranges given, and what the entry says its size is
+    names = [b["name"] for b in app_backups["backups"]]
+    lines.append("typedef struct partial_app_backup")
+    lines.append("{")
+    lines.append("    const char* name;")
+    lines.append("    size_t backup; /* in app_backup_cases */")
+    lines.append("    uint64_t size;")
+    lines.append("    bool opens;")
+    lines.append("    size_t count;")
+    lines.append("    struct")
+    lines.append("    {")
+    lines.append("        uint64_t index, first, last;")
+    lines.append('        const char* sha256; /* "" where the case does not open */')
+    lines.append("    } chunks[2];")
+    lines.append("} partial_app_backup;")
+    lines.append("static const partial_app_backup partial_app_backups[] = {")
+    for p in app_backups["partial"]:
+        chunks = ", ".join(
+            f"{{ {index}U, {first}U, {last}U, {c_string(p.get('sha256', {}).get(index, ''))} }}"
+            for index, (first, last) in p["ranges"].items())
+        lines.append(f"    {{ {c_string(p['name'])}, {names.index(p['backup'])}, {p['size']}U, "
+                     f"{'true' if p['opens'] else 'false'}, {len(p['ranges'])}, {{ {chunks} }} }},")
+    lines.append("};")
     lines.append("typedef struct phrase_case")
     lines.append("{")
     lines.append("    const char* name;")

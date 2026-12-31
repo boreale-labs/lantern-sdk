@@ -47,6 +47,24 @@ export const PLATFORM = /^[a-z0-9][a-z0-9-]{0,31}$/;
 export const CORE_ID = /^[A-Za-z0-9._-]{1,128}$/;
 /** A homebrew's id (SPEC.md § 8.1). */
 export const HOMEBREW_ID = /^(?=.{1,128}$)[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)+$/;
+/** How a server may ask what an app's backup holds (`limits.app_backup_parts`, SPEC.md § 9.5). */
+export const APP_BACKUP_PARTS = ["optional", "proposed", "required"] as const;
+export type AppBackupParts = (typeof APP_BACKUP_PARTS)[number];
+/** The id of a kind of data an app's backup holds (SPEC.md § 9.5). */
+const APP_PART_ID = /^[a-z][a-z0-9_]{0,31}$/;
+/** The version of the app that made a backup: 1 to 64 printable ASCII characters, no blank at either end. */
+const APP_VERSION = /^[!-~]([ -~]{0,62}[!-~])?$/;
+
+/** Whether `parts` and `version` are of their form: 1 to 32 ids, each once, and the app's version (SPEC.md § 9.5). */
+export function isAppBackupTold(parts: readonly string[], version: string): boolean {
+  return (
+    parts.length >= 1 &&
+    parts.length <= 32 &&
+    new Set(parts).size === parts.length &&
+    parts.every((p) => APP_PART_ID.test(p)) &&
+    APP_VERSION.test(version)
+  );
+}
 /** A lower-case word: a filter's kind or genre, an app's type (SPEC.md § 6.1, § 8.5). */
 export const WORD = /^[a-z][a-z0-9_]{0,31}$/;
 /** A cheat set's build id, the core's form (SPEC.md § 10). */

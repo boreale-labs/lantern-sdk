@@ -60,6 +60,7 @@ use lantern_protocol::signatures::{DeviceKey, new_nonce};
 use lantern_protocol::telemetry::USES;
 use lantern_protocol::transfers::{Pace, PaceOn};
 use lantern_protocol::transport::{Headers, Request as ClientRequest, Response, Transport};
+use lantern_protocol::vocabulary::AppBackupPartsAsk;
 use regex::Regex;
 
 /// The conformance levels the demo server reaches (SPEC.md § 17), to a caller with a
@@ -221,6 +222,7 @@ const REQUIRED_WITH_TOKEN: &[&str] = &[
     "app-backups.list",
     "app-backups.refused",
     "app-backups.cycle",
+    "app-backups.parts",
     "app-backups.kept",
     "app-backups.erase",
     "account.offered",
@@ -834,6 +836,7 @@ fn the_suite_passes_with_a_token_and_its_key_on_a_server_that_pairs() {
     options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
     options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
     options.app_backups_mode = AppBackupsMode::Open;
+    options.app_backup_parts = Some(AppBackupPartsAsk::Required);
     options.requests = Some(Arc::new(MemoryRequests::new()));
     options.events = Some(EventOptions::new(&Counter));
     options.sync = Some(Arc::new(MemorySync::new()));
@@ -1088,6 +1091,7 @@ fn the_suite_passes_with_other_settings_of_the_apps_own_backups() {
         "app-backups.list",
         "app-backups.refused",
         "app-backups.cycle",
+        "app-backups.parts",
         "app-backups.kept",
         "app-backups.erase",
     ];

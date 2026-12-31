@@ -556,6 +556,106 @@ export async function decryptBytes(key: SaveKey, backup: Uint8Array, options: Ba
   return out;
 }
 
+/** The chunks of an app's encrypted backup of `size` bytes; DecryptionError when no backup has that size. */
+export function appChunkCount(size: number): number {
+  const body = size - HEADER;
+  const count = Math.ceil(body / (CHUNK + TAG));
+  if (!Number.isSafeInteger(size) || body < TAG || body - (count - 1) * (CHUNK + TAG) < TAG)
+    throw new DecryptionError(`no backup is ${size} bytes long`);
+  return count;
+}
+
+/** The first and last byte of chunk `index` of a backup of `size` bytes, as a Range asks for them (SPEC.md § 9.5). */
+export function appChunkRange(size: number, index: number): [number, number] {
+  if (!Number.isInteger(index) || index < 0 || index >= appChunkCount(size))
+    throw new RangeError(`no chunk ${index} in a backup of ${size} bytes`);
+  const start = HEADER + index * (CHUNK + TAG);
+  return [start, Math.min(size, start + CHUNK + TAG) - 1];
+}
+
+/**
+ * An app's backup opened in part (SPEC.md § 9.5): made by open() of its header, its entry's `size` and its last chunk,
+ * which opens as the one marked last, so that a backup cut short, or longer than it was, is refused like a whole one
+ * (L-9.5-24). Once a chunk did not open, nothing more is given. A part is restored only once it is known to be whole,
+ * by a digest read from inside the backup (L-9.5-25): that is the app's format. It holds the file key and the last
+ * chunk until wipe().
+ */
+export class AppBackupChunks {
+  /** The encrypted backup's size. */
+  readonly size: number;
+  /** How many chunks it has. */
+  readonly count: number;
+  /** The bytes the backup holds, decrypted. */
+  readonly contentSize: number;
+  readonly #header: Uint8Array;
+  readonly #fileKey: Uint8Array;
+  #last: Uint8Array = new Uint8Array();
+  #refused = false;
+  #wiped = false;
+
+  private constructor(header: Uint8Array, fileKey: Uint8Array, size: number) {
+    this.#header = header;
+    this.#fileKey = fileKey;
+    this.size = size;
+    this.count = appChunkCount(size);
+    this.contentSize = size - HEADER - this.count * TAG;
+  }
+
+  /** DecryptionError when `size` is no backup's, or the header or the last chunk does not open. */
+  static async open(
+    key: SaveKey,
+    header: Uint8Array,
+    size: number,
+    last: Uint8Array,
+    options: { homebrew: string },
+  ): Promise<AppBackupChunks> {
+    const count = appChunkCount(size);
+    const head = new Uint8Array(header.subarray(0, HEADER));
+    if (head.length < HEADER) throw new DecryptionError("not an encrypted backup: shorter than its header");
+    const chunks = new AppBackupChunks(head, await openHeader(key, head, options.homebrew), size);
+    try {
+      chunks.#last = chunks.chunk(count - 1, last);
+    } catch (e) {
+      chunks.wipe();
+      throw e;
+    }
+    return chunks;
+  }
+
+  /** The last chunk, opened. */
+  get last(): Uint8Array {
+    return this.#last;
+  }
+
+  /** Whether a chunk did not open: nothing of the backup is then restored. */
+  get refused(): boolean {
+    return this.#refused;
+  }
+
+  /** Chunk `index`, from 0, opened; DecryptionError when it is not of its size or does not open, and from then on. */
+  chunk(index: number, sealed: Uint8Array): Uint8Array {
+    if (this.#wiped) throw new LanternError("this backup's file key was wiped");
+    if (this.#refused) throw new DecryptionError("a chunk of this backup did not open: nothing of it is restored");
+    const [start, end] = appChunkRange(this.size, index);
+    const plain =
+      sealed.length === end - start + 1
+        ? xchacha20poly1305Open(this.#fileKey, chunkNonce(index, index === this.count - 1), sealed, this.#header)
+        : undefined;
+    if (plain === undefined) {
+      this.#refused = true;
+      throw new DecryptionError(`chunk ${index} does not open: cut, changed, moved, or of another backup`);
+    }
+    return plain;
+  }
+
+  /** Zeroes the file key and the last chunk: it opens nothing more. */
+  wipe(): void {
+    this.#fileKey.fill(0);
+    this.#last.fill(0);
+    this.#wiped = true;
+  }
+}
+
 /** The `Lantern-Save-Encryption` header of a backup sent in one request: a save's (§ 9.2), or an app's own (`app`, § 9.5). */
 export function encryptionHeader(encryption: Encryption, app = false): string {
   if (encryption.scheme !== (app ? APP_SCHEME : SCHEME) || !KEY_ID.test(encryption.key_id))

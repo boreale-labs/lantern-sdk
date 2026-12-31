@@ -49,7 +49,15 @@ lantern_error fresh_error() noexcept
     return error;
 }
 
-constexpr const char* no_images = "images need a message store over blobs with their remove";
+constexpr const char* no_images        = "images need a message store over blobs with their remove";
+constexpr const char* forgetting_store = "app_backup_parts needs app_backups, a store that can forget them";
+
+std::optional<lantern::AppBackupParts> app_backup_parts_of(lantern_app_backup_parts asked) noexcept
+{
+    if (asked < LANTERN_APP_BACKUP_PARTS_NONE || asked > LANTERN_APP_BACKUP_PARTS_REQUIRED)
+        return std::nullopt;
+    return static_cast<lantern::AppBackupParts>(asked);
+}
 
 // The parts an app chose; what § 5.9 does not know is refused.
 lantern::Result<lantern::MessageParts> message_parts_of(
@@ -1421,7 +1429,14 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     const auto mode = app_backups_mode_of(given.app_backups_mode);
     if (!mode)
         return usage(error, "app_backups_mode is not one of LANTERN_APP_BACKUPS_*");
-    made.app_backups_mode = *mode;
+    made.app_backups_mode  = *mode;
+    const auto parts_asked = app_backup_parts_of(given.app_backup_parts);
+    if (!parts_asked)
+        return usage(error, "app_backup_parts is not one of LANTERN_APP_BACKUP_PARTS_*");
+    if (*parts_asked != lantern::AppBackupParts::none
+        && (given.app_backups == nullptr || !given.app_backups->forgets_parts))
+        return usage(error, forgetting_store);
+    made.app_backup_parts = *parts_asked;
     if (given.app_backups_kept != 0)
         made.app_backup_limits.kept = given.app_backups_kept;
     if (given.app_backup_size != 0)
@@ -1524,7 +1539,8 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
         return fail(error, server.error());
     library->attached = true;
     *out = box_new<lantern_server>(resource.get(), resource.get(), std::move(told), std::move(*server),
-        given.messages != nullptr && given.messages->images);
+        given.messages != nullptr && given.messages->images,
+        given.app_backups != nullptr && given.app_backups->forgets_parts);
     return ok(error);
 }
 
@@ -2117,6 +2133,27 @@ LANTERN_API lantern_status lantern_server_set_app_backups_mode(
     if (!chosen)
         return usage(error, "mode is not one of LANTERN_APP_BACKUPS_*");
     if (auto set = server->server.set_app_backups_mode(*chosen); !set)
+        return fail(error, set.error());
+    return ok(error);
+}
+
+LANTERN_API lantern_app_backup_parts lantern_server_app_backup_parts(const lantern_server* server)
+{
+    return server == nullptr ? LANTERN_APP_BACKUP_PARTS_NONE
+                             : static_cast<lantern_app_backup_parts>(server->server.app_backup_parts());
+}
+
+LANTERN_API lantern_status lantern_server_set_app_backup_parts(
+    const lantern_server* server, lantern_app_backup_parts asked, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    const auto chosen = app_backup_parts_of(asked);
+    if (!chosen)
+        return usage(error, "asked is not one of LANTERN_APP_BACKUP_PARTS_*");
+    if (*chosen != lantern::AppBackupParts::none && !server->forgets_parts)
+        return usage(error, forgetting_store);
+    if (auto set = server->server.set_app_backup_parts(*chosen); !set)
         return fail(error, set.error());
     return ok(error);
 }

@@ -16,16 +16,20 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use lantern_protocol::bytes::{from_hex, to_hex};
-use lantern_protocol::client::{AdminList, AppBackupsOptions, Client, ClientOptions, Entropy};
+use lantern_protocol::client::{
+    AdminList, AppBackupHolds, AppBackupsOptions, Client, ClientOptions, Entropy,
+};
 use lantern_protocol::digest::{content_digest, sha256_hex};
 use lantern_protocol::e2e::{
-    APP_MAGIC, APP_SCHEME, CHUNK, HEADER, MAGIC, SaveKey, TAG, app_encryption_header,
-    app_key_id_of, decrypt, decrypt_app, encrypt, encrypt_app, encrypted_size, key_id_of,
-    make_app_header, make_header, new_app_header, new_header, open_app_header,
+    APP_MAGIC, APP_SCHEME, AppBackupChunks, CHUNK, HEADER, MAGIC, SaveKey, TAG, app_chunk_count,
+    app_chunk_range, app_encryption_header, app_key_id_of, decrypt, decrypt_app, encrypt,
+    encrypt_app, encrypted_size, key_id_of, make_app_header, make_header, new_app_header,
+    new_header, open_app_header,
 };
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::generated::models::AppBackup;
 use lantern_protocol::transport::{Headers, Request, Response, Transport};
+use lantern_protocol::vocabulary::AppBackupPartsAsk;
 use serde_json::{Value, json};
 
 const FROSTLINE: &str = "org.example.frostline";
@@ -272,7 +276,12 @@ fn hello(level: i64, limits: &Value) -> Value {
     );
     let mut hello: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     hello["features"]["app_backups"] = json!(level);
-    for name in ["app_backup_size", "app_backups_kept", "app_backups_new"] {
+    for name in [
+        "app_backup_size",
+        "app_backups_kept",
+        "app_backups_new",
+        "app_backup_parts",
+    ] {
         hello["limits"].as_object_mut().unwrap().remove(name);
     }
     for (name, value) in limits.as_object().unwrap() {
@@ -526,4 +535,252 @@ fn a_backup_downloads_checked_and_opened() {
         client.open_app_backup(LAMP, &lamp, &key),
         Err(Error::RefusedBackup(_))
     ));
+}
+
+// What a backup holds, and reading part of one.
+
+#[test]
+fn the_partial_reads_of_the_vectors() {
+    // L-9.5-24
+    let file = vectors();
+    let cases = file["partial"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let backup = file["backups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["name"] == case["backup"])
+            .unwrap();
+        let (key, homebrew) = (key_of(backup), backup["homebrew"].as_str().unwrap());
+        let header = make_app_header(
+            &key,
+            homebrew,
+            &hex(backup, "file_key"),
+            &hex(backup, "wrap_nonce"),
+        )
+        .unwrap();
+        let mut data = encrypt_app(&key, homebrew, &content_of(backup), &header).unwrap();
+        let size = case["size"].as_u64().unwrap();
+        let length = usize::try_from(size).unwrap();
+        if name == "A chunk given for another" {
+            let one =
+                usize::try_from(app_chunk_range(data.len() as u64, 0).unwrap().1).unwrap() + 1;
+            let mut other = data[one..].to_vec();
+            other.resize(other.len().max(one - HEADER), 0);
+            data = [&data[..HEADER], &other, &data[one..]].concat();
+        } else if length > data.len() {
+            data.resize(length, 0);
+        }
+        let read = |range: &Value| {
+            let at = |i: usize| usize::try_from(range[i].as_u64().unwrap()).unwrap();
+            data[at(0)..=at(1)].to_vec()
+        };
+        let ranges = case["ranges"].as_object().unwrap();
+        let open_all = || -> Result<Value> {
+            let last = (app_chunk_count(size)? - 1).to_string();
+            let Some(range) = ranges.get(&last) else {
+                return Err(Error::RefusedBackup("the last chunk was not read".into()));
+            };
+            let mut chunks =
+                AppBackupChunks::new(&key, homebrew, &data[..HEADER], size, &read(range))?;
+            let mut opened = serde_json::Map::new();
+            for (index, range) in ranges {
+                let piece = chunks.chunk(index.parse().unwrap(), &read(range))?;
+                opened.insert(index.clone(), json!(sha256_hex(&piece)));
+            }
+            Ok(Value::Object(opened))
+        };
+        if case["opens"].as_bool().unwrap() {
+            assert_eq!(open_all().unwrap(), case["sha256"], "{name}");
+        } else {
+            assert!(matches!(open_all(), Err(Error::RefusedBackup(_))), "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_chunk_that_does_not_open_refuses_the_backup_for_good() {
+    // L-9.5-24
+    let key = SaveKey::generate(&Random);
+    let header = new_app_header(&key, FROSTLINE, &Random).unwrap();
+    let sealed = encrypt_app(&key, FROSTLINE, &vec![7; CHUNK + 1], &header).unwrap();
+    let size = sealed.len() as u64;
+    let (first, last) = (
+        &sealed[HEADER..HEADER + CHUNK + TAG],
+        &sealed[HEADER + CHUNK + TAG..],
+    );
+    let mut chunks = AppBackupChunks::new(&key, FROSTLINE, &sealed, size, last).unwrap();
+    assert_eq!(
+        (chunks.count(), chunks.content_size()),
+        (2, CHUNK as u64 + 1)
+    );
+    assert!(chunks.chunk(2, first).is_err() && !chunks.is_refused());
+    assert!(chunks.chunk(0, &first[1..]).is_err() && chunks.is_refused());
+    assert!(matches!(
+        chunks.chunk(0, first),
+        Err(Error::RefusedBackup(_))
+    ));
+    for none in [
+        0,
+        HEADER as u64 + 15,
+        HEADER as u64 + (CHUNK + TAG) as u64 + 15,
+    ] {
+        assert!(app_chunk_count(none).is_err(), "{none}");
+    }
+}
+
+#[test]
+fn what_it_holds_leaves_only_when_asked_for_and_agreed() {
+    // L-9.5-26, L-9.5-28, L-9.5-31
+    use AppBackupPartsAsk::{Optional, Proposed, Required};
+    let key = SaveKey::generate(&Random);
+    let sealed = seal(&key, "lists");
+    let holds = AppBackupHolds {
+        parts: &["activity", "settings"],
+        app_version: "1.5.0",
+    };
+    let mut answer = entry("b_1", &sealed, &key.key_id());
+    answer["schema"] = json!(1);
+    for (limit, asked) in [
+        (None, None),
+        (Some("a_new_value"), None),
+        (Some("optional"), Some(Optional)),
+        (Some("proposed"), Some(Proposed)),
+        (Some("required"), Some(Required)),
+    ] {
+        let limits = limit.map_or_else(|| json!({}), |v| json!({"app_backup_parts": v}));
+        let kept = answer.clone();
+        let (mut client, fake) = client(hello(1, &limits), move |_| document(201, &kept));
+        assert_eq!(client.app_backup_parts().unwrap(), asked);
+        client
+            .send_app_backup_with(FROSTLINE, &sealed, None, &holds)
+            .unwrap();
+        let sent = fake.seen.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (
+                sent.headers.get("Lantern-App-Backup-Parts"),
+                sent.headers.get("Lantern-App-Version"),
+            ),
+            (asked.map(|_| "activity, settings"), asked.map(|_| "1.5.0"))
+        );
+        let bare = client.send_app_backup(FROSTLINE, &sealed, None);
+        assert_eq!(bare.is_err(), asked == Some(Required));
+    }
+    assert!(Optional < Proposed && Proposed < Required);
+
+    let (mut client, fake) = client(hello(1, &json!({"app_backup_parts": "required"})), |r| {
+        panic!("sent {}", r.url)
+    });
+    let many: Vec<String> = (0..33).map(|n| format!("p{n}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let long = "a".repeat(65);
+    for (parts, app_version) in [
+        (&[][..], "1"),
+        (&["Name"][..], "1"),
+        (&["a", "a"][..], "1"),
+        (&many[..], "1"),
+        (&["activity"][..], ""),
+        (&["activity"][..], " 1"),
+        (&["activity"][..], long.as_str()),
+    ] {
+        let holds = AppBackupHolds { parts, app_version };
+        let refused = client.send_app_backup_with(FROSTLINE, &sealed, None, &holds);
+        assert!(refused.is_err(), "{parts:?} {app_version:?}");
+    }
+    assert!(client.send_app_backup(FROSTLINE, &sealed, None).is_err());
+    assert!(fake.asked().is_empty());
+}
+
+#[test]
+fn a_403_on_send_reads_the_handshake_again() {
+    // L-9.5-34
+    let key = SaveKey::generate(&Random);
+    let sealed = seal(&key, "lists");
+    let (mut client, fake) = client(hello(1, &json!({})), |_| {
+        let problem = json!({"type": "about:blank", "title": "Forbidden", "status": 403,
+            "code": "forbidden"});
+        reply(
+            403,
+            "application/problem+json",
+            problem.to_string().as_bytes(),
+        )
+    });
+    let refused = client.send_app_backup(FROSTLINE, &sealed, None);
+    assert!(matches!(refused, Err(Error::Problem(p)) if p.status == 403));
+    let read = fake
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.contains("/.well-known/"))
+        .count();
+    assert_eq!(read, 2);
+}
+
+/// What a source answers to a `Range`, for a backup of one chunk.
+#[test]
+fn a_range_that_is_not_the_one_asked_is_refused() {
+    let key = SaveKey::generate(&Random);
+    let sealed = seal(&key, "lists");
+    let good: AppBackup = serde_json::from_value(entry("b_07", &sealed, &key.key_id())).unwrap();
+    let size = sealed.len();
+    let whole = format!("bytes 0-{}/{size}", size - 1);
+    let other_digest = content_digest(b"other");
+    for (status, range, digest, length, opens) in [
+        (206, Some(whole.clone()), None, size, true),
+        (200, None, None, size, true),
+        (
+            206,
+            Some(whole.clone()),
+            Some(content_digest(&sealed)),
+            size,
+            true,
+        ),
+        (206, None, None, size, false),
+        (
+            206,
+            Some(format!("bytes 0-{}/{size}", size - 2)),
+            None,
+            size,
+            false,
+        ),
+        (
+            206,
+            Some(format!("bytes 0-{}/*", size - 1)),
+            None,
+            size,
+            false,
+        ),
+        (206, Some(whole.clone()), None, size - 1, false),
+        (206, Some(whole.clone()), None, size + 1, false),
+        (206, Some(whole.clone()), Some(other_digest), size, false),
+    ] {
+        let mut body = sealed.clone();
+        body.resize(length, 0);
+        let (range_sent, digest_sent) = (range.clone(), digest.clone());
+        let (mut client, _) = client(hello(1, &json!({})), move |_| {
+            let mut headers = Headers::new();
+            headers.set("Content-Type", "application/octet-stream");
+            if let Some(range) = &range_sent {
+                headers.set("Content-Range", range.clone());
+            }
+            if let Some(digest) = &digest_sent {
+                headers.set("Repr-Digest", digest.clone());
+            }
+            Ok(Response {
+                status,
+                headers,
+                spki: None,
+                body: Box::new(Cursor::new(body.clone())),
+            })
+        });
+        let reader = client.app_backup_reader(FROSTLINE, &good, &key);
+        assert_eq!(
+            reader.is_ok(),
+            opens,
+            "{status} {range:?} {digest:?} {length}"
+        );
+    }
 }

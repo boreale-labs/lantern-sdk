@@ -17,6 +17,7 @@ import {
   FetchTransport,
   type Handshake,
   LanternClient,
+  LanternError,
   sha256Hex,
 } from "../../src/index.ts";
 import {
@@ -60,6 +61,14 @@ const VECTORS = vectors<{
   wrapping: (Case & { key_id: string; wrapping_key: string })[];
   backups: Sealed[];
   refused: (Case & { data: string })[];
+  partial: {
+    name: string;
+    backup: string;
+    size: number;
+    ranges: Record<string, [number, number]>;
+    opens: boolean;
+    sha256?: Record<string, string>;
+  }[];
 }>("app-backups");
 
 const keyOf = (c: Case): e2e.SaveKey => new e2e.SaveKey(fromHex(c.save_key));
@@ -139,6 +148,69 @@ describe("lantern-app-e2e-1, by the vectors", () => {
     const encryption = await key.encryption(true);
     assert.equal(e2e.encryptionHeader(encryption, true), `lantern-app-e2e-1; key_id=${await key.keyId()}`);
     assert.throws(() => e2e.encryptionHeader(encryption), RangeError); // never sent as a save's
+  });
+});
+
+/** The bytes a vector's backup holds. */
+const contentOf = ({ content }: Sealed): Uint8Array =>
+  typeof content === "string" ? fromHex(content) : Uint8Array.from({ length: content.size }, (_, i) => i % 251);
+
+/** Byte i is i % 251: `n` of them. */
+const counted = (n: number): Uint8Array => Uint8Array.from({ length: n }, (_, i) => i % 251);
+
+describe("a backup read in part, by the vectors", () => {
+  for (const c of VECTORS.partial)
+    test(`L-9.5-24: ${c.name}`, async () => {
+      const b = VECTORS.backups.find((v) => v.name === c.backup) as Sealed;
+      const { homebrew } = b;
+      const fixed = { homebrew, fileKey: fromHex(b.file_key), wrapNonce: fromHex(b.wrap_nonce) };
+      let data = await e2e.encryptBytes(keyOf(b), contentOf(b), fixed);
+      if (c.name === "A chunk given for another") {
+        const one = e2e.appChunkRange(data.length, 0)[1] + 1;
+        const moved = new Uint8Array(one - e2e.HEADER);
+        moved.set(data.subarray(one));
+        data = bytes.concat([data.subarray(0, e2e.HEADER), moved, data.subarray(one)]);
+      } else if (c.size > data.length) data = bytes.concat([data, new Uint8Array(c.size - data.length)]);
+      const chunks = new Map(Object.entries(c.ranges).map(([i, [a, z]]) => [Number(i), data.subarray(a, z + 1)]));
+      const open = async (): Promise<Record<string, string>> => {
+        const last = chunks.get(e2e.appChunkCount(c.size) - 1);
+        if (last === undefined) throw new e2e.DecryptionError("the last chunk was not read");
+        const header = data.subarray(0, e2e.HEADER);
+        const reader = await e2e.AppBackupChunks.open(keyOf(b), header, c.size, last, { homebrew });
+        return Object.fromEntries([...chunks].map(([i, sealed]) => [String(i), sha256Hex(reader.chunk(i, sealed))]));
+      };
+      if (c.opens) assert.deepEqual(await open(), c.sha256);
+      else await assert.rejects(open(), e2e.DecryptionError);
+    });
+
+  test("L-9.5-24: the sizes a backup may have, and nothing more once a chunk did not open", async () => {
+    const record = e2e.CHUNK + e2e.TAG;
+    for (const size of [0, 88, 103, 88 + record + 15, 104.5])
+      assert.throws(() => e2e.appChunkCount(size), e2e.DecryptionError);
+    assert.deepEqual([104, 88 + record, 88 + record + 16].map(e2e.appChunkCount), [1, 1, 2]);
+    assert.deepEqual(e2e.appChunkRange(88 + record + 16, 1), [88 + record, 88 + record + 15]);
+    assert.throws(() => e2e.appChunkRange(104, 1), RangeError);
+
+    const key = e2e.SaveKey.generate();
+    const data = await e2e.encryptBytes(key, counted(e2e.CHUNK + 5), { homebrew: FROSTLINE });
+    const part = (i: number) => {
+      const [a, z] = e2e.appChunkRange(data.length, i);
+      return data.slice(a, z + 1);
+    };
+    const chunks = await e2e.AppBackupChunks.open(key, data, data.length, part(1), { homebrew: FROSTLINE });
+    assert.deepEqual([chunks.count, chunks.contentSize, chunks.last.length], [2, e2e.CHUNK + 5, 5]);
+    assert.equal(chunks.chunk(0, part(0)).length, e2e.CHUNK);
+    assert.throws(() => chunks.chunk(0, part(0).subarray(1)), e2e.DecryptionError);
+    assert.throws(() => chunks.chunk(0, part(0)), e2e.DecryptionError); // refused for good
+    assert.equal(chunks.refused, true);
+    await assert.rejects(
+      e2e.AppBackupChunks.open(key, data, data.length, part(1), { homebrew: LAMP }),
+      e2e.DecryptionError,
+    );
+    await assert.rejects(
+      e2e.AppBackupChunks.open(key, data.subarray(0, 40), data.length, part(1), { homebrew: FROSTLINE }),
+      e2e.DecryptionError,
+    );
   });
 });
 
@@ -636,5 +708,229 @@ describe("the client", () => {
     } finally {
       await served.close();
     }
+  });
+});
+
+const TOLD = { "Lantern-App-Backup-Parts": "activity, settings", "Lantern-App-Version": "1.5.0" };
+
+describe("what a backup holds", () => {
+  for (const asked of [undefined, "optional", "proposed", "required"] as const)
+    test(`L-9.5-32, L-9.5-33, L-9.5-35, L-9.5-37: asked ${asked ?? "nothing"}`, async () => {
+      const apps = await Apps.open(asked !== undefined ? { appBackupParts: asked } : {});
+      assert.equal((await apps.hello("lea")).limits["app_backup_parts"], asked);
+      assert.equal((await apps.send("lea", looksSealed(1))).status, asked === "required" ? 403 : 201);
+      const r = await apps.send("lea", looksSealed(2), { headers: TOLD });
+      assert.equal(r.status, 201);
+      assert.deepEqual(r.json["parts"], asked && ["activity", "settings"]);
+      assert.equal(r.json["app_version"], asked && "1.5.0");
+      const [listed] = (await apps.call("lea", "GET", "")).items;
+      assert.deepEqual([listed?.["parts"], listed?.["app_version"]], [r.json["parts"], r.json["app_version"]]);
+      // The same bytes again, without them or with others: the entry as it was (L-9.5-9).
+      if (asked !== "required") assert.deepEqual((await apps.send("lea", looksSealed(2))).json, r.json);
+      const bad: Record<string, string>[] = [
+        { "Lantern-App-Version": "1.5.0" },
+        { "Lantern-App-Backup-Parts": "activity" },
+        { ...TOLD, "Lantern-App-Backup-Parts": "Activity" },
+        { ...TOLD, "Lantern-App-Backup-Parts": "activity, activity" },
+        { ...TOLD, "Lantern-App-Backup-Parts": Array.from({ length: 33 }, (_, n) => `p${n}`).join(",") },
+        { ...TOLD, "Lantern-App-Version": "a".repeat(65) },
+      ];
+      for (const [n, headers] of bad.entries())
+        assert.equal((await apps.send("lea", looksSealed(3 + n), { headers })).status, asked ? 400 : 201);
+    });
+
+  for (const inFolder of [false, true])
+    test(`L-9.5-36: a server that asks no more erases what it was told, ${inFolder ? "file" : "memory"}`, async () => {
+      const at = folder();
+      const store = inFolder ? await FileAppBackupStore.open(at) : new MemoryAppBackupStore();
+      const apps = await Apps.open({ appBackups: store, appBackupParts: "optional" });
+      const id = await apps.kept("lea", looksSealed(1), { headers: TOLD });
+      await apps.kept("noa", looksSealed(1), { headers: TOLD });
+      await apps.app.setAppBackupParts(undefined);
+      for (const user of ["lea", "noa"]) {
+        const [held] = await store.backups(user);
+        assert.deepEqual([held?.entry.parts, held?.entry.app_version], [undefined, undefined]);
+      }
+      assert.deepEqual(await apps.ids("lea"), [id]);
+      assert.equal((await apps.call("lea", "GET", `/${FROSTLINE}/${id}`)).status, 200);
+      await assert.rejects(apps.app.setAppBackupParts("always" as "optional"), RangeError);
+      assert.equal(apps.app.appBackupParts, undefined);
+    });
+
+  test("L-9.5-36: a server that starts without asking erases too, keeping what it does not know", async () => {
+    const at = folder();
+    const asking = await Apps.open({ appBackups: await FileAppBackupStore.open(at), appBackupParts: "proposed" });
+    await asking.kept("lea", looksSealed(1), { headers: TOLD });
+    const index = join(at, "index.json");
+    const doc = JSON.parse(readFileSync(index, "utf8"));
+    doc.later = { a: 1 };
+    doc.backups[0].colour = "amber";
+    writeFileSync(index, JSON.stringify(doc));
+    const apps = await Apps.open({ appBackups: await FileAppBackupStore.open(at) });
+    await apps.ids("lea"); // in turn after the erasing
+    const now = JSON.parse(readFileSync(index, "utf8"));
+    assert.deepEqual([now.later, now.backups[0].colour], [{ a: 1 }, "amber"]);
+    assert.ok(!("parts" in now.backups[0]) && !("app_version" in now.backups[0]));
+  });
+
+  test("L-9.5-36: an index of a newer schema is not written over to erase", async () => {
+    const at = folder();
+    const newer = JSON.stringify({ schema: 2, backups: [{ parts: ["activity"] }] });
+    writeFileSync(join(at, "index.json"), newer);
+    await (await FileAppBackupStore.open(at)).forgetParts();
+    assert.equal(readFileSync(join(at, "index.json"), "utf8"), newer);
+  });
+
+  test("the option needs a store and one of the three values", async () => {
+    const library = await buildLibrary();
+    const base = { uid: UID, name: "S", accounts: await demoAccounts() };
+    assert.throws(() => new LanternApp(library, { ...base, appBackupParts: "optional" }), /needs appBackups/);
+    assert.throws(
+      () => new LanternApp(library, { ...base, appBackups: true, appBackupParts: "always" as "optional" }),
+      RangeError,
+    );
+  });
+
+  test("L-9.5-26, L-9.5-28, L-9.5-31: they leave only when asked for, and agreed to", async () => {
+    const limits = { app_backup_size: 1 << 20, app_backups_kept: 2 };
+    const agreed = { parts: ["activity"], appVersion: "1.5.0" };
+    const features = { library: 1, app_backups: 1 };
+    for (const [asked, told] of [
+      [undefined, false],
+      ["a_new_value", false],
+      ["optional", true],
+      ["proposed", true],
+      ["required", true],
+    ] as const) {
+      const { client, seen } = stub(() => new Response(null, { status: 500 }), {
+        features,
+        limits: { ...limits, ...(asked !== undefined ? { app_backup_parts: asked } : {}) },
+      });
+      client.platform = "switch";
+      await assert.rejects(client.sendAppBackup(FROSTLINE, looksSealed(), agreed));
+      assert.equal(seen[0]?.headers.get("Lantern-App-Backup-Parts"), told ? "activity" : null);
+      assert.equal(seen[0]?.headers.get("Lantern-App-Version"), told ? "1.5.0" : null);
+      assert.equal(await client.appBackupParts(), told ? asked : undefined);
+    }
+    const required = closedDoor({ ...limits, app_backup_parts: "required" });
+    await assert.rejects(required.sendAppBackup(FROSTLINE, looksSealed()), /unless told/);
+    for (const bad of [
+      { parts: ["activity"] },
+      { appVersion: "1" },
+      { parts: [], appVersion: "1" },
+      { parts: ["Name"], appVersion: "1" },
+      { parts: ["a", "a"], appVersion: "1" },
+      { parts: ["a"], appVersion: " 1" },
+    ])
+      await assert.rejects(required.sendAppBackup(FROSTLINE, looksSealed(), bad), RangeError);
+  });
+
+  test("L-9.5-29, L-9.5-33, L-9.5-34: after a 403 the handshake is read again", async () => {
+    const apps = await Apps.open({ appBackupParts: "optional" });
+    const served = await listen(apps.app);
+    try {
+      const c = new LanternClient(served.url, { platform: "switch", token: apps.shelf.tokens.get("lea") as string });
+      assert.equal(await c.appBackupParts(), "optional");
+      await apps.app.setAppBackupParts("required");
+      const key = e2e.SaveKey.generate();
+      const sealed = await e2e.encryptBytes(key, utf8("history"), { homebrew: FROSTLINE });
+      await assert.rejects(c.sendAppBackup(FROSTLINE, sealed), { status: 403, code: "forbidden" });
+      assert.equal(await c.appBackupParts(), "required");
+      const kept = await c.sendAppBackup(FROSTLINE, sealed, { parts: ["activity"], appVersion: "1.5.0" });
+      assert.deepEqual([kept.parts, kept.app_version], [["activity"], "1.5.0"]);
+      assert.equal((await c.appBackups()).total, 1);
+    } finally {
+      await served.close();
+    }
+  });
+});
+
+describe("a part read by ranges", () => {
+  test("L-9.5-24: only the chunks that hold the bytes asked for, once each", async () => {
+    const key = e2e.SaveKey.generate();
+    const content = counted(3 * e2e.CHUNK + 100);
+    const apps = await Apps.open();
+    const served = await listen(apps.app);
+    const ranges: string[] = [];
+    const fetch = (async (input: string, init: RequestInit) => {
+      const request = new Request(input, init);
+      const range = request.headers.get("Range");
+      if (range !== null) ranges.push(range);
+      return globalThis.fetch(request);
+    }) as typeof globalThis.fetch;
+    try {
+      const token = apps.shelf.tokens.get("lea") as string;
+      const transport = new FetchTransport({ fetch });
+      const c = new LanternClient(served.url, { platform: "switch", token, transport });
+      const kept = await c.sendAppBackup(FROSTLINE, await e2e.encryptBytes(key, content, { homebrew: FROSTLINE }));
+      const reader = await c.appBackupReader(FROSTLINE, kept, key);
+      assert.deepEqual([reader.size, ranges.length], [content.length, 2]);
+      for (const [offset, length] of [
+        [0, 10],
+        [e2e.CHUNK - 5, 10],
+        [content.length - 7, 50],
+        [content.length, 4],
+        [0, 0],
+      ] as const)
+        assert.deepEqual(await reader.read(offset, length), content.slice(offset, offset + length));
+      assert.equal(ranges.length, 4); // chunk 0, then chunk 1: what was opened is not asked again
+      assert.deepEqual(await reader.read(0, reader.size), content);
+      assert.equal(ranges.length, 5);
+      await assert.rejects(reader.read(-1, 1), RangeError);
+      reader.wipe();
+      await assert.rejects(reader.read(0, 1), /wiped/);
+
+      ranges.length = 0;
+      const fresh = await c.appBackupReader(FROSTLINE, kept, key);
+      await fresh.read(0, content.length);
+      assert.equal(ranges[2], `bytes=88-${88 + 3 * (e2e.CHUNK + e2e.TAG) - 1}`); // contiguous ones in one request
+
+      const small = await c.sendAppBackup(LAMP, await e2e.encryptBytes(key, utf8("history"), { homebrew: LAMP }));
+      ranges.length = 0;
+      const one = await c.appBackupReader(LAMP, small, key); // the whole file is one range
+      assert.deepEqual([ranges.length, await one.read(2, 3)], [1, utf8("sto")]);
+      await assert.rejects(c.appBackupReader(FROSTLINE, kept, e2e.SaveKey.generate()), /of the key/);
+      await assert.rejects(c.appBackupReader(LAMP, kept, key), /another homebrew/);
+    } finally {
+      await served.close();
+    }
+  });
+
+  test("L-9.5-24: an answer that is not the range asked for, or bytes that do not open, give nothing", async () => {
+    const key = e2e.SaveKey.generate();
+    const data = await e2e.encryptBytes(key, counted(e2e.CHUNK + 100), { homebrew: FROSTLINE });
+    const entry: AppBackup = {
+      platform: "switch",
+      homebrew: FROSTLINE,
+      backup_id: "b_1",
+      created: "2026-12-22T10:00:00Z",
+      size: data.length,
+      sha256: sha256Hex(data),
+      device: "Lea's console",
+      device_id: "d_1",
+      encryption: { scheme: e2e.APP_SCHEME, key_id: await key.keyId() },
+    };
+    type Spoil = "none" | "whole" | "shifted" | "short" | "digest" | "changed";
+    const reading = (spoil: () => Spoil) =>
+      stub((request) => {
+        const [, a, z] = /bytes=(\d+)-(\d+)/.exec(request.headers.get("Range") ?? "") as unknown as string[];
+        const how = spoil();
+        const body = data.slice(Number(a), Number(z) + 1);
+        if (how === "changed") body[0] = (body[0] as number) ^ 1;
+        const headers = new Headers({ "Content-Range": `bytes ${a}-${z}/${data.length}` });
+        if (how === "shifted") headers.set("Content-Range", `bytes 0-${z}/${data.length}0`);
+        if (how === "digest") headers.set("Repr-Digest", `sha-256=:${toBase64(new Uint8Array(32))}:`);
+        if (how === "whole") return new Response(data.slice(), { status: 200 });
+        return new Response(how === "short" ? body.subarray(1) : body, { status: 206, headers });
+      }).client;
+    for (const how of ["whole", "shifted", "short", "digest", "changed"] as const)
+      await assert.rejects(reading(() => how).appBackupReader(FROSTLINE, entry, key), LanternError, how);
+
+    let how: Spoil = "none";
+    const reader = await reading(() => how).appBackupReader(FROSTLINE, entry, key);
+    how = "changed";
+    await assert.rejects(reader.read(0, 10), e2e.DecryptionError);
+    how = "none";
+    await assert.rejects(reader.read(e2e.CHUNK, 10), e2e.DecryptionError); // not even what was already open
   });
 });

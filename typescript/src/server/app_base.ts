@@ -9,7 +9,7 @@ import * as ratings from "../ratings.ts";
 import * as sig from "../signatures.ts";
 import { short } from "../spki.ts";
 import { RANKINGS } from "../telemetry.ts";
-import { FAMILIES } from "../vocabulary.ts";
+import { APP_BACKUP_PARTS, type AppBackupParts, FAMILIES } from "../vocabulary.ts";
 import { inLanguage, type LocalText, languageOf, type ServerAbout } from "./about.ts";
 import { type Accounts, type Device, isFrozen, parseTime, utc } from "./accounts.ts";
 import {
@@ -173,6 +173,7 @@ export abstract class AppBase {
   #messageParts: Readonly<MessageParts>;
   #appBackupWrites: Promise<unknown> = Promise.resolve();
   #appBackupsMode: AppBackupsMode = "off";
+  #appBackupParts: AppBackupParts | undefined;
   /** The origins whose pages may read this server (SPEC.md § 2.5), `*` for every one. */
   readonly corsOrigins: ReadonlySet<string>;
   /** The routes going away (SPEC.md § 3.4), by path below the base. */
@@ -331,6 +332,7 @@ export abstract class AppBase {
     this.appBackupStore = options.appBackups === true ? new MemoryAppBackupStore() : options.appBackups;
     this.appBackupLimits = appBackupLimits(options.appBackupLimits);
     this.appBackupsMode = options.appBackupsMode ?? "off";
+    this.#appBackupParts = this.checkedAppBackupParts(options.appBackupParts);
     const { accounts } = options;
     if (options.telemetry !== undefined && accounts === undefined)
       throw new TypeError("telemetry is an account's: give accounts too");
@@ -354,6 +356,7 @@ export abstract class AppBase {
       throw new RangeError(`rankingTitles are of ${RANKINGS.join(", ")}`);
     this.rankingTitles = { ...RANKING_TITLES, ...options.rankingTitles };
     void this.stopUnsharedViews().catch((e) => this.onError(e));
+    void this.stopUnaskedParts().catch((e) => this.onError(e)); // L-9.5-36
     if (this.messageStore !== undefined && this.telemetry === undefined)
       // Nothing is shared any more (L-5.9-51).
       void this.writingMessages(async () => this.messages.untarget()).catch((e) => this.onError(e));
@@ -402,6 +405,39 @@ export abstract class AppBase {
     if (mode !== "off" && this.appBackupStore === undefined)
       throw new TypeError("appBackupsMode needs appBackups, a store");
     this.#appBackupsMode = mode;
+  }
+
+  /**
+   * How the server asks what an app's backup holds (SPEC.md § 9.5): `optional`, `proposed`, `required`, or undefined,
+   * which takes none of it. `setAppBackupParts()` changes it.
+   */
+  get appBackupParts(): AppBackupParts | undefined {
+    return this.#appBackupParts;
+  }
+
+  /**
+   * Sets `appBackupParts` while the server runs, as its option does. Undefined erases the parts and versions the store
+   * kept, the backups staying (L-9.5-36), done when the promise settles. It rejects, and nothing changes, with a
+   * RangeError for another value, and a TypeError without a store.
+   */
+  async setAppBackupParts(asked: AppBackupParts | undefined): Promise<void> {
+    this.#appBackupParts = this.checkedAppBackupParts(asked);
+    await this.stopUnaskedParts();
+  }
+
+  private checkedAppBackupParts(asked: AppBackupParts | undefined): AppBackupParts | undefined {
+    if (asked !== undefined && !APP_BACKUP_PARTS.includes(asked))
+      throw new RangeError(`appBackupParts is undefined, ${APP_BACKUP_PARTS.join(", ")}`);
+    if (asked !== undefined && this.appBackupStore === undefined)
+      throw new TypeError("appBackupParts needs appBackups, a store");
+    return asked;
+  }
+
+  /** Erases the parts and versions kept when none is asked, after the backups being kept now. */
+  private async stopUnaskedParts(): Promise<void> {
+    const store = this.appBackupStore;
+    if (store !== undefined && this.#appBackupParts === undefined)
+      await this.changingAppBackups(async () => store.forgetParts());
   }
 
   /** Erases every view when none is taken (L-5.9-58). */
@@ -1342,6 +1378,7 @@ export abstract class AppBase {
       limits["app_backup_size"] = this.appBackupLimits.size;
       limits["app_backups_kept"] = this.appBackupLimits.kept;
       if (this.appBackupsMode === "closed") limits["app_backups_new"] = false;
+      if (this.appBackupParts !== undefined) limits["app_backup_parts"] = this.appBackupParts;
     }
     if (this.telemetry !== undefined && features["telemetry"]) {
       Object.assign(limits, this.telemetry.limits());

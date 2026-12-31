@@ -803,7 +803,7 @@ func (m *AdminUsers) UnmarshalJSON(data []byte) error { return model.Decode(data
 // MarshalJSON writes AdminUsers with the fields it kept.
 func (m AdminUsers) MarshalJSON() ([]byte, error) { return model.Encode(m) }
 
-// AppBackup is an app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+// AppBackup is an app's own backup (SPEC.md § 9.5), always encrypted on the device: of what it holds, only what its user agreed to say.
 //
 // From common.json#/$defs/app_backup.
 type AppBackup struct {
@@ -817,6 +817,8 @@ type AppBackup struct {
 	Device     string        `json:"device" lantern:"required"`
 	DeviceID   string        `json:"device_id" lantern:"required"`
 	Encryption AppEncryption `json:"encryption" lantern:"required"`
+	Parts      []string      `json:"parts"`
+	AppVersion *string       `json:"app_version"`
 	// Extra holds the fields this version does not know, as they were read (SPEC.md § 3.2).
 	Extra map[string]json.RawMessage `json:"-"`
 }
@@ -1375,6 +1377,7 @@ type Limits struct {
 	MessageViews         *bool    `json:"message_views"`
 	AppBackupSize        *int64   `json:"app_backup_size"`
 	AppBackupsKept       *int64   `json:"app_backups_kept"`
+	AppBackupParts       *string  `json:"app_backup_parts"`
 	AppBackupsNew        *bool    `json:"app_backups_new"`
 	TelemetrySize        *int64   `json:"telemetry_size"`
 	TelemetryDays        *int64   `json:"telemetry_days"`

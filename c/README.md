@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 61).
+specification's **draft 0.11** (C API version 62).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -793,6 +793,12 @@ says it to the one suspended (`lantern_handshake_account_get_suspension()`), the
 with no button but `answer` and `link`; nothing else does. Write in `reason` only what that person may read. A client
 of a suspended account calls the messages as usual: `lantern_client_messages()`, `lantern_client_send_message()`.
 An app's own account store erases the suspension when `change_account` is given a state.
+
+Version 62 of the API added to version 61 what an app's backup holds and reading one in part (SPEC.md § 9.5):
+`lantern_client_app_backup_parts()`, `lantern_client_send_app_backup_told()`, `lantern_client_app_backup_reader()`,
+`lantern_app_backup_chunks`, and on a server `lantern_server_options.app_backup_parts`,
+`lantern_server_set_app_backup_parts()` and the optional `forget_parts` member of `lantern_app_backup_callbacks`
+([below](#an-apps-own-encrypted-backups)).
 
 Version 60 of the API added to version 59 what keeps a device's key after its token, so that pairing again does not lift
 a suspension (SPEC.md § 5.4, § 5.11): `lantern_pairing_options.store`, `lantern_credentials.origin`, the `kept_key` and
@@ -1688,6 +1694,17 @@ if (lantern_client_app_backups_open(client) && user_agreed(server_name)) /* aske
   `lantern_client_delete_app_backup()` or, all of a homebrew's, `lantern_client_delete_app_backups()`.
 - **In memory**, `lantern_encrypt_app_backup()` and `lantern_decrypt_app_backup()`, for a backup kept elsewhere than
   on a server.
+- **What a backup holds** is said only once the user agreed, for this server: `lantern_client_app_backup_parts()` is
+  how it asks (`OPTIONAL`, `PROPOSED`, `REQUIRED`, or `NONE`: offer nothing). Where it asks, say that the server will
+  read the kinds of data and the app's version, name them (L-9.5-27), and ask again once it asks more than when the
+  user answered (L-9.5-29). Then `lantern_client_send_app_backup_told()` with a `lantern_app_backup_told`: `parts`
+  being ids of kinds of data (`activity`, `settings`), never a name, a count or a size. At `REQUIRED` nothing leaves
+  without them.
+- **One part at a time.** `lantern_client_app_backup_reader()` opens the header and the last chunk;
+  `lantern_app_backup_reader_read()` then fetches only the chunks that hold the bytes asked for,
+  `lantern_app_backup_reader_size()` being all of them. The chunks opened are kept in memory until
+  `lantern_app_backup_reader_free()`; free the reader before its client. Where the parts are is the app's format:
+  restore one only once its digest, read from inside the backup, matches (L-9.5-25).
 
 ### On a server
 
@@ -1711,6 +1728,10 @@ options.app_backups_mode = LANTERN_APP_BACKUPS_OPEN;   /* the owner's own choice
   (a blob per backup, so it needs the blobs' `remove`), or your callbacks (`backups`, `archive`, `keep`, `drop` and
   `forget`).
 - **An account deleted takes them along**, whatever the mode.
+- **What each backup holds** is asked with `options.app_backup_parts` (`LANTERN_APP_BACKUP_PARTS_OPTIONAL`,
+  `PROPOSED` or `REQUIRED`), and `lantern_server_set_app_backup_parts()` changes it while the server runs; at `NONE`,
+  the default, the server takes none of it and erases what its store kept, at start too. A store of your callbacks
+  needs `forget_parts` for the server to ask.
 
 ## What survives a restart
 

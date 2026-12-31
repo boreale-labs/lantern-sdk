@@ -3,6 +3,7 @@
  *
  *     lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves]
  *                           [--app-backups open|closed|off]
+ *                           [--app-backup-parts optional|proposed|required]
  *                           [--telemetry USES] [--rankings-accounts N] [--state DIR]
  *                           [--maintenance]
  *     python3 spec/conformance/run.py http://127.0.0.1:PORT/ --origin https://app.example.org
@@ -1965,15 +1966,16 @@ static lantern_status line_leave(void* user, const lantern_line_caller* caller, 
 
 int main(int argc, char** argv)
 {
-    unsigned port                      = 0;
-    const char* export_to              = NULL;
-    const char* state_folder           = NULL;
-    unsigned page_size                 = 0;
-    bool with_accounts                 = false;
-    bool is_private                    = false;
-    bool no_encrypted                  = false;
-    bool in_maintenance                = false;
-    lantern_app_backups_mode apps_mode = LANTERN_APP_BACKUPS_OPEN;
+    unsigned port                       = 0;
+    const char* export_to               = NULL;
+    const char* state_folder            = NULL;
+    unsigned page_size                  = 0;
+    bool with_accounts                  = false;
+    bool is_private                     = false;
+    bool no_encrypted                   = false;
+    bool in_maintenance                 = false;
+    lantern_app_backups_mode apps_mode  = LANTERN_APP_BACKUPS_OPEN;
+    lantern_app_backup_parts apps_parts = LANTERN_APP_BACKUP_PARTS_NONE;
     /* What the owner of a server asks telemetry for: here, every use */
     lantern_telemetry_settings telemetry_settings = LANTERN_INIT(lantern_telemetry_settings);
     telemetry_settings.uses = LANTERN_TELEMETRY_USE_VIEW | LANTERN_TELEMETRY_USE_STATISTICS
@@ -2047,6 +2049,23 @@ int main(int argc, char** argv)
             }
             continue;
         }
+        if (strcmp(argv[i], "--app-backup-parts") == 0 && i + 1 < argc)
+        {
+            const char* asks = argv[++i];
+            with_accounts    = true;
+            if (strcmp(asks, "optional") == 0)
+                apps_parts = LANTERN_APP_BACKUP_PARTS_OPTIONAL;
+            else if (strcmp(asks, "proposed") == 0)
+                apps_parts = LANTERN_APP_BACKUP_PARTS_PROPOSED;
+            else if (strcmp(asks, "required") == 0)
+                apps_parts = LANTERN_APP_BACKUP_PARTS_REQUIRED;
+            else
+            {
+                fprintf(stderr, "demo server: --app-backup-parts is optional, proposed or required\n");
+                return 2;
+            }
+            continue;
+        }
         if (strcmp(argv[i], "--telemetry") == 0 && i + 1 < argc)
         {
             with_accounts = true;
@@ -2076,7 +2095,8 @@ int main(int argc, char** argv)
         {
             fprintf(stderr,
                 "usage: lantern_c_demo_server [port] [--accounts] [--private] [--no-encrypted-saves] "
-                "[--app-backups open|closed|off] [--telemetry USES] [--rankings-accounts N] "
+                "[--app-backups open|closed|off] [--app-backup-parts optional|proposed|required] "
+                "[--telemetry USES] [--rankings-accounts N] "
                 "[--state DIR] [--maintenance]\n");
             return 2;
         }
@@ -2192,6 +2212,7 @@ int main(int argc, char** argv)
     options.message_parts          = with_accounts ? &parts : NULL;
     options.app_backups            = stores.app_backups;
     options.app_backups_mode       = with_accounts ? apps_mode : LANTERN_APP_BACKUPS_OFF;
+    options.app_backup_parts       = apps_parts;
     options.telemetry              = stores.telemetry;
     options.telemetry_settings     = with_accounts ? &telemetry_settings : NULL;
     options.about                  = &about;

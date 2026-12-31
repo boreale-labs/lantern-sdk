@@ -7,8 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -156,5 +159,151 @@ func TestAppBackupIsNoSaveAndNoOtherApps(t *testing.T) {
 	key.Wipe()
 	if _, err := lantern.NewAppBackup(key, aFrostline); err == nil {
 		t.Error("a wiped key encrypts")
+	}
+}
+
+// The partial reads of the vectors: a header, some chunks and the last one. L-9.5-24
+func TestAppBackupsPartialVectors(t *testing.T) {
+	var v struct {
+		appVectors
+		Partial []struct {
+			Name   string              `json:"name"`
+			Backup string              `json:"backup"`
+			Size   int64               `json:"size"`
+			Ranges map[string][2]int64 `json:"ranges"`
+			Opens  bool                `json:"opens"`
+			SHA256 map[string]string   `json:"sha256"`
+		} `json:"partial"`
+	}
+	testutil.Vectors(t, "app-backups", &v)
+	if len(v.Partial) == 0 {
+		t.Fatal("no partial read in the vectors")
+	}
+	for _, p := range v.Partial {
+		t.Run(p.Name, func(t *testing.T) {
+			i := 0
+			for i < len(v.Backups) && v.Backups[i].Name != p.Backup {
+				i++
+			}
+			if i == len(v.Backups) {
+				t.Fatalf("no backup %q", p.Backup)
+			}
+			b := v.Backups[i]
+			key, err := lantern.NewSaveKey(unhex(t, b.SaveKey))
+			if err != nil {
+				t.Fatal(err)
+			}
+			random := append(unhex(t, b.FileKey), unhex(t, b.WrapNonce)...)
+			made, err := lantern.NewAppBackupFrom(key, b.Homebrew, bytes.NewReader(random))
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := io.ReadAll(made.Encrypt(bytes.NewReader(archiveOf(t, e2eBackup{Archive: b.Content}))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case p.Name == "A chunk given for another":
+				one := lantern.SaveHeader + lantern.SaveChunk + lantern.SaveTag
+				moved := make([]byte, one-lantern.SaveHeader)
+				copy(moved, data[one:])
+				data = slices.Concat(data[:lantern.SaveHeader], moved, data[one:])
+			case p.Size > int64(len(data)):
+				data = append(data, make([]byte, p.Size-int64(len(data)))...)
+			}
+			got, err := openPartial(key, b.Homebrew, data, p.Size, p.Ranges)
+			switch {
+			case p.Opens && (err != nil || !maps.Equal(got, p.SHA256)):
+				t.Errorf("%v, %v", got, err)
+			case !p.Opens && !errors.Is(err, lantern.ErrDecryption):
+				t.Errorf("it opens: %v, %v", got, err)
+			}
+		})
+	}
+}
+
+// openPartial opens the chunks at ranges of data, the last one first, and gives the SHA-256 of each.
+func openPartial(key *lantern.SaveKey, homebrew string, data []byte, size int64, ranges map[string][2]int64) (map[string]string, error) {
+	count, err := lantern.AppChunkCount(size)
+	if err != nil {
+		return nil, err
+	}
+	at, ok := ranges[strconv.FormatInt(count-1, 10)]
+	if !ok {
+		return nil, fmt.Errorf("%w: the last chunk was not read", lantern.ErrDecryption)
+	}
+	reader, err := lantern.NewAppBackupChunks(key, homebrew, data[:lantern.SaveHeader], size, data[at[0]:at[1]+1])
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for name, at := range ranges {
+		index, err := strconv.ParseInt(name, 10, 64)
+		if err != nil {
+			return nil, err
+		}
+		plain, err := reader.Chunk(index, data[at[0]:at[1]+1])
+		if err != nil {
+			return nil, err
+		}
+		out[name] = lantern.SHA256Hex(plain)
+	}
+	return out, nil
+}
+
+// L-9.5-24: the sizes no backup has, the ranges of the chunks, and nothing more once a chunk did not open.
+func TestAppBackupChunks(t *testing.T) {
+	const sealedChunk = lantern.SaveChunk + lantern.SaveTag
+	for size, want := range map[int64]int64{
+		lantern.AppBackupLeast:                  1,
+		lantern.SaveHeader + sealedChunk:        1,
+		lantern.SaveHeader + sealedChunk + 16:   2,
+		0:                                       0,
+		lantern.AppBackupLeast - 1:              0,
+		lantern.SaveHeader + sealedChunk + 1:    0,
+		lantern.SaveHeader + sealedChunk + 15:   0,
+		lantern.SaveHeader + 2*sealedChunk:      2,
+		lantern.SaveHeader + 2*sealedChunk + 16: 3,
+	} {
+		got, err := lantern.AppChunkCount(size)
+		if got != want || (want == 0) != errors.Is(err, lantern.ErrDecryption) {
+			t.Errorf("%d bytes: %d chunks, %v", size, got, err)
+		}
+	}
+	size := int64(lantern.SaveHeader + sealedChunk + 116)
+	if first, last, err := lantern.AppChunkRange(size, 1); err != nil || first != lantern.SaveHeader+sealedChunk || last != size-1 {
+		t.Errorf("the last chunk: %d to %d, %v", first, last, err)
+	}
+	for _, index := range []int64{-1, 2} {
+		if _, _, err := lantern.AppChunkRange(size, index); err == nil {
+			t.Errorf("a chunk %d", index)
+		}
+	}
+	key, err := lantern.GenerateSaveKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := bytes.Repeat([]byte("a fictional history"), 5000)
+	data, err := lantern.EncryptAppBytes(key, aFrostline, content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size = int64(len(data))
+	head, chunk0, chunk1 := data[:lantern.SaveHeader], data[lantern.SaveHeader:lantern.SaveHeader+sealedChunk], data[lantern.SaveHeader+sealedChunk:]
+	if _, err := lantern.NewAppBackupChunks(key, aLamp, head, size, chunk1); !errors.Is(err, lantern.ErrDecryption) {
+		t.Errorf("another homebrew's: %v", err)
+	}
+	c, err := lantern.NewAppBackupChunks(key, aFrostline, head, size, chunk1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Count() != 2 || c.ContentSize() != int64(len(content)) || c.Size() != size || !bytes.Equal(c.Last(), content[lantern.SaveChunk:]) {
+		t.Errorf("%d chunks, %d bytes", c.Count(), c.ContentSize())
+	}
+	if _, err := c.Chunk(0, chunk0[:len(chunk0)-1]); !errors.Is(err, lantern.ErrDecryption) {
+		t.Errorf("a chunk cut: %v", err)
+	}
+	if got, err := c.Chunk(0, chunk0); got != nil || !errors.Is(err, lantern.ErrDecryption) {
+		t.Errorf("given after a chunk did not open: %v", err)
 	}
 }

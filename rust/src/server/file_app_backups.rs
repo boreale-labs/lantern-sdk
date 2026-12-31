@@ -137,4 +137,23 @@ impl AppBackupStore for FileAppBackups {
     fn forget(&self, user: &str) -> Result<(), StoreError> {
         self.erase(user, |_| true)
     }
+
+    /// The other keys of each entry are kept, and an index of a newer schema,
+    /// which reads as empty, is not written over.
+    fn forget_parts(&self) -> Result<(), StoreError> {
+        let mut index = self.lock();
+        let mut doc = index.doc.clone();
+        let mut told = false;
+        if let Some(list) = doc.get_mut(LIST).and_then(Value::as_array_mut) {
+            for entry in list.iter_mut().filter_map(Value::as_object_mut) {
+                for key in ["parts", "app_version"] {
+                    told |= entry.remove(key).is_some();
+                }
+            }
+        }
+        if told {
+            index.commit(doc)?;
+        }
+        Ok(())
+    }
 }

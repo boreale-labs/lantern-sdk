@@ -27,6 +27,8 @@ from lantern.server.http import ProblemError
 
 #: What a server's owner may say of the family: at 0, open, or closed to new backups.
 APP_BACKUPS_MODES = ("off", "open", "closed")
+#: How a server may ask what a backup holds (`limits.app_backup_parts`); None takes none of it.
+APP_BACKUP_PARTS = ("optional", "proposed", "required")
 #: The ids this toolkit gives (safe as file names).
 BACKUP_ID = re.compile(r"^b_[A-Za-z0-9_-]{1,64}\Z")
 
@@ -81,6 +83,11 @@ class AppBackupStore(Protocol):
         """Erases every backup of an account (SPEC.md § 5.7)."""
         ...
 
+    def forget_parts(self) -> None:
+        """Erases the parts and versions kept of every backup, of every account; the backups stay
+        (SPEC.md § 9.5)."""
+        ...
+
 
 def _public(entry: AppBackup) -> AppBackup:
     """A backup as clients see it: without what another writer kept beside it."""
@@ -116,6 +123,14 @@ class MemoryAppBackups:
     def forget(self, user: str) -> None:
         with self._lock:
             self._kept.pop(user, None)
+
+    def forget_parts(self) -> None:
+        with self._lock:
+            for kept in self._kept.values():
+                kept[:] = [
+                    (StoredAppBackup(b.seq, dataclasses.replace(b.entry, parts=None, app_version=None)), d)
+                    for b, d in kept
+                ]
 
 
 class FileAppBackups:
@@ -213,6 +228,17 @@ class FileAppBackups:
     def forget(self, user: str) -> None:
         self._erase(user, lambda backup_id: True)
 
+    def forget_parts(self) -> None:
+        with self._lock:
+            if not self.writable:  # a newer writer's index is never written over
+                return
+            told = [e for e in self._entries() if isinstance(e, dict) and ("parts" in e or "app_version" in e)]
+            for e in told:
+                e.pop("parts", None)
+                e.pop("app_version", None)
+            if told:
+                self._write()
+
     def _erase(self, user: str, chosen: Callable[[str], bool]) -> None:
         with self._lock:
             self._check_writable()
@@ -227,6 +253,7 @@ class FileAppBackups:
 
 __all__ = [
     "APP_BACKUPS_MODES",
+    "APP_BACKUP_PARTS",
     "AppBackupLimits",
     "AppBackupStore",
     "FileAppBackups",

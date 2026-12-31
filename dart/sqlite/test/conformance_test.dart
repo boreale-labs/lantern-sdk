@@ -260,6 +260,7 @@ void main() {
         'app-backups.erase',
         'app-backups.kept',
         'app-backups.list',
+        'app-backups.parts',
         'requests.create',
         'requests.delete',
         'requests.list',

@@ -328,6 +328,60 @@ def make_header(
     return start + wrap_nonce + _wrapping(key, homebrew).seal(wrap_nonce, file_key, start)
 
 
+def app_chunk_count(size: int) -> int:
+    """The chunks of an app's encrypted backup of `size` bytes; RefusedBackup when no backup has that size."""
+    body = size - HEADER
+    count = -(-body // (CHUNK + TAG))
+    if body < TAG or body - (count - 1) * (CHUNK + TAG) < TAG:
+        raise RefusedBackup(f"no backup is {size} bytes long")
+    return count
+
+
+def app_chunk_range(size: int, index: int) -> tuple[int, int]:
+    """The first and last byte of chunk `index` of a backup of `size` bytes, as a Range asks for them
+    (SPEC.md § 9.5)."""
+    if not 0 <= index < app_chunk_count(size):
+        raise ValueError(f"no chunk {index} in a backup of {size} bytes")
+    start = HEADER + index * (CHUNK + TAG)
+    return start, min(size, start + CHUNK + TAG) - 1
+
+
+class AppBackupChunks:
+    """An app's backup opened in part (SPEC.md § 9.5): made of its header, its entry's `size` and its last chunk,
+    which opens as the one marked last, so that a backup cut short, or longer than it was, is refused like a whole
+    one (L-9.5-24). Once a chunk did not open, nothing more is given. A part is restored only once it is known to
+    be whole, by a digest read from inside the backup (L-9.5-25): that is the app's format."""
+
+    def __init__(self, key: SaveKey, header: bytes, size: int, last: bytes, *, homebrew: str) -> None:
+        self.size = size
+        self.count = app_chunk_count(size)
+        #: The bytes the backup holds, decrypted.
+        self.content_size = size - HEADER - self.count * TAG
+        self._head = bytes(header[:HEADER])
+        self._aead = _Aead(open_header(key, self._head, homebrew=homebrew))
+        self._refused = False
+        #: The last chunk, opened.
+        self.last = self.chunk(self.count - 1, last)
+
+    def check_still_opens(self) -> None:
+        """RefusedBackup once a chunk did not open."""
+        if self._refused:
+            raise RefusedBackup("a chunk of this backup did not open: nothing of it is restored")
+
+    def chunk(self, index: int, sealed: bytes) -> bytes:
+        """Chunk `index`, from 0, opened; RefusedBackup when it is not of its size or does not open, and from
+        then on."""
+        self.check_still_opens()
+        start, end = app_chunk_range(self.size, index)
+        piece = None
+        if len(sealed) == end - start + 1:
+            piece = self._aead.open(chunk_nonce(index, index == self.count - 1), sealed, self._head)
+        if piece is None:
+            self._refused = True
+            raise RefusedBackup(f"chunk {index} does not open: cut, changed, moved, or of another backup")
+        return piece
+
+
 def key_id_of(header: bytes, *, app: bool = False) -> str:
     """The key id a backup names; RefusedBackup when its bytes do not begin as one's: a save's, or with `app` an
     app's own."""
@@ -511,9 +565,12 @@ __all__ = [
     "QR_PREFIX",
     "SCHEME",
     "TAG",
+    "AppBackupChunks",
     "BadPhrase",
     "RefusedBackup",
     "SaveKey",
+    "app_chunk_count",
+    "app_chunk_range",
     "available",
     "chunk_nonce",
     "decrypt",

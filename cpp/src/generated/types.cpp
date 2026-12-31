@@ -412,44 +412,49 @@ bool bind(BindContext& c, HandshakeLimits& out)
             if (!c.once(seen, 21, "HandshakeLimits.app_backups_kept") || !c.u64(out.app_backups_kept, 1U, UINT64_MAX, "HandshakeLimits.app_backups_kept"))
                 return false;
         }
+        else if (key == "app_backup_parts")
+        {
+            if (!c.once(seen, 22, "HandshakeLimits.app_backup_parts") || !c.string(out.app_backup_parts, 4096, "HandshakeLimits.app_backup_parts"))
+                return false;
+        }
         else if (key == "app_backups_new")
         {
-            if (!c.once(seen, 22, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
+            if (!c.once(seen, 23, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
                 return false;
         }
         else if (key == "telemetry_size")
         {
-            if (!c.once(seen, 23, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
+            if (!c.once(seen, 24, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
                 return false;
         }
         else if (key == "telemetry_days")
         {
-            if (!c.once(seen, 24, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
+            if (!c.once(seen, 25, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
                 return false;
         }
         else if (key == "telemetry_history_days")
         {
-            if (!c.once(seen, 25, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
+            if (!c.once(seen, 26, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
                 return false;
         }
         else if (key == "rankings_accounts")
         {
-            if (!c.once(seen, 26, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
+            if (!c.once(seen, 27, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
                 return false;
         }
         else if (key == "pickup_days")
         {
-            if (!c.once(seen, 27, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
+            if (!c.once(seen, 28, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
                 return false;
         }
         else if (key == "pickups_per_console")
         {
-            if (!c.once(seen, 28, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
+            if (!c.once(seen, 29, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
                 return false;
         }
         else if (key == "pickups_per_account")
         {
-            if (!c.once(seen, 29, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
+            if (!c.once(seen, 30, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
                 return false;
         }
         else if (!c.skip())
@@ -5047,6 +5052,16 @@ bool bind(BindContext& c, AppBackup& out)
         else if (key == "encryption")
         {
             if (!c.once(seen, 8, "AppBackup.encryption") || !bind(c, out.encryption))
+                return false;
+        }
+        else if (key == "parts")
+        {
+            if (!c.once(seen, 9, "AppBackup.parts") || !c.strings(out.parts, 32, 4096, "AppBackup.parts"))
+                return false;
+        }
+        else if (key == "app_version")
+        {
+            if (!c.once(seen, 10, "AppBackup.app_version") || !c.string(out.app_version, 4096, "AppBackup.app_version"))
                 return false;
         }
         else if (!c.skip())

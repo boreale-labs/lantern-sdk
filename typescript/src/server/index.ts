@@ -21,6 +21,7 @@
 
 export { type MissingFilters, missing } from "../missing.ts";
 export * from "../variants.ts";
+export { APP_BACKUP_PARTS, type AppBackupParts } from "../vocabulary.ts";
 export { type AboutInit, type LocalText, ServerAbout } from "./about.ts";
 export {
   ACCOUNT_NAME,

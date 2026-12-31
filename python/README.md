@@ -845,6 +845,19 @@ client.delete_app_backups(APP)  # all of them, from every device
   `False`.
 - `open_app_backup()` compares the key's id before it downloads anything
   (L-9.5-15). A backup of another homebrew, or a save's, does not open.
+- **What a backup holds** is said only once the user agreed, for this server:
+  `client.app_backup_parts()` is how it asks (`"optional"`, `"proposed"`,
+  `"required"`, or `None`: offer nothing). Where it asks, say that the server
+  will read the kinds of data and the app's version, name them (L-9.5-27), and
+  ask again once it asks more than when the user answered (L-9.5-29). Then
+  `send_app_backup(APP, sealed, parts=["activity", "settings"],
+  app_version="1.5.0")`: ids of kinds of data, never a name, a count or a size.
+  At `"required"` nothing leaves without them.
+- **One part at a time.** `reader = client.app_backup_reader(APP, backup, key)`
+  opens the header and the last chunk; `reader.read(offset, length)` then
+  fetches only the chunks that hold those bytes, `reader.size` being all of
+  them. Where the parts are is the app's format: restore one only once its
+  digest, read from inside the backup, matches (L-9.5-25).
 - What only the app can do is the app's: ask before the first backup, naming
   the server (L-9.5-12), and before a restored one replaces what the device
   holds (L-9.5-18); show the phrase of a key it made before the first backup
@@ -1691,6 +1704,11 @@ What a homebrew keeps of its user (§ 9.5), for the accounts with the scope
 - `FileAppBackups` keeps an `index.json` with its `schema` (one of a newer
   schema is read as empty and never written over) and the bytes as sent;
   `lantern.server.contracts.APP_BACKUPS_CONTRACT` checks a store of your own.
+
+`app_backup_parts="optional"` (or `"proposed"`, `"required"`) asks what each
+backup holds, and may be set while the server runs; without it, the server
+takes none of it and erases what its store kept, at start too. A store of your
+own now has `forget_parts()`.
 
 ### Telemetry
 

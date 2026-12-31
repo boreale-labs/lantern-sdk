@@ -103,7 +103,8 @@ var telemetryChecks = []string{
 
 // appBackupChecks are the checks of the apps' own backups, on a server that takes new ones.
 var appBackupChecks = []string{
-	"app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.kept", "app-backups.erase",
+	"app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.parts", "app-backups.kept",
+	"app-backups.erase",
 }
 
 // pairingChecks are the checks that a server which pairs adds: its codes, the page they open, the polls, the
@@ -281,8 +282,8 @@ func TestConformanceOfRankings(t *testing.T) {
 	}
 }
 
-// The apps' own backups kept in a folder, few of them; closed to new ones; and off: what the run of every level does not
-// reach. L-9.5-1, L-9.5-22
+// The apps' own backups kept in a folder, few of them, told what they hold; closed to new ones; and off: what the run of
+// every level does not reach. L-9.5-1, L-9.5-22, L-9.5-32, L-9.5-33
 func TestConformanceOfOtherAppBackups(t *testing.T) {
 	for mode, expected := range map[string][]string{
 		server.AppBackupsOpen:   appBackupChecks,
@@ -298,8 +299,12 @@ func TestConformanceOfOtherAppBackups(t *testing.T) {
 			if mode == server.AppBackupsOff {
 				levels = strings.Replace(LEVELS, " +app_backups", "", 1)
 			}
+			asked := ""
+			if mode == server.AppBackupsOpen {
+				asked = server.AppBackupPartsRequired
+			}
 			runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true, AppBackups: store, AppBackupsMode: mode,
-				AppBackupLimits: server.AppBackupLimits{Size: 1 << 20, Kept: 2}}, true, levels, expected, nil)
+				AppBackupParts: asked, AppBackupLimits: server.AppBackupLimits{Size: 1 << 20, Kept: 2}}, true, levels, expected, nil)
 		})
 	}
 }

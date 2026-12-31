@@ -2,7 +2,8 @@
 // conformance run:
 //
 //     lantern_demo_server [port] [--private] [--no-encrypted-saves]
-//                         [--app-backups open|closed|off] [--telemetry USES]
+//                         [--app-backups open|closed|off] [--app-backup-parts optional|proposed|required]
+//                         [--telemetry USES]
 //                         [--telemetry-required CHOICES] [--telemetry-proposed CHOICES]
 //                         [--rankings-accounts N] [--state DIR]
 //                         [--discovery-port N] [--dnssd-port N] [--mdns]
@@ -31,7 +32,8 @@
 // and says which consoles may give its files (§ 27).
 // `--private` asks for a token on the library; `--no-encrypted-saves` keeps
 // no save encrypted on the device (a 400, § 9.4); `--app-backups closed` takes no new backup of an app, `off`
-// does not offer them. `--telemetry USES` says what telemetry is asked for, as `view,history`, and
+// does not offer them; `--app-backup-parts` asks what such a backup holds (not asked by default).
+// `--telemetry USES` says what telemetry is asked for, as `view,history`, and
 // `off` that none is; `--telemetry-required CHOICES` and `--telemetry-proposed CHOICES` name the sections and
 // uses, as `system,view`, without which no device uses the server and those an app may show as already chosen
 // (§ 5.10: none by default); `--rankings-accounts N` how many accounts a game needs to be in a ranking (5).
@@ -139,6 +141,7 @@ int main(int argc, char** argv)
     bool mdns             = false;
     bool maintenance      = false;
     auto app_backups_mode = lantern::AppBackupsMode::open;
+    auto app_backup_parts = lantern::AppBackupParts::none;
     // Every use this server makes of telemetry
     lantern::TelemetryUses telemetry_uses { lantern::TelemetryUse::view, lantern::TelemetryUse::statistics,
         lantern::TelemetryUse::messages, lantern::TelemetryUse::rankings, lantern::TelemetryUse::downloads,
@@ -210,6 +213,19 @@ int main(int argc, char** argv)
             app_backups_mode = mode == "open" ? lantern::AppBackupsMode::open
                 : mode == "closed"            ? lantern::AppBackupsMode::closed
                                               : lantern::AppBackupsMode::off;
+            continue;
+        }
+        if (std::string_view(argv[i]) == "--app-backup-parts" && i + 1 < argc)
+        {
+            const std::string_view asked(argv[++i]);
+            if (asked != "optional" && asked != "proposed" && asked != "required")
+            {
+                std::fprintf(stderr, "--app-backup-parts is optional, proposed or required\n");
+                return 2;
+            }
+            app_backup_parts = asked == "optional" ? lantern::AppBackupParts::optional
+                : asked == "proposed"              ? lantern::AppBackupParts::proposed
+                                                   : lantern::AppBackupParts::required;
             continue;
         }
         if (std::string_view(argv[i]) == "--telemetry" && i + 1 < argc)
@@ -284,7 +300,8 @@ int main(int argc, char** argv)
         {
             std::fprintf(stderr,
                 "usage: lantern_demo_server [port] [--private] [--no-encrypted-saves] "
-                "[--app-backups open|closed|off] [--telemetry USES] [--telemetry-required CHOICES] "
+                "[--app-backups open|closed|off] [--app-backup-parts LEVEL] [--telemetry USES] "
+                "[--telemetry-required CHOICES] "
                 "[--telemetry-proposed CHOICES] [--rankings-accounts N] [--state DIR] "
                 "[--discovery-port N] [--dnssd-port N] [--mdns] [--source URL] [--fixed-chunks] "
                 "[--pace HEADER] [--maintenance]\n");
@@ -431,6 +448,7 @@ int main(int argc, char** argv)
     options.saves                                = &saves;
     options.app_backups                          = app_backups;
     options.app_backups_mode                     = app_backups_mode;
+    options.app_backup_parts                     = app_backup_parts;
     options.telemetry                            = telemetry;
     options.telemetry_settings.uses              = telemetry_uses;
     options.telemetry_settings.rankings_accounts = rankings_accounts;

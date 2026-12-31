@@ -872,10 +872,22 @@ def an_account_deleted_leaves_no_backup(store: AppBackupStore) -> None:
     assert _kept(store, "lea") == [] and store.archive("lea", "b_1") is None and _kept(store, "noa") == ["b_3"]
 
 
+def parts_forgotten_leave_the_backups(store: AppBackupStore) -> None:
+    """L-9.5-32, L-9.5-36"""
+    entry, data = _backup(1)
+    store.keep("lea", dataclasses.replace(entry, parts=["activity"], app_version="1.5.0"), data)
+    assert store.backups("lea")[0].entry.parts == ["activity"]
+    store.forget_parts()
+    store.forget_parts()
+    kept = store.backups("lea")[0].entry
+    assert (kept.parts, kept.app_version) == (None, None) and _bytes(store, "lea", "b_1") == data
+
+
 APP_BACKUPS_CONTRACT: tuple[Callable[[AppBackupStore], None], ...] = (
     a_backup_is_kept_as_sent,
     a_backup_erased_is_gone,
     an_account_deleted_leaves_no_backup,
+    parts_forgotten_leave_the_backups,
 )
 
 

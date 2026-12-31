@@ -339,6 +339,11 @@
           "minimum": 1,
           "description": "An app's backups kept per homebrew, platform and device (SPEC.md § 9.5)."
         },
+        "app_backup_parts": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$",
+          "description": "How the server asks what an app's backup holds: optional, proposed or required; absent, it takes none of it, as a reader reads another value (SPEC.md § 9.5)."
+        },
         "app_backups_new": {
           "type": "boolean",
           "description": "Whether the server takes new backups of apps; absent, true. At false, those it has are still read and erased (SPEC.md § 9.5)."

@@ -252,7 +252,7 @@ public sealed class AppBackupTests
 
         public LanternClient Client { get; }
 
-        public static async Task<Home> StartAsync()
+        public static async Task<Home> StartAsync(AppBackupPartsAsked parts = AppBackupPartsAsked.None)
         {
             string[] scopes = ["library", "account", "app_backups"];
             var accounts = new MemoryAccounts();
@@ -266,7 +266,7 @@ public sealed class AppBackupTests
                 await Served.StartAsync(Served.Options() with
                 {
                     Auth = new ServerAuth(accounts, tokens) { BearerOnly = true },
-                    AppBackups = new AppBackupOptions(store) { Mode = AppBackupsMode.Open },
+                    AppBackups = new AppBackupOptions(store) { Mode = AppBackupsMode.Open, Parts = parts },
                 }),
                 store);
         }
@@ -403,6 +403,219 @@ public sealed class AppBackupTests
         await client.DeleteAppBackupsAsync(Lamp);
         await client.DeleteAppBackupsAsync(Lamp);
         Assert.Empty((await client.AppBackupsAsync()).Items);
+    }
+
+    // What a backup holds, and reading part of one.
+
+    // L-9.5-24
+    [Fact]
+    public void ThePartialReadsOfTheVectors()
+    {
+        var cases = File.GetProperty("partial").EnumerateArray().ToList();
+        Assert.NotEmpty(cases);
+        foreach (var c in cases)
+        {
+            var name = c.GetProperty("name").GetString()!;
+            var v = File.GetProperty("backups").EnumerateArray().Single(b => b.GetProperty("name").GetString() == c.GetProperty("backup").GetString());
+            var key = SaveKey.FromBytes(Hex(v.GetProperty("save_key")));
+            var homebrew = v.GetProperty("homebrew").GetString()!;
+            var header = E2e.MakeHeader(key, Hex(v.GetProperty("file_key")), Hex(v.GetProperty("wrap_nonce")), homebrew);
+            var data = E2e.Encrypt(key, Content(v.GetProperty("content")), header, homebrew);
+            long size = c.GetProperty("size").GetInt64();
+            if (name == "A chunk given for another")
+            {
+                var one = (int)E2e.AppChunkRange(data.Length, 0).Last + 1;
+                var moved = new byte[one - E2e.HeaderSize];
+                data.AsSpan(one).CopyTo(moved);
+                data = [.. data[..E2e.HeaderSize], .. moved, .. data[one..]];
+            }
+            else if (size > data.Length)
+            {
+                Array.Resize(ref data, (int)size);
+            }
+
+            var chunks = c.GetProperty("ranges").EnumerateObject().ToDictionary(
+                r => long.Parse(r.Name, System.Globalization.CultureInfo.InvariantCulture),
+                r => data[r.Value[0].GetInt32()..(r.Value[1].GetInt32() + 1)]);
+
+            Dictionary<string, string> OpenAll()
+            {
+                var last = E2e.AppChunkCount(size) - 1;
+                if (!chunks.TryGetValue(last, out var end))
+                {
+                    throw new RefusedBackupException("the last chunk was not read");
+                }
+
+                var opened = new AppBackupChunks(key, data.AsSpan(0, E2e.HeaderSize), size, end, homebrew);
+                return chunks.ToDictionary(
+                    p => p.Key.ToString(System.Globalization.CultureInfo.InvariantCulture), p => Digests.Sha256Hex(opened.Chunk(p.Key, p.Value)));
+            }
+
+            if (c.GetProperty("opens").GetBoolean())
+            {
+                Assert.Equal(c.GetProperty("sha256").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString()!), OpenAll());
+            }
+            else
+            {
+                Assert.Throws<RefusedBackupException>(() => OpenAll());
+            }
+        }
+    }
+
+    // L-9.5-24
+    [Fact]
+    public void AnOpenerIsRefusedForGoodAndNoBackupHasEverySize()
+    {
+        var key = SaveKey.Generate();
+        var data = Seal(key, new byte[E2e.ChunkSize + 10]);
+        var (first, end) = E2e.AppChunkRange(data.Length, 1);
+        var chunks = new AppBackupChunks(key, data, data.Length, data.AsSpan((int)first, (int)(end - first + 1)), Frostline);
+        Assert.Equal((2L, E2e.ChunkSize + 10L), (chunks.Count, chunks.ContentSize));
+        var zero = data[E2e.HeaderSize..(int)first];
+        Assert.Equal(E2e.ChunkSize, chunks.Chunk(0, zero).Length);
+        Assert.Throws<RefusedBackupException>(() => chunks.Chunk(0, zero.AsSpan(1)));
+        Assert.Throws<RefusedBackupException>(() => chunks.Chunk(0, zero));
+        foreach (var size in new long[] { -1, 0, E2e.HeaderSize, E2e.HeaderSize + 15, E2e.HeaderSize + E2e.ChunkSize + E2e.TagSize + 15 })
+        {
+            Assert.Throws<RefusedBackupException>(() => E2e.AppChunkCount(size));
+        }
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => E2e.AppChunkRange(data.Length, 2));
+    }
+
+    // L-9.5-24
+    [Fact]
+    public async Task APartIsReadByRanges()
+    {
+        await using var home = await Home.StartAsync();
+        var client = home.Client;
+        var key = SaveKey.Generate();
+        byte[] content = [.. Enumerable.Range(0, (3 * E2e.ChunkSize) + 100).Select(i => (byte)(i % 251))];
+        var kept = await client.SendAppBackupAsync(Frostline, Seal(key, content));
+        int Ranges() => home.Recorder.Sent.Count(r => r.Headers["Range"] is not null);
+
+        var reader = await client.ReadAppBackupAsync(Frostline, kept, key);
+        Assert.Equal((content.Length, 2), (reader.Size, Ranges()));
+        foreach (var (offset, length) in new (int, int)[] { (0, 10), (E2e.ChunkSize - 5, 10), (content.Length - 7, 50), (content.Length, 4), (0, 0) })
+        {
+            var from = Math.Min(offset, content.Length);
+            Assert.Equal(content[from..Math.Min(from + length, content.Length)], await reader.ReadAsync(offset, length));
+        }
+
+        Assert.Equal(4, Ranges()); // chunk 0, then chunk 1: what was opened is not asked again
+        Assert.Equal(content, await reader.ReadAsync(0, (int)reader.Size));
+        Assert.Equal(5, Ranges());
+
+        var small = await client.SendAppBackupAsync(Frostline, Seal(key, "history"u8.ToArray()));
+        Assert.Equal("sto"u8.ToArray(), await (await client.ReadAppBackupAsync(Frostline, small, key)).ReadAsync(2, 3));
+        await RefusedForAsync("of the key", () => client.ReadAppBackupAsync(Frostline, small, SaveKey.Generate()));
+    }
+
+    // L-9.5-24: a range is what was asked for, exactly, or nothing is taken
+    [Fact]
+    public async Task AnAnswerThatIsNotTheRangeAskedForIsNotRead()
+    {
+        var key = SaveKey.Generate();
+        var data = Seal(key, new byte[E2e.ChunkSize + 10]);
+        var entry = new AppBackup
+        {
+            Platform = "switch",
+            Homebrew = Frostline,
+            BackupId = "b_1",
+            Created = "2026-12-22T09:00:00Z",
+            Size = data.Length,
+            Sha256 = Digests.Sha256Hex(data),
+            Device = "Living room Switch",
+            DeviceId = "d_1",
+            Encryption = new AppEncryption { Scheme = Documents.E2eAppScheme, KeyId = key.KeyId },
+        };
+        foreach (var (status, range, digest, length, expected) in new (int, string, string, int, Type)[]
+                 {
+                     (200, "bytes 0-87/{0}", entry.Sha256, E2e.HeaderSize, typeof(UnexpectedResponseException)),
+                     (206, "bytes 1-88/{0}", entry.Sha256, E2e.HeaderSize, typeof(UnexpectedResponseException)),
+                     (206, "bytes 0-87/{0}", entry.Sha256, E2e.HeaderSize - 1, typeof(UnexpectedResponseException)),
+                     (206, "bytes 0-87/{0}", new string('0', 64), E2e.HeaderSize, typeof(IntegrityException)),
+                 })
+        {
+            var client = Shelf.Client(new FakeTransport(request =>
+            {
+                if (Shelf.Path(request) == "/.well-known/lantern")
+                {
+                    return Say.Json(200, Say.Handshake(o => o["features"] = new JsonObject { ["library"] = 1, ["app_backups"] = 1 }));
+                }
+
+                var headers = new Headers()
+                    .Set("Content-Range", string.Format(System.Globalization.CultureInfo.InvariantCulture, range, data.Length))
+                    .Set("Repr-Digest", Digests.FormatDigest(digest));
+                return TransportResponse.Bytes(status, headers, data[..length], null);
+            }));
+            Assert.IsType(expected, await Record.ExceptionAsync(() => client.ReadAppBackupAsync(Frostline, entry, key)));
+        }
+    }
+
+    // L-9.5-26, L-9.5-28, L-9.5-31
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("a_new_value", false)]
+    [InlineData("optional", true)]
+    [InlineData("proposed", true)]
+    [InlineData("required", true)]
+    public async Task PartsLeaveOnlyWhenAskedForAndAgreed(string? asked, bool told)
+    {
+        var limits = new JsonObject { ["app_backup_size"] = 1 << 20, ["app_backups_kept"] = 2 };
+        if (asked is not null)
+        {
+            limits["app_backup_parts"] = asked;
+        }
+
+        var handshakes = 0;
+        var transport = new FakeTransport(request =>
+        {
+            if (request.Method == "POST")
+            {
+                return Say.Json(403, Say.Problem(403, "forbidden"));
+            }
+
+            handshakes++;
+            return Say.Json(200, Say.Handshake(o =>
+            {
+                o["features"] = new JsonObject { ["library"] = 1, ["app_backups"] = 1 };
+                o["limits"] = limits.DeepClone();
+            }));
+        });
+        var client = Shelf.Client(transport);
+        Assert.Equal(
+            told ? Enum.Parse<AppBackupPartsAsked>(asked!, ignoreCase: true) : AppBackupPartsAsked.None, await client.AppBackupPartsAsync());
+        await Assert.ThrowsAsync<ProblemException>(() => client.SendAppBackupAsync(Frostline, LooksSealed(), ["activity", "settings"], "1.5.0"));
+        var post = Assert.Single(transport.Requests, r => r.Method == "POST");
+        Assert.Equal(told ? "activity, settings" : null, post.Headers["Lantern-App-Backup-Parts"]);
+        Assert.Equal(told ? "1.5.0" : null, post.Headers["Lantern-App-Version"]);
+        Assert.Equal(2, handshakes); // read again after the 403
+
+        foreach (var (parts, version) in new (string[]?, string?)[] { (["activity"], null), (null, "1"), ([], "1"), (["Name"], "1"), (["a", "a"], "1"), (["a"], " 1") })
+        {
+            Assert.Equal("parts", (await Assert.ThrowsAsync<DocumentException>(
+                () => client.SendAppBackupAsync(Frostline, LooksSealed(), parts, version))).Where);
+        }
+
+        if (asked == "required")
+        {
+            await WrongAsync("unless told", () => client.SendAppBackupAsync(Frostline, LooksSealed()));
+        }
+
+        Assert.Single(transport.Requests, r => r.Method == "POST");
+    }
+
+    // L-9.5-32
+    [Fact]
+    public async Task WhatIsSaidOfABackupComesBack()
+    {
+        await using var home = await Home.StartAsync(AppBackupPartsAsked.Required);
+        Assert.Equal(AppBackupPartsAsked.Required, await home.Client.AppBackupPartsAsync());
+        var key = SaveKey.Generate();
+        var kept = await home.Client.SendAppBackupAsync(Frostline, Seal(key, [1]), ["activity"], "1.5.0");
+        Assert.Equal(("activity", "1.5.0"), (Assert.Single(kept.Parts!), kept.AppVersion));
+        Assert.Equal("1.5.0", Assert.Single(await AllAsync(home.Client)).AppVersion);
     }
 
     // Against what C# did not write.

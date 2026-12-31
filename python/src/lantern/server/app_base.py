@@ -51,7 +51,7 @@ from lantern.server.activity import (
     StoredActivity,
     new_activity_id,
 )
-from lantern.server.app_backups import APP_BACKUPS_MODES, AppBackupLimits, AppBackupStore
+from lantern.server.app_backups import APP_BACKUP_PARTS, APP_BACKUPS_MODES, AppBackupLimits, AppBackupStore
 from lantern.server.app_common import (
     ACCOUNT_FAMILIES,
     APP_SORTS,
@@ -192,6 +192,7 @@ class AppBase:
         app_backups: AppBackupStore | None = None,
         app_backups_mode: str = "off",
         app_backup_limits: AppBackupLimits | None = None,
+        app_backup_parts: str | None = None,
         telemetry: TelemetryStore | None = None,
         telemetry_settings: TelemetrySettings | None = None,
         ranking_titles: Mapping[str, Text] | None = None,
@@ -294,6 +295,7 @@ class AppBase:
         self._message_day = Limiter(self.message_limits.per_day, 86400.0)
         self.app_backups, self.app_backup_limits = app_backups, app_backup_limits or AppBackupLimits()
         self.app_backups_mode = app_backups_mode
+        self.app_backup_parts = app_backup_parts
         #: The telemetry of the accounts (SPEC.md § 5.10), for this server's own pages too; None without a store.
         self.telemetry = (
             TelemetryRecords(
@@ -347,6 +349,23 @@ class AppBase:
             self.maintenance.listen(self._announce_maintenance)
         self.pair_limiter = Limiter(30, 60.0)  # pairing requests per address, as the reference server
         self.attempts = Limiter(10, 600.0)  # wrong invitation codes per address
+
+    @property
+    def app_backup_parts(self) -> str | None:
+        """How the server asks what an app's backup holds (SPEC.md § 9.5): "optional", "proposed", "required", or
+        None, which takes none of it and erases what the store kept. It may be set while the server runs. Give it to
+        the constructor: a server that starts without it erases too."""
+        return self._app_backup_parts
+
+    @app_backup_parts.setter
+    def app_backup_parts(self, asked: str | None) -> None:
+        if asked is not None and asked not in APP_BACKUP_PARTS:
+            raise ValueError("app_backup_parts is None, " + ", ".join(APP_BACKUP_PARTS))
+        if asked is not None and self.app_backups is None:
+            raise ValueError("app_backup_parts needs app_backups, a store")
+        self._app_backup_parts = asked
+        if asked is None and self.app_backups is not None:
+            self.app_backups.forget_parts()
 
     @property
     def app_backups_mode(self) -> str:
@@ -977,6 +996,8 @@ class AppBase:
             limits.update(app_backup_size=self.app_backup_limits.size, app_backups_kept=self.app_backup_limits.kept)
             if self.app_backups_mode == "closed":
                 limits["app_backups_new"] = False
+            if self.app_backup_parts is not None:
+                limits["app_backup_parts"] = self.app_backup_parts
         if self.telemetry is not None and features["telemetry"]:
             limits.update(self.telemetry.limits())
             doc["telemetry"] = self.telemetry.announce()

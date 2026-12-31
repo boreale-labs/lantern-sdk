@@ -234,6 +234,7 @@ LANTERN_API bool lantern_handshake_limits_get_message_image(const lantern_handsh
 LANTERN_API bool lantern_handshake_limits_get_message_views(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backup_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_kept(const lantern_handshake_limits* value, uint64_t* out);
+LANTERN_API lantern_str lantern_handshake_limits_get_app_backup_parts(const lantern_handshake_limits* value);
 LANTERN_API bool lantern_handshake_limits_get_app_backups_new(const lantern_handshake_limits* value, bool* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_size(const lantern_handshake_limits* value, uint64_t* out);
 LANTERN_API bool lantern_handshake_limits_get_telemetry_days(const lantern_handshake_limits* value, uint64_t* out);
@@ -1035,6 +1036,9 @@ LANTERN_API bool lantern_app_backup_get_sha256(const lantern_app_backup* value, 
 LANTERN_API lantern_str lantern_app_backup_get_device(const lantern_app_backup* value);
 LANTERN_API lantern_str lantern_app_backup_get_device_id(const lantern_app_backup* value);
 LANTERN_API const lantern_app_backup_encryption* lantern_app_backup_get_encryption(const lantern_app_backup* value);
+LANTERN_API size_t lantern_app_backup_get_parts_count(const lantern_app_backup* value);
+LANTERN_API lantern_str lantern_app_backup_get_parts_at(const lantern_app_backup* value, size_t index);
+LANTERN_API lantern_str lantern_app_backup_get_app_version(const lantern_app_backup* value);
 
 /* AppBackups: GET <base>/v1/app-backups: the account's, newest first. */
 LANTERN_API size_t lantern_app_backups_get_items_count(const lantern_app_backups* value);

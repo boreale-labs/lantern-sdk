@@ -8,6 +8,7 @@ library;
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../documents.dart' show AppBackupParts;
 import '../generated/models.dart' show AppBackup;
 import 'library.dart' show LibraryFile;
 
@@ -93,6 +94,11 @@ abstract interface class AppBackupStore {
 
   /// Erases every backup of an account (SPEC.md § 5.7).
   FutureOr<void> forget(String user);
+
+  /// Erases the parts and versions kept of every backup, of every account; the
+  /// backups stay (SPEC.md § 9.5). Called when the server asks none, at its
+  /// start too; a store that may not be written to leaves them.
+  FutureOr<void> forgetParts();
 }
 
 /// The apps' own backups served: where they are kept, what the server's owner
@@ -108,11 +114,17 @@ final class AppBackupOptions {
   /// The limits.
   final AppBackupLimits limits;
 
+  /// How the server asks what a backup holds; `null`, the default, takes none
+  /// of it and erases what [store] kept.
+  /// [LanternServer.setAppBackupParts] changes it while the server runs.
+  final AppBackupParts? parts;
+
   /// Backups kept in [store].
   const AppBackupOptions(
     this.store, {
     this.mode = AppBackupsMode.off,
     this.limits = const AppBackupLimits(),
+    this.parts,
   });
 }
 
@@ -154,4 +166,17 @@ final class MemoryAppBackups implements AppBackupStore {
 
   @override
   void forget(String user) => _kept.remove(user);
+
+  @override
+  void forgetParts() {
+    for (final kept in _kept.values) {
+      for (var i = 0; i < kept.length; i++) {
+        final (StoredAppBackup(:seq, :entry), data) = kept[i];
+        final document = entry.toJson()
+          ..remove('parts')
+          ..remove('app_version');
+        kept[i] = (StoredAppBackup(seq, AppBackup.fromJson(document)), data);
+      }
+    }
+  }
 }

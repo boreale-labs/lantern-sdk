@@ -96,7 +96,7 @@ RUNS = [
      LIBRARY_ONLY + cpp.PEERS + cpp.ANONYMOUS),
     ("accounts, with a token", ["--accounts"], True, LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY + cpp.RANKINGS),
-    ("private, with a token", ["--private", "--telemetry", "view,history"], True,
+    ("private, with a token", ["--private", "--telemetry", "view,history", "--app-backup-parts", "required"], True,
      LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
      ACCOUNTS + cpp.ENCRYPTED_SAVES + cpp.APP_BACKUPS + cpp.TELEMETRY + cpp.PRIVATE),
     ("without encrypted saves, app backups nor telemetry",
