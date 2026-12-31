@@ -1231,10 +1231,6 @@ struct ServerOptions
     // It must outlive the server.
     SaveStore* saves = nullptr;
     SaveLimits save_limits;
-    // False: closed to new saves (§ 9.1): those kept are listed, given and erased, the handshake says
-    // `limits.saves_new`, and a new one is a 403 `forbidden`. Server::set_saves_new() changes it while the
-    // server runs.
-    bool saves_new = true;
 
     // The apps' own backups (§ 9.5), for the accounts with the scope `app_backups`: where they are kept, and
     // whether the server offers them, which its owner alone decides (L-9.5-1): `off` until they say so.
@@ -1245,13 +1241,16 @@ struct ServerOptions
     // How it asks what a backup holds (`limits.app_backup_parts`); `none` takes none of it, and erases what
     // the store kept when the server is made. Anything else needs `app_backups`.
     AppBackupParts app_backup_parts = AppBackupParts::none;
-    AppBackupLimits app_backup_limits;
-
+    // False: closed to new saves (§ 9.1): those kept are listed, given and erased, the handshake says
+    // `limits.saves_new`, and a new one is a 403 `forbidden`. Server::set_saves_new() changes it while the
+    // server runs.
+    bool saves_new = true;
     // What the server proposes and requires of `app_backups` and `saves` (§ 5.12): said in the handshake's
     // `asks`, and a required one is agreed to at pairing (PendingPairing::agreed_services, for the approval
     // page). A level other than `optional` needs the service's store. Server::set_service_levels() changes it
     // while the server runs.
     ServiceLevels services;
+    AppBackupLimits app_backup_limits;
 
     // The telemetry of the accounts' consoles, once their user agreed to it (§ 5.10), for the scope
     // `account`: where it is kept, and what the server's owner decides, each use they make of it above all:

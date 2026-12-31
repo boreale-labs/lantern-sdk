@@ -129,13 +129,12 @@ String asks_text(const ServerState& state)
     String out(state.allocator);
     if (state.accounts == nullptr)
         return out;
-    TelemetrySettings settings;
-    bool telemetry = false;
+    // Made only where there is telemetry, and never assigned to (GCC 15 warns on the assignment)
+    std::optional<TelemetrySettings> settings;
     if (state.telemetry != nullptr)
-    {
-        settings  = telemetry_now(state);
-        telemetry = !settings.uses.empty() && (!settings.required.empty() || !settings.proposed.empty());
-    }
+        settings.emplace(telemetry_now(state));
+    const bool telemetry
+        = settings && !settings->uses.empty() && (!settings->required.empty() || !settings->proposed.empty());
     const ServicesAsked services = services_asked(state);
     const bool named             = !services.required.empty() || !services.proposed.empty();
     if (!telemetry && !named)
@@ -143,7 +142,7 @@ String asks_text(const ServerState& state)
     json::Writer w(out);
     w.begin_object();
     if (telemetry)
-        write_telemetry_asks(w, state, settings);
+        write_telemetry_asks(w, state, *settings);
     if (named)
     {
         w.key("services");
