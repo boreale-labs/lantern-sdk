@@ -55,7 +55,7 @@ type AccountAdmin interface {
 	// CreateUser makes an account; ErrAccountExists for a name that is taken.
 	CreateUser(ctx context.Context, u User) error
 	// UpdateUser changes an account's state (when not empty) and scopes (when not nil); a nil account for an
-	// unknown name.
+	// unknown name. A state given erases why it was suspended (SPEC.md § 5.11; see SuspensionKeeper).
 	UpdateUser(ctx context.Context, name, state string, scopes []string) (*User, error)
 	// DeleteUser deletes an account, its devices and its invitations at once (SPEC.md § 5.7, L-5.7-7); false
 	// for an unknown name, ErrAccountKept for one the store will not delete.
@@ -89,6 +89,10 @@ func (m *MemoryAccounts) CreateUser(_ context.Context, u User) error {
 		return errors.New("lantern: an account is active or frozen")
 	}
 	u.Scopes = OrderedScopes(u.Scopes)
+	if u.State != "frozen" {
+		u.Suspension = nil
+	}
+	u.Suspension = cloneSuspension(u.Suspension)
 	if u.Created.IsZero() {
 		u.Created = m.now().UTC()
 	}
@@ -102,7 +106,7 @@ func (m *MemoryAccounts) Users(context.Context) ([]User, error) {
 	defer m.mu.RUnlock()
 	out := make([]User, 0, len(m.users))
 	for _, u := range m.users {
-		u.Scopes = slices.Clone(u.Scopes)
+		u.Scopes, u.Suspension = slices.Clone(u.Scopes), cloneSuspension(u.Suspension)
 		out = append(out, u)
 	}
 	slices.SortFunc(out, func(a, b User) int { return strings.Compare(a.Name, b.Name) })
@@ -121,13 +125,13 @@ func (m *MemoryAccounts) UpdateUser(_ context.Context, name, state string, scope
 		return nil, nil
 	}
 	if state != "" {
-		u.State = state
+		u.State, u.Suspension = state, nil // whatever it was is replaced, and erased once lifted (L-5.11-13)
 	}
 	if scopes != nil {
 		u.Scopes = OrderedScopes(scopes)
 	}
 	m.users[name] = u
-	u.Scopes = slices.Clone(u.Scopes)
+	u.Scopes, u.Suspension = slices.Clone(u.Scopes), cloneSuspension(u.Suspension)
 	return &u, nil
 }
 

@@ -839,10 +839,11 @@ func again[T any](t *testing.T, record T) {
 func TestStoredRecordsAreMadeAgain(t *testing.T) {
 	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	later, app := at.Add(time.Hour), &lantern.ClientApp{Name: "Paper Shelf", Version: "2.1.0"}
-	again(t, server.User{Name: "lea", Scopes: everyday, State: "active", Created: at, RatingCap: strict(12)})
+	again(t, server.User{Name: "lea", Scopes: everyday, State: "active", Created: at, RatingCap: strict(12),
+		Suspension: &server.Suspension{Reason: "Later.", Language: "en", Until: later, NoMessages: true}})
 	again(t, server.Device{ID: server.NewDeviceID(), TokenHash: server.TokenHash("et_lea"), User: "lea", Name: "console", Scopes: everyday,
 		Created: at, Key: []byte(strings.Repeat("k", 32)), RatingCap: strict(7), Expires: later, Suspended: true, Invitation: "i_1",
-		LastUsed: at, App: app})
+		LastUsed: at, App: app, Suspension: &server.Suspension{Reason: "Later."}})
 	again(t, server.Invitation{ID: "i_1", Code: server.NewCode(16), User: "lea", Scopes: everyday, Expires: later, Devices: 2, Used: 1,
 		RatingCap: strict(7), Note: "for Noor", Created: at})
 	again(t, server.StoredRequest{ID: "r_1", User: "lea", Platform: "switch", TitleID: lumen, Name: "Lumen", Status: "declined",

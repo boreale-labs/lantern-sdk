@@ -68,17 +68,21 @@ CREATE TABLE IF NOT EXISTS holds (
     created TEXT NOT NULL
 )`
 
-// accountsLater is what a file of another library may lack: the first two in one of schema 1, the last in one of
-// schema 2 from before 0.6.0. It goes when no such file is left to open, as in the Python library.
+// accountsLater is what a file may lack: the first two in one of schema 1, `app` in one of schema 2 from before 0.6.0,
+// the rest (SPEC.md § 5.11) in one of any library of before them. Columns are added at an open, without a new schema:
+// whoever does not know one reads the rest as before. The new files are made with them too, as the Python library's.
 var accountsLater = []struct{ table, column, definition string }{
 	{"users", "rating_cap", "TEXT"},
 	{"devices", "suspended", "INTEGER NOT NULL DEFAULT 0"},
 	{"devices", "app", "TEXT"},
+	{"users", "suspension", "TEXT"},
+	{"devices", "suspension", "TEXT"},
+	{"holds", "until", "TEXT"},
 }
 
 const (
-	userColumns       = "name, scopes, state, created, rating_cap"
-	deviceColumns     = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app"
+	userColumns       = "name, scopes, state, created, rating_cap, suspension"
+	deviceColumns     = "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app, suspension"
 	invitationColumns = "id, code, user, scopes, expires, devices, used, rating_cap, note, created"
 )
 
@@ -90,7 +94,7 @@ var (
 
 // Accounts are the accounts of a server, their devices and their invitations in a SQLite file, safe from several
 // goroutines and processes: give it to server.Options.Accounts. It is also the server.AccountAdmin, the
-// server.DeviceKeeper and the server.HoldKeeper, as server.MemoryAccounts is.
+// server.DeviceKeeper, the server.HoldKeeper and the server.SuspensionKeeper, as server.MemoryAccounts is.
 //
 // Of a token, its hash alone is kept. An invitation's code is kept as it was shown, for the administration shows it
 // again: hence a file for its owner's eyes only. Times are kept to the second.
@@ -101,6 +105,8 @@ var (
 	_ server.AccountAdmin = (*Accounts)(nil)
 	_ server.DeviceKeeper = (*Accounts)(nil)
 	_ server.HoldKeeper   = (*Accounts)(nil)
+
+	_ server.SuspensionKeeper = (*Accounts)(nil)
 )
 
 // OpenAccounts opens the file at path, made when it is not there. It fails for a link, and for a file of a newer
@@ -115,7 +121,11 @@ func OpenAccounts(path string) (*Accounts, error) {
 		_, err := tx.Exec(accountsHolds)
 		return err
 	}
-	if err := errors.Join(addAccountsLater(f), f.write(holds)); err != nil {
+	err = f.write(holds) // before the columns it may lack
+	if err == nil {
+		err = addAccountsLater(f)
+	}
+	if err != nil {
 		return nil, errors.Join(err, f.db.Close())
 	}
 	return &Accounts{f}, nil
@@ -170,6 +180,40 @@ func read[T any](s sql.NullString) (*T, error) {
 	return doc, json.Unmarshal([]byte(s.String), doc)
 }
 
+// suspension is a suspension as the files keep it, the same in every library: what is not said is left out, and
+// `messages` is there only when false.
+type suspension struct {
+	Reason   string `json:"reason,omitempty"`
+	Language string `json:"language,omitempty"`
+	Until    string `json:"until,omitempty"`
+	Messages *bool  `json:"messages,omitempty"`
+}
+
+// suspensionText is NULL when there is none.
+func suspensionText(s *server.Suspension) (sql.NullString, error) {
+	if s == nil {
+		return sql.NullString{}, nil
+	}
+	kept := suspension{Reason: s.Reason, Language: s.Language}
+	if !s.Until.IsZero() {
+		kept.Until = stamp(s.Until)
+	}
+	if s.NoMessages {
+		kept.Messages = new(bool)
+	}
+	return document(&kept)
+}
+
+func readSuspension(s sql.NullString) (*server.Suspension, error) {
+	kept, err := read[suspension](s)
+	if kept == nil || err != nil {
+		return nil, err
+	}
+	until, err := moment(text(kept.Until))
+	return &server.Suspension{Reason: kept.Reason, Language: kept.Language, Until: until,
+		NoMessages: kept.Messages != nil && !*kept.Messages}, err
+}
+
 // scopesText is a list of scopes as the files keep it.
 func scopesText(scopes []string) (string, error) {
 	raw, err := json.Marshal(slices.Concat([]string{}, scopes)) // never null
@@ -193,32 +237,34 @@ func second(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 
 func readUser(rows *sql.Rows) (u server.User, err error) {
 	var scopes string
-	var created, ratingCap sql.NullString
-	if err := rows.Scan(&u.Name, &scopes, &u.State, &created, &ratingCap); err != nil {
+	var created, ratingCap, why sql.NullString
+	if err := rows.Scan(&u.Name, &scopes, &u.State, &created, &ratingCap, &why); err != nil {
 		return u, err
 	}
-	var errs [3]error
+	var errs [4]error
 	u.Scopes, errs[0] = scopesOf(scopes)
 	u.Created, errs[1] = moment(created)
 	u.RatingCap, errs[2] = read[lantern.RatingCap](ratingCap)
+	u.Suspension, errs[3] = readSuspension(why)
 	return u, errors.Join(errs[:]...)
 }
 
 func readDevice(rows *sql.Rows) (d server.Device, err error) {
 	var scopes string
-	var created, ratingCap, invitation, expires, lastUsed, app sql.NullString
+	var created, ratingCap, invitation, expires, lastUsed, app, why sql.NullString
 	if err := rows.Scan(&d.ID, &d.TokenHash, &d.User, &d.Name, &scopes, &created, &d.Key, &ratingCap, &invitation, &expires,
-		&lastUsed, &d.Suspended, &app); err != nil {
+		&lastUsed, &d.Suspended, &app, &why); err != nil {
 		return d, err
 	}
 	d.Invitation = invitation.String
-	var errs [6]error
+	var errs [7]error
 	d.Scopes, errs[0] = scopesOf(scopes)
 	d.Created, errs[1] = moment(created)
 	d.RatingCap, errs[2] = read[lantern.RatingCap](ratingCap)
 	d.Expires, errs[3] = moment(expires)
 	d.LastUsed, errs[4] = moment(lastUsed)
 	d.App, errs[5] = read[lantern.ClientApp](app)
+	d.Suspension, errs[6] = readSuspension(why)
 	return d, errors.Join(errs[:]...)
 }
 
@@ -285,13 +331,17 @@ func (a *Accounts) CreateUser(_ context.Context, u server.User) error {
 	if u.Created.IsZero() {
 		u.Created = time.Now()
 	}
+	if u.State != "frozen" {
+		u.Suspension = nil
+	}
 	scopes, err1 := scopesText(server.OrderedScopes(u.Scopes))
 	ratingCap, err2 := document(u.RatingCap)
-	if err := errors.Join(err1, err2); err != nil {
+	why, err3 := suspensionText(u.Suspension)
+	if err := errors.Join(err1, err2, err3); err != nil {
 		return err
 	}
-	made, err := a.file.changed("INSERT INTO users ("+userColumns+") VALUES (?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING",
-		u.Name, scopes, u.State, stamp(u.Created), ratingCap)
+	made, err := a.file.changed("INSERT INTO users ("+userColumns+") VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (name) DO NOTHING",
+		u.Name, scopes, u.State, stamp(u.Created), ratingCap, why)
 	if err == nil && !made {
 		return server.ErrAccountExists
 	}
@@ -307,8 +357,11 @@ func (a *Accounts) UpdateUser(_ context.Context, name, state string, scopes []st
 		if u, err = userOf(tx, name); u == nil || err != nil {
 			return err
 		}
-		if state != "" {
-			u.State = state
+		if state != "" { // why it was suspended is replaced, and erased once lifted (L-5.11-13)
+			u.State, u.Suspension = state, nil
+			if _, err := tx.Exec("UPDATE users SET suspension = NULL WHERE name = ?", name); err != nil {
+				return err
+			}
 		}
 		if scopes != nil {
 			u.Scopes = server.OrderedScopes(scopes)
@@ -337,6 +390,23 @@ func (a *Accounts) UpdateUser(_ context.Context, name, state string, scopes []st
 		return nil, err
 	}
 	return u, nil
+}
+
+// SetSuspension implements server.SuspensionKeeper.
+func (a *Accounts) SetSuspension(_ context.Context, name string, why *server.Suspension) (found bool, err error) {
+	kept, err := suspensionText(why)
+	if err != nil {
+		return false, err
+	}
+	err = a.file.write(func(tx *sql.Tx) error {
+		u, err := userOf(tx, name)
+		if found = u != nil; !found || u.State != "frozen" {
+			return err
+		}
+		_, err = tx.Exec("UPDATE users SET suspension = ? WHERE name = ?", kept, name)
+		return err
+	})
+	return found, err
 }
 
 // SetRatingCap gives an account the most it may see of what is rated (SPEC.md § 5.6), or lifts it with nil; false for an
@@ -397,7 +467,7 @@ func (a *Accounts) AddToken(token, user, device string, scopes []string, opts se
 		} else if u == nil {
 			return errNoAccount
 		}
-		_, err := tx.Exec("INSERT INTO devices ("+deviceColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)", d.ID, d.TokenHash,
+		_, err := tx.Exec("INSERT INTO devices ("+deviceColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL)", d.ID, d.TokenHash,
 			d.User, d.Name, held, stamp(d.Created), d.Key, ratingCap, text(d.Invitation), optional(d.Expires), app)
 		return err
 	})
@@ -436,9 +506,19 @@ func (a *Accounts) UpdateDevice(_ context.Context, deviceID, name string, app *l
 }
 
 // SetSuspended holds a device back, or lifts that: it stays paired, and is answered as a frozen account's would be. False
-// for an unknown one.
+// for an unknown one. Why it was suspended is erased either way: SuspendDevice says why.
 func (a *Accounts) SetSuspended(_ context.Context, deviceID string, suspended bool) (bool, error) {
-	return a.file.changed("UPDATE devices SET suspended = ? WHERE id = ?", suspended, deviceID)
+	return a.file.changed("UPDATE devices SET suspended = ?, suspension = NULL WHERE id = ?", suspended, deviceID)
+}
+
+// SuspendDevice holds a device back and says why (SPEC.md § 5.11), nothing with nil; SetSuspended lifts it. False for an
+// unknown one.
+func (a *Accounts) SuspendDevice(_ context.Context, deviceID string, why *server.Suspension) (bool, error) {
+	kept, err := suspensionText(why)
+	if err != nil {
+		return false, err
+	}
+	return a.file.changed("UPDATE devices SET suspended = 1, suspension = ? WHERE id = ?", kept, deviceID)
 }
 
 // Used implements server.DeviceKeeper.
@@ -456,22 +536,28 @@ func (a *Accounts) Hold(_ context.Context, device server.Device) error {
 	if len(device.Key) == 0 {
 		return nil
 	}
-	return a.file.exec("INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES (?, ?, ?, ?, ?)",
-		device.ID, device.User, device.Name, device.Key, stamp(time.Now()))
+	var until time.Time
+	if device.Suspension != nil {
+		until = device.Suspension.Until
+	}
+	return a.file.exec("INSERT OR REPLACE INTO holds (id, user, device, key, created, until) VALUES (?, ?, ?, ?, ?, ?)",
+		device.ID, device.User, device.Name, device.Key, stamp(time.Now()), optional(until))
 }
 
 func readHold(rows *sql.Rows) (h server.Hold, err error) {
-	var created sql.NullString
-	if err := rows.Scan(&h.ID, &h.User, &h.Name, &h.Key, &created); err != nil {
+	var created, until sql.NullString
+	if err := rows.Scan(&h.ID, &h.User, &h.Name, &h.Key, &created, &until); err != nil {
 		return h, err
 	}
-	h.Created, err = moment(created)
-	return h, err
+	var errs [2]error
+	h.Created, errs[0] = moment(created)
+	h.Until, errs[1] = moment(until)
+	return h, errors.Join(errs[:]...)
 }
 
 // Holds implements server.HoldKeeper.
 func (a *Accounts) Holds(context.Context) ([]server.Hold, error) {
-	return all(a.file.db, readHold, "SELECT id, user, device, key, created FROM holds ORDER BY created, id")
+	return all(a.file.db, readHold, "SELECT id, user, device, key, created, until FROM holds ORDER BY created, id")
 }
 
 // ReleaseHold implements server.HoldKeeper.
@@ -481,10 +567,13 @@ func (a *Accounts) ReleaseHold(_ context.Context, id string) (bool, error) {
 
 // KeySuspended implements server.HoldKeeper.
 func (a *Accounts) KeySuspended(_ context.Context, key []byte) (bool, error) {
-	var found bool
-	err := a.file.db.QueryRow("SELECT EXISTS (SELECT 1 FROM holds WHERE key = ?1) OR "+
-		"EXISTS (SELECT 1 FROM devices WHERE key = ?1 AND suspended <> 0)", key).Scan(&found)
-	return found, err
+	now := time.Now()
+	held, err := all(a.file.db, readHold, "SELECT id, user, device, key, created, until FROM holds WHERE key = ?", key)
+	if err != nil || slices.ContainsFunc(held, func(h server.Hold) bool { return h.Until.IsZero() || h.Until.After(now) }) {
+		return err == nil, err
+	}
+	devices, err := all(a.file.db, readDevice, "SELECT "+deviceColumns+" FROM devices WHERE key = ? AND suspended <> 0", key)
+	return slices.ContainsFunc(devices, func(d server.Device) bool { return d.Frozen(now) }), err
 }
 
 // CreateInvitation implements server.AccountAdmin.

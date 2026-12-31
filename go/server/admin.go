@@ -5,9 +5,12 @@ package server
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -119,15 +122,16 @@ func (s *Server) userDoc(r *http.Request, u User) (lantern.AdminUser, error) {
 		return lantern.AdminUser{}, err
 	}
 	count := int64(len(devices))
-	state := u.State
-	if state != "frozen" {
-		state = "active"
+	state, why := "active", (*lantern.Suspension)(nil)
+	if u.Frozen(s.now()) {
+		state, why = "frozen", u.Suspension.wire("account")
+		why.Extra = map[string]json.RawMessage{"messages": json.RawMessage(strconv.FormatBool(u.Suspension == nil || !u.Suspension.NoMessages))}
 	}
 	scopes := u.Scopes
 	if scopes == nil {
 		scopes = []string{}
 	}
-	return lantern.AdminUser{Name: u.Name, State: state, Scopes: scopes, Devices: &count, Created: timePtr(u.Created)}, nil
+	return lantern.AdminUser{Name: u.Name, State: state, Scopes: scopes, Devices: &count, Suspension: why, Created: timePtr(u.Created)}, nil
 }
 
 func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) *Problem {
@@ -219,9 +223,21 @@ func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) *Proble
 	if r.Method == http.MethodDelete {
 		return s.deleteUser(w, r, name)
 	}
-	doc, p := adminDocument[lantern.AdminUserUpdate](r, "A change is {schema, state?, scopes?}.")
+	raw, p := document(r)
 	if p != nil {
 		return p
+	}
+	canonical, err := lantern.Canonical(raw)
+	// The suspension is checked as it was said, member by member: the rest of the change is read without it
+	said, suspends := raw["suspension"]
+	if suspends {
+		rest := maps.Clone(raw)
+		delete(rest, "suspension")
+		canonical, err = lantern.Canonical(rest)
+	}
+	var doc lantern.AdminUserUpdate
+	if err != nil || doc.UnmarshalJSON(canonical) != nil {
+		return badRequest("A change is {schema, state?, scopes?, suspension?}.")
 	}
 	if doc.State == nil && doc.Scopes == nil {
 		return badRequest("Give state (active or frozen), scopes, or both.")
@@ -238,12 +254,33 @@ func (s *Server) handleAdminUser(w http.ResponseWriter, r *http.Request) *Proble
 			return p
 		}
 	}
+	var suspension *Suspension
+	keeper, keeps := s.accounts.(SuspensionKeeper)
+	if suspends {
+		if state != "frozen" {
+			return badRequest("suspension comes with state: frozen (SPEC.md § 5.11).")
+		}
+		if suspension, p = suspensionGiven(said, s.now()); p != nil {
+			return p
+		}
+		if !keeps && *suspension != (Suspension{}) { // said, rather than a reason or an end that would be lost
+			return badRequest("This server's accounts keep no suspension: freeze without one.")
+		}
+	}
 	user, err := s.admin().UpdateUser(r.Context(), name, state, scopes)
 	if err != nil {
 		return s.fail(r, err)
 	}
 	if user == nil {
 		return NotFound("No such account.")
+	}
+	if suspension != nil && keeps {
+		if _, err := keeper.SetSuspension(r.Context(), name, suspension); err != nil {
+			return s.fail(r, err)
+		}
+		if user, err = s.accounts.User(r.Context(), name); err != nil || user == nil {
+			return s.fail(r, err)
+		}
 	}
 	s.wakeStreams() // a frozen account's streams end (L-18.1-8)
 	out, err := s.userDoc(r, *user)

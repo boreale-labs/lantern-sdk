@@ -26,6 +26,10 @@ type caller struct {
 	key      []byte
 	cap      *lantern.RatingCap
 	paired   time.Time // when its device paired: it is held to what the server requires by it (SPEC.md § 5.10)
+	// suspension is why, for a frozen caller, as the handshake gives it (SPEC.md § 5.11); noMessages closes the
+	// messages, open otherwise.
+	suspension *lantern.Suspension
+	noMessages bool
 }
 
 // setupAccounts reads the options of tokens, pairing and signatures.
@@ -229,8 +233,12 @@ func (s *Server) account(r *http.Request) (*caller, *Problem) {
 	}
 	c := &caller{state: "active", name: user.Name, device: device.Name, deviceID: device.ID, key: device.Key, cap: lantern.StricterCap(device.RatingCap, user.RatingCap),
 		paired: device.Created}
-	if user.State == "frozen" || device.Suspended {
-		c.state = "frozen"
+	now := s.now()
+	switch {
+	case user.Frozen(now): // the account's wins over the device's
+		c.suspend("account", user.Suspension)
+	case device.Frozen(now):
+		c.suspend("device", device.Suspension)
 	}
 	for _, scope := range device.Scopes { // a token never holds a scope its account does not
 		if slices.Contains(user.Scopes, scope) {
@@ -239,6 +247,31 @@ func (s *Server) account(r *http.Request) (*caller, *Problem) {
 	}
 	c.scopes = OrderedScopes(c.scopes)
 	return c, nil
+}
+
+func (c *caller) suspend(of string, why *Suspension) {
+	c.state, c.suspension, c.noMessages = "frozen", why.wire(of), why != nil && why.NoMessages
+}
+
+// keptOpen is whether a suspended access keeps the family: its own messages, unless they were closed (L-5.11-8), and
+// nothing else (L-5.11-9).
+func (c *caller) keptOpen(family string) bool {
+	return (family == "messages" || family == "messages.image") && !c.noMessages && slices.Contains(c.scopes, "messages")
+}
+
+// frozenProblem is what a suspended access is answered: the reason, when one was written (L-5.11-7).
+func frozenProblem(c *caller) *Problem {
+	p := NewProblem(403, "account_frozen", "This account may do nothing for now.")
+	p.Title = "Account frozen"
+	if said := c.suspension; said != nil && said.Reason != nil {
+		p.Detail = *said.Reason
+		if said.Language != nil {
+			p.Language = *said.Language
+		} else {
+			p.noLanguage = true // somebody's words, in a language nobody said
+		}
+	}
+	return p
 }
 
 // checkSignature checks the signature of a request whose token is bound to a key (L-5.4-3), or
@@ -272,10 +305,8 @@ func (s *Server) allow(c *caller, family string) *Problem {
 	if family == "sign_out" { // whatever the token's scopes, and a frozen account's device too (L-5.8-7)
 		return nil
 	}
-	if c.state == "frozen" {
-		p := NewProblem(403, "account_frozen", "This account may do nothing for now.")
-		p.Title = "Account frozen"
-		return p
+	if c.state == "frozen" && !c.keptOpen(family) {
+		return frozenProblem(c)
 	}
 	if !s.mayUse(c, family) {
 		if family == "events" {
@@ -398,7 +429,8 @@ func (s *Server) features(c *caller) map[string]int64 {
 
 // accountDoc is the handshake's `account` (SPEC.md § 4.2).
 func (s *Server) accountDoc(c *caller) lantern.Account {
-	doc := lantern.Account{State: c.state, Scopes: c.scopes, RatingCap: c.cap}
+	// the suspension is given to whom it suspends alone (L-5.11-1)
+	doc := lantern.Account{State: c.state, Scopes: c.scopes, RatingCap: c.cap, Suspension: c.suspension}
 	if doc.Scopes == nil {
 		doc.Scopes = []string{}
 	}

@@ -551,7 +551,8 @@ func (v messageView) subject(of Subject) *lantern.MessageSubject {
 	if v.c.cap != nil && (hidden || name == "") {
 		return nil
 	}
-	if name != "" && slices.Contains(v.c.scopes, "library") {
+	// A suspended access reads its messages as one without the scope library (L-5.11-10).
+	if name != "" && v.c.state != "frozen" && slices.Contains(v.c.scopes, "library") {
 		doc.Name = &name
 	}
 	return doc

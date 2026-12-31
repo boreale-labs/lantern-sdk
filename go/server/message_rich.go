@@ -325,6 +325,9 @@ func (v messageView) addParts(doc *lantern.Message, m StoredMessage) {
 		}
 	}
 	for _, kept := range m.Actions {
+		if v.c.state == "frozen" && kept.Kind != "answer" && kept.Kind != "link" { // L-5.11-10
+			continue
+		}
 		if slices.Contains(v.parts.Actions, kept.Kind) {
 			if action, ok := v.action(kept, m.ID); ok {
 				doc.Actions = append(doc.Actions, action)
@@ -423,7 +426,7 @@ func (s *Server) handleMessageImage(w http.ResponseWriter, r *http.Request) *Pro
 func (s *Server) messageImage(ctx context.Context, c *caller, sha256 string) (*StoredImage, []byte, error) {
 	s.messagesMu.Lock()
 	defer s.messagesMu.Unlock()
-	if !slices.Contains(c.scopes, "admin") {
+	if c.state == "frozen" || !slices.Contains(c.scopes, "admin") { // a suspended admin sees their own alone (L-5.11-9)
 		mine, err := s.messagesOfLocked(ctx, c.name)
 		if err != nil || !slices.ContainsFunc(mine, func(m StoredMessage) bool { return m.Image == sha256 }) {
 			return nil, nil, err

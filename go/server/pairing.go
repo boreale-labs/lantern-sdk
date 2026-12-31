@@ -321,7 +321,7 @@ func (d *PairingDesk) approve(ctx context.Context, find func() *entry, user stri
 		return nil, ErrNoPairing
 	}
 	if e.key != nil {
-		suspended, err := keySuspended(ctx, d.accounts, e.key)
+		suspended, err := keySuspended(ctx, d.accounts, e.key, d.now())
 		if err != nil {
 			return nil, err
 		}
@@ -654,7 +654,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 		agreed = common(s.telemetry.Settings().Required, req.Agreed)
 	}
 	if req.Invitation != nil && key != nil { // before the invitation is spent (L-5.11-11)
-		suspended, err := keySuspended(r.Context(), s.accounts, key)
+		suspended, err := keySuspended(r.Context(), s.accounts, key, s.now())
 		if err != nil {
 			return s.fail(r, err)
 		}

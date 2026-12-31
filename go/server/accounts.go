@@ -93,6 +93,8 @@ type User struct {
 	State     string
 	Created   time.Time
 	RatingCap *lantern.RatingCap
+	// Suspension is why, with the State `frozen` (SPEC.md § 5.11).
+	Suspension *Suspension
 }
 
 // Device is a paired device and its token (SPEC.md § 5.1), as kept: the token's hash, never the token.
@@ -111,6 +113,8 @@ type Device struct {
 	Expires time.Time
 	// Suspended holds the device back: it stays paired and is answered as a frozen account.
 	Suspended bool
+	// Suspension is why, with Suspended (SPEC.md § 5.11).
+	Suspension *Suspension
 	// Invitation is the id of the invitation the device paired with (SPEC.md § 5.5); empty when it did not.
 	Invitation string
 	// LastUsed is when a request last came with its token, to the minute (SPEC.md § 5.8, L-5.8-4); the zero time
@@ -181,6 +185,8 @@ type Hold struct {
 	Name    string
 	Key     []byte
 	Created time.Time
+	// Until is when the suspension it keeps ends by itself; the zero time is when it is released (SPEC.md § 5.11).
+	Until time.Time
 }
 
 // HoldKeeper is what an Accounts also implements so that a suspended device that signs out is still recognised when
@@ -193,17 +199,18 @@ type HoldKeeper interface {
 	Holds(ctx context.Context) ([]Hold, error)
 	// ReleaseHold lifts a hold; false when there is none.
 	ReleaseHold(ctx context.Context, id string) (bool, error)
-	// KeySuspended reports whether key is held, or is that of a suspended device, its token expired or not.
+	// KeySuspended reports whether key is held, or is that of a suspended device, its token expired or not; neither
+	// once the suspension's `until` has passed.
 	KeySuspended(ctx context.Context, key []byte) (bool, error)
 }
 
 // keySuspended is HoldKeeper.KeySuspended; a store without it answers from its live devices alone.
-func keySuspended(ctx context.Context, accounts Accounts, key []byte) (bool, error) {
+func keySuspended(ctx context.Context, accounts Accounts, key []byte, now time.Time) (bool, error) {
 	if keeper, ok := accounts.(HoldKeeper); ok {
 		return keeper.KeySuspended(ctx, key)
 	}
 	devices, err := accounts.Devices(ctx, "")
-	return slices.ContainsFunc(devices, func(d Device) bool { return d.Suspended && bytes.Equal(d.Key, key) }), err
+	return slices.ContainsFunc(devices, func(d Device) bool { return d.Frozen(now) && bytes.Equal(d.Key, key) }), err
 }
 
 // MemoryAccounts is an Accounts held in memory: for tests, demos, and as a reference to read.
@@ -246,6 +253,10 @@ func (m *MemoryAccounts) AddUser(u User) error {
 		return errors.New("lantern: an account is active or frozen")
 	}
 	u.Scopes = OrderedScopes(u.Scopes)
+	if u.State != "frozen" {
+		u.Suspension = nil
+	}
+	u.Suspension = cloneSuspension(u.Suspension)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if u.Created.IsZero() {
@@ -266,7 +277,7 @@ func (m *MemoryAccounts) SetState(name, state string) error {
 	if !ok {
 		return errors.New("lantern: no such account")
 	}
-	u.State = state
+	u.State, u.Suspension = state, nil
 	m.users[name] = u
 	return nil
 }
@@ -279,7 +290,7 @@ func (m *MemoryAccounts) User(_ context.Context, name string) (*User, error) {
 	if !ok {
 		return nil, nil
 	}
-	u.Scopes = slices.Clone(u.Scopes)
+	u.Scopes, u.Suspension = slices.Clone(u.Scopes), cloneSuspension(u.Suspension)
 	return &u, nil
 }
 
@@ -292,7 +303,7 @@ func (m *MemoryAccounts) DeviceOf(_ context.Context, token string) (*Device, err
 	if !ok || !d.Live(m.now()) {
 		return nil, nil
 	}
-	d.Scopes = slices.Clone(d.Scopes)
+	d.Scopes, d.Suspension = slices.Clone(d.Scopes), cloneSuspension(d.Suspension)
 	return &d, nil
 }
 
@@ -336,6 +347,7 @@ func (m *MemoryAccounts) Devices(_ context.Context, user string) ([]Device, erro
 	var out []Device
 	for _, d := range m.devices {
 		if d.Live(m.now()) && (user == "" || d.User == user) {
+			d.Suspension = cloneSuspension(d.Suspension)
 			out = append(out, d)
 		}
 	}
@@ -364,7 +376,7 @@ func (m *MemoryAccounts) UpdateDevice(_ context.Context, deviceID, name string, 
 				d.App = app
 			}
 			m.devices[h] = d
-			d.Scopes = slices.Clone(d.Scopes)
+			d.Scopes, d.Suspension = slices.Clone(d.Scopes), cloneSuspension(d.Suspension)
 			return &d, nil
 		}
 	}
@@ -372,18 +384,40 @@ func (m *MemoryAccounts) UpdateDevice(_ context.Context, deviceID, name string, 
 }
 
 // SetSuspended holds a device back, or lifts that: it stays paired, and is answered as a frozen account's would be.
-// False for an unknown one.
+// False for an unknown one. Why it was suspended is erased either way: SuspendDevice says why.
 func (m *MemoryAccounts) SetSuspended(_ context.Context, deviceID string, suspended bool) (bool, error) {
+	return m.suspendDevice(deviceID, suspended, nil), nil
+}
+
+// SuspendDevice holds a device back and says why (SPEC.md § 5.11), nothing with nil; SetSuspended lifts it. False for an
+// unknown one.
+func (m *MemoryAccounts) SuspendDevice(_ context.Context, deviceID string, suspension *Suspension) (bool, error) {
+	return m.suspendDevice(deviceID, true, suspension), nil
+}
+
+func (m *MemoryAccounts) suspendDevice(deviceID string, suspended bool, suspension *Suspension) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for h, d := range m.devices {
 		if d.ID == deviceID {
-			d.Suspended = suspended
+			d.Suspended, d.Suspension = suspended, cloneSuspension(suspension)
 			m.devices[h] = d
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
+}
+
+// SetSuspension implements SuspensionKeeper.
+func (m *MemoryAccounts) SetSuspension(_ context.Context, name string, suspension *Suspension) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[name]
+	if ok && u.State == "frozen" {
+		u.Suspension = cloneSuspension(suspension)
+		m.users[name] = u
+	}
+	return ok, nil
 }
 
 // Hold implements HoldKeeper.
@@ -393,8 +427,11 @@ func (m *MemoryAccounts) Hold(_ context.Context, device Device) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.holds[device.ID] = Hold{ID: device.ID, User: device.User, Name: device.Name, Key: slices.Clone(device.Key),
-		Created: m.now().UTC()}
+	held := Hold{ID: device.ID, User: device.User, Name: device.Name, Key: slices.Clone(device.Key), Created: m.now().UTC()}
+	if device.Suspension != nil {
+		held.Until = device.Suspension.Until
+	}
+	m.holds[device.ID] = held
 	return nil
 }
 
@@ -429,13 +466,14 @@ func (m *MemoryAccounts) ReleaseHold(_ context.Context, id string) (bool, error)
 func (m *MemoryAccounts) KeySuspended(_ context.Context, key []byte) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	now := m.now()
 	for _, h := range m.holds {
-		if bytes.Equal(h.Key, key) {
+		if bytes.Equal(h.Key, key) && (h.Until.IsZero() || h.Until.After(now)) {
 			return true, nil
 		}
 	}
 	for _, d := range m.devices {
-		if d.Suspended && bytes.Equal(d.Key, key) {
+		if d.Frozen(now) && bytes.Equal(d.Key, key) {
 			return true, nil
 		}
 	}

@@ -449,7 +449,7 @@ func (s *Server) rightsNow(r *http.Request, devices map[string]bool) (*rights, e
 	}
 	users := map[string]*User{}
 	for _, d := range all {
-		if !devices[d.ID] || !d.Bound() || !d.Live(s.now()) || d.Suspended {
+		if !devices[d.ID] || !d.Bound() || !d.Live(s.now()) || d.Frozen(s.now()) {
 			continue
 		}
 		user, known := users[d.User]
@@ -459,7 +459,7 @@ func (s *Server) rightsNow(r *http.Request, devices map[string]bool) (*rights, e
 			}
 			users[d.User] = user
 		}
-		if user == nil || user.State == "frozen" || !slices.Contains(d.Scopes, "library") || !slices.Contains(user.Scopes, "library") {
+		if user == nil || user.Frozen(s.now()) || !slices.Contains(d.Scopes, "library") || !slices.Contains(user.Scopes, "library") {
 			continue
 		}
 		cap := lantern.StricterCap(d.RatingCap, user.RatingCap)
