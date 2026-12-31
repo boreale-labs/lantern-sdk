@@ -61,18 +61,24 @@ CREATE TABLE IF NOT EXISTS holds (
 ''';
 
 /// What a file of another library may lack: the first two in one of schema 1,
-/// the last in one of schema 2 from before 0.6.0. It goes when no such file is
-/// left to open, as in the Python library.
+/// the third in one of schema 2 from before 0.6.0, the last three in one of
+/// before suspensions said why. Each goes when no such file is left to open,
+/// as in the Python library.
 const List<(String, String, String)> _later = [
   ('users', 'rating_cap', 'TEXT'),
   ('devices', 'suspended', 'INTEGER NOT NULL DEFAULT 0'),
   ('devices', 'app', 'TEXT'),
+  // Why an access is suspended (SPEC.md § 5.11), and until when its key is
+  // held: whoever does not know them reads the rest as before
+  ('users', 'suspension', 'TEXT'),
+  ('devices', 'suspension', 'TEXT'),
+  ('holds', 'until', 'TEXT'),
 ];
 
-const String _user = 'name, scopes, state, created, rating_cap';
+const String _user = 'name, scopes, state, created, rating_cap, suspension';
 const String _device =
     'id, token_hash, user, device, scopes, created, key, rating_cap, '
-    'invitation, expires, last_used, suspended, app';
+    'invitation, expires, last_used, suspended, app, suspension';
 const String _invitation =
     'id, code, user, scopes, expires, devices, used, rating_cap, note, created';
 
@@ -95,12 +101,46 @@ String? _appText(ClientApp? app) => app == null ? null : jsonEncode(app);
 
 String? _timeText(int? unix) => unix == null ? null : writeTime(unix);
 
+/// A suspension as every language's store writes it: the absent left out,
+/// `messages` only when closed.
+String? _suspensionText(AccessSuspension? kept) => kept == null
+    ? null
+    : jsonEncode({
+        'reason': ?kept.reason,
+        'language': ?kept.language,
+        'until': ?_timeText(kept.until),
+        if (!kept.messages) 'messages': false,
+      });
+
+AccessSuspension? _suspension(StoreRow row, int at) {
+  final text = row.textOrNull(at);
+  if (text == null) {
+    return null;
+  }
+  final doc = jsonDecode(text);
+  if (doc is! Map<String, Object?>) {
+    throw const FormatException('a suspension is not an object');
+  }
+  String? said(String name) => switch (doc[name]) {
+    final String value => value,
+    _ => null,
+  };
+  final until = said('until');
+  return AccessSuspension(
+    reason: said('reason'),
+    language: said('language'),
+    until: until == null ? null : readTime(until),
+    messages: doc['messages'] != false,
+  );
+}
+
 AccountInfo _userOf(StoreRow row) => AccountInfo(
   row.text(0),
   _scopes(row.text(1)),
   frozen: row.text(2) == 'frozen',
   created: row.time(3),
   ratingCap: _cap(row, 4),
+  suspension: _suspension(row, 5),
 );
 
 (String, TokenRecord) _deviceOf(StoreRow row) {
@@ -120,6 +160,7 @@ AccountInfo _userOf(StoreRow row) => AccountInfo(
       lastUsed: row.timeOrNull(10),
       suspended: row.integer(11) != 0,
       app: app == null ? null : ClientApp.fromJson(jsonDecode(app)),
+      suspension: _suspension(row, 13),
     ),
   );
 }
@@ -161,7 +202,8 @@ bool _sameCode(String kept, String typed) {
 ///
 /// A call works at once, on the isolate that makes it, and waits up to five
 /// seconds for another process that writes.
-final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
+final class SqliteAccounts
+    implements Accounts, AccountAdmin, SuspensionAdmin, Tokens, Holds {
   final StoreFile _file;
 
   /// Opens the file at [path], made when it is not there. Throws a
@@ -173,12 +215,12 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
         what: 'accounts',
         schema: 2,
         tables: _tables,
+        added: const {'holds': _holds},
         columns: _later,
       ) {
     // Each commit reaches the disk: a token revoked must not come back after a
     // power cut
     _file.execute('PRAGMA synchronous = FULL');
-    _file.write(() => _file.execute(_holds));
   }
 
   /// Closes the file, once the server has stopped.
@@ -206,7 +248,7 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
     if (this.account(account.name) != null) {
       throw const AdminException(AdminFailure.exists);
     }
-    _file.execute('INSERT INTO users ($_user) VALUES (?, ?, ?, ?, ?)', [
+    _file.execute('INSERT INTO users ($_user) VALUES (?, ?, ?, ?, ?, ?)', [
       account.name,
       jsonEncode(account.scopes),
       account.frozen ? 'frozen' : 'active',
@@ -214,40 +256,62 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
         account.created ?? DateTime.now().millisecondsSinceEpoch ~/ 1000,
       ),
       _capText(account.ratingCap),
+      account.frozen ? _suspensionText(account.suspension) : null,
     ]);
   });
 
   /// Freezes or thaws an account and gives it scopes; its devices' scopes are
-  /// cut back with its own.
+  /// cut back with its own. [frozen] given, either way, erases its suspension.
   @override
   AccountInfo? updateUser(String name, {bool? frozen, List<String>? scopes}) =>
       _file.write(() {
         if (frozen != null) {
-          _file.execute('UPDATE users SET state = ? WHERE name = ?', [
-            frozen ? 'frozen' : 'active',
-            name,
-          ]);
+          _file.execute(
+            'UPDATE users SET state = ?, suspension = NULL WHERE name = ?',
+            [frozen ? 'frozen' : 'active', name],
+          );
         }
         if (scopes != null) {
-          _file.execute('UPDATE users SET scopes = ? WHERE name = ?', [
-            jsonEncode(scopes),
-            name,
-          ]);
-          for (final row in _file.select(
-            'SELECT id, scopes FROM devices WHERE user = ?',
-            [name],
-          )) {
-            _file.execute('UPDATE devices SET scopes = ? WHERE id = ?', [
-              jsonEncode([
-                for (final scope in _scopes(row.text(1)))
-                  if (scopes.contains(scope)) scope,
-              ]),
-              row.text(0),
-            ]);
-          }
+          _giveScopes(name, scopes);
         }
         return account(name);
       });
+
+  @override
+  AccountInfo? suspendUser(
+    String name,
+    AccessSuspension suspension, {
+    List<String>? scopes,
+  }) => _file.write(() {
+    _file.execute(
+      "UPDATE users SET state = 'frozen', suspension = ? WHERE name = ?",
+      [_suspensionText(suspension), name],
+    );
+    if (scopes != null) {
+      _giveScopes(name, scopes);
+    }
+    return account(name);
+  });
+
+  /// Within a write.
+  void _giveScopes(String name, List<String> scopes) {
+    _file.execute('UPDATE users SET scopes = ? WHERE name = ?', [
+      jsonEncode(scopes),
+      name,
+    ]);
+    for (final row in _file.select(
+      'SELECT id, scopes FROM devices WHERE user = ?',
+      [name],
+    )) {
+      _file.execute('UPDATE devices SET scopes = ? WHERE id = ?', [
+        jsonEncode([
+          for (final scope in _scopes(row.text(1)))
+            if (scopes.contains(scope)) scope,
+        ]),
+        row.text(0),
+      ]);
+    }
+  }
 
   /// Gives an account the most it may see of what is rated (SPEC.md § 5.6), or
   /// lifts it with `null`; `false` for an unknown name.
@@ -274,7 +338,7 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
   void insert(String hash, TokenRecord record) => _file.write(
     () => _file.execute(
       'INSERT INTO devices ($_device) '
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       [
         record.id,
         hash,
@@ -289,6 +353,7 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
         _timeText(record.lastUsed),
         record.suspended ? 1 : 0,
         _appText(record.app),
+        _suspensionText(record.suspension),
       ],
     ),
   );
@@ -332,14 +397,23 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
     return find(hash);
   });
 
-  /// Holds back the device [id] (`d_…`), or lifts that: it stays paired, and is
-  /// answered as a frozen account's would be. `false` for an unknown one.
-  bool setSuspended(String id, {required bool suspended}) => _file.write(
+  /// Holds back the device [id] (`d_…`), for [suspension] when given, or
+  /// lifts that: it stays paired, and is answered as a frozen account's would
+  /// be. `false` for an unknown one.
+  bool setSuspended(
+    String id, {
+    required bool suspended,
+    AccessSuspension? suspension,
+  }) => _file.write(
     () =>
-        _file.change('UPDATE devices SET suspended = ? WHERE id = ?', [
-          suspended ? 1 : 0,
-          id,
-        ]) >
+        _file.change(
+          'UPDATE devices SET suspended = ?, suspension = ? WHERE id = ?',
+          [
+            suspended ? 1 : 0,
+            suspended ? _suspensionText(suspension) : null,
+            id,
+          ],
+        ) >
         0,
   );
 
@@ -353,14 +427,15 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
     }
     _file.write(
       () => _file.execute(
-        'INSERT OR REPLACE INTO holds (id, user, device, key, created) '
-        'VALUES (?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO holds (id, user, device, key, created, until) '
+        'VALUES (?, ?, ?, ?, ?, ?)',
         [
           device.id,
           device.account,
           device.device,
           key,
           writeTime(DateTime.now().millisecondsSinceEpoch ~/ 1000),
+          _timeText(device.suspension?.until),
         ],
       ),
     );
@@ -369,7 +444,8 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
   @override
   List<Hold> holds() => [
     for (final row in _file.select(
-      'SELECT id, user, device, key, created FROM holds ORDER BY created, id',
+      'SELECT id, user, device, key, created, until FROM holds '
+      'ORDER BY created, id',
     ))
       Hold(
         id: row.text(0),
@@ -377,6 +453,7 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
         device: row.text(2),
         key: row.bytesOrNull(3)!,
         created: row.time(4),
+        until: row.timeOrNull(5),
       ),
   ];
 
@@ -386,11 +463,22 @@ final class SqliteAccounts implements Accounts, AccountAdmin, Tokens, Holds {
   );
 
   @override
-  bool keySuspended(Uint8List key) => _file.select(
-    'SELECT 1 FROM holds WHERE key = ? '
-    'UNION SELECT 1 FROM devices WHERE key = ? AND suspended <> 0',
-    [key, key],
-  ).isNotEmpty;
+  bool keySuspended(Uint8List key) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    // The dates sort as their texts do
+    return _file.select(
+          'SELECT 1 FROM holds WHERE key = ? '
+          'AND (until IS NULL OR until > ?)',
+          [key, writeTime(now)],
+        ).isNotEmpty ||
+        _file
+            .select(
+              'SELECT suspension FROM devices '
+              'WHERE key = ? AND suspended <> 0',
+              [key],
+            )
+            .any((row) => !(_suspension(row, 0)?.overAt(now) ?? false));
+  }
 
   // The invitations.
 

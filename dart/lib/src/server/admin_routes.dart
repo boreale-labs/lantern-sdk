@@ -160,10 +160,22 @@ extension _Admin on LanternServer {
         if (r.account == account.name) r,
     ].length;
     final created = account.created;
+    final frozen = account.frozenAt(_now());
+    final kept = frozen ? account.suspension ?? const AccessSuspension() : null;
+    final said = _suspensionDoc(kept);
     return AdminUser(
       schema: schema,
       name: account.name,
-      state: account.frozen ? 'frozen' : 'active',
+      state: frozen ? 'frozen' : 'active',
+      suspension: said == null
+          ? null
+          : Suspension(
+              of: said.of,
+              reason: said.reason,
+              language: said.language,
+              until: said.until,
+              extra: {'messages': kept!.messages},
+            ),
       scopes: account.scopes,
       devices: devices,
       created: created == null ? null : formatRfc3339(created),
@@ -259,10 +271,10 @@ extension _Admin on LanternServer {
       return _deleteUserRoute(request, caller, gate, name);
     }
     _query(request);
-    final body = _typedDocument(
-      request,
+    final raw = _document(request);
+    final body = _model(
       'A change is {schema, state?, scopes?}.',
-      AdminUserUpdate.fromJson,
+      () => AdminUserUpdate.fromJson(raw),
     );
     if (body.state == null && body.scopes == null) {
       throw ServerProblem.badRequest(
@@ -276,11 +288,33 @@ extension _Admin on LanternServer {
       _ => throw ServerProblem.badRequest('state is active or frozen.'),
     };
     final given = body.scopes;
-    final account = await admin.updateUser(
-      name,
-      frozen: frozen,
-      scopes: given == null ? null : _scopesOf(given, 'scopes'),
-    );
+    final scopes = given == null ? null : _scopesOf(given, 'scopes');
+    AccessSuspension? suspension;
+    if (raw.containsKey('suspension')) {
+      if (frozen != true) {
+        throw ServerProblem.badRequest(
+          'suspension comes with state: frozen (SPEC.md § 5.11).',
+        );
+      }
+      suspension = _suspensionGiven(raw['suspension'], _now());
+    }
+    final AccountInfo? account;
+    // A plain freeze says nothing a store without suspensions would lose.
+    final says =
+        suspension != null &&
+        (suspension.reason != null ||
+            suspension.language != null ||
+            suspension.until != null ||
+            !suspension.messages);
+    if (suspension == null || (!says && admin is! SuspensionAdmin)) {
+      account = await admin.updateUser(name, frozen: frozen, scopes: scopes);
+    } else if (admin case final SuspensionAdmin store) {
+      account = await store.suspendUser(name, suspension, scopes: scopes);
+    } else {
+      throw ServerProblem.badRequest(
+        'This server keeps no reason for a suspension.',
+      );
+    }
     if (account == null) {
       throw ServerProblem.notFound('No such account.');
     }
@@ -777,3 +811,76 @@ extension AccountAdministration on LanternServer {
     return store.activity(user, _now() - _activityDays * 86400);
   }
 }
+
+/// The longest reason of a suspension, in bytes of UTF-8 (SPEC.md § 5.11).
+const int _reasonBytes = 512;
+
+final RegExp _untilForm = RegExp(r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$');
+
+/// A suspension as the wire says it: what the operator wrote for the one
+/// suspended to read, and no more.
+Suspension? _suspensionDoc(AccessSuspension? kept) {
+  if (kept == null) {
+    return null;
+  }
+  final until = kept.until;
+  return Suspension(
+    of: kept.of,
+    reason: kept.reason,
+    language: kept.language,
+    until: until == null ? null : formatRfc3339(until),
+  );
+}
+
+/// The `suspension` an administrator gives with `state: frozen`, at [now];
+/// 400 on another form (L-5.11-3).
+AccessSuspension _suspensionGiven(Object? value, int now) {
+  if (value is! Map<String, Object?>) {
+    throw ServerProblem.badRequest('suspension is an object (SPEC.md § 5.11).');
+  }
+  final reason = value['reason'];
+  if (reason is! String? ||
+      reason != null &&
+          (reason.trim().isEmpty ||
+              utf8.encode(reason).length > _reasonBytes ||
+              reason.runes.any(_forbiddenInReason))) {
+    throw ServerProblem.badRequest(
+      'reason is a text of 1 to $_reasonBytes bytes, a line feed its only '
+      'control character.',
+    );
+  }
+  final language = value['language'];
+  if (language is! String? ||
+      language != null &&
+          (language.length > 35 || !_languageTag.hasMatch(language))) {
+    throw ServerProblem.badRequest('language is a language tag.');
+  }
+  final until = value['until'];
+  int? end;
+  if (until != null) {
+    end = until is String && _untilForm.hasMatch(until)
+        ? parseRfc3339(until)
+        : null;
+    // Written back, a day that no month has would read as another
+    if (end == null || formatRfc3339(end) != until || end <= now) {
+      throw ServerProblem.badRequest(
+        'until is a time to come, as 2026-12-07T00:00:00Z.',
+      );
+    }
+  }
+  final messages = value['messages'];
+  if (messages != null && messages is! bool) {
+    throw ServerProblem.badRequest('messages is true or false.');
+  }
+  return AccessSuspension(
+    reason: reason,
+    language: language,
+    until: end,
+    messages: messages != false,
+  );
+}
+
+/// A control character but the line feed, or half of a surrogate pair.
+bool _forbiddenInReason(int c) =>
+    c != 0x0a &&
+    (c < 0x20 || (c >= 0x7f && c < 0xa0) || (c >= 0xd800 && c <= 0xdfff));

@@ -76,6 +76,10 @@ void main() {
       final (admin, _, tokens) = open();
       await _holds(admin, tokens, tokens as Holds);
     });
+    test('why an access is suspended, in $where (§ 5.11)', () async {
+      final (admin, _, tokens) = open();
+      await _suspensions(admin, tokens, tokens as Holds);
+    });
   }
   test(
     'what a file of accounts also does',
@@ -696,6 +700,61 @@ Future<void> _holds(AccountAdmin admin, Tokens tokens, Holds holds) async {
   expect(await holds.releaseHold('d_1'), isFalse);
   expect(await holds.keySuspended(key), isFalse);
   expect(await holds.holds(), isEmpty);
+}
+
+Future<void> _suspensions(
+  AccountAdmin admin,
+  Tokens tokens,
+  Holds holds,
+) async {
+  // [L-5.11-4] [L-5.11-11] [L-5.11-13]
+  const later = 32503680000; // 3000-01-01
+  const why = AccessSuspension(
+    reason: 'Back on Monday.',
+    language: 'en',
+    until: later,
+    messages: false,
+  );
+  final kept = admin as SuspensionAdmin;
+  await admin.createUser(const AccountInfo('lea', ['library'], created: _at));
+  expect((await kept.suspendUser('lea', why))?.suspension, why);
+  expect(await kept.suspendUser('sam', why), isNull);
+  Future<AccountInfo?> lea() async =>
+      (await admin.users()).singleWhere((a) => a.name == 'lea');
+  expect((await lea())?.frozen, isTrue);
+  expect((await lea())?.suspension, why);
+  await admin.updateUser('lea', scopes: ['library']);
+  expect((await lea())?.suspension, why, reason: 'no state: left as it is');
+  await admin.updateUser('lea', frozen: true);
+  expect((await lea())?.suspension, isNull, reason: 'replaced by none');
+  await kept.suspendUser('lea', why);
+  await admin.updateUser('lea', frozen: false);
+  expect((await lea())?.suspension, isNull, reason: 'erased');
+  await kept.suspendUser('lea', const AccessSuspension(until: 1));
+  expect((await lea())?.frozen, isFalse, reason: 'over');
+
+  for (final (id, until, held) in [('d_1', later, true), ('d_2', 1, false)]) {
+    final key = Uint8List(32)..fillRange(0, 32, until == 1 ? 1 : 2);
+    final console = TokenRecord(
+      id: id,
+      account: 'lea',
+      device: 'console',
+      scopes: const ['library'],
+      created: _at,
+      key: key,
+      suspended: true,
+      suspension: AccessSuspension(reason: 'This console.', until: until),
+    );
+    await tokens.insert('hash-$id', console);
+    final found = await tokens.find('hash-$id');
+    expect(found?.suspension, console.suspension);
+    expect(found?.suspended, held);
+    expect(await holds.keySuspended(key), held);
+    await holds.hold(console);
+    expect(await tokens.revoke('hash-$id'), isTrue);
+    expect(await holds.keySuspended(key), held);
+    expect((await holds.holds()).singleWhere((h) => h.id == id).until, until);
+  }
 }
 
 Future<void> _accounts(AccountAdmin admin, Accounts accounts) async {

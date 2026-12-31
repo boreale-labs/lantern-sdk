@@ -16,6 +16,58 @@ import '../signatures.dart' show defaultSkew;
 import 'message.dart';
 import 'seal.dart' show sameBytes;
 
+/// The time of the machine, Unix seconds.
+int _wall() => DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+/// Why an access is suspended and until when (SPEC.md § 5.11), as its account
+/// or its device keeps it.
+final class AccessSuspension {
+  /// What the person who runs the server wrote for the one suspended to read:
+  /// never a private note.
+  final String? reason;
+
+  /// The language [reason] is in, as a tag (`en`, `pt-BR`).
+  final String? language;
+
+  /// When it ends by itself, Unix seconds; `null` when someone lifts it.
+  final int? until;
+
+  /// Whether the suspended one keeps their messages.
+  final bool messages;
+
+  /// What is suspended, `account` or `device`: the server sets it on a
+  /// [Caller], and no store keeps it.
+  final String of;
+
+  /// A suspension.
+  const AccessSuspension({
+    this.reason,
+    this.language,
+    this.until,
+    this.messages = true,
+    this.of = 'account',
+  });
+
+  /// Whether [until] has passed at [now] (Unix seconds): the suspension is
+  /// lifted then (L-5.11-4).
+  bool overAt(int now) {
+    final end = until;
+    return end != null && end <= now;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is AccessSuspension &&
+      other.reason == reason &&
+      other.language == language &&
+      other.until == until &&
+      other.messages == messages &&
+      other.of == of;
+
+  @override
+  int get hashCode => Object.hash(reason, language, until, messages, of);
+}
+
 /// What the server knows of an account (SPEC.md § 5.1).
 final class AccountInfo {
   /// The account's name.
@@ -24,8 +76,10 @@ final class AccountInfo {
   /// The scopes it holds.
   final List<String> scopes;
 
-  /// Whether it is frozen: it may do nothing for now.
-  final bool frozen;
+  final bool _frozen;
+
+  /// Why, when it is frozen (SPEC.md § 5.11); `null` when nothing says.
+  final AccessSuspension? suspension;
 
   /// When it was made, Unix seconds.
   final int? created;
@@ -37,10 +91,18 @@ final class AccountInfo {
   const AccountInfo(
     this.name,
     this.scopes, {
-    this.frozen = false,
+    bool frozen = false,
     this.created,
     this.ratingCap,
-  });
+    this.suspension,
+  }) : _frozen = frozen;
+
+  /// Whether it is frozen now: it may do nothing but read why, and its
+  /// messages (SPEC.md § 5.11). A [suspension] past its end freezes nothing.
+  bool get frozen => frozenAt(_wall());
+
+  /// [frozen] at [now], Unix seconds.
+  bool frozenAt(int now) => _frozen && !(suspension?.overAt(now) ?? false);
 }
 
 /// The accounts the application keeps.
@@ -155,7 +217,9 @@ abstract interface class AccountAdmin {
   FutureOr<void> createUser(AccountInfo account);
 
   /// Freezes or thaws an account (when [frozen] is given) and gives it
-  /// [scopes] (when given); `null` for an unknown name.
+  /// [scopes] (when given); `null` for an unknown name. [frozen] given, either
+  /// way, erases the account's suspension (L-5.11-13); without it, the
+  /// suspension stays.
   FutureOr<AccountInfo?> updateUser(
     String name, {
     bool? frozen,
@@ -184,8 +248,22 @@ abstract interface class AccountAdmin {
   FutureOr<AccountInvitation?> redeem(String code, int now);
 }
 
+/// What an [AccountAdmin] also implements to keep why an account is suspended
+/// (SPEC.md § 5.11). [MemoryAccounts] does. A server over a store without it
+/// freezes accounts, and answers a `suspension` with 409.
+abstract interface class SuspensionAdmin {
+  /// Freezes the account [name] with [suspension], which replaces the one it
+  /// had, and gives it [scopes] (when given), at once; `null` for an unknown
+  /// name.
+  FutureOr<AccountInfo?> suspendUser(
+    String name,
+    AccessSuspension suspension, {
+    List<String>? scopes,
+  });
+}
+
 /// Accounts held in memory, for tests, demos and small servers.
-final class MemoryAccounts implements Accounts, AccountAdmin {
+final class MemoryAccounts implements Accounts, AccountAdmin, SuspensionAdmin {
   final Map<String, AccountInfo> _table = <String, AccountInfo>{};
   final Map<String, AccountInvitation> _invitations =
       <String, AccountInvitation>{};
@@ -196,8 +274,9 @@ final class MemoryAccounts implements Accounts, AccountAdmin {
   /// Adds [account], replacing the one of its name.
   void insert(AccountInfo account) => _table[account.name] = account;
 
-  /// Freezes or thaws the account [name]; whether it exists.
-  bool setFrozen(String name, bool frozen) {
+  /// Freezes, for [suspension] when given, or thaws the account [name];
+  /// whether it exists.
+  bool setFrozen(String name, bool frozen, {AccessSuspension? suspension}) {
     final found = _table[name];
     if (found == null) {
       return false;
@@ -208,8 +287,29 @@ final class MemoryAccounts implements Accounts, AccountAdmin {
       frozen: frozen,
       created: found.created,
       ratingCap: found.ratingCap,
+      suspension: frozen ? suspension : null,
     );
     return true;
+  }
+
+  @override
+  AccountInfo? suspendUser(
+    String name,
+    AccessSuspension suspension, {
+    List<String>? scopes,
+  }) {
+    final found = _table[name];
+    if (found == null) {
+      return null;
+    }
+    return _table[name] = AccountInfo(
+      found.name,
+      scopes ?? found.scopes,
+      frozen: true,
+      created: found.created,
+      ratingCap: found.ratingCap,
+      suspension: suspension,
+    );
   }
 
   /// Removes the account [name]; whether it existed.
@@ -238,9 +338,10 @@ final class MemoryAccounts implements Accounts, AccountAdmin {
     return _table[name] = AccountInfo(
       found.name,
       scopes ?? found.scopes,
-      frozen: frozen ?? found.frozen,
+      frozen: frozen ?? found._frozen,
       created: found.created,
       ratingCap: found.ratingCap,
+      suspension: frozen == null ? found.suspension : null,
     );
   }
 
@@ -317,9 +418,10 @@ final class TokenRecord {
   /// When a request last came with it, Unix seconds, to the minute.
   final int? lastUsed;
 
-  /// Whether the server's owner holds the device back: it stays paired, and is
-  /// answered as a frozen account's would be until that is lifted.
-  final bool suspended;
+  final bool _suspended;
+
+  /// Why, when it is suspended (SPEC.md § 5.11); `null` when nothing says.
+  final AccessSuspension? suspension;
 
   /// A token's record.
   const TokenRecord({
@@ -334,8 +436,18 @@ final class TokenRecord {
     this.invitation,
     this.app,
     this.lastUsed,
-    this.suspended = false,
-  });
+    bool suspended = false,
+    this.suspension,
+  }) : _suspended = suspended;
+
+  /// Whether the server's owner holds the device back now: it stays paired,
+  /// and is answered as a frozen account's would be until that is lifted. A
+  /// [suspension] past its end holds nothing back.
+  bool get suspended => suspendedAt(_wall());
+
+  /// [suspended] at [now], Unix seconds.
+  bool suspendedAt(int now) =>
+      _suspended && !(suspension?.overAt(now) ?? false);
 
   /// The same record, with what is given changed.
   TokenRecord updated({String? device, ClientApp? app, int? lastUsed}) =>
@@ -351,7 +463,8 @@ final class TokenRecord {
         invitation: invitation,
         app: app ?? this.app,
         lastUsed: lastUsed ?? this.lastUsed,
-        suspended: suspended,
+        suspended: _suspended,
+        suspension: suspension,
       );
 }
 
@@ -403,6 +516,36 @@ final class MemoryTokens implements Tokens, Holds {
   @override
   bool revoke(String hash) => _table.remove(hash) != null;
 
+  /// Holds back the device [id] (`d_…`), for [suspension] when given, or
+  /// lifts that; `false` for an unknown one.
+  bool setSuspended(
+    String id, {
+    required bool suspended,
+    AccessSuspension? suspension,
+  }) {
+    for (final MapEntry(:key, value: r) in _table.entries) {
+      if (r.id == id) {
+        _table[key] = TokenRecord(
+          id: r.id,
+          account: r.account,
+          device: r.device,
+          scopes: r.scopes,
+          created: r.created,
+          expires: r.expires,
+          key: r.key,
+          ratingCap: r.ratingCap,
+          invitation: r.invitation,
+          app: r.app,
+          lastUsed: r.lastUsed,
+          suspended: suspended,
+          suspension: suspended ? suspension : null,
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   void hold(TokenRecord device) {
     final key = device.key;
@@ -412,7 +555,8 @@ final class MemoryTokens implements Tokens, Holds {
         account: device.account,
         device: device.device,
         key: key,
-        created: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+        created: _wall(),
+        until: device.suspension?.until,
       );
     }
   }
@@ -429,7 +573,7 @@ final class MemoryTokens implements Tokens, Holds {
 
   @override
   bool keySuspended(Uint8List key) =>
-      _holds.values.any((h) => sameBytes(h.key, key)) ||
+      _holds.values.any((h) => !h.overAt(_wall()) && sameBytes(h.key, key)) ||
       _table.values.any((r) {
         final bound = r.key;
         return r.suspended && bound != null && sameBytes(bound, key);
@@ -471,6 +615,10 @@ final class Hold {
   /// When it was held, Unix seconds.
   final int created;
 
+  /// When the suspension it keeps ends by itself, Unix seconds; `null` when
+  /// it lasts until released.
+  final int? until;
+
   /// A hold.
   const Hold({
     required this.id,
@@ -478,7 +626,14 @@ final class Hold {
     required this.device,
     required this.key,
     required this.created,
+    this.until,
   });
+
+  /// Whether [until] has passed at [now], Unix seconds.
+  bool overAt(int now) {
+    final end = until;
+    return end != null && end <= now;
+  }
 }
 
 /// What a [Tokens] also implements so that signing out does not lift a
@@ -486,8 +641,8 @@ final class Hold {
 /// server asks [Tokens.list] alone: a suspended device that signs out is then
 /// forgotten, and pairs again as any other.
 abstract interface class Holds {
-  /// Keeps the key of the suspended [device] that signs out; nothing for one
-  /// without a key.
+  /// Keeps the key of the suspended [device] that signs out, until its
+  /// suspension's end when it has one; nothing for one without a key.
   FutureOr<void> hold(TokenRecord device);
 
   /// The keys held, the oldest first.
@@ -496,7 +651,8 @@ abstract interface class Holds {
   /// Releases the hold [id]; `false` when there is none.
   FutureOr<bool> releaseHold(String id);
 
-  /// Whether [key] is held, or is that of a suspended device, expired or not.
+  /// Whether [key] is held by a suspension not over, or is that of a suspended
+  /// device, its token expired or not.
   FutureOr<bool> keySuspended(Uint8List key);
 }
 
