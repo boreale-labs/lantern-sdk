@@ -778,7 +778,7 @@ impl Server {
 
     /// Deletes an account and what is kept for it (SPEC.md § 5.7, L-5.7-7): its
     /// devices, invitations, pairings approved and not yet collected, save and
-    /// app backups, requests, sync data, activity, messages, telemetry and
+    /// app backups, requests, sync data, activity, messages, telemetry, groups and
     /// events. For an application's own pages; the
     /// administration API's `DELETE` does the same after its checks.
     ///
@@ -820,6 +820,7 @@ impl Server {
             self.forget_messages(request, name),
             self.forget_telemetry(request, name),
             self.forget_offline(request, name),
+            self.forget_groups(request, name),
             self.forget_events(request, name), // after what may still tell of the account
         ];
         self.wake_streams();

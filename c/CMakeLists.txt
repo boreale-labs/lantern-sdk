@@ -109,9 +109,9 @@ set(LANTERN_C_SOURCES
     src/accounts.cpp
     src/activity_store.cpp
     src/app_backup_store.cpp
+    src/asks.cpp
     src/blob_store.cpp
     src/callbacks.cpp
-    src/asks.cpp
     src/client.cpp
     src/common.cpp
     src/consoles.cpp
@@ -121,27 +121,29 @@ set(LANTERN_C_SOURCES
     src/events.cpp
     src/file_line.cpp
     src/generated/documents.cpp
+    src/group_store.cpp
+    src/groups.cpp
     src/homebrew.cpp
     src/message_store.cpp
+    src/offline.cpp
     src/offline_store.cpp
-    src/rich_messages.cpp
-    src/telemetry.cpp
-    src/telemetry_store.cpp
-    src/server_telemetry.cpp
     src/peers.cpp
     src/requests.cpp
-    src/save_store.cpp
-    src/sync_store.cpp
-    src/system.cpp
+    src/rich_messages.cpp
     src/save_lineage.cpp
+    src/save_store.cpp
     src/saves.cpp
     src/server.cpp
-    src/offline.cpp
+    src/server_telemetry.cpp
     src/sources.cpp
     src/state.cpp
     src/static_export.cpp
     src/static_library.cpp
     src/sync.cpp
+    src/sync_store.cpp
+    src/system.cpp
+    src/telemetry.cpp
+    src/telemetry_store.cpp
     src/transfers.cpp
     src/transports.cpp
     src/variants.cpp)

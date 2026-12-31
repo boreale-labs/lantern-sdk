@@ -58,6 +58,7 @@ if (LANTERN_BUILD_TESTS)
         unit/plain_http_tests.cpp
         unit/persist_tests.cpp
         unit/pickups_tests.cpp
+        unit/groups_tests.cpp
         unit/companions_tests.cpp
         unit/profiles_tests.cpp
         unit/requires_tests.cpp

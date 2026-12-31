@@ -5761,6 +5761,82 @@ LANTERN_API lantern_str lantern_pickup_consoles_get_next(const lantern_pickup_co
     return v ? view(v->next) : empty_str();
 }
 
+LANTERN_API lantern_str lantern_group_exchange_device_document_get_name(const lantern_group_exchange_device_document* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->name) : empty_str();
+}
+
+LANTERN_API bool lantern_group_exchange_device_document_get_seq(const lantern_group_exchange_device_document* value, uint64_t* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->seq;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_group_exchange_device_document_get_sealed(const lantern_group_exchange_device_document* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->sealed) : empty_str();
+}
+
+LANTERN_API lantern_str lantern_group_exchange_device_get_device_id(const lantern_group_exchange_device* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->device_id) : empty_str();
+}
+
+LANTERN_API bool lantern_group_exchange_device_get_current(const lantern_group_exchange_device* value, bool* out)
+{
+    const auto* v = as(value);
+    if (v == nullptr || out == nullptr)
+        return false;
+    *out = v->current;
+    return true;
+}
+
+LANTERN_API lantern_str lantern_group_exchange_device_get_seen(const lantern_group_exchange_device* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->seen) : empty_str();
+}
+
+LANTERN_API size_t lantern_group_exchange_device_get_documents_count(const lantern_group_exchange_device* value)
+{
+    const auto* v = as(value);
+    return v ? v->documents.size() : 0;
+}
+
+LANTERN_API const lantern_group_exchange_device_document* lantern_group_exchange_device_get_documents_at(const lantern_group_exchange_device* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->documents.size())
+        return nullptr;
+    return wrap(&v->documents[index]);
+}
+
+LANTERN_API lantern_str lantern_group_exchange_get_since(const lantern_group_exchange* value)
+{
+    const auto* v = as(value);
+    return v ? view(v->since) : empty_str();
+}
+
+LANTERN_API size_t lantern_group_exchange_get_devices_count(const lantern_group_exchange* value)
+{
+    const auto* v = as(value);
+    return v ? v->devices.size() : 0;
+}
+
+LANTERN_API const lantern_group_exchange_device* lantern_group_exchange_get_devices_at(const lantern_group_exchange* value, size_t index)
+{
+    const auto* v = as(value);
+    if (v == nullptr || index >= v->devices.size())
+        return nullptr;
+    return wrap(&v->devices[index]);
+}
+
 LANTERN_API lantern_str lantern_companion_get_uid(const lantern_companion* value)
 {
     const auto* v = as(value);
@@ -6446,6 +6522,13 @@ LANTERN_API lantern_status lantern_read_pickup_console(const char* text, size_t 
         [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_pickup_console(input, options); });
 }
 
+LANTERN_API lantern_status lantern_read_group_exchange(const char* text, size_t size, const lantern_limits* limits,
+    const lantern_allocator* allocator, lantern_group_exchange** out, lantern_error* error)
+{
+    return read_text<lantern::GroupExchange>(text, size, limits, allocator, out, error,
+        [](std::string_view input, const lantern::DecodeOptions& options) { return lantern::read_group_exchange(input, options); });
+}
+
 LANTERN_API lantern_status lantern_read_companions(const char* text, size_t size, const lantern_limits* limits,
     const lantern_allocator* allocator, lantern_companions** out, lantern_error* error)
 {
@@ -6714,6 +6797,11 @@ LANTERN_API void lantern_pickup_consoles_free(lantern_pickup_consoles* value)
 }
 
 LANTERN_API void lantern_pickup_console_free(lantern_pickup_console* value)
+{
+    unbox(as_mutable(value));
+}
+
+LANTERN_API void lantern_group_exchange_free(lantern_group_exchange* value)
 {
     unbox(as_mutable(value));
 }

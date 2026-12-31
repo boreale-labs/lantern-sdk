@@ -20,6 +20,7 @@ add_custom_command(OUTPUT ${LANTERN_C_VECTORS}
         ${LANTERN_SPEC_DIR}/vectors/nup-placement.json ${LANTERN_SPEC_DIR}/vectors/launcher-placement.json ${LANTERN_SPEC_DIR}/vectors/peer-pinning.json
         ${LANTERN_SPEC_DIR}/vectors/peer-links.json
         ${LANTERN_SPEC_DIR}/vectors/min-system.json
+        ${LANTERN_SPEC_DIR}/vectors/groups.json
         ${LANTERN_SPEC_DIR}/vectors/consoles.json ${LANTERN_SPEC_DIR}/vectors/server-icon.json
         ${LANTERN_SPEC_DIR}/vectors/messages.json
         ${LANTERN_SPEC_DIR}/vectors/telemetry.json ${LANTERN_SPEC_DIR}/vectors/transfers.json
@@ -56,6 +57,7 @@ set(LANTERN_C_UNIT_SOURCES
     unit/account_messages_tests.c
     unit/rich_messages_tests.c
     unit/telemetry_server_tests.c
+    unit/groups_tests.c
     unit/durable_server_tests.c
     unit/telemetry_tests.c
     unit/consoles_icon_tests.c

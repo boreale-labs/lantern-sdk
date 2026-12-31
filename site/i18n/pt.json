@@ -116,6 +116,7 @@
   "fam_queue": "A fila de espera quando muita gente transfere",
   "fam_companions": "Aplicações complementares, como um telemóvel, ligadas a uma consola",
   "fam_offline": "Transferir enquanto o servidor está indisponível",
+  "fam_groups": "Os dispositivos de uma conta em conjunto",
   "levels_title": "O nível que cada servidor alcança",
   "levels_text": "A bateria de testes do protocolo dá a um servidor o seu nível. Estes voltam a merecê-lo a cada alteração.",
   "levels_link": "O que significam os níveis",

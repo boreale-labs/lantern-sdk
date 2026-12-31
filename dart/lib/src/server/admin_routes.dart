@@ -768,6 +768,7 @@ extension AccountAdministration on LanternServer {
     await _forgetRequests(name);
     await _forgetSync(name);
     await _forgetOffline(name);
+    await _forgetGroups(name);
     await _activity?.forget(name);
     final messages = _messages;
     if (messages != null) {
@@ -797,6 +798,7 @@ extension AccountAdministration on LanternServer {
     }
     _hub?.wake();
     await telemetry?.deviceGone(gone.account, gone.id);
+    await _forgetGroups(gone.account, device: gone.id);
     await _noteActivity(gone.account, gone.id, gone.device, 'signed_out');
     return true;
   }

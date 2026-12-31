@@ -21,7 +21,7 @@ public sealed partial class LanternServer
     private static readonly string[] OfferedFamilies =
     [
         "library", "titles", "changes", "sections", "homebrew", "cheats", "saves", "encrypted_saves", "requests", "admin",
-        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry", "queue", "offline",
+        "events", "sync", "peers", "deltas", "account", "messages", "app_backups", "telemetry", "queue", "offline", "groups",
     ];
 
     // One run of blanks is read by one \s* only: two that share it cost O(N^2) on a line of N blanks then a stray character.
@@ -43,6 +43,7 @@ public sealed partial class LanternServer
         "sign_out" => EvenFrozen,
         "messages" => "messages",
         "app_backups" => "app_backups",
+        "groups" => "groups",
         "messages.image" => MessagesOrAdmin,
         "events" => "events",
         "sync" => "sync.read",
@@ -66,6 +67,7 @@ public sealed partial class LanternServer
         "messages.image" or "admin.messages.image" => _gate is not null && _messages is not null && MessageParts.Image > 0,
         "app_backups" => _gate is not null && _appBackups is not null && AppBackupsMode != AppBackupsMode.Off, // L-9.5-1
         "telemetry" => _telemetry is not null, // and OfferedAsync
+        "groups" => _gate is not null && _groups is not null && GroupsOn && Offered("encrypted_saves"), // L-28-2
         "sections" => _library.Offers(family) || Ranks,
         "events" => _hub is not null,
         "queue" => Queue is not null,
@@ -258,6 +260,12 @@ public sealed partial class LanternServer
             return routes;
         }
 
+        if (first == "groups")
+        {
+            GroupRoutes(segments, Add);
+            return routes;
+        }
+
         if (n == 2 && segments[1].Length > 0)
         {
             var second = segments[1];
@@ -415,6 +423,25 @@ public sealed partial class LanternServer
         }
 
         return routes;
+    }
+
+    private void GroupRoutes(List<string> segments, AddRoute add)
+    {
+        if (segments.Count < 2 || !segments.TrueForAll(s => s.Length > 0))
+        {
+            return;
+        }
+
+        var homebrew = segments[1];
+        if (segments.Count == 2)
+        {
+            add("groups", ["POST"], (r, c, _, t) => GroupExchangeAsync(r, c, homebrew, t));
+            add("groups", ["DELETE"], (r, c, _, t) => GroupEraseAsync(r, c, homebrew, t));
+        }
+        else if (segments is [_, _, "devices", "current"])
+        {
+            add("groups", ["DELETE"], (r, c, _, t) => GroupLeaveAsync(r, c, homebrew, t));
+        }
     }
 
     private static ServerProblemException NotOffered => ServerProblemException.NotFound("This server does not offer it.");

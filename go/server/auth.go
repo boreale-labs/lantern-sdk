@@ -183,6 +183,8 @@ func (s *Server) offered(family string) bool {
 		return s.Queue() != nil
 	case "offline":
 		return !s.OfflineSettings().Off
+	case "groups": // its documents are sealed from the save key (L-28-2)
+		return s.groups != nil && s.GroupsOn() && s.offered("encrypted_saves")
 	case "sync", "sync.write":
 		return s.sync != nil
 	case "deltas":
@@ -314,6 +316,9 @@ func (s *Server) allow(c *caller, family string) *Problem {
 		}
 		return NewProblem(403, "forbidden", "This account lacks the scope "+scopeOf[family]+".")
 	}
+	if family == "groups" && (c.key == nil || c.deviceID == "") { // L-28-2
+		return NewProblem(403, "forbidden", "A group is for a paired device whose token is bound to a key.")
+	}
 	if family == "offline" && (c.key == nil || c.deviceID == "") { // L-27-1
 		return NewProblem(403, "forbidden", "Permits are for a paired device whose token is bound to a key.")
 	}
@@ -404,7 +409,7 @@ var scopeOf = map[string]string{
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",
 	"messages.image": "messages", "admin.messages": "admin", "admin.messages.image": "admin", "telemetry": "account",
-	"app_backups": "app_backups", "queue": "library", "offline": "library",
+	"app_backups": "app_backups", "queue": "library", "offline": "library", "groups": "groups",
 }
 
 // features are the handshake's, for this caller: a family is offered to it, or 0 (SPEC.md § 4.2).

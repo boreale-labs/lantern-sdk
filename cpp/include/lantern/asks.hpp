@@ -158,10 +158,11 @@ enum class Service : std::uint8_t
     saves,
     telemetry, // says what it asks in `asks.telemetry`: never named in `asks.services`
     messages, // admits no level
+    groups, // proposed at most, never required (§ 28)
 };
 
 inline constexpr std::array all_services { Service::app_backups, Service::saves, Service::telemetry,
-    Service::messages };
+    Service::messages, Service::groups };
 
 // The word a document has for it, the family's and the scope's name, and back; nothing for a word this
 // library does not know.

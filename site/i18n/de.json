@@ -116,6 +116,7 @@
   "fam_queue": "Warteschlange, wenn viele herunterladen",
   "fam_companions": "Begleit-Apps, etwa auf dem Telefon, für eine Konsole",
   "fam_offline": "Laden, während der Server nicht erreichbar ist",
+  "fam_groups": "Die Geräte eines Kontos gemeinsam",
   "levels_title": "Die Stufe, die jeder Server erreicht",
   "levels_text": "Die Testsuite des Protokolls gibt einem Server seine Stufe. Diese hier erreichen ihre bei jeder Änderung aufs Neue.",
   "levels_link": "Was die Stufen bedeuten",

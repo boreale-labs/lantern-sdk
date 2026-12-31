@@ -27,6 +27,7 @@ export 'src/server/events.dart'
         HubEvent,
         MemoryEvents,
         eventScopes;
+export 'src/server/groups.dart';
 export 'src/server/holder.dart' hide awakeAndAsleep;
 export 'src/server/library.dart';
 export 'src/server/maintenance.dart' show PlannedMaintenance, ServerMaintenance;

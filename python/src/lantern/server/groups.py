@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol
@@ -43,7 +44,7 @@ class GroupStore(Protocol):
         ...
 
     def change(self) -> int:
-        """The `change` of the last document kept, never one given before; 0 at first."""
+        """The `change` of the last document kept, never one given before."""
         ...
 
     def saw(self, device: str, at: str) -> None:
@@ -72,7 +73,8 @@ class MemoryGroups:
         self._lock = threading.Lock()
         self._documents: dict[tuple[str, str, str, str], StoredGroupDocument] = {}
         self._seen: dict[str, str] = {}
-        self._change = 0
+        # From the clock: a `since` from before a restart stays behind what is kept after it.
+        self._change = time.time_ns() // 1_000_000
 
     def documents(self, user: str) -> list[StoredGroupDocument]:
         with self._lock:

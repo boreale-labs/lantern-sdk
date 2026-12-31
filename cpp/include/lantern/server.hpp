@@ -157,6 +157,7 @@ namespace lantern
 
 class SaveStore;
 class AppBackupStore;
+class GroupStore;
 class RequestStore;
 class FileLine;
 class PaceTeller;
@@ -980,6 +981,7 @@ struct ServiceLevels
     ServiceLevel saves       = ServiceLevel::optional;
 
     friend bool operator==(const ServiceLevels&, const ServiceLevels&) = default;
+    ServiceLevel groups = ServiceLevel::optional; // never required (§ 28)
 };
 
 // The limits of the apps' own backups (§ 9.5): the handshake's `limits.app_backup_size` and
@@ -1332,6 +1334,17 @@ struct ServerOptions
     // How long a stream lives before the server ends it (the client resumes
     // with the last id it read), in seconds, 60 at least.
     std::uint32_t stream_lifetime = 3600;
+
+    // One account's devices together (§ 28), for the accounts with the scope `groups`: what they leave one
+    // another, sealed by a key the server never has (group_store.hpp). Offered to a device whose token is
+    // bound to a key, and only where `saves` takes encrypted backups. Needs `accounts`. It must outlive the
+    // server.
+    GroupStore* groups = nullptr;
+    // The owner's switch: false erases all they left (L-28-12). Server::set_groups_on() changes it.
+    bool groups_on = true;
+    // False: closed to devices that keep nothing yet: the handshake says `limits.groups_new`, and their first
+    // document is a 403 `forbidden` (L-28-5). Server::set_groups_new() changes it.
+    bool groups_new = true;
 };
 
 namespace detail
@@ -1426,6 +1439,13 @@ class Server
     // Whether the server takes new saves (§ 9.1), from the next request on.
     [[nodiscard]] bool saves_new() const noexcept;
     void set_saves_new(bool taken) const noexcept;
+    // The owner's switch of one account's devices together (§ 28), from the next request on. Turned off, all
+    // they left is erased (L-28-12): an error says that it could not be, and calling again tries again.
+    [[nodiscard]] bool groups_on() const noexcept;
+    [[nodiscard]] Result<void> set_groups_on(bool on) const;
+    // Whether the server takes a device that keeps nothing in a group yet (L-28-5), from the next request on.
+    [[nodiscard]] bool groups_new() const noexcept;
+    void set_groups_new(bool taken) const noexcept;
     // The levels of the services (§ 5.12), from the next request on. Category::usage for a level other than
     // `optional` without the service's store.
     [[nodiscard]] ServiceLevels service_levels() const noexcept;

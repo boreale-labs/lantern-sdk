@@ -40,7 +40,7 @@ serves (the library with its titles, changes and sections, homebrew, cheats, sav
 apps' own backups, requests, the account, messages, telemetry, administration with its invitations and rating caps, events with their long poll,
 grants for peers and the mirrors they name, sync, the line for the files, permits, pairing, signatures) is not a pass, when an unexpected
 warning is raised, or, with the token, when Lantern Core, +titles, +homebrew, +saves, +cheats, +requests,
-+account, +messages, +admin, +events, +peers, +sync and +offline (+app_backups and +telemetry where the demo takes them) are not among the levels reached (without one the suite cannot
++account, +messages, +admin, +events, +peers, +sync and +offline (+app_backups, +telemetry and +groups where the demo takes them) are not among the levels reached (without one the suite cannot
 check signed requests, nor the saves, which need the scope `saves`, and says so).
 Warnings allowed: plain HTTP on loopback, and JSON that is not compressed with zstd or br unless the build links
 libzstd or libbrotli (`--compressed`: compression.json must then pass). Standard library only; the suite's schema checks need jsonschema and referencing
@@ -179,6 +179,7 @@ DELTAS = ["features.deltas", "deltas.index", "deltas.cut", "deltas.route", "delt
 QUEUE = ["features.queue", "queue.look", "queue.file", "queue.leave", "queue.older", "queue.cleanup"]
 # What the server signs for when it is away (§ 27), for a token bound to a key: the permit and the list of its files,
 # what was withdrawn, a console's card. The holder (§ 27.4) is a console's program, not a server's: SHARING, with --peer.
+GROUPS = ["groups.bound", "groups.cycle", "groups.refused", "groups.erase"]
 OFFLINE = [
     "features.offline", "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card",
 ]
@@ -222,11 +223,11 @@ CORE_LEVELS = ("Lantern Core", "+titles", "+homebrew", "+saves", "+cheats", "+re
 # (name, the demo's flags, whether it has a token, the levels it must reach, the checks that must pass)
 RUNS = [
     ("anonymous", ["--source", "{source}", *LIMITED], False, (), BASE + ANONYMOUS + SOURCES + PACE),
-    ("token", ["--source", "{source}", *LIMITED], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
+    ("token", ["--source", "{source}", *LIMITED], True, CORE_LEVELS + ("+encrypted_saves", "+groups", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + GROUPS + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SOURCES + PACE + SYNC + OFFLINE),
-    ("private, with a token", ["--private", "--telemetry", "view,history", "--app-backup-parts", "required"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
+    ("private, with a token", ["--private", "--telemetry", "view,history", "--app-backup-parts", "required"], True, CORE_LEVELS + ("+encrypted_saves", "+groups", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + GROUPS + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + ADMIN + EVENTS
      + PEERS + SYNC + OFFLINE
      + PRIVATE),
     ("without encrypted saves, app backups nor telemetry", ["--no-encrypted-saves", "--app-backups", "off", "--telemetry", "off", "--fixed-chunks"], True,
@@ -235,19 +236,19 @@ RUNS = [
      + PEERS + SYNC + OFFLINE),
     ("closed to new app backups, telemetry for statistics and rankings",
      ["--app-backups", "closed", "--telemetry", "statistics,rankings", "--rankings-accounts", "1"], True,
-     CORE_LEVELS + ("+encrypted_saves", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS
+     CORE_LEVELS + ("+encrypted_saves", "+groups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + GROUPS + CLOSED_APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS
      + [check for check in TELEMETRY if check != "telemetry.history"] + RANKINGS + ["sections.rankings"] + ADMIN + EVENTS + PEERS + SYNC + OFFLINE),
-    ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
+    ("durable state, first start", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+groups", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + GROUPS + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC + OFFLINE),
-    ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
+    ("durable state, restarted", ["--state", "{state}"], True, CORE_LEVELS + ("+encrypted_saves", "+groups", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + GROUPS + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC + OFFLINE),
     ("that requires a section and a use of telemetry, and proposes another",
      ["--telemetry-required", "system,view", "--telemetry-proposed", "play"], True,
-     CORE_LEVELS + ("+encrypted_saves", "+app_backups", "+telemetry"),
-     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
+     CORE_LEVELS + ("+encrypted_saves", "+groups", "+app_backups", "+telemetry"),
+     BASE + WITH_TOKEN + SAVES + ENCRYPTED_SAVES + GROUPS + APP_BACKUPS + REQUESTS + ACCOUNT + MESSAGES + MESSAGE_PARTS + TELEMETRY + RANKINGS + ADMIN + EVENTS
      + PEERS + SYNC + OFFLINE + ASKS),
     ("in maintenance, anonymous", ["--maintenance"], False, (), IN_MAINTENANCE),
     ("in maintenance, with a token", ["--maintenance"], True, (), IN_MAINTENANCE),

@@ -80,6 +80,8 @@ Future<Running> start({
   OfflineOptions? offline,
   ServerAbout? about,
   ActivityStore? activity,
+  GroupStore? groups,
+  bool groupsNew = true,
   int activityDays = 30,
   MessageStore? messages,
   MessageLimits messageLimits = const MessageLimits(),
@@ -104,6 +106,7 @@ Future<Running> start({
           'account',
           'messages',
           'app_backups',
+          'groups',
         ],
       ]),
     );
@@ -162,6 +165,8 @@ Future<Running> start({
                   clock: clock == null ? null : () => clock() * 1000,
                 )
           : null,
+      groups: backups && pairs ? groups ?? MemoryGroups() : null,
+      groupsNew: groupsNew,
       events: events,
       secret: secret,
       cursorLifetime: cursorLifetime,

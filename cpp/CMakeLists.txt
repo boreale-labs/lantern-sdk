@@ -107,6 +107,11 @@ add_library(lantern
     src/offline_store.cpp
     src/peers.cpp
     src/pickups.cpp
+    src/groups.cpp
+    src/groups_client.cpp
+    src/group_store.cpp
+    src/server_groups.cpp
+    src/xchacha.cpp
     src/pinning.cpp
     src/profiles.cpp
     src/requests.cpp

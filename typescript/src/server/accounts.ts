@@ -33,6 +33,7 @@ export const SCOPES = [
   "account",
   "messages",
   "app_backups",
+  "groups",
 ] as const;
 export const INVITATION_SYMBOLS = 16; // 80 bits (SPEC.md § 5.5)
 

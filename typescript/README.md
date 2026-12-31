@@ -23,7 +23,7 @@ what they did, messages between accounts and administrators, the telemetry their
 chunk indexes and the answers a browser's page needs (CORS), with a peer server and a static library generator beside it; it reaches
 every level of draft 0.11, **Lantern Core +titles +homebrew +saves +cheats
 +requests +account +messages +admin +events +peers +sync +encrypted_saves
-+app_backups +telemetry +deltas +offline**, every level of the
++app_backups +telemetry +deltas +offline +groups**, every level of the
 specification's conformance suite, whose checks of the line for files (§ 25) it passes too, through `node:http` and through web
 Requests, and its static libraries reach **Lantern Static**. See
 [What is not there yet](#what-is-not-there-yet). The versions
@@ -77,6 +77,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `queue`           | ✓      | ✓      |
 | `companions`      | –      | –      |
 | `offline`         | ✓      | ✓      |
+| `groups`          | ✓      | ✓      |
 <!-- families:end -->
 
 ## Installing
@@ -229,7 +230,8 @@ if (plan.pair) {
 
 #### Services
 
-A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks
+A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`; it may also
+propose `groups`, never require it. Before it asks
 for a code, a client asks its user about the required ones that its app offers, and sends what they accepted in
 `agreedServices`, beside `agreed`:
 
@@ -505,6 +507,36 @@ const client = new NodeLanternClient(url, {
 ```
 
 A mirror's `503` is never the server's maintenance, and mirrors go on with the grants already given.
+
+### One account's devices together
+
+A household's consoles can tell each other what they know, such as the day's play time, through the server
+(§ 28, feature and scope `groups`). The server keeps the latest **sealed** document of each device and reads none:
+the key is made from the save key of § 9.4, which the user carries between consoles by its recovery phrase. Ask for
+the scope `groups` when pairing, and send nothing before the user turned the service on for that server.
+
+```ts
+import { groups } from "lantern-protocol";
+
+const key = await groups.GroupKey.fromSaveKey(saveKey, "org.example.frostline"); // a background process gets this alone
+let answer = await client.groupExchange(key.homebrew, [], { since }); // the first device listed is this one
+const deviceId = answer.devices[0].device_id;
+const seq = groups.nextSeq(last, Math.floor(Date.now() / 1000));
+const sent = key.seal(deviceId, "presence", seq, groups.presence("5a0c3e11", 60));
+answer = await client.groupExchange(key.homebrew, [sent], { since });
+for (const device of answer.devices.slice(1)) {
+  for (const entry of device.documents) {
+    const plain = key.openText(device.device_id, entry.name, entry.seq, entry.sealed ?? ""); // drop what does not open
+    const said = groups.readPlaintext(entry.name, plain); // undefined: newer or of another form, as absent
+  }
+}
+```
+
+`groups` holds the rules every app shares: `nextSeq()`, `takes()`, `isAway()`, `toResend()`, `judgeMember()`,
+`dayCount()` and `readAnswer()`, which tells a service withdrawn from a server out of reach. The library keeps
+nothing between runs: what `takes()` and `judgeMember()` are given is the app's to keep. `client.groupLeave()`
+erases what this device keeps there, `client.groupErase()` what every device of the account keeps, and
+`client.groupsOpen()` says whether the server takes a device that keeps nothing there yet.
 
 ### Waiting one's turn
 
@@ -1636,6 +1668,21 @@ const stop = holder.watch(); // asks each minute what was withdrawn
   ["north.example.org"]`;
 - one refusal, `403 forbidden`, answers every permit that is stolen, altered, expired, withdrawn, signed for another
   holder or used twice, and never says which.
+
+### One account's devices together, served
+
+```ts
+import { SqliteGroupStore } from "lantern-protocol/node";
+
+const app = new LanternApp(library, { uid, name, accounts, saves, groups: new SqliteGroupStore("groups.db") });
+```
+
+With `groups` (a `GroupStore`: `SqliteGroupStore`, `MemoryGroupStore`, `true` for the latter, or the server's own),
+accounts with the scope `groups` and a token bound to a key leave sealed documents for their other devices (§ 28).
+The server has no key. It is offered only with encrypted saves, and is a service: `services: { groups: "proposed" }`
+proposes it, and it is never required. `groupsNew: false` closes it to devices that keep nothing yet;
+`await app.setGroupsOn(false)` turns it off and erases everything. What a device left goes when it signs out or is
+revoked, and with its account.
 
 ### Mirrors the server names
 

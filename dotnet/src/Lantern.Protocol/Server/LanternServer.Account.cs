@@ -288,6 +288,8 @@ public sealed partial class LanternServer
             await telemetry.DeviceGoneAsync(revoked.Account, revoked.Id).ConfigureAwait(false);
         }
 
+        await EraseGroupsAsync(revoked.Account, device: revoked.Id).ConfigureAwait(false);
+
         return true;
     }
 
@@ -348,7 +350,7 @@ public sealed partial class LanternServer
         RatingCap = Ratings.StricterCap(device.RatingCap, account.RatingCap),
     };
 
-    private bool May(Caller caller, string family) => Offered(family) && (family != "offline" || HasAKey(caller)) && Allows(caller, ScopeOfFamily(family));
+    private bool May(Caller caller, string family) => Offered(family) && (family is not ("offline" or "groups") || HasAKey(caller)) && Allows(caller, ScopeOfFamily(family));
 
     /// <summary><c>GET &lt;base&gt;/v1/account</c>: the account and the calling device; only the counts of what the token may list (L-5.8-2).</summary>
     private async Task<ServerReply> AccountRouteAsync(ServerRequest request, Caller caller, CancellationToken ct)

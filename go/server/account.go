@@ -4,6 +4,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 
@@ -36,6 +37,7 @@ func (s *Server) RevokeDevice(ctx context.Context, deviceID string) (bool, error
 		if s.telemetry != nil {
 			err = s.telemetry.deviceGone(ctx, devices[i].User, deviceID)
 		}
+		err = errors.Join(err, s.eraseGroups(ctx, devices[i].User, "", deviceID))
 	}
 	s.wakeStreams()
 	return true, err

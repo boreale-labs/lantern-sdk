@@ -63,6 +63,7 @@ export const NOT_STATIC = [
   "queue",
   "companions",
   "offline",
+  "groups",
 ] as const;
 
 /** The routes a static library has a file for. */

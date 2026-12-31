@@ -60,6 +60,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `queue` | ✓ | ✓ |
 | `companions` | ✓ | – |
 | `offline` | ✓ | ✓ |
+| `groups` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What it does
@@ -1671,6 +1672,34 @@ for (const lantern::Companion& there : list.value()->items)
 - What was agreed to on one server is not on the other (L-26.3-7), and one that leaves the list stays (L-26.3-8).
 - A server that no longer answers may be in a companion's list at another address: `at_new_address()` says to `use` it,
   to `ask` its user first, or to `stop`. Send it nothing of that server's before.
+
+## One account's devices together
+
+The devices of one account may tell each other small documents through the server, which reads none of them (§ 28):
+each is sealed with a group key made from the save key and a homebrew's id (`groups.hpp`).
+
+```cpp
+const auto key = lantern::GroupKey::from_save_key(save_key, "org.example.frostline");
+const std::uint64_t seq = lantern::next_group_seq(last, now);
+const auto text = lantern::group_presence("mira", 60);
+const auto sent = key->seal(device_id, "presence", seq, std::as_bytes(std::span(*text)), random);
+const auto answer = client->group_exchange(key->homebrew(), std::span(&*sent, 1), since);
+// each document of the other devices: an error is one to drop
+const auto plain = key->open_text(device.device_id, entry.name, entry.seq, entry.sealed);
+```
+
+- A process that only exchanges, such as a background one, is given the group key and its key id alone
+  (`GroupKey::create()`), never the save key nor its phrase.
+- `GroupKey::seal()` and `open()`, `group_presence()`, `group_document()` and `read_group_plaintext()` make and read
+  what is sealed; nothing unsealed is sent.
+- The rules every app shares: `next_group_seq()`, `group_takes()`, `group_member_away()`, `group_to_resend()`,
+  `read_group_answer()`, `judge_group_member()`, `group_day_count()`. The library keeps nothing: the highest `seq`
+  taken, the device a member was first seen under and a period's count are the app's to keep.
+- `Client::group_exchange()`, `group_leave()`, `group_erase()` and `groups_open()`.
+- A server takes a `GroupStore` (`MemoryGroupStore`, or `DurableGroupStore` over a `BlobStore`) in
+  `ServerOptions::groups`, offered to a device with the scope `groups` where encrypted saves are.
+  `set_groups_on(false)` erases everything kept; `set_groups_new()` closes it to devices that keep nothing yet; the
+  service's level is optional or proposed, never required.
 
 ## Which console a package is for
 

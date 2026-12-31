@@ -28,6 +28,7 @@ export 'src/e2e.dart';
 export 'src/error.dart';
 export 'src/events.dart';
 export 'src/generated/generated.dart';
+export 'src/groups.dart';
 export 'src/homebrew.dart';
 export 'src/http.dart'
     show Origin, isLoopback, jsonType, onOrigin, originOf, plainHttpAllowed;

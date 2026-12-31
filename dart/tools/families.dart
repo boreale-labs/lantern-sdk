@@ -70,6 +70,7 @@ Future<void> main() async {
         'sync.read',
         'sync.write',
         'app_backups',
+        'groups',
       ]),
     );
   final server = LanternServer(
@@ -96,6 +97,7 @@ Future<void> main() async {
       telemetry: MemoryTelemetry(),
       telemetrySettings: const TelemetrySettings(uses: telemetryUses),
       events: const EventOptions(),
+      groups: MemoryGroups(),
       sync: MemorySyncStore(entropy: entropy),
       peers: const PeersOptions(),
       offline: OfflineOptions(store: MemoryOffline()),
@@ -121,6 +123,7 @@ Future<void> main() async {
         'sync.read',
         'sync.write',
         'app_backups',
+        'groups',
       ],
       'key': key.document,
     },

@@ -416,6 +416,7 @@ const Set<String> _accountsOnly = {
   'account',
   'messages',
   'app_backups',
+  'groups',
   _messagesOrAdmin,
   _accountLibrary,
 };

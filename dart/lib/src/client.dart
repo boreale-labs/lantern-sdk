@@ -23,6 +23,7 @@ import 'e2e.dart';
 import 'error.dart';
 import 'events.dart';
 import 'generated/models.dart';
+import 'groups.dart';
 import 'homebrew.dart';
 import 'http.dart';
 import 'icon.dart';
@@ -56,6 +57,7 @@ part 'client_app_backups.dart';
 part 'client_delta.dart';
 part 'client_encrypted.dart';
 part 'client_events.dart';
+part 'client_groups.dart';
 part 'client_maintenance.dart';
 part 'client_offline.dart';
 part 'client_pace.dart';
@@ -1074,9 +1076,10 @@ void _checkId(String id, String field) {
 T _document<T>(
   Uint8List body,
   String what,
-  T Function(Object? data, String where) from,
-) {
-  final value = loadJson(body, jsonDocument, what);
+  T Function(Object? data, String where) from, [
+  Map<String, int> caps = const <String, int>{},
+]) {
+  final value = loadJson(body, jsonDocument, what, caps);
   final found = schemaOf(value, what);
   if (found > schema) {
     throw NewerSchemaException(what, found);

@@ -492,7 +492,7 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 	run := func(action, kind, path string) string {
 		t.Helper()
 		args := []string{fixture, action, kind, path}
-		if kind == "saves" || kind == "events" {
+		if kind == "saves" || kind == "events" || kind == "groups" {
 			args = []string{filepath.Join("testdata", kind+".py"), action, path}
 		}
 		cmd := exec.Command(python, args...)
@@ -521,6 +521,7 @@ func TestTheFilesOfThePythonStores(t *testing.T) {
 		"message-targets": {fillMessageTargets, checkMessageTargets, "m_2"},
 		"telemetry":       {fillTelemetry, checkTelemetry, notes.Homebrew},
 		"offline":         {fillOffline, checkOffline, `"t2"`},
+		"groups":          {fillGroups, checkGroups, "c2VhbGVkIDI="},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			folder := t.TempDir()

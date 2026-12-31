@@ -468,6 +468,7 @@ impl Server {
         if let Some(record) = record {
             self.note_device(&record.account, &record.id, &record.device, "signed_out");
             self.telemetry_device_gone(&record.account, &record.id);
+            self.groups_device_gone(&record.account, &record.id);
         }
         self.wake_streams();
         Ok(true)

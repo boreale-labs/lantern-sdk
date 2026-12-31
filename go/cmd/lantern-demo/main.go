@@ -289,6 +289,11 @@ func openStores(folder string, opts *server.Options) (accounts *sqlitestore.Acco
 		return nil, nil, nil, err
 	}
 	opened = append(opened, offline)
+	groups, err := sqlitestore.OpenGroups(at("groups.sqlite3"))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	opened = append(opened, groups)
 	if journal, err = sqlitestore.OpenJournal(at("journal.sqlite3"), 0); err != nil {
 		return nil, nil, nil, err
 	}
@@ -306,5 +311,6 @@ func openStores(folder string, opts *server.Options) (accounts *sqlitestore.Acco
 	}
 	opts.Requests, opts.Sync, opts.Activity, opts.Messages, opts.Telemetry = requests, sync, activity, messages, telemetry
 	opts.Saves, opts.AppBackups, opts.Events.Store, opts.Offline = saves, backups, events, offline
+	opts.Groups = groups
 	return accounts, journal, closeAll, nil
 }

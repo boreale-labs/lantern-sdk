@@ -28,13 +28,16 @@ public sealed partial class LanternServer
         set => _savesNew = value;
     }
 
+    // The services a level may be given to: the requirable ones, and groups, which is at most proposed.
+    private static readonly string[] LeveledServices = [.. AsksRules.RequirableServices, "groups"];
+
     /// <summary>
-    /// The level of each service that the server's owner set (SPEC.md § 5.12): <c>app_backups</c> and <c>saves</c>, one not
+    /// The level of each service that the server's owner set (SPEC.md § 5.12): <c>app_backups</c>, <c>saves</c> and <c>groups</c> (never required), one not
     /// named being optional. A level is said in <c>asks.services</c> only while the service is offered and takes new ones
     /// (L-5.12-1). A required one is asked at pairing alone: no paired device is held for it (L-5.12-10). It may change while
     /// the server runs.
     /// </summary>
-    /// <exception cref="DocumentException">Another name than those two, or a level other than optional for a service without its store.</exception>
+    /// <exception cref="DocumentException">Another name than those, <c>groups</c> required, or a level other than optional for a service without its store.</exception>
     public IReadOnlyDictionary<string, ServiceLevel> Services
     {
         get => _services;
@@ -44,11 +47,11 @@ public sealed partial class LanternServer
             Dictionary<string, ServiceLevel> kept = new(StringComparer.Ordinal);
             foreach (var (name, level) in value)
             {
-                if (!AsksRules.RequirableServices.Contains(name) || !Enum.IsDefined(level))
+                if (!LeveledServices.Contains(name) || !Enum.IsDefined(level) || (name == "groups" && level == ServiceLevel.Required))
                 {
                     throw new DocumentException(
                         "services",
-                        Text.Format($"a level is given to {string.Join(" or ", AsksRules.RequirableServices)}: telemetry says its own in its settings, and messages admit none"));
+                        Text.Format($"a level is given to {string.Join(", ", LeveledServices)}, groups never required: telemetry says its own in its settings, and messages admit none"));
                 }
 
                 if (level == ServiceLevel.Optional)
@@ -56,7 +59,7 @@ public sealed partial class LanternServer
                     continue;
                 }
 
-                if (name == "saves" ? _saves is null : _appBackups is null)
+                if (name switch { "saves" => _saves is null, "groups" => _groups is null, _ => _appBackups is null })
                 {
                     throw new DocumentException("services", Text.Format($"{name} is given a level and has no store"));
                 }
@@ -74,8 +77,12 @@ public sealed partial class LanternServer
         var levels = _services;
         List<string> At(ServiceLevel level) =>
         [
-            .. AsksRules.RequirableServices.Where(name =>
-                levels.GetValueOrDefault(name) == level && (name == "saves" ? _saves is not null && SavesNew : AppBackupsMode == AppBackupsMode.Open)),
+            .. LeveledServices.Where(name => levels.GetValueOrDefault(name) == level && name switch
+            {
+                "saves" => _saves is not null && SavesNew,
+                "groups" => Offered("groups") && GroupsNew,
+                _ => AppBackupsMode == AppBackupsMode.Open,
+            }),
         ];
         return (At(ServiceLevel.Required), At(ServiceLevel.Proposed));
     }

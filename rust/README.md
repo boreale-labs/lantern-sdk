@@ -43,6 +43,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | ✓ | ✓ |
+| `groups` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -180,7 +181,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     matches (L-9.5-25).
 
 - **Services** (SPEC.md § 5.12): a server may propose or require
-  `app_backups` or `saves` in `asks.services`. Before it asks for a code, a
+  `app_backups` or `saves` in `asks.services` (it may also propose `groups`,
+  never require it). Before it asks for a code, a
   client asks its user about the required ones that its app offers, and sends
   what they accepted in `agreed_services`, beside `agreed`:
 
@@ -200,6 +202,42 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   `app_backups` before an act of the user for this server, proposed or
   required. No new save is sent to a server closed to them
   (`client.saves_open()`, `limits.saves_new`).
+
+- **One account's devices together** (SPEC.md § 28, feature and scope
+  `groups`): a household's consoles tell each other what they know, such as the
+  day's play time, through the server, which keeps the latest **sealed**
+  document of each device and reads none. The group key is made from the save
+  key (§ 9.4), which the user carries between consoles by its recovery phrase
+  (`groups::GroupKey`, feature `e2e`; a background process is given the key and
+  its id alone, `GroupKey::new`). Ask for the scope `groups` when pairing, and
+  send nothing before the user turned the service on for that server.
+
+  ```rust
+  let key = GroupKey::from_save_key(&save_key, "org.example.frostline")?;
+  let answer = client.group_exchange(key.homebrew(), &[], since)?; // this device is listed first
+  let device_id = &answer.devices[0].device_id;
+  let seq = groups::next_seq(last, now);
+  let presence = groups::presence("5a0c3e11", 60)?;
+  let sent = [key.seal(device_id, "presence", seq, &presence, &entropy)?];
+  let answer = client.group_exchange(key.homebrew(), &sent, since)?;
+  for device in &answer.devices[1..] {
+      for entry in &device.documents {
+          let sealed = entry.sealed.as_deref().unwrap_or_default();
+          let Ok(plain) = key.open_text(&device.device_id, &entry.name, entry.seq, sealed) else {
+              continue; // take nothing of what does not open
+          };
+          let said = groups::read_plaintext(&entry.name, &plain); // `None`: newer or of another form
+      }
+  }
+  ```
+
+  `groups` holds the rules every app shares: `next_seq`, `takes`, `is_away`,
+  `to_resend`, `judge_member`, `day_count` and `read_answer`, which tells a
+  service withdrawn from a server out of reach. The library keeps nothing
+  between runs: what `takes` and `judge_member` are given is the app's to keep.
+  `Client::group_leave` erases what this device keeps there, `group_erase` what
+  every device of the account keeps, and `groups_open` says whether a new
+  device is taken.
 
 - **What a server asks for, and where a pairing stands** (SPEC.md § 5.2,
   § 5.10; module `asks`): a server's owner may **propose** a choice of
@@ -1064,6 +1102,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     | `SqliteMessages` | the messages | a SQLite file |
     | `SqliteTelemetry` | the telemetry | a SQLite file |
     | `SqliteOffline` | the permits it signed, and what it took back | a SQLite file |
+    | `SqliteGroups` | the sealed documents of one account's devices | a SQLite file |
     | `SqliteEvents` | the events of the streams and the long polls, the last `EventOptions::keep` | a SQLite file |
     | `SqliteJournal` | the changes of a `MemoryLibrary`, for `changes` | a SQLite file |
     | `FileSaves` | the save backups, and the uploads under way, which go on after the restart | a folder |
@@ -1371,6 +1410,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
       keep too.
     - A mirror behind a proxy of the same device that holds the certificate
       listens on loopback, with its name in `HolderOptions::hosts`.
+  - **One account's devices together** (`Options::groups`, `GroupStore`,
+    `MemoryGroups`, `SqliteGroups`; SPEC.md § 28, scope `groups`): accounts
+    leave sealed documents for their other devices, with a token bound to a key.
+    The server has no key. It is offered only with `encrypted_saves`, and is a
+    service: `ServiceLevels::groups` proposes it, and it is never required.
+    `Server::set_groups_new(false)` closes it to devices that keep nothing yet;
+    `Server::set_groups_on(false)` turns it off and erases everything. What a
+    device left goes when it signs out or is revoked, and with its account.
   - **Sync** (`Options::sync`, `SyncStore`, `MemorySync`, `SqliteSync`; SPEC.md § 20,
     scopes `sync.read` and `sync.write`): `wishes` and `installed`, read by
     pages and since a revision (`410` when the deletions that far back are

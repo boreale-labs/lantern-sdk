@@ -148,7 +148,7 @@ std::expected<Vector<String>, ProblemError> checked_scopes(
             String why(what, state.allocator);
             why.append(
                 " is a list of scopes: library, saves, cheats, cheats.write, requests, admin, sync.read, "
-                "sync.write, account, messages, app_backups.");
+                "sync.write, account, messages, app_backups, groups.");
             return std::unexpected(detail::bad_request(state, why));
         }
     }

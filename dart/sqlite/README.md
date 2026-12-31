@@ -13,6 +13,7 @@ the server of [`lantern_protocol`](../README.md):
 | `FileSaves` | the save backups, what each was made from, and the uploads under way: a folder, not a SQLite file | § 9, § 9.6 |
 | `FileAppBackups` | the apps' own backups, encrypted by the devices: a folder, not a SQLite file | § 9.5 |
 | `SqliteOffline` | the permits it signed, and what it took back | § 27 |
+| `SqliteGroups` | the sealed documents one account's devices leave each other | § 28 |
 | `SqliteActivity` | what the accounts' devices did | § 5.8 |
 | `SqliteMessages` | their messages with the administrators | § 5.9 |
 | `SqliteTelemetry` | what their consoles say of themselves | § 5.10 |
@@ -30,6 +31,7 @@ final activity = SqliteActivity.open('activity.sqlite3');
 final messages = SqliteMessages.open('messages.sqlite3');
 final telemetry = SqliteTelemetry.open('telemetry.sqlite3');
 final offline = SqliteOffline.open('offline.sqlite3');
+final groups = SqliteGroups.open('groups.sqlite3');
 final library = MemoryLibrary('/api/lantern', log: journal);
 final server = LanternServer(
   library,
@@ -50,6 +52,7 @@ final server = LanternServer(
     ),
     peers: PeersOptions(seed: seed), // its key signs the permits too
     offline: OfflineOptions(store: offline),
+    groups: groups,
     activity: activity,
     messages: messages,
     telemetry: telemetry,
@@ -67,6 +70,7 @@ for (final close in [
   activity.close,
   messages.close,
   telemetry.close,
+  groups.close,
 ]) {
   close();
 }

@@ -62,6 +62,7 @@ String _scopeOfFamily(String family) => switch (family) {
   'account.read' || 'telemetry' => 'account',
   'messages' => 'messages',
   'app_backups' => 'app_backups',
+  'groups' => 'groups',
   'messages.image' => _messagesOrAdmin,
   'admin.messages' || 'admin.messages.image' => 'admin',
   _ => 'library',
@@ -133,6 +134,12 @@ extension _Families on LanternServer {
     'peers' => _grantKey != null,
     'queue' => queue != null,
     'offline' => !offlineSettings.off,
+    // Its documents are sealed from the save key (L-28-2)
+    'groups' =>
+      _gate != null &&
+          _groups != null &&
+          _groupsOn &&
+          _offers('encrypted_saves'),
     'cheats.write' =>
       _gate != null && _lib.offers('cheats') && _lib.writesCheats,
     'saves' => _gate != null && _saves != null,
@@ -208,6 +215,9 @@ extension _Families on LanternServer {
     final first = n > 0 ? segments[0] : '';
     if (first == 'admin') {
       return _adminRoutes(segments);
+    }
+    if (first == 'groups') {
+      return _groupRoutes(segments.sublist(1));
     }
     if (first == 'account') {
       return _accountRoutes(segments.sublist(1));

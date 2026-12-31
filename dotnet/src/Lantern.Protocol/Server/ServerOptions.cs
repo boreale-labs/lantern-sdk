@@ -90,6 +90,12 @@ public sealed record ServerOptions
     /// </summary>
     public IReadOnlyDictionary<string, ServiceLevel>? Services { get; init; }
 
+    /// <summary>
+    /// What one account's devices leave each other, sealed (SPEC.md § 28): with it, accounts with the scope <c>groups</c> and a
+    /// token bound to a key take part, where encrypted saves are offered. A service; <c>null</c>, the server has none.
+    /// </summary>
+    public GroupOptions? Groups { get; init; }
+
     /// <summary>Where the requests for games (SPEC.md § 11) are kept. They belong to accounts, so <see cref="Auth"/> is needed.</summary>
     public IRequestStore? Requests { get; init; }
 

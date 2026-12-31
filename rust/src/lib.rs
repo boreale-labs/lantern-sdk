@@ -22,6 +22,7 @@ pub mod error;
 pub mod events;
 mod fsafe;
 pub mod generated;
+pub mod groups;
 pub mod homebrew;
 pub mod http;
 #[cfg(feature = "http")]

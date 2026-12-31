@@ -38,7 +38,7 @@ use super::time::{format_rfc3339, parse_rfc3339};
 #[non_exhaustive]
 pub struct StoreSchemaError {
     /// What the file keeps: `accounts`, `activity`, `events`, `journal`, `messages`,
-    /// `offline`, `requests`, `sync` or `telemetry`.
+    /// `groups`, `offline`, `requests`, `sync` or `telemetry`.
     pub what: &'static str,
     /// The file's schema.
     pub found: i64,

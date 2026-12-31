@@ -39,6 +39,7 @@ mod cheats;
 mod delta;
 mod downloads;
 mod events;
+mod groups;
 mod homebrew;
 mod library;
 mod line;

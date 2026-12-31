@@ -1279,7 +1279,7 @@ static lantern_server_about make_about(void)
 static uint8_t grant_seed[32];
 
 static const char* const all_scopes[] = { "library", "saves", "cheats", "cheats.write", "requests", "account",
-    "messages", "admin", "sync.read", "sync.write", "app_backups" };
+    "messages", "admin", "sync.read", "sync.write", "app_backups", "groups" };
 
 /* mira, noor and the console's token, in a store of the library's own */
 static lantern_status fill_accounts(lantern_account_store* store, lantern_error* error)
@@ -1329,6 +1329,7 @@ typedef struct demo_stores
     lantern_app_backup_store* app_backups;
     lantern_telemetry_store* telemetry;
     lantern_offline_store* offline;
+    lantern_group_store* groups;
     lantern_event_log* event_log;
     uint8_t secret[32];
 } demo_stores;
@@ -1351,6 +1352,8 @@ static lantern_status open_in_memory(demo_stores* s, lantern_random* random, lan
         status = lantern_telemetry_store_create_memory(NULL, &s->telemetry, error);
     if (status == LANTERN_OK)
         status = lantern_offline_store_create_memory(NULL, &s->offline, error);
+    if (status == LANTERN_OK)
+        status = lantern_group_store_create_memory(NULL, &s->groups, error);
     return status;
 }
 
@@ -1371,6 +1374,8 @@ static lantern_status open_over_blobs(demo_stores* s, lantern_random* random, la
         status = lantern_telemetry_store_create_durable(s->blobs, NULL, NULL, &s->telemetry, error);
     if (status == LANTERN_OK)
         status = lantern_offline_store_create_durable(s->blobs, NULL, NULL, &s->offline, error);
+    if (status == LANTERN_OK)
+        status = lantern_group_store_create_durable(s->blobs, NULL, NULL, &s->groups, error);
     if (status == LANTERN_OK)
         status = lantern_event_log_create_durable(s->blobs, NULL, NULL, &s->event_log, error);
     if (status == LANTERN_OK)
@@ -1394,6 +1399,7 @@ static lantern_status open_stores(demo_stores* s, lantern_random* random, lanter
 static void close_stores(demo_stores* s)
 {
     lantern_event_log_free(s->event_log);
+    lantern_group_store_free(s->groups);
     lantern_offline_store_free(s->offline);
     lantern_telemetry_store_free(s->telemetry);
     lantern_app_backup_store_free(s->app_backups);
@@ -2215,6 +2221,7 @@ int main(int argc, char** argv)
     options.app_backup_parts       = apps_parts;
     options.telemetry              = stores.telemetry;
     options.telemetry_settings     = with_accounts ? &telemetry_settings : NULL;
+    options.groups                 = stores.groups;
     options.about                  = &about;
     options.no_encrypted_saves     = no_encrypted;
     options.require_auth           = is_private;

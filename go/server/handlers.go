@@ -88,6 +88,9 @@ func (s *Server) apps(r *http.Request) ([]lantern.App, error) {
 // handleHandshake is the handshake (SPEC.md § 4.2): the same at /.well-known/lantern and at
 // <base>/v1/, for every caller.
 func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *caller) *Problem {
+	if err := s.sweepGroups(r.Context()); err != nil {
+		return s.fail(r, err)
+	}
 	apps, err := s.apps(r)
 	if err != nil {
 		return s.fail(r, err)
@@ -117,6 +120,9 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 	}
 	if !s.SavesNew() && s.allow(c, "saves") == nil {
 		limits.SavesNew = ptr(false) // closed to new ones (§ 9.1)
+	}
+	if features["groups"] > 0 && !s.GroupsNew() {
+		limits.GroupsNew = ptr(false) // closed to new ones (§ 28)
 	}
 	if s.allow(c, "app_backups") == nil {
 		s.announceAppBackups(limits)

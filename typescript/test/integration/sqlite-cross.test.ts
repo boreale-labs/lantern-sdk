@@ -1,7 +1,7 @@
 /**
  * The same SQLite file opens on both sides: what the TypeScript stores of `lantern-protocol/node` write, the
  * Python library's stores read as it is, and the other way round (accounts, activity, journal, messages,
- * requests, sync, telemetry, rankings, permits). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
+ * requests, sync, telemetry, rankings, permits, groups). The Python side is test/fixtures/sqlite_cross.py, which uses the stores of python/src/lantern/server.
  * `SqliteEventHub`'s table is TypeScript's own, and has no Python side to read.
  */
 
@@ -16,6 +16,7 @@ import { promisify } from "node:util";
 import {
   SqliteAccounts,
   SqliteActivityStore,
+  SqliteGroupStore,
   SqliteJournal,
   SqliteMessageStore,
   SqliteOfflineStore,
@@ -396,6 +397,20 @@ describe("a file of the TypeScript stores is read by Python's", () => {
     });
   });
 
+  test("groups: a sealed document and when its device passed", async () => {
+    const path = file("groups");
+    const store = new SqliteGroupStore(path);
+    const one = { user: "lea", homebrew: "org.example.frostline", device: "d1", name: "presence", seq: 7 };
+    store.keep([{ ...one, sealed: "TFROR1JQMDE=" }]);
+    store.saw("d1", "2026-11-07T11:00:00Z");
+    store.close();
+    assert.deepEqual(await python("read", "groups", path), {
+      documents: [["org.example.frostline", "d1", "presence", 7, "TFROR1JQMDE=", 1]],
+      change: 1,
+      seen: "2026-11-07T11:00:00Z",
+    });
+  });
+
   test("requests", async () => {
     const path = file("requests");
     const store = new SqliteRequestStore(path);
@@ -619,6 +634,22 @@ describe("a file of Python's stores is read by the TypeScript ones", () => {
       journal.close();
     }
     assert.equal(((await python("read", "journal", path)) as { seq: number }).seq, 4);
+  });
+
+  test("groups: a sealed document and when its device passed", async () => {
+    const path = file("groups");
+    await python("write", "groups", path);
+    const store = new SqliteGroupStore(path);
+    try {
+      assert.deepEqual(
+        store.documents("lea").map((d) => [d.homebrew, d.device, d.name, d.seq, d.sealed, d.change]),
+        [["org.example.frostline", "d1", "presence", 7, "TFROR1JQMDE=", 1]],
+      );
+      assert.equal(store.change(), 1);
+      assert.equal(store.seen("d1"), "2026-11-07T11:00:00Z");
+    } finally {
+      store.close();
+    }
   });
 
   test("requests", async () => {

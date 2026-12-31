@@ -10,6 +10,8 @@
 
 #include <lantern/client.hpp>
 
+#include <lantern/groups.hpp>
+
 #include "callbacks.hpp"
 
 using namespace lantern_c;
@@ -267,9 +269,55 @@ LANTERN_API lantern_status lantern_client_leave_queue(lantern_client* client, la
     return done(client->client.leave_queue(), error);
 }
 
+LANTERN_API lantern_status lantern_client_group_exchange(lantern_client* client, const char* homebrew,
+    const lantern_sealed_group_document* documents, size_t count, const char* since,
+    lantern_group_exchange** out, lantern_error* error)
+{
+    if (client == nullptr || out == nullptr || (documents == nullptr && count != 0))
+        return usage(error, "a NULL argument");
+    *out = nullptr;
+    if (count > lantern::group_names_limit)
+        return usage(error, "an exchange sends 16 documents at most");
+    const lantern::Allocator memory(resource_of(client));
+    lantern::Vector<lantern::SealedGroupDocument> sent(memory);
+    sent.reserve(count);
+    for (const lantern_sealed_group_document& document : std::span(documents, count))
+    {
+        if (document.sealed == nullptr || document.size > lantern::group_sealed_limit)
+            return usage(error, "not a sealed document of a group");
+        lantern::SealedGroupDocument& one = sent.emplace_back();
+        one.name.assign(text(document.name));
+        one.seq          = document.seq;
+        const auto bytes = std::as_bytes(std::span(document.sealed, document.size));
+        one.sealed.assign(bytes.begin(), bytes.end());
+    }
+    return give(client, client->client.group_exchange(text(homebrew), sent, text(since)), out, error);
+}
+
+LANTERN_API lantern_status lantern_client_group_leave(
+    lantern_client* client, const char* homebrew, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.group_leave(text(homebrew)), error);
+}
+
+LANTERN_API lantern_status lantern_client_group_erase(
+    lantern_client* client, const char* homebrew, lantern_error* error)
+{
+    if (client == nullptr)
+        return usage(error, "a NULL argument");
+    return done(client->client.group_erase(text(homebrew)), error);
+}
+
+LANTERN_API bool lantern_client_groups_open(const lantern_client* client)
+{
+    return client != nullptr && client->client.groups_open();
+}
+
 LANTERN_API uint64_t lantern_client_offers(const lantern_client* client, lantern_family family)
 {
-    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_OFFLINE)
+    if (client == nullptr || family < LANTERN_FAMILY_LIBRARY || family > LANTERN_FAMILY_GROUPS)
         return 0;
     return client->client.offers(static_cast<lantern::Family>(family));
 }

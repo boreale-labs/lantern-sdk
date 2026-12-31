@@ -318,6 +318,83 @@ def messages(lines, vectors, problems):
     lines.append("")
 
 
+def groups(lines, vectors):
+    """§ 28: one account's devices together."""
+    data = json.loads((vectors / "groups.json").read_text(encoding="utf-8"))
+
+    def text(value):
+        return "NULL" if value is None else c_string(value)
+
+    def yes(value):
+        return "true" if value else "false"
+
+    def number(value):
+        return f"{0 if value is None else value}U"
+
+    def table(kind, name, members, rows):
+        lines.append(f"typedef struct {kind}")
+        lines.append("{")
+        lines.extend(f"    {member};" for member in members)
+        lines.append(f"}} {kind};")
+        lines.append(f"static const {kind} {name}[] = {{")
+        lines.extend(f"    {{ {', '.join(row)} }}," for row in rows)
+        lines.append("};")
+
+    def array(values, empty="NULL"):
+        return "{ " + ", ".join(values) + " }" if values else "{ " + empty + " }"
+
+    table("group_key_case", "group_key_cases",
+          ["const char* save_key", "const char* key_id", "const char* homebrew", "const char* group_key"],
+          [[text(k[m]) for m in ("save_key", "key_id", "homebrew", "group_key")] for k in data["keys"]])
+    table("group_sealed_case", "group_sealed_cases",
+          ["const char* name", "const char* save_key", "const char* homebrew", "const char* device_id",
+           "const char* document", "uint64_t seq", "const char* nonce", "const char* plaintext",
+           "const char* sealed"],
+          [[text(v["name"]), text(v["save_key"]), text(v["homebrew"]), text(v["device_id"]), text(v["document"]),
+            number(v["seq"]), text(v["nonce"]), text(v["plaintext"]), text(v["sealed"])] for v in data["sealed"]])
+    assert not any(v["opens"] for v in data["refused"])
+    table("group_refused_case", "group_refused_cases",
+          ["const char* name", "const char* save_key", "const char* homebrew", "const char* device_id",
+           "const char* document", "uint64_t seq", "const char* sealed"],
+          [[text(v["name"]), text(v["save_key"]), text(v["homebrew"]), text(v["device_id"]), text(v["document"]),
+            number(v["seq"]), text(v["sealed"])] for v in data["refused"]])
+    table("group_takes_case", "group_takes_cases", ["uint64_t highest", "uint64_t seq", "bool takes"],
+          [[number(v["highest"]), number(v["seq"]), yes(v["takes"])] for v in data["takes"]])
+    table("group_seq_case", "group_seq_cases", ["uint64_t last", "int64_t now", "uint64_t seq"],
+          [[number(v["last"]), str(v["now"]), number(v["seq"])] for v in data["seqs"]])
+    table("group_away_case", "group_away_cases",
+          ["uint32_t every", "bool has_quiet", "uint64_t quiet", "bool away"],
+          [[number(v["every"]), yes(v["quiet"] is not None), number(v["quiet"]), yes(v["away"])]
+           for v in data["aways"]])
+
+    def turns(value):
+        return array([f"{{ {text(name)}, {seq}U }}" for name, seq in value.items()], "{ NULL, 0U }")
+
+    table("group_resend_case", "group_resend_cases",
+          ["lantern_group_turn sent[4]", "size_t sent_count", "lantern_group_turn listed[4]", "size_t listed_count",
+           "const char* again[4]", "size_t again_count"],
+          [[turns(v["sent"]), str(len(v["sent"])), turns(v["listed"]), str(len(v["listed"])),
+            array([text(n) for n in v["again"]]), str(len(v["again"]))] for v in data["resends"]])
+    table("group_answer_case", "group_answer_cases",
+          ["const char* name", "uint16_t status", "const char* code", "bool took_part", "bool has_offered",
+           "uint64_t offered", "const char* is"],
+          [[text(v["name"]), number(v["status"]), text(v["code"]), yes(v["took_part"]),
+            yes(v["offered"] is not None), number(v["offered"]), text(v["is"])] for v in data["answers"]])
+    table("group_member_case", "group_member_cases",
+          ["const char* name", "const char* confirmed[4]", "size_t confirmed_count",
+           "lantern_group_binding devices[4]", "size_t device_count", "const char* own", "const char* member",
+           "const char* device_id", "const char* does"],
+          [[text(v["name"]), array([text(m) for m in v["confirmed"]]), str(len(v["confirmed"])),
+            array([f"{{ {text(m)}, {text(d)} }}" for m, d in v["devices"].items()], "{ NULL, NULL }"), str(len(v["devices"])),
+            text(v["own"]), text(v["member"]), text(v["device_id"]), text(v["does"])] for v in data["members"]])
+    table("group_minutes_case", "group_minutes_cases",
+          ["const char* name", "bool has_taken", "uint64_t taken", "bool has_told[4]", "uint64_t told[4]",
+           "size_t told_count", "bool has_keeps", "uint64_t keeps"],
+          [[text(v["name"]), yes(v["taken"] is not None), number(v["taken"]),
+            array([yes(t is not None) for t in v["told"]]), array([number(t) for t in v["told"]]),
+            str(len(v["told"])), yes(v["keeps"] is not None), number(v["keeps"])] for v in data["minutes"]])
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--spec", required=True)
@@ -1072,6 +1149,7 @@ def main():
     lines.append("")
     messages(lines, json.loads((vectors / "messages.json").read_text(encoding="utf-8")), problems)
     telemetry(lines, json.loads((vectors / "telemetry.json").read_text(encoding="utf-8")))
+    groups(lines, vectors)
     transfers(lines, json.loads((vectors / "transfers.json").read_text(encoding="utf-8")))
     lines.append("#endif")
     lines.append("")

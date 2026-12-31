@@ -604,6 +604,8 @@ Result<bool> revoke_device(const ServerState& state, std::string_view id, std::s
         note_activity(state, std::move(item));
     // What it sent last goes (L-5.10-33); left by a store that failed, it goes when next read
     std::ignore = telemetry_device_gone(state, id);
+    // What it left in its groups too (L-28-12); left by a store that failed, it goes at the next sweep
+    std::ignore = forget_groups(state, user, id);
     wake_streams(state);
     return true;
 }
@@ -616,6 +618,8 @@ Result<void> forget_account_data(const ServerState& state, std::string_view user
             return erased;
     }
     if (auto erased = forget_telemetry(state, user); !erased)
+        return erased;
+    if (auto erased = forget_groups(state, user, {}); !erased)
         return erased;
     if (auto erased = forget_offline(state, user); !erased)
         return erased;

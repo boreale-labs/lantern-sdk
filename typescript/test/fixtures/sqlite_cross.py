@@ -2,8 +2,8 @@
 """Reads and writes the SQLite files of the server stores, with the Python library's own stores, for the
 TypeScript library's test that the same file opens on both sides (test/integration/sqlite-cross.test.ts).
 
-    python3 test/fixtures/sqlite_cross.py read  accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings|offline PATH
-    python3 test/fixtures/sqlite_cross.py write accounts|activity|events|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings|offline PATH
+    python3 test/fixtures/sqlite_cross.py read  accounts|activity|events|groups|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings|offline PATH
+    python3 test/fixtures/sqlite_cross.py write accounts|activity|events|groups|journal|messages|rich-messages|message-targets|requests|sync|telemetry|rankings|offline PATH
 
 `read` prints one JSON document of what the store holds; `write` fills the file with the data the TypeScript
 test expects to read. Every name, key and game in it is fictional.
@@ -24,12 +24,14 @@ sys.path.insert(0, str(REPOSITORY / "python" / "src"))
 from lantern._generated.models import ClientApp, Rating, RatingCap  # noqa: E402
 from lantern.server.activity import StoredActivity  # noqa: E402
 from lantern.server.events import LibraryChange  # noqa: E402
+from lantern.server.groups import StoredGroupDocument  # noqa: E402
 from lantern.server.messages import StoredImage, StoredMessage, Subject, Target  # noqa: E402
 from lantern.server.rankings import Rankings  # noqa: E402
 from lantern.server.sqlite_accounts import SqliteAccounts  # noqa: E402
 from lantern.server.offline import SqliteOffline, StoredCard, StoredPermit  # noqa: E402
 from lantern.server.sqlite_activity import SqliteActivity  # noqa: E402
 from lantern.server.sqlite_events import SqliteEventHub  # noqa: E402
+from lantern.server.sqlite_groups import SqliteGroups  # noqa: E402
 from lantern.server.sqlite_journal import SqliteJournal  # noqa: E402
 from lantern.server.sqlite_messages import SqliteMessages  # noqa: E402
 from lantern.server.sqlite_requests import SqliteRequests  # noqa: E402
@@ -122,6 +124,21 @@ def write_journal(path: str) -> None:
         journal.record("added", "a1", "switch")
         journal.record("title", "switch/0100", "switch")
         journal.record("added", "a2", "ps5")
+
+
+def read_groups(path: str) -> object:
+    with SqliteGroups(path) as store:
+        return {
+            "documents": sorted([d.homebrew, d.device, d.name, d.seq, d.sealed, d.change] for d in store.documents("lea")),
+            "change": store.change(),
+            "seen": store.seen("d1"),
+        }
+
+
+def write_groups(path: str) -> None:
+    with SqliteGroups(path) as store:
+        store.keep([StoredGroupDocument("lea", "org.example.frostline", "d1", "presence", 7, "TFROR1JQMDE=")])
+        store.saw("d1", "2026-11-07T11:00:00Z")
 
 
 def read_requests(path: str) -> object:
@@ -392,6 +409,7 @@ READ = {
     "accounts": read_accounts,
     "events": read_events,
     "journal": read_journal,
+    "groups": read_groups,
     "requests": read_requests,
     "sync": read_sync,
     "telemetry": read_telemetry,
@@ -406,6 +424,7 @@ WRITE = {
     "accounts": write_accounts,
     "events": write_events,
     "journal": write_journal,
+    "groups": write_groups,
     "requests": write_requests,
     "sync": write_sync,
     "telemetry": write_telemetry,

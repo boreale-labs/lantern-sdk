@@ -38,6 +38,7 @@ import {
   CORS_MAX_AGE,
   CORS_METHODS,
   checkContentDigest,
+  GROUP_BODY,
   type Handler,
   type LanternAppOptions,
   ORIGIN,
@@ -53,6 +54,7 @@ import {
 } from "./app_common.ts";
 import { checkDeprecated, type Deprecated, markDeprecated } from "./deprecation.ts";
 import { type Audience, EVENT_SCOPES, EventHub, type HubEvent, type LibraryChange, sseEvent } from "./events.ts";
+import { type GroupStore, MemoryGroupStore } from "./groups.ts";
 import {
   BODY_LIMIT,
   badRequest,
@@ -180,6 +182,12 @@ export abstract class AppBase {
   #appBackupsMode: AppBackupsMode = "off";
   #appBackupParts: AppBackupParts | undefined;
   #services: ServiceLevels = {};
+  /** What the accounts' devices leave each other (SPEC.md § 28); undefined without a store. */
+  readonly groupStore: GroupStore | undefined;
+  /** False: closed to devices that keep nothing yet (L-28-5). It may be set while the server runs. */
+  groupsNew: boolean;
+  #groupsOn: boolean;
+  #groupWrites: Promise<unknown> = Promise.resolve();
   /**
    * False: closed to new saves (SPEC.md § 9.1): those kept are listed, given and erased, and the handshake says
    * `limits.saves_new`. It may be set while the server runs.
@@ -366,6 +374,12 @@ export abstract class AppBase {
         options.telemetrySettings,
       );
     this.savesNew = options.savesNew ?? true;
+    if (options.groups !== undefined && options.accounts === undefined)
+      throw new TypeError("groups are an account's: give accounts too");
+    this.groupStore = options.groups === true ? new MemoryGroupStore() : options.groups;
+    this.groupsNew = options.groupsNew ?? true;
+    this.#groupsOn = options.groupsOn ?? true;
+    if (!this.#groupsOn) void this.changingGroups(async () => this.groupStore?.clear()).catch((e) => this.onError(e));
     this.services = options.services ?? {};
     const kinds: readonly string[] = RANKINGS;
     if (Object.keys(options.rankingTitles ?? {}).some((kind) => !kinds.includes(kind)))
@@ -389,8 +403,8 @@ export abstract class AppBase {
   }
 
   /**
-   * The level of each service that the server's owner set (SPEC.md § 5.12): `app_backups` and `saves`, each `optional`
-   * (the default), `proposed` or `required`. A level is said in `asks.services` only while the service is offered and
+   * The level of each service that the server's owner set (SPEC.md § 5.12): `app_backups`, `saves` and `groups`, each
+   * `optional` (the default), `proposed` or `required`, `groups` never required. A level is said in `asks.services` only while the service is offered and
    * takes new ones (L-5.12-1). A required one is asked at pairing alone: no paired device is held for it (L-5.12-10).
    * It may be set while the server runs; a RangeError for another service or level, a TypeError without its store.
    */
@@ -399,14 +413,14 @@ export abstract class AppBase {
   }
 
   set services(levels: ServiceLevels) {
-    const stores = { app_backups: this.appBackupStore, saves: this.saveStore };
-    const names: readonly string[] = SERVICES_REQUIRABLE;
+    const stores = { app_backups: this.appBackupStore, saves: this.saveStore, groups: this.groupStore };
+    const names = Object.keys(stores);
     const known: readonly string[] = SERVICE_LEVELS;
-    const kept: Partial<Record<RequirableService, ServiceLevel>> = {};
-    for (const [name, level] of Object.entries(levels) as [RequirableService, ServiceLevel][]) {
-      if (!names.includes(name) || !known.includes(level))
+    const kept: Partial<Record<keyof typeof stores, ServiceLevel>> = {};
+    for (const [name, level] of Object.entries(levels) as [keyof typeof stores, ServiceLevel][]) {
+      if (!names.includes(name) || !known.includes(level) || (name === "groups" && level === "required"))
         throw new RangeError(
-          `services maps ${SERVICES_REQUIRABLE.join(", ")} to ${SERVICE_LEVELS.join(", ")}: ` +
+          `services maps ${names.join(", ")} to ${SERVICE_LEVELS.join(", ")}, groups never required: ` +
             "telemetry says its own in telemetrySettings, and messages admit no level",
         );
       if (level === "optional") continue;
@@ -417,16 +431,56 @@ export abstract class AppBase {
   }
 
   /** `asks.services` as it is said now: what the owner set, of the services offered and taking new ones. */
-  servicesAsked(): { required: RequirableService[]; proposed: RequirableService[] } {
+  servicesAsked(): { required: RequirableService[]; proposed: (RequirableService | "groups")[] } {
     const taking = {
       app_backups: this.offered("app_backups") && this.appBackupsMode === "open",
       saves: this.offered("saves") && this.savesNew,
     };
     const open = SERVICES_REQUIRABLE.filter((name) => taking[name]);
+    const groups = this.offered("groups") && this.groupsNew && this.#services.groups === "proposed";
     return {
       required: open.filter((name) => this.#services[name] === "required"),
-      proposed: open.filter((name) => this.#services[name] === "proposed"),
+      proposed: [
+        ...open.filter((name) => this.#services[name] === "proposed"),
+        ...(groups ? (["groups"] as const) : []),
+      ],
     };
+  }
+
+  /**
+   * The owner's switch of one account's devices together (SPEC.md § 28). Turned off, everything they left is erased
+   * (L-28-12), done when the promise of `setGroupsOn()` settles.
+   */
+  get groupsOn(): boolean {
+    return this.#groupsOn;
+  }
+
+  async setGroupsOn(on: boolean): Promise<void> {
+    this.#groupsOn = on;
+    if (!on) await this.changingGroups(async () => this.groupStore?.clear());
+  }
+
+  /** Runs `job` once the changes of the groups before it are done: a store may be async. */
+  protected changingGroups<T>(job: () => Promise<T>): Promise<T> {
+    const done = this.#groupWrites.then(job);
+    this.#groupWrites = done.catch(() => undefined);
+    return done;
+  }
+
+  /**
+   * Erases what devices without an access left (L-28-12): a token revoked, expired or signed out. For one account at
+   * once, or for all of them, once a minute at most.
+   */
+  protected async sweepGroups(user?: string): Promise<void> {
+    const { groupStore: store, accounts } = this;
+    if (store === undefined || accounts === undefined || (user === undefined && !this.due("groups"))) return;
+    for (const name of user !== undefined ? [user] : await store.users())
+      await this.changingGroups(async () => {
+        const devices = new Set((await store.documents(name)).map((d) => d.device));
+        // Read last: a device just paired is there.
+        const live = new Set((await accounts.devices(name)).map((d) => d.id));
+        for (const gone of devices) if (!live.has(gone)) await store.erase(name, undefined, gone);
+      });
   }
 
   /**
@@ -524,6 +578,7 @@ export abstract class AppBase {
     let limit = BODY_LIMIT;
     if (this.library.writeCheat !== undefined) limit = Math.max(limit, CHEAT_BODY);
     if (this.saveStore !== undefined) limit = Math.max(limit, this.saveBody, this.saveChunk);
+    if (this.groupStore !== undefined) limit = Math.max(limit, GROUP_BODY);
     // Whatever the mode, which may change while the server runs.
     if (this.appBackupStore !== undefined) limit = Math.max(limit, this.appBackupLimits.size);
     // The most its settings, which may change while the server runs, can say.
@@ -951,6 +1006,7 @@ export abstract class AppBase {
       await this.checkSignature(request, account);
       if (request.method !== "GET" && request.method !== "HEAD") throw methodNotAllowed(["GET", "HEAD"]);
       await this.deviceUsed(account);
+      await this.sweepGroups();
       return jsonResponse(request, await this.handshake(account, request.languages));
     }
     const prefix = `${this.base}/v1/`;
@@ -1220,6 +1276,8 @@ export abstract class AppBase {
     if (family === "peers") return this.grantKey !== undefined && this.library.families.has("library");
     if (family === "offline") return this.permits?.settings.on === true && this.offered("peers");
     if (family === "sync") return this.syncStore !== undefined;
+    // Its documents are sealed from the save key (L-28-2).
+    if (family === "groups") return this.groupStore !== undefined && this.#groupsOn && this.offered("encrypted_saves");
     if (family === "saves") return this.saveStore !== undefined && this.saveStore.available !== false;
     if (family === "encrypted_saves") return this.encryptedSaves && this.offered("saves");
     if (family === "requests") return this.requestStore !== undefined;
@@ -1327,6 +1385,8 @@ export abstract class AppBase {
       throw new HttpProblem(403, "forbidden", `This account lacks the scope ${scope}.`);
     if (family === "offline" && (account.key === undefined || account.device === undefined))
       throw new HttpProblem(403, "forbidden", "A permit is for a device whose token is bound to a key."); // L-27-1
+    if (family === "groups" && (account.key === undefined || account.device === undefined))
+      throw new HttpProblem(403, "forbidden", "A group is for a device whose token is bound to a key."); // L-28-2
   }
 
   /**
@@ -1455,6 +1515,7 @@ export abstract class AppBase {
       Object.assign(limits, this.telemetry.limits());
       doc["telemetry"] = this.telemetry.announce();
     }
+    if (features["groups"] && !this.groupsNew) limits["groups_new"] = false; // closed to new ones (§ 28)
     // The same for every caller, before any token (L-4.2-19).
     const asks = this.desk !== undefined ? this.asks() : undefined;
     if (asks !== undefined) doc["asks"] = asks;
@@ -1627,6 +1688,7 @@ export abstract class AppBase {
     if (!(await this.accounts.revoke(deviceId))) return false;
     if (device !== undefined) {
       await this.telemetry?.deviceGone(device.user, device.id);
+      await this.changingGroups(async () => this.groupStore?.erase(device.user, undefined, device.id));
       await this.noteActivity({
         user: device.user,
         deviceId: device.id,

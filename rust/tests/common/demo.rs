@@ -44,7 +44,7 @@ pub fn blob(label: &str, size: usize) -> Vec<u8> {
 }
 
 /// Every scope of the specification an account of the demo holds.
-pub const SCOPES: [&str; 9] = [
+pub const SCOPES: [&str; 10] = [
     "library",
     "saves",
     "app_backups",
@@ -54,6 +54,7 @@ pub const SCOPES: [&str; 9] = [
     "admin",
     "sync.read",
     "sync.write",
+    "groups",
 ];
 
 /// A flat square PNG of `side` pixels, grey: a logo no one owns.

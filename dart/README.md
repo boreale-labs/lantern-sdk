@@ -50,6 +50,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `queue` | ✓ | ✓ |
 | `companions` | – | – |
 | `offline` | ✓ | ✓ |
+| `groups` | ✓ | ✓ |
 <!-- families:end -->
 
 ## What is there
@@ -193,7 +194,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     and offer a new code: ask for none without that press. `pairingState` is
     the rule behind it, for a client that polls by itself.
 - **Services** (SPEC.md § 5.12): a server may propose or require
-  `app_backups` or `saves`, in `asks.services`. Before it asks for a code, a
+  `app_backups` or `saves`, in `asks.services`; it may also propose `groups`,
+  never require it. Before it asks for a code, a
   client asks its user about the required ones that its app offers, and sends
   what they accepted in `agreedServices`, beside `agreed`:
 
@@ -211,7 +213,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   service whose scope it asks is not in `agreedServices`. A requirement is for
   pairing alone: nothing holds a paired device. Send nothing for `saves` or
   `app_backups` before an act of the user for this server, proposed or
-  required. No save is sent to a server closed to new ones
+  required; the same for `groups`. No save is sent to a server closed to new ones
   (`client.savesOpen()`, `limits.saves_new`).
 - **Homebrew** (SPEC.md § 8): `homebrewList`, `homebrewEntry`,
   `homebrewUpdates`, `downloadPackage`. Before it installs anything, a client
@@ -822,7 +824,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   its store kept, at start too. A store of your own now has `forgetParts()`.
 
   `ServerOptions.services` says what the owner proposes or requires of
-  `app_backups` and `saves` (§ 5.12), `{'saves': ServiceLevel.proposed}`, each
+  `app_backups`, `saves` and `groups` (§ 5.12; `groups` is never required), `{'saves': ServiceLevel.proposed}`, each
   optional by default; `LanternServer.services` changes it while the server
   runs. It is said to every caller in the handshake's `asks`, only for a
   service that is offered and takes new ones. A pairing that asks the scope of
@@ -1154,6 +1156,14 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     not count in `keep`: `server.maintenance` says when there is one.
   - A line that fails goes to `onError`, and the file is sent. `server.queue` sets
     it, or removes it, while the server runs.
+- **One account's devices together** (SPEC.md § 28), with `ServerOptions.groups`
+  (`MemoryGroups`, or `SqliteGroups` of `lantern_protocol_sqlite`): accounts with
+  the scope `groups` and a token bound to a key leave sealed documents for their
+  other devices. The server has no key. It is offered only with encrypted saves,
+  and is a service: `services: {'groups': ServiceLevel.proposed}` proposes it.
+  `groupsNew: false` (or `server.groupsNew`) closes it to devices that keep
+  nothing yet; `server.setGroupsOn(false)` turns it off and erases everything.
+  What a device left goes when it signs out or is revoked, and with its account.
 - **While the server is away** (SPEC.md § 27), with `ServerOptions.offline`: the
   server signs in advance what each device may read, and mirrors and consoles give
   files on it. It needs accounts and `ServerOptions.peers`, whose key signs
@@ -1249,6 +1259,53 @@ The core, the client and `FetchTransport` compile for the web too
 `tools/web_smoke_run.cjs`, against a real HTTP server, and fails if it does not
 reach its end; `test/web_transport_test.dart` runs under Node with
 `dart test -p node`). The server does not (it needs `dart:io`).
+
+## One account's devices together
+
+A household's consoles can tell each other what they know, such as the day's
+play time, through the server (SPEC.md § 28, feature and scope `groups`). The
+server keeps the latest **sealed** document of each device and reads none: the
+key is made from the save key of § 9.4, which the user carries between consoles
+by its recovery phrase. Ask for the scope `groups` when pairing with a device
+key, and send nothing before the user turned the service on for that server.
+
+```dart
+// A background process is given this key alone: GroupKey(homebrew, key, keyId)
+final key = await GroupKey.fromSaveKey(saveKey, 'org.example.frostline');
+var answer = await client.groupExchange(key.homebrew, since: since);
+final deviceId = answer.devices.first.deviceId; // the first one is this one
+final seq = nextSeq(last, DateTime.now().millisecondsSinceEpoch ~/ 1000);
+answer = await client.groupExchange(
+  key.homebrew,
+  documents: [
+    await key.seal(deviceId, 'presence', seq, groupPresence('5a0c3e11', 60)),
+  ],
+  since: since,
+);
+for (final device in answer.devices.skip(1)) {
+  for (final entry in device.documents) {
+    try {
+      final plain = await key.openText(
+        device.deviceId,
+        entry.name,
+        entry.seq,
+        entry.sealed!,
+      );
+      // null: newer or of another form, as absent
+      final said = readGroupPlaintext(entry.name, plain);
+    } on RefusedBackupException {
+      // take nothing of it
+    }
+  }
+}
+```
+
+The rules every app shares are `nextSeq`, `takesSeq`, `isAway`, `toResend`,
+`judgeMember`, `dayCount` and `readGroupAnswer`, which tells a service
+withdrawn from a server out of reach. The library keeps nothing between runs:
+what `takesSeq` and `judgeMember` are given is the app's to keep.
+`client.groupLeave` erases what this device keeps there, and `client.groupErase`
+what every device of the account keeps.
 
 ## Post-quantum TLS
 

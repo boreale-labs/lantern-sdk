@@ -34,7 +34,7 @@ import (
 
 // LEVELS are the conformance levels the demo server reaches (SPEC.md § 17), to a caller with a token that may read
 // cheat sets: tools/site_data.py reads them from here for the site. Anonymously, it reaches ANONYMOUS_LEVELS.
-const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline"
+const LEVELS = "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline +groups"
 
 const anonymousLevels = "Lantern Core +titles +homebrew +peers +deltas"
 
@@ -119,6 +119,7 @@ var pairingChecks = []string{
 // offlineChecks are the checks of the permits (SPEC.md § 27), and peerChecks those of the demo's peer, which takes them.
 var offlineChecks = []string{"offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder",
 	"offline.restart", "offline.restart-withdrawn", "offline.restart-card", "features.offline"}
+var groupChecks = []string{"groups.bound", "groups.cycle", "groups.refused", "groups.erase"}
 var peerChecks = []string{"peer.refused", "peer.serves", "peer.rate", "peer.discovery"}
 
 // demoPeer is a peer of the demo's files, over plain HTTP on loopback, that asks the server at address what was withdrawn;
@@ -197,13 +198,13 @@ func TestConformanceOfFixedChunks(t *testing.T) {
 // A private server: the library for a device whose token is bound to its key only, and pairing for everyone. The
 // suite calls with the token and signs every request with the key, and asks for codes without either.
 func TestConformancePrivate(t *testing.T) {
-	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks, offlineChecks, peerChecks), []string{"--admin-writes"})
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true}, true, LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, writeChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks, offlineChecks, peerChecks, groupChecks), []string{"--admin-writes"})
 }
 
 // A public server that pairs too: the library for everyone, pairing for what lies beyond.
 func TestConformancePublicPairing(t *testing.T) {
 	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, Public: true, CheatWrites: true}, true,
-		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks, offlineChecks, peerChecks), nil)
+		LEVELS, slices.Concat(required, pairingChecks, cheatChecks, keptChecks, accountChecks, eventChecks, syncChecks, telemetryChecks, appBackupChecks, offlineChecks, peerChecks, groupChecks), nil)
 }
 
 // A server that makes other uses of telemetry, or none any more: what the run of every level does not reach.

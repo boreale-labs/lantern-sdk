@@ -140,6 +140,8 @@ std::string_view service_word(Service service) noexcept
             return "telemetry";
         case Service::messages:
             return "messages";
+        case Service::groups:
+            return "groups";
     }
     return {};
 }

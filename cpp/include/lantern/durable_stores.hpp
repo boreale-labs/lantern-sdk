@@ -46,6 +46,7 @@
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
 #include <lantern/app_backups.hpp>
+#include <lantern/group_store.hpp>
 #include <lantern/messages.hpp>
 #include <lantern/offline_store.hpp>
 #include <lantern/persist.hpp>
@@ -226,6 +227,34 @@ class DurableAppBackupStore final : public AppBackupStore
     std::uint64_t seq_  = 0;
     Vector<Kept> kept_;
     bool parts_unsaved_ = false; // erased here, not yet in the list
+    std::unique_ptr<detail::ExtrasMap> extras_;
+};
+
+// One account's devices together (§ 28), in the blob `<name>`: the sealed documents as they were sent, the
+// count behind `since` and when each device last passed. A blob that a later version wrote is left as it is:
+// the store is then empty, and every change fails.
+class DurableGroupStore final : public MemoryGroupStore
+{
+  public:
+    [[nodiscard]] static Result<std::unique_ptr<DurableGroupStore>> open(
+        BlobStore& blobs, std::string_view name = "groups", const Allocator& allocator = {});
+
+    ~DurableGroupStore() override;
+    DurableGroupStore(const DurableGroupStore&)            = delete;
+    DurableGroupStore& operator=(const DurableGroupStore&) = delete;
+    DurableGroupStore(DurableGroupStore&&)                 = delete;
+    DurableGroupStore& operator=(DurableGroupStore&&)      = delete;
+
+    [[nodiscard]] DurableState state() const noexcept { return state_; }
+
+  private:
+    DurableGroupStore(BlobStore& blobs, std::string_view name, const Allocator& allocator);
+    [[nodiscard]] Result<void> load();
+    [[nodiscard]] Result<void> changed() override;
+
+    BlobStore* blobs_;
+    String name_;
+    DurableState state_ = DurableState::nothing;
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

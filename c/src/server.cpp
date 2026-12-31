@@ -1459,7 +1459,18 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     const auto saves_level   = service_level_of(given.saves_level);
     if (!backups_level || !saves_level)
         return usage(error, "app_backups_level or saves_level is not one of LANTERN_SERVICE_LEVEL_*");
-    made.services = { *backups_level, *saves_level };
+    const auto groups_level = service_level_of(given.groups_level);
+    if (!groups_level)
+        return usage(error, "groups_level is not one of LANTERN_SERVICE_LEVEL_*");
+    made.services = { *backups_level, *saves_level, *groups_level };
+
+    // One account's devices together (§ 28): the app's store, borrowed
+    if (given.groups != nullptr && given.accounts == nullptr)
+        return usage(error, "groups need accounts");
+    if (given.groups != nullptr)
+        made.groups = given.groups->impl;
+    made.groups_on  = !given.groups_off;
+    made.groups_new = !given.groups_closed;
     if (given.app_backups_kept != 0)
         made.app_backup_limits.kept = given.app_backups_kept;
     if (given.app_backup_size != 0)
@@ -2159,7 +2170,54 @@ LANTERN_API lantern_status lantern_server_set_service_levels(const lantern_serve
     const auto saves_level   = service_level_of(saves);
     if (!backups_level || !saves_level)
         return usage(error, "a level is not one of LANTERN_SERVICE_LEVEL_*");
-    if (auto set = server->server.set_service_levels({ *backups_level, *saves_level }); !set)
+    lantern::ServiceLevels levels = server->server.service_levels();
+    levels.app_backups            = *backups_level;
+    levels.saves                  = *saves_level;
+    if (auto set = server->server.set_service_levels(levels); !set)
+        return fail(error, set.error());
+    return ok(error);
+}
+
+LANTERN_API bool lantern_server_groups_on(const lantern_server* server)
+{
+    return server != nullptr && server->server.groups_on();
+}
+
+LANTERN_API lantern_status lantern_server_set_groups_on(
+    const lantern_server* server, bool on, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    if (auto set = server->server.set_groups_on(on); !set)
+        return fail(error, set.error());
+    return ok(error);
+}
+
+LANTERN_API bool lantern_server_groups_new(const lantern_server* server)
+{
+    return server != nullptr && server->server.groups_new();
+}
+
+LANTERN_API lantern_status lantern_server_set_groups_new(
+    const lantern_server* server, bool taken, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    server->server.set_groups_new(taken);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_set_groups_level(
+    const lantern_server* server, lantern_service_level level, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is NULL");
+    const auto chosen = service_level_of(level);
+    if (!chosen)
+        return usage(error, "level is not one of LANTERN_SERVICE_LEVEL_*");
+    lantern::ServiceLevels levels = server->server.service_levels();
+    levels.groups                 = *chosen;
+    if (auto set = server->server.set_service_levels(levels); !set)
         return fail(error, set.error());
     return ok(error);
 }

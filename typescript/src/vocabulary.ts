@@ -39,6 +39,7 @@ export const FAMILIES = [
   "queue",
   "companions",
   "offline",
+  "groups",
 ] as const;
 export type Family = (typeof FAMILIES)[number];
 /** A platform's name (SPEC.md § 4.3). */

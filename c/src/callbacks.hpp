@@ -25,6 +25,7 @@
 #include <lantern/durable_stores.hpp>
 #include <lantern/encrypted_save.hpp>
 #include <lantern/file_line.hpp>
+#include <lantern/group_store.hpp>
 #include <lantern/homebrew.hpp>
 #include <lantern/http_signature.hpp>
 #include <lantern/line.hpp>
@@ -616,6 +617,15 @@ struct lantern_app_backup_store
     lantern_durable_state state;
     // Whether it can erase the parts and versions it keeps
     bool forgets_parts;
+};
+
+// A store of the accounts' groups, as the activity store above.
+struct lantern_group_store
+{
+    lantern::GroupStore* impl;
+    void* object;
+    void (*destroy)(void* object) noexcept;
+    lantern_durable_state state;
 };
 
 // A backup read in part.

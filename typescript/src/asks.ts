@@ -15,7 +15,7 @@
  *       const pairing = await client.pair("Lea's Switch", ["library"], { agreed: plan.agreed });
  *     }
  *
- * A server may also require a **service** (§ 5.12), `app_backups` or `saves`: `servicesPlan()` says what to ask first,
+ * A server may also require a **service** (§ 5.12), `app_backups` or `saves` (`groups` is never required): `servicesPlan()` says what to ask first,
  * of the services the app offers, and `agreedServices` is what goes with the pairing:
  *
  *     const services = asks.servicesPlanOf(await client.handshake(), ["saves"], accepted);
@@ -32,7 +32,7 @@ import type { Asks, Handshake } from "./generated/models.ts";
 import { SECTIONS, USES } from "./telemetry.ts";
 
 /** The services of SPEC.md § 5.12 that this version knows. */
-export const SERVICES = ["app_backups", "saves", "telemetry", "messages"] as const;
+export const SERVICES = ["app_backups", "saves", "telemetry", "messages", "groups"] as const;
 /** Those that may be required: telemetry says its own in `asks.telemetry`, and messages admit no level. */
 export const SERVICES_REQUIRABLE = ["app_backups", "saves"] as const;
 export type RequirableService = (typeof SERVICES_REQUIRABLE)[number];

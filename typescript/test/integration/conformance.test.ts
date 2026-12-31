@@ -270,11 +270,15 @@ const WITH_TOKEN = [
   "offline.restart",
   "offline.restart-withdrawn",
   "offline.restart-card",
+  "groups.bound",
+  "groups.cycle",
+  "groups.refused",
+  "groups.erase",
   ...["events", "peers", "sync", "app_backups", "telemetry", "offline"].map((f) => `features.${f}`),
 ];
 /** The levels the demo reaches with its token (SPEC.md § 17). */
 const LEVELS =
-  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline";
+  "Lantern Core +titles +homebrew +saves +cheats +requests +account +messages +admin +events +peers +sync +encrypted_saves +app_backups +telemetry +deltas +offline +groups";
 
 /**
  * A peer of the toolkit's holding the demo's files (written to disk), taking the demo's grants (SPEC.md § 19.4) and its
