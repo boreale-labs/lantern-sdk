@@ -224,6 +224,12 @@ struct Fields
     std::optional<std::string_view> sealed;
 };
 
+// The 403 of a save sent to a server closed to new ones (L-9.1-4).
+ProblemError closed_to_saves(const ServerState& state)
+{
+    return make_problem(state, 403, Code::forbidden, "This server takes no new save.");
+}
+
 // The platform a save is written for (400 without one, L-4.3-4); its title id in its form.
 std::expected<std::string_view, ProblemError> save_platform(
     const ServerState& state, const ServerRequest& request, std::string_view title_id)
@@ -798,6 +804,8 @@ Answer save_post_route(
     const auto platform = save_platform(state, request, title_id);
     if (!platform)
         return std::unexpected(platform.error());
+    if (!state.saves_new.load()) // L-9.1-4
+        return std::unexpected(closed_to_saves(state));
     const auto header = request.header("Content-Digest");
     if (!header)
         return std::unexpected(
@@ -946,6 +954,8 @@ Answer upload_open_route(
     const auto platform = save_platform(state, request, title_id);
     if (!platform)
         return std::unexpected(platform.error());
+    if (!state.saves_new.load()) // L-9.1-4
+        return std::unexpected(closed_to_saves(state));
     auto bound = read_document<UploadRequest>(prepared->text, known_schema, prepared->options,
         [](BindContext& c, UploadRequest& value) { return bind(c, value); });
     if (!bound || !*bound)

@@ -40,6 +40,10 @@ final class PendingPairing {
   /// (SPEC.md § 5.10): an approval page shows them to whoever approves.
   final List<String> agreed;
 
+  /// The required services that the device's user agreed to (SPEC.md § 5.12):
+  /// an approval page shows them to whoever approves.
+  final List<String> agreedServices;
+
   /// Whether someone gave its code on the server's side, and decides: the
   /// state `seen` of its polls (L-5.2-19).
   final bool seen;
@@ -55,6 +59,7 @@ final class PendingPairing {
     required this.expires,
     this.app,
     this.agreed = const <String>[],
+    this.agreedServices = const <String>[],
     this.seen = false,
   });
 }
@@ -96,6 +101,7 @@ final class _Entry {
   final Uint8List? key;
   final ClientApp? app;
   final List<String> agreed;
+  final List<String> agreedServices;
   bool seen = false;
   _Phase phase;
   final int created;
@@ -110,6 +116,7 @@ final class _Entry {
     required this.key,
     required this.app,
     required this.agreed,
+    required this.agreedServices,
     required this.phase,
     required this.created,
     required this.until,
@@ -125,6 +132,7 @@ final class _Entry {
     expires: until,
     app: app,
     agreed: agreed,
+    agreedServices: agreedServices,
     seen: seen,
   );
 }
@@ -738,6 +746,9 @@ bool _agreedOk(Object? value) =>
     value.toSet().length == value.length &&
     value.every((c) => c is String && _choiceWord.hasMatch(c));
 
+bool _servicesOk(Object? value) =>
+    value is List<Object?> && value.length <= 32 && _agreedOk(value);
+
 final RegExp _choiceWord = RegExp(r'^[a-z][a-z0-9_]{0,31}$');
 
 mixin _PairingPart on _AuthPart {
@@ -1025,6 +1036,13 @@ mixin _PairingPart on _AuthPart {
         "the device's user agreed to (SPEC.md § 5.10).",
       );
     }
+    final saidServices = raw['agreed_services'];
+    if (raw.containsKey('agreed_services') && !_servicesOk(saidServices)) {
+      throw ServerProblem.badRequest(
+        'agreed_services is the list of the services that the server requires '
+        "and that the device's user agreed to (SPEC.md § 5.12).",
+      );
+    }
     if (key == null && !gate.auth.bearerOnly) {
       throw ServerProblem(
         400,
@@ -1065,6 +1083,20 @@ mixin _PairingPart on _AuthPart {
       for (final c in required)
         if (said is List<Object?> && said.contains(c)) c,
     ];
+    final services = wants?.services?.required ?? const <String>[];
+    final consented = saidServices is List<Object?>
+        ? saidServices
+        : const <Object?>[];
+    // Likewise before an invitation is spent (L-5.12-9)
+    if (wants != null &&
+        services.any((s) => wanted.contains(s) && !consented.contains(s))) {
+      throw ServerProblem.agreementRequired(
+        'This server only pairs a device whose user agreed to the services it '
+        'requires.',
+        wants,
+      );
+    }
+    final agreedServices = services.where(consented.contains).toList();
     final invitation = raw['invitation'];
     if (invitation != null && key != null && await _keySuspended(gate, key)) {
       // Before the invitation is spent (L-5.11-11)
@@ -1146,6 +1178,7 @@ mixin _PairingPart on _AuthPart {
       key: key,
       app: app,
       agreed: agreed,
+      agreedServices: agreedServices,
       phase: phase,
       created: now,
       until: now + table.expires,
@@ -1358,6 +1391,13 @@ mixin _PairingPart on _AuthPart {
         body.write(
           '<dt>Agreed to share</dt>'
           '<dd>${_htmlEscape(found.agreed.join(', '))}</dd>',
+        );
+      }
+      if (found.agreedServices.isNotEmpty) {
+        // The required services its user agreed to (L-5.12-9)
+        body.write(
+          '<dt>Agreed to use</dt>'
+          '<dd>${_htmlEscape(found.agreedServices.join(', '))}</dd>',
         );
       }
       final left = pairingLeft(found.id);

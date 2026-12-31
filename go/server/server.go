@@ -146,6 +146,14 @@ type Options struct {
 	Saves          SaveStore
 	SaveLimits     SaveLimits
 	EncryptedSaves bool
+	// SavesClosed takes no new save and keeps those there are, which are still listed, given and erased (SPEC.md
+	// § 9.1); Server.SetSavesNew changes it while the server runs.
+	SavesClosed bool
+	// Services are the levels the server's owner gives the services that may be required (SPEC.md § 5.12), as
+	// {"saves": ServiceProposed}: `app_backups` and `saves`, each ServiceOptional (the default), ServiceProposed or
+	// ServiceRequired; Server.SetServices changes them while the server runs. A level is said in the handshake's
+	// `asks` only while the service is offered and takes new ones; a required one is agreed to at pairing.
+	Services map[string]string
 	// AppBackups is where the server keeps the apps' own backups (SPEC.md § 9.5), encrypted on the device under a key the
 	// server never has, offered with the scope `app_backups` when Accounts is set. AppBackupsMode is what the owner says
 	// of the family: off until they turn it on (AppBackupsOff, the default), AppBackupsOpen, or AppBackupsClosed to new
@@ -288,6 +296,9 @@ type Server struct {
 	appBackupParts  atomic.Value // a string
 	appBackupsMu    sync.Mutex   // serializes what the store of the apps' backups keeps
 
+	savesClosed atomic.Bool
+	services    atomic.Pointer[map[string]string] // the levels of SetServices, without the optional ones
+
 	activity     ActivityStore
 	activityDays int
 	used         usedDevices
@@ -406,6 +417,10 @@ func New(lib Library, opts Options) (*Server, error) {
 	}
 	s.requests = opts.Requests
 	if err := s.setupAppBackups(opts); err != nil {
+		return nil, err
+	}
+	s.SetSavesNew(!opts.SavesClosed)
+	if err := s.SetServices(opts.Services); err != nil {
 		return nil, err
 	}
 	if err := s.setupAbout(opts); err != nil {

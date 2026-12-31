@@ -78,7 +78,8 @@ pub enum Error {
     /// ([`Why::Refused`](crate::asks::Why::Refused): ask them first,
     /// [`pairing_plan`](crate::asks::pairing_plan)), or one that this version
     /// does not know ([`Why::Older`](crate::asks::Why::Older): say that the app
-    /// is older than what this server asks).
+    /// is older than what this server asks). Services likewise (L-5.12-7,
+    /// L-5.12-13: [`services_plan`](crate::asks::services_plan)).
     NotAgreed {
         /// Which of the two.
         why: crate::asks::Why,

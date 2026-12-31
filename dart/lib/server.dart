@@ -70,6 +70,7 @@ export 'src/server/server.dart'
         bodyLimit,
         spread,
         wellKnown;
+export 'src/server/services.dart' show ServiceLevel;
 export 'src/server/sync.dart';
 export 'src/server/telemetry.dart';
 export 'src/transfers.dart' show Pace, PaceOn, PaceWord, paceHeader;

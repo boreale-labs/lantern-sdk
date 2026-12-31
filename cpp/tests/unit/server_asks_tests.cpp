@@ -609,3 +609,154 @@ TEST_CASE("asks server: this library's client asks first, pairs, and shows where
         CHECK(pairing->standing.state == PairingStage::expired);
     }
 }
+
+namespace
+{
+
+constexpr std::string_view title = "0100CC0000010000";
+
+// A pairing request for `scopes`, with `more` as the members after them.
+Reply ask_services(const Desk& desk, std::string_view scopes, std::string_view more = {})
+{
+    return desk.go({}, "POST", "/pairing",
+        R"({"schema":1,"device":"Lea's Switch","scopes":)" + std::string(scopes) + std::string(more) + "}");
+}
+
+std::string text_of(const json::Value& list)
+{
+    std::string out = "[";
+    for (const json::Value& word : list.items())
+        out += (out.size() > 1 ? ",\"" : "\"") + std::string(word.text()) + "\"";
+    return out + "]";
+}
+
+} // namespace
+
+// L-5.12-9
+TEST_CASE("asks server: the vectors' requests for services")
+{
+    const json::Document all = vectors();
+    for (const json::Value& item : all.root().find("service_requests")->items())
+    {
+        CAPTURE(std::string(item.find("name")->text()));
+        Desk desk(TelemetrySettings { .uses = made });
+        MemoryAppBackupStore backups;
+        desk.options.app_backups      = &backups;
+        desk.options.app_backups_mode = AppBackupsMode::open;
+        for (const json::Value& name : item.find("required")->items())
+        {
+            (name.text() == "saves" ? desk.options.services.saves : desk.options.services.app_backups)
+                = ServiceLevel::required;
+        }
+        desk.remake();
+        const json::Value& agreed = *item.find("agreed_services");
+        const std::string more
+            = agreed.kind() == json::Kind::null ? std::string() : R"(,"agreed_services":)" + text_of(agreed);
+        const Reply reply = ask_services(desk, text_of(*item.find("scopes")), more);
+        CHECK(reply.status() == item.find("status")->to_u64().value());
+        if (reply.status() == 403)
+        {
+            CHECK(reply.text("code") == "agreement_required");
+            REQUIRE(reply.find("asks") != nullptr);
+            CHECK(reply.find("asks")->find("services") != nullptr);
+        }
+    }
+}
+
+// L-5.12-1, L-4.2-19
+TEST_CASE("asks server: a level is said while the service is offered and takes new ones")
+{
+    Desk desk;
+    MemoryAppBackupStore backups;
+    desk.options.app_backups = &backups;
+    desk.options.services    = { ServiceLevel::required, ServiceLevel::proposed };
+    desk.remake();
+    const auto named = [&desk](std::string_view list)
+    {
+        const Reply reply           = desk.get({}, "/");
+        const json::Value* asks     = reply.find("asks");
+        const json::Value* services = asks != nullptr ? asks->find("services") : nullptr;
+        return services != nullptr ? text_of(*services->find(list)) : std::string("none");
+    };
+    // The apps' backups are off: nothing is required of them
+    CHECK(named("required") == "[]");
+    CHECK(named("proposed") == R"(["saves"])");
+    REQUIRE(desk.server->set_app_backups_mode(AppBackupsMode::open));
+    CHECK(named("required") == R"(["app_backups"])");
+    REQUIRE(desk.server->set_app_backups_mode(AppBackupsMode::closed));
+    desk.server->set_saves_new(false);
+    CHECK(named("required") == "none");
+    // Telemetry's asks stay beside them
+    const Reply reply = desk.get({}, "/");
+    REQUIRE(reply.find("asks") != nullptr);
+    CHECK(reply.find("asks")->find("telemetry") != nullptr);
+
+    REQUIRE(desk.server->set_service_levels({}));
+    CHECK(desk.server->service_levels() == ServiceLevels {});
+    desk.server->set_saves_new(true);
+    CHECK(named("proposed") == "none");
+    // A level needs the service's store
+    desk.options.app_backups = nullptr;
+    desk.options.services    = { .app_backups = ServiceLevel::proposed };
+    CHECK_FALSE(Server::create(desk.library, desk.options, desk.random, desk.clock));
+    desk.options.services = {};
+    desk.remake();
+    CHECK_FALSE(desk.server->set_service_levels({ .app_backups = ServiceLevel::required }));
+}
+
+// L-5.12-9, L-5.12-10
+TEST_CASE("asks server: a required service is agreed to at pairing, and holds nobody after")
+{
+    Desk desk(TelemetrySettings { .uses = made });
+    desk.options.services = { .saves = ServiceLevel::required };
+    desk.remake();
+    // A device paired before is not held
+    CHECK(desk.go("lea", "GET", "/apps").status() == 200);
+
+    StoredInvitation invitation;
+    invitation.id      = "i_one";
+    invitation.code    = "MZ7Q-4KHP-XW2N-8TRD";
+    invitation.user    = "lea";
+    invitation.scopes  = { "library", "saves" };
+    invitation.expires = desk.clock.now + day;
+    invitation.devices = 1;
+    invitation.created = desk.clock.now;
+    REQUIRE(desk.accounts.add_invitation(invitation));
+    constexpr std::string_view asked = R"(["library","saves"])";
+    refused(ask_services(desk, asked, R"(,"invitation":"MZ7Q-4KHP-XW2N-8TRD")"), 403, "agreement_required");
+    CHECK(ask_services(desk, asked, R"(,"invitation":"MZ7Q-4KHP-XW2N-8TRD","agreed_services":["saves"])")
+              .status()
+        == 200);
+
+    const Reply waiting = ask_services(desk, asked, R"(,"agreed_services":["saves","wishes"])");
+    REQUIRE(waiting.status() == 200);
+    const Reply list = desk.go("ada", "GET", "/admin/pairings");
+    REQUIRE(list.status() == 200);
+    REQUIRE(list.items().size() == 1);
+    const json::Value* shown = list.items().front().find("agreed_services");
+    REQUIRE(shown != nullptr);
+    CHECK(text_of(*shown) == R"(["saves"])");
+}
+
+// L-9.1-4
+TEST_CASE("asks server: saves closed to new ones are still listed")
+{
+    Desk desk(TelemetrySettings { .uses = made });
+    desk.options.saves_new = false;
+    desk.remake();
+    CHECK_FALSE(desk.server->saves_new());
+    const Reply said = desk.get("lea", "/");
+    REQUIRE(said.find("limits") != nullptr);
+    REQUIRE(said.find("limits")->find("saves_new") != nullptr);
+    CHECK_FALSE(said.find("limits")->find("saves_new")->boolean());
+
+    const std::string path = "/saves/" + std::string(title);
+    const Reply posted     = desk.go("lea", "POST", path, "PK", { { "Lantern-Platform", "switch" } });
+    CHECK(posted.status() == 403);
+    CHECK(posted.text("code") == "forbidden");
+    const Reply opened = desk.go(
+        "lea", "POST", path + "/uploads", R"({"schema":1,"size":2})", { { "Lantern-Platform", "switch" } });
+    CHECK(opened.status() == 403);
+    CHECK(opened.text("code") == "forbidden");
+    CHECK(desk.go("lea", "GET", "/saves").status() == 200);
+}

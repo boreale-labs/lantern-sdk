@@ -102,6 +102,7 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
     const bool admin       = offered->has("admin");
     const bool messages    = offered->has("messages");
     const bool app_backups = offered->has("app_backups");
+    const bool saves       = offered->has("saves");
     // What it wants and does with it is said to the callers it is offered to alone, from one reading of it
     const bool telemetry = offered->has("telemetry");
     Vector<String> served(state.allocator);
@@ -295,6 +296,11 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
         }
         w.key("saves_total_size");
         w.number(state.save_limits.total);
+        if (saves && !state.saves_new.load()) // closed to new ones (§ 9.1)
+        {
+            w.key("saves_new");
+            w.boolean(false);
+        }
     }
     if (state.accounts != nullptr)
     {

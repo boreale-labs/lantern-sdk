@@ -242,6 +242,9 @@ struct PendingPairing
     std::optional<ClientApp> app; // what the device runs, when it says so (§ 5.8)
     // The choices the server requires that the device's user agreed to (§ 5.10): shown to who approves.
     TelemetryChoices agreed;
+    // The required services that the device's user agreed to (§ 5.12): shown to who approves. A store keeps
+    // it with the rest of the entry.
+    Services agreed_services;
 
     PendingPairing()
         : PendingPairing(allocator_type {})
@@ -276,6 +279,7 @@ struct PendingPairing
         , polled(other.polled)
         , app(with_allocator(other.app, allocator))
         , agreed(other.agreed)
+        , agreed_services(other.agreed_services)
     {
     }
     PendingPairing(PendingPairing&& other, const allocator_type& allocator)
@@ -296,6 +300,7 @@ struct PendingPairing
         , polled(other.polled)
         , app(with_allocator(std::move(other.app), allocator))
         , agreed(other.agreed)
+        , agreed_services(other.agreed_services)
     {
     }
     PendingPairing(const PendingPairing&)            = default;

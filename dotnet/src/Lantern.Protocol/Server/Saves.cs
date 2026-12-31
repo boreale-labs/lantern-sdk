@@ -139,6 +139,12 @@ public sealed record SaveOptions(ISaveStore Store)
     /// otherwise it answers 400 to one (L-9.4-5).
     /// </summary>
     public bool Encrypted { get; init; } = true;
+
+    /// <summary>
+    /// Whether the server takes new saves (SPEC.md § 9.1); <see cref="LanternServer.SavesNew"/> changes it while the server
+    /// runs. <c>false</c> keeps those there are, listed, given and erased, and the handshake says <c>limits.saves_new</c>.
+    /// </summary>
+    public bool TakesNew { get; init; } = true;
 }
 
 /// <summary>An <see cref="ISaveStore"/> in memory, for tests, demos and small servers.</summary>

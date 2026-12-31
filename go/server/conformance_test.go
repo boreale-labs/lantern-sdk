@@ -238,6 +238,16 @@ func TestConformanceOfAServerThatRequires(t *testing.T) {
 		true, LEVELS, slices.Concat(pairingChecks, telemetryChecks, []string{"handshake.asks", "pairing.agreement"}), []string{"--admin-writes"})
 }
 
+// A server that requires a service and proposes another: the suite says `agreed_services` in its own pairings.
+// L-4.2-19, L-5.12-1, L-5.12-9
+func TestConformanceOfAServerThatRequiresServices(t *testing.T) {
+	runSuite(t, server.Options{CORSOrigins: []string{demo.Origin}, CheatWrites: true,
+		AppBackups: server.NewMemoryAppBackups(), AppBackupsMode: server.AppBackupsOpen,
+		Telemetry: server.NewMemoryTelemetry(), TelemetrySettings: server.TelemetrySettings{Uses: lantern.TelemetryUses},
+		Services: map[string]string{"app_backups": server.ServiceRequired, "saves": server.ServiceProposed}},
+		true, LEVELS, slices.Concat(pairingChecks, []string{"handshake.asks", "pairing.agreement"}), []string{"--admin-writes"})
+}
+
 // A server that has rankings to give, of as many accounts as it asks for: L-5.10-44, L-5.10-46, L-5.10-48, L-5.10-49,
 // L-5.10-55, L-6.5-3
 func TestConformanceOfRankings(t *testing.T) {

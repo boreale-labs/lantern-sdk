@@ -75,6 +75,32 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
                 "PairingPlan::agreed (SPEC.md 5.10)");
     }
 
+    // § 5.12: likewise for the services it requires, among those whose scope is asked for
+    Services offered;
+    for (const std::string_view scope : options.scopes)
+    {
+        if (const auto service = find_service(scope))
+            offered.insert(*service);
+    }
+    const ServicesPlan services
+        = lantern::plan_services(asks(), offered, options.agreed_services.value_or(Services {}));
+    if (services.why == PairingRefusal::older)
+    {
+        Error error = Error::make(Category::unsupported,
+            "the server requires a service this version does not know: update the app (SPEC.md 5.12)");
+        error.set_reason(Reason::asks_older);
+        return std::unexpected(error);
+    }
+    if (!services.pair)
+    {
+        Error error = Error::make(Category::usage,
+            "the server requires services: ask its user first and give them all in `agreed_services`, "
+            "see asks.hpp (SPEC.md 5.12)");
+        if (!options.agreed_services)
+            error.set_reason(Reason::agreement_needed);
+        return std::unexpected(error);
+    }
+
     Pairing pairing(allocator_);
     PairingRequest request(allocator_);
     request.device.assign(options.device);
@@ -95,6 +121,15 @@ Result<Pairing> Client::start_pairing(const PairingOptions& options)
         {
             if (options.agreed->uses.contains(use))
                 request.agreed.emplace_back(telemetry_word(use));
+        }
+    }
+    if (services.agreed_services)
+    {
+        // L-5.12-8: to a server that requires a service the app asks for alone
+        for (const Service service : all_services)
+        {
+            if (services.agreed_services->contains(service))
+                request.agreed_services.emplace_back(service_word(service));
         }
     }
     if (options.bind_key)
@@ -196,6 +231,13 @@ Result<PairingPlan> Client::plan_pairing(
     if (!handshake_)
         return fail(Category::usage, "no handshake yet: call handshake() first");
     return lantern::plan_pairing(asks(), reads, answer);
+}
+
+Result<ServicesPlan> Client::plan_services(Services offers, const std::optional<Services>& answer) const
+{
+    if (!handshake_)
+        return fail(Category::usage, "no handshake yet: call handshake() first");
+    return lantern::plan_services(asks(), offers, answer);
 }
 
 Result<PollState> Client::poll_pairing(Pairing& pairing, CredentialStore* store)

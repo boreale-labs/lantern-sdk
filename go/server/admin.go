@@ -479,6 +479,9 @@ func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) *Pr
 		if len(e.Agreed) > 0 {
 			doc.Agreed = e.Agreed
 		}
+		if len(e.AgreedServices) > 0 {
+			doc.AgreedServices = e.AgreedServices
+		}
 		docs = append(docs, doc)
 	}
 	pg, p := adminPage(s, r, docs, func(d lantern.AdminPairing) sortKey { return sortKey{deref(d.Created), d.ID} }, scope("admin-pairings"))

@@ -244,7 +244,7 @@ for a code, a client asks its user about the required ones that its app offers, 
 ```python
 services = asks.services_plan_of(client.hello, offers=("app_backups", "saves"), answer=accepted)
 if services.why is not None:
-    say("Pair without this server, or update the app.")   # "refused" or "older": no code is asked for
+    say("Pair without this server, or update the app.")  # "refused" or "older": no code is asked for
 elif services.pair:
     client.pair("Lea's Switch", scopes, agreed=plan.agreed, agreed_services=services.agreed_services)
 ```

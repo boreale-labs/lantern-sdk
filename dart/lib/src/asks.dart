@@ -24,6 +24,18 @@
 /// }
 /// ```
 ///
+/// A server may also require a **service** (§ 5.12), `app_backups` or `saves`:
+/// [servicesPlan] says what to ask first, of the services the app offers, and
+/// `agreedServices` is what goes with the pairing:
+///
+/// ```dart
+/// final services = servicesPlanOf(hello, ['saves'], accepted);
+/// if (plan.pair && services.pair) {
+///   await client.pair("Lea's Switch", scopes,
+///       agreed: plan.agreed, agreedServices: services.agreedServices);
+/// }
+/// ```
+///
 /// While the code is shown, `Pairing.progress` says the state in words and the
 /// seconds left ([pairingState] is the rule behind it).
 library;
@@ -31,6 +43,18 @@ library;
 import 'generated/models.dart' show Asks, Handshake;
 import 'json.dart' show JsonObject;
 import 'telemetry.dart' show telemetrySections, telemetryUses;
+
+/// The services of SPEC.md § 5.12 that this version knows.
+const List<String> lanternServices = <String>[
+  'app_backups',
+  'saves',
+  'telemetry',
+  'messages',
+];
+
+/// Those that may be required: telemetry says its own in `asks.telemetry`, and
+/// messages admit no level.
+const List<String> requirableServices = <String>['app_backups', 'saves'];
 
 /// The longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond
 /// it is not read.
@@ -101,6 +125,9 @@ AsksRead readAsks(Object? asks) {
   var proposed = const <String>[];
   var older = false;
   for (final MapEntry(key: member, value: said) in _document(asks).entries) {
+    if (member == 'services') {
+      continue; // read by servicesPlan() (§ 5.12)
+    }
     final object = _object(said);
     final wanted = object?['required'];
     if (member != 'telemetry' || object == null) {
@@ -260,6 +287,119 @@ PairingPlan pairingPlanOf(
   Iterable<String> reads, [
   Iterable<String>? answer,
 ]) => pairingPlan(hello.asks, reads, answer);
+
+/// What a client asks before the code, where a service that its app offers is
+/// required (L-5.12-6): [required], the lines it marks, saying that to refuse
+/// one is not to use this server; [proposed], those that may be shown as made,
+/// saying that the server proposes them; [optional], the others.
+final class ServicesScreen {
+  /// The required services that the app offers.
+  final List<String> required;
+
+  /// Those the server proposes.
+  final List<String> proposed;
+
+  /// The others.
+  final List<String> optional;
+
+  /// A screen.
+  const ServicesScreen({
+    required this.required,
+    required this.proposed,
+    required this.optional,
+  });
+
+  /// As the specification's vectors write it (`vectors/asks.json`).
+  JsonObject toJson() => <String, Object?>{
+    'required': required,
+    'proposed': proposed,
+    'optional': optional,
+  };
+}
+
+/// What a client does of `asks.services` before it asks for a code (L-5.12-6
+/// to L-5.12-8). A client asks for a code when this plan and [pairingPlan]
+/// both say so.
+final class ServicesPlan {
+  /// What to ask first; `null` where nothing that the app offers is required.
+  final ServicesScreen? screen;
+
+  /// Whether it asks for a code now.
+  final bool pair;
+
+  /// What it sends with the request (`Client.pair`'s `agreedServices`); `null`
+  /// for nothing.
+  final List<String>? agreedServices;
+
+  /// Why it never will: `older` (the server requires a service that this
+  /// version does not know) or `refused` (its user refused a required one).
+  /// `null` otherwise.
+  final String? why;
+
+  /// A plan.
+  const ServicesPlan({
+    this.screen,
+    required this.pair,
+    this.agreedServices,
+    this.why,
+  });
+}
+
+/// The plan, from the handshake's [asks] (an [Asks] or its JSON; `null`:
+/// absent), the services its app [offers] (those it has and asks the scope of),
+/// and its user's [answer] on the screen: the services they accepted, an empty
+/// list when they refused, `null` while they have not answered. A service in
+/// `proposed` that this version does not know is skipped; one in `required`, or
+/// that admits no requirement, means an app older than the server (L-5.12-7).
+///
+/// Nothing is sent for `saves` or `app_backups` before an act of its user for
+/// this server, proposed or required (L-5.12-3): that is the app's to hold,
+/// each service on its own (L-5.12-5).
+ServicesPlan servicesPlan(
+  Object? asks,
+  Iterable<String> offers, [
+  Iterable<String>? answer,
+]) {
+  final said =
+      _object(_document(asks)['services']) ?? const <String, Object?>{};
+  final required = _strings(said['required']);
+  final proposed = _strings(said['proposed']);
+  if (required.any((s) => !requirableServices.contains(s))) {
+    return const ServicesPlan(pair: false, why: 'older');
+  }
+  final offered = offers.toSet();
+  final mine = requirableServices.where(offered.contains).toList();
+  final needed = mine.where(required.contains).toList();
+  if (needed.isEmpty) {
+    return const ServicesPlan(pair: true);
+  }
+  final screen = ServicesScreen(
+    required: needed,
+    proposed: [
+      for (final s in mine)
+        if (proposed.contains(s) && !needed.contains(s)) s,
+    ],
+    optional: [
+      for (final s in mine)
+        if (!needed.contains(s) && !proposed.contains(s)) s,
+    ],
+  );
+  if (answer == null) {
+    return ServicesPlan(screen: screen, pair: false);
+  }
+  final accepted = answer.toSet();
+  if (!needed.every(accepted.contains)) {
+    return ServicesPlan(screen: screen, pair: false, why: 'refused');
+  }
+  return ServicesPlan(screen: screen, pair: true, agreedServices: needed);
+}
+
+/// [servicesPlan] for the handshake a client read, with or without a token.
+ServicesPlan servicesPlanOf(
+  Handshake hello,
+  Iterable<String> offers, [
+  Iterable<String>? answer,
+]) => servicesPlan(hello.asks, offers, answer);
 
 /// What a client shows while a device pairs (L-5.2-21).
 final class PairingProgress {

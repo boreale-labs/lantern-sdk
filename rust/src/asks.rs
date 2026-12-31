@@ -26,6 +26,23 @@
 //! // client.pair_agreed("Lea's Switch", &["library"], key, None, None, &agreed)
 //! ```
 //!
+//! A server may also require a **service** (§ 5.12), `app_backups` or
+//! `saves`: [`services_plan`] says what to ask first, of the services the app
+//! offers, and `agreed_services` is what goes with the pairing:
+//!
+//! ```
+//! use lantern_protocol::asks::services_plan;
+//! use serde_json::json;
+//!
+//! let asks = json!({"services": {"required": ["saves"], "proposed": []}});
+//! let offers = ["app_backups", "saves"];
+//! let plan = services_plan(Some(&asks), &offers, None::<&[&str]>);
+//! assert!(plan.screen.is_some() && !plan.pair); // the screen first
+//! let plan = services_plan(Some(&asks), &offers, Some(&["saves"]));
+//! assert_eq!(plan.agreed_services.as_deref(), Some(&["saves".to_owned()][..]));
+//! // client.pair_agreed_services("Lea's Switch", &["saves"], key, None, None, &agreed, &services)
+//! ```
+//!
 //! While the code is shown, [`Pairing::progress`](crate::pairing::Pairing::progress)
 //! says the state in words and the seconds left ([`pairing_state`] is the rule
 //! behind it).
@@ -34,6 +51,13 @@ use serde_json::{Map, Value, json};
 
 use crate::generated::models::{Asks, Handshake};
 use crate::telemetry::{SECTIONS, USES};
+
+/// The services of SPEC.md § 5.12 that this version knows.
+pub const SERVICES: [&str; 4] = ["app_backups", "saves", "telemetry", "messages"];
+
+/// Those that may be required: telemetry says its own in `asks.telemetry`, and
+/// messages admit no level.
+pub const SERVICES_REQUIRABLE: [&str; 2] = ["app_backups", "saves"];
 
 /// The longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond
 /// it is not read.
@@ -84,6 +108,9 @@ pub fn read_asks(asks: Option<&Value>) -> AsksRead {
         return read;
     };
     for (member, said) in members {
+        if member == "services" {
+            continue; // read by `services_plan` (§ 5.12)
+        }
         let wanted = said.get("required");
         let Some(said) = said.as_object().filter(|_| member == "telemetry") else {
             // A member of a later version: it counts only by what it requires.
@@ -304,6 +331,131 @@ pub fn pairing_plan_of<R: AsRef<str>, A: AsRef<str>>(
     pairing_plan(
         hello.asks.as_ref().map(|a| json!(a)).as_ref(),
         reads,
+        answer,
+    )
+}
+
+/// What a client asks before the code, where a service that its app offers is
+/// required (L-5.12-6).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServicesScreen {
+    /// The lines it marks, saying that to refuse one is not to use this server.
+    pub required: Vec<String>,
+    /// Those that may be shown as made, saying that the server proposes them.
+    pub proposed: Vec<String>,
+    /// The others.
+    pub optional: Vec<String>,
+}
+
+impl ServicesScreen {
+    /// As the specification's vectors write it (`vectors/asks.json`).
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "required": self.required,
+            "proposed": self.proposed,
+            "optional": self.optional,
+        })
+    }
+}
+
+/// What a client does of `asks.services` before it asks for a code (L-5.12-6 to
+/// L-5.12-8). A client asks for a code when this plan and [`pairing_plan`] both
+/// say so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServicesPlan {
+    /// What to ask first; `None` where nothing that its app offers is required.
+    pub screen: Option<ServicesScreen>,
+    /// Whether it asks for a code now.
+    pub pair: bool,
+    /// What it sends with the request
+    /// ([`Client::pair_agreed_services`](crate::client::Client::pair_agreed_services));
+    /// `None` for nothing.
+    pub agreed_services: Option<Vec<String>>,
+    /// Why it never will: [`Why::Older`] where the server requires a service
+    /// that this version does not know, [`Why::Refused`] where its user refused
+    /// a required one.
+    pub why: Option<Why>,
+}
+
+/// The plan, from the handshake's `asks` as JSON (`None`: absent), the services
+/// its app offers (those it has and asks the scope of), and its user's answer on
+/// the screen: the services they accepted, an empty list when they refused,
+/// `None` while they have not answered. A service in `proposed` that this
+/// version does not know is skipped; one in `required`, or that admits no
+/// requirement, means an app older than the server (L-5.12-7).
+///
+/// Nothing is sent for `saves` or `app_backups` before an act of its user for
+/// this server, proposed or required (L-5.12-3): that is the app's to hold, each
+/// service on its own (L-5.12-5).
+#[must_use]
+pub fn services_plan<O: AsRef<str>, A: AsRef<str>>(
+    asks: Option<&Value>,
+    offers: &[O],
+    answer: Option<&[A]>,
+) -> ServicesPlan {
+    let said = asks.and_then(|a| a.get("services"));
+    let required = strings(said.and_then(|s| s.get("required")));
+    let proposed = strings(said.and_then(|s| s.get("proposed")));
+    if required.iter().any(|s| !SERVICES_REQUIRABLE.contains(s)) {
+        return ServicesPlan {
+            why: Some(Why::Older),
+            ..ServicesPlan::default()
+        };
+    }
+    let mine: Vec<&'static str> = SERVICES_REQUIRABLE
+        .into_iter()
+        .filter(|s| offers.iter().any(|o| o.as_ref() == *s))
+        .collect();
+    let lines = |keep: &dyn Fn(&&str) -> bool| owned(mine.iter().copied().filter(|s| keep(s)));
+    let needed = lines(&|s| required.contains(s));
+    if needed.is_empty() {
+        return ServicesPlan {
+            pair: true,
+            ..ServicesPlan::default()
+        };
+    }
+    let screen = Some(ServicesScreen {
+        required: needed.clone(),
+        proposed: lines(&|s| proposed.contains(s) && !required.contains(s)),
+        optional: lines(&|s| !required.contains(s) && !proposed.contains(s)),
+    });
+    let Some(answer) = answer else {
+        return ServicesPlan {
+            screen,
+            ..ServicesPlan::default()
+        };
+    };
+    if !needed
+        .iter()
+        .all(|s| answer.iter().any(|a| a.as_ref() == s))
+    {
+        return ServicesPlan {
+            screen,
+            why: Some(Why::Refused),
+            ..ServicesPlan::default()
+        };
+    }
+    ServicesPlan {
+        screen,
+        pair: true,
+        agreed_services: Some(needed),
+        why: None,
+    }
+}
+
+/// [`services_plan`] for the handshake a client read, with or without a token.
+#[must_use]
+pub fn services_plan_of<O: AsRef<str>, A: AsRef<str>>(
+    hello: &Handshake,
+    offers: &[O],
+    answer: Option<&[A]>,
+) -> ServicesPlan {
+    services_plan(
+        hello.asks.as_ref().map(|a| json!(a)).as_ref(),
+        offers,
         answer,
     )
 }

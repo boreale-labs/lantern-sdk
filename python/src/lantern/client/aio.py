@@ -934,6 +934,8 @@ class AsyncLanternClient:
         parents: Sequence[str] | None = None,
         sealed: str | None = None,
     ) -> Save:
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            await self.handshake()
         return await self._send(
             self.core.save_post(
                 title_id,
@@ -1018,6 +1020,8 @@ class AsyncLanternClient:
         data = await asyncio.to_thread(e2e.encrypt, key, archive)
         if callable(sealed):
             sealed = sealed(sha256_hex(data))
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            await self.handshake()
         return await self._send(
             self.core.save_post(
                 title_id,

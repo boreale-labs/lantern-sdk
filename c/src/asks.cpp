@@ -57,6 +57,63 @@ lantern_pairing_refusal refusal_of(lantern::PairingRefusal why) noexcept
 
 } // namespace
 
+std::uint32_t lantern_c::bits_of(lantern::Services services) noexcept
+{
+    std::uint32_t bits = 0;
+    for (std::size_t i = 0; i < lantern::all_services.size(); ++i)
+    {
+        if (services.contains(lantern::all_services[i]))
+            bits |= 1U << i;
+    }
+    return bits;
+}
+
+std::optional<lantern::Services> lantern_c::services_of(std::uint32_t bits) noexcept
+{
+    lantern::Services out;
+    for (std::size_t i = 0; i < lantern::all_services.size(); ++i)
+    {
+        if ((bits & (1U << i)) != 0)
+            out.insert(lantern::all_services[i]);
+    }
+    if (bits_of(out) != bits)
+        return std::nullopt;
+    return out;
+}
+
+LANTERN_API lantern_status lantern_client_plan_services(const lantern_client* client, uint32_t offers,
+    const uint32_t* answer, lantern_services_plan* plan, lantern_error* error)
+{
+    if (client == nullptr || plan == nullptr)
+        return usage(error, "client and plan are required");
+    const auto offered = services_of(offers);
+    if (!offered)
+        return usage(error, "offers: a bit that is not one of LANTERN_SERVICE_*");
+    std::optional<lantern::Services> answered;
+    if (answer != nullptr)
+    {
+        answered = services_of(*answer);
+        if (!answered)
+            return usage(error, "answer: a bit that is not one of LANTERN_SERVICE_*");
+    }
+    const auto made = client->client.plan_services(*offered, answered);
+    if (!made)
+        return fail(error, made.error());
+    lantern_services_plan out {};
+    out.has_screen = made->screen.has_value();
+    if (made->screen)
+    {
+        out.required = bits_of(made->screen->required);
+        out.proposed = bits_of(made->screen->proposed);
+        out.optional = bits_of(made->screen->optional);
+    }
+    out.pair            = made->pair;
+    out.agreed_services = made->agreed_services ? bits_of(*made->agreed_services) : 0;
+    out.why             = refusal_of(made->why);
+    give_struct(out, plan);
+    return ok(error);
+}
+
 LANTERN_API lantern_pairing_stage lantern_pairing_get_stage(const lantern_pairing* pairing)
 {
     return pairing == nullptr ? LANTERN_PAIRING_STAGE_ENDED : stage_of(pairing->pairing.standing.state);

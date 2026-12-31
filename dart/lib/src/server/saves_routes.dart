@@ -164,6 +164,14 @@ extension _Backups on LanternServer {
       _saves ??
       (throw ServerProblem.notFound('This server does not offer it.'));
 
+  // Closed to new saves: those kept are still listed, given and erased
+  // (L-9.1-4)
+  void _needsSavesOpen() {
+    if (!savesNew) {
+      throw ServerProblem(403, 'forbidden', 'This server takes no new save.');
+    }
+  }
+
   /// Erases an account's backups and uploads (SPEC.md § 5.7, L-5.7-7).
   Future<void> _forgetSaves(String name) async {
     final saves = _saves;
@@ -406,6 +414,7 @@ extension _Backups on LanternServer {
     final q = _query(request);
     final saves = _savesOf();
     final platform = _saveTarget(request, q, titleId);
+    _needsSavesOpen();
     final announced = _announcedDigest(request, '§ 9.2');
     int? version;
     final rawVersion = request.headers['Lantern-Game-Version']?.trim();
@@ -511,6 +520,7 @@ extension _Backups on LanternServer {
       () => UploadRequest.fromJson(raw),
     );
     final platform = _saveTarget(request, q, titleId);
+    _needsSavesOpen();
     if (body.size < 0 || !vocabulary.sha256Form.hasMatch(body.sha256)) {
       throw ServerProblem.badRequest(
         'size is an integer, 0 or more, and sha256 a lower-case hex SHA-256.',

@@ -498,6 +498,9 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     AppBackupLimits app_backup_limits;
     mutable std::atomic<AppBackupsMode> app_backups_mode { AppBackupsMode::off };
     mutable std::atomic<AppBackupParts> app_backup_parts { AppBackupParts::none };
+    mutable std::atomic<bool> saves_new { true };
+    mutable std::atomic<ServiceLevel> app_backups_level { ServiceLevel::optional };
+    mutable std::atomic<ServiceLevel> saves_level { ServiceLevel::optional };
     mutable std::mutex app_backups_mutex;
     // The requests for games (§ 11) and their store; this mutex makes the check (an open request for the
     // title already?) and the change it leads to one step.
@@ -1084,6 +1087,14 @@ struct ChosenConsoles
 // What the server asks for (§ 5.10). The handshake's `asks` in JSON, the same for every caller (L-4.2-19);
 // empty while its owner proposes and requires nothing, or without accounts or telemetry.
 [[nodiscard]] String asks_text(const ServerState& state);
+// The services that `asks.services` names now (§ 5.12): what the owner set, of those offered that take new
+// ones.
+struct ServicesAsked
+{
+    Services required;
+    Services proposed;
+};
+[[nodiscard]] ServicesAsked services_asked(const ServerState& state);
 // The 403 of a pairing without what the server requires, and of a device that no longer meets it, with
 // `asks` (L-5.10-73, L-5.10-75).
 [[nodiscard]] ProblemError agreement_required(const ServerState& state, std::string_view detail);

@@ -311,6 +311,7 @@ struct HandshakeLimits
     std::optional<bool> message_views;
     std::optional<std::uint64_t> app_backup_size;
     std::optional<std::uint64_t> app_backups_kept;
+    std::optional<bool> saves_new;
     String app_backup_parts;
     std::optional<bool> app_backups_new;
     std::optional<std::uint64_t> telemetry_size;
@@ -354,6 +355,7 @@ struct HandshakeLimits
           message_views(other.message_views),
           app_backup_size(other.app_backup_size),
           app_backups_kept(other.app_backups_kept),
+          saves_new(other.saves_new),
           app_backup_parts(other.app_backup_parts, allocator),
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
@@ -390,6 +392,7 @@ struct HandshakeLimits
           message_views(other.message_views),
           app_backup_size(other.app_backup_size),
           app_backups_kept(other.app_backups_kept),
+          saves_new(other.saves_new),
           app_backup_parts(std::move(other.app_backup_parts), allocator),
           app_backups_new(other.app_backups_new),
           telemetry_size(other.telemetry_size),
@@ -747,12 +750,44 @@ struct HandshakeAsksTelemetry
     ~HandshakeAsksTelemetry()                          = default;
 };
 
+// The services that a server requires and proposes.
+struct HandshakeAsksServices
+{
+    using allocator_type = Allocator;
+
+    Vector<String> required;
+    Vector<String> proposed;
+
+    HandshakeAsksServices() : HandshakeAsksServices(allocator_type{}) {}
+    explicit HandshakeAsksServices(const allocator_type& allocator)
+        : required(allocator),
+          proposed(allocator)
+    {
+    }
+    HandshakeAsksServices(const HandshakeAsksServices& other, const allocator_type& allocator)
+        : required(other.required, allocator),
+          proposed(other.proposed, allocator)
+    {
+    }
+    HandshakeAsksServices(HandshakeAsksServices&& other, const allocator_type& allocator)
+        : required(std::move(other.required), allocator),
+          proposed(std::move(other.proposed), allocator)
+    {
+    }
+    HandshakeAsksServices(const HandshakeAsksServices&)            = default;
+    HandshakeAsksServices(HandshakeAsksServices&&) noexcept        = default;
+    HandshakeAsksServices& operator=(const HandshakeAsksServices&) = default;
+    HandshakeAsksServices& operator=(HandshakeAsksServices&&)      = default;
+    ~HandshakeAsksServices()                          = default;
+};
+
 // What a server proposes to every device, and requires of it before it pairs.
 struct HandshakeAsks
 {
     using allocator_type = Allocator;
 
     std::optional<HandshakeAsksTelemetry> telemetry;
+    std::optional<HandshakeAsksServices> services;
     Vector<std::pair<String, String>> extra;
 
     HandshakeAsks() : HandshakeAsks(allocator_type{}) {}
@@ -762,11 +797,13 @@ struct HandshakeAsks
     }
     HandshakeAsks(const HandshakeAsks& other, const allocator_type& allocator)
         : telemetry(with_allocator(other.telemetry, allocator)),
+          services(with_allocator(other.services, allocator)),
           extra(other.extra, allocator)
     {
     }
     HandshakeAsks(HandshakeAsks&& other, const allocator_type& allocator)
         : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          services(with_allocator(std::move(other.services), allocator)),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -2797,6 +2834,7 @@ struct ProblemAsks
     using allocator_type = Allocator;
 
     std::optional<HandshakeAsksTelemetry> telemetry;
+    std::optional<HandshakeAsksServices> services;
     Vector<std::pair<String, String>> extra;
 
     ProblemAsks() : ProblemAsks(allocator_type{}) {}
@@ -2806,11 +2844,13 @@ struct ProblemAsks
     }
     ProblemAsks(const ProblemAsks& other, const allocator_type& allocator)
         : telemetry(with_allocator(other.telemetry, allocator)),
+          services(with_allocator(other.services, allocator)),
           extra(other.extra, allocator)
     {
     }
     ProblemAsks(ProblemAsks&& other, const allocator_type& allocator)
         : telemetry(with_allocator(std::move(other.telemetry), allocator)),
+          services(with_allocator(std::move(other.services), allocator)),
           extra(std::move(other.extra), allocator)
     {
     }
@@ -3356,6 +3396,7 @@ struct AdminPairing
     String expires;
     std::optional<ClientApp> app;
     Vector<String> agreed;
+    Vector<String> agreed_services;
 
     AdminPairing() : AdminPairing(allocator_type{}) {}
     explicit AdminPairing(const allocator_type& allocator)
@@ -3366,7 +3407,8 @@ struct AdminPairing
           key(allocator),
           created(allocator),
           expires(allocator),
-          agreed(allocator)
+          agreed(allocator),
+          agreed_services(allocator)
     {
     }
     AdminPairing(const AdminPairing& other, const allocator_type& allocator)
@@ -3378,7 +3420,8 @@ struct AdminPairing
           created(other.created, allocator),
           expires(other.expires, allocator),
           app(with_allocator(other.app, allocator)),
-          agreed(other.agreed, allocator)
+          agreed(other.agreed, allocator),
+          agreed_services(other.agreed_services, allocator)
     {
     }
     AdminPairing(AdminPairing&& other, const allocator_type& allocator)
@@ -3390,7 +3433,8 @@ struct AdminPairing
           created(std::move(other.created), allocator),
           expires(std::move(other.expires), allocator),
           app(with_allocator(std::move(other.app), allocator)),
-          agreed(std::move(other.agreed), allocator)
+          agreed(std::move(other.agreed), allocator),
+          agreed_services(std::move(other.agreed_services), allocator)
     {
     }
     AdminPairing(const AdminPairing&)            = default;
@@ -5660,13 +5704,15 @@ struct PairingRequest
     String invitation;
     std::optional<ClientApp> app;
     Vector<String> agreed;
+    Vector<String> agreed_services;
 
     PairingRequest() : PairingRequest(allocator_type{}) {}
     explicit PairingRequest(const allocator_type& allocator)
         : device(allocator),
           scopes(allocator),
           invitation(allocator),
-          agreed(allocator)
+          agreed(allocator),
+          agreed_services(allocator)
     {
     }
     PairingRequest(const PairingRequest& other, const allocator_type& allocator)
@@ -5675,7 +5721,8 @@ struct PairingRequest
           key(with_allocator(other.key, allocator)),
           invitation(other.invitation, allocator),
           app(with_allocator(other.app, allocator)),
-          agreed(other.agreed, allocator)
+          agreed(other.agreed, allocator),
+          agreed_services(other.agreed_services, allocator)
     {
     }
     PairingRequest(PairingRequest&& other, const allocator_type& allocator)
@@ -5684,7 +5731,8 @@ struct PairingRequest
           key(with_allocator(std::move(other.key), allocator)),
           invitation(std::move(other.invitation), allocator),
           app(with_allocator(std::move(other.app), allocator)),
-          agreed(std::move(other.agreed), allocator)
+          agreed(std::move(other.agreed), allocator),
+          agreed_services(std::move(other.agreed_services), allocator)
     {
     }
     PairingRequest(const PairingRequest&)            = default;
@@ -6795,6 +6843,7 @@ struct Installed
 [[nodiscard]] bool bind(BindContext& c, Maintenance& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeOffline& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeAsksTelemetry& out);
+[[nodiscard]] bool bind(BindContext& c, HandshakeAsksServices& out);
 [[nodiscard]] bool bind(BindContext& c, HandshakeAsks& out);
 [[nodiscard]] bool bind(BindContext& c, Handshake& out);
 [[nodiscard]] bool bind(BindContext& c, DiscoveryReply& out);

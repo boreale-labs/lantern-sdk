@@ -1282,6 +1282,8 @@ class LanternClient:
         data = e2e.encrypt(key, archive)
         if callable(sealed):
             sealed = sealed(sha256_hex(data))
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            self.handshake()
         return self._send(
             self.core.save_post(
                 title_id,
@@ -1347,6 +1349,8 @@ class LanternClient:
                 parents=parents,
                 sealed=sealed,
             )
+            if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+                self.handshake()
             address, chunk_size, offset = opened_upload(self._send(self.core.upload_open(title_id, request, platform)))
         else:
             address = resume
@@ -1641,6 +1645,8 @@ class LanternClient:
         """A save of at most limits.save_body bytes, in one request with its Content-Digest (SPEC.md § 9.2).
         `parents`: the save ids it was made from (§ 9.6): None says nothing of its line, an empty list that it
         starts one; `sealed` goes with an encrypted backup."""
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            self.handshake()
         return self._send(
             self.core.save_post(
                 title_id,
@@ -1691,6 +1697,8 @@ class LanternClient:
                 parents=parents,
                 sealed=sealed,
             )
+            if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+                self.handshake()
             address, chunk_size, offset = opened_upload(self._send(self.core.upload_open(title_id, request, platform)))
         else:
             address = resume

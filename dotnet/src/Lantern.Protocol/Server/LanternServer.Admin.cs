@@ -468,6 +468,7 @@ public sealed partial class LanternServer
                 Expires = ServerTime.FormatRfc3339(p.Expires),
                 App = p.App,
                 Agreed = p.Agreed.Count > 0 ? p.Agreed : null,
+                AgreedServices = p.AgreedServices.Count > 0 ? p.AgreedServices : null,
             })
             .ToList();
         var page = AdminPage(q, docs, p => [p.Created ?? string.Empty, p.Id], Listings.ScopeOf(new JsonArray("admin-pairings")));

@@ -1,4 +1,5 @@
-//! What a server asks for (SPEC.md § 5.10): the choices of telemetry that its
+//! What a server asks for of its services (SPEC.md § 5.12, [`ServiceLevels`]),
+//! and (§ 5.10): the choices of telemetry that its
 //! owner proposes or requires ([`TelemetrySettings::required`],
 //! [`TelemetrySettings::proposed`]), the handshake's `asks`, the pairing
 //! request that lacks one, and the device held to them.
@@ -9,18 +10,57 @@
 //! no consent, nor is one that access depends on: these are the owner's to
 //! decide, and to answer for.
 
+use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
+
 use serde_json::Map;
 
 use super::auth::{Caller, StoreError, TokenRecord, granted};
 use super::telemetry::{StoredTelemetry, TelemetryRecords};
 use super::time::format_rfc3339;
-use super::{Problem, Request, Server};
-use crate::generated::models::{Asks, TelemetryAsks};
+use super::{AppBackupsMode, Problem, Request, Server};
+use crate::generated::models::{Asks, ServicesAsks, TelemetryAsks};
 use crate::telemetry::{MAIN_USES, SECTIONS, USES};
 
 /// What a device has to send its first entry, once paired, before it may be
 /// held, in seconds (L-5.10-77): a day.
 pub const GRACE: i64 = 86_400;
+
+/// The level a server's owner gives a service that may be required (SPEC.md
+/// § 5.12).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ServiceLevel {
+    /// In neither list of `asks.services`.
+    #[default]
+    Optional,
+    /// An app may show it as chosen, saying that the server proposes it.
+    Proposed,
+    /// A device that offers it does not pair without it.
+    Required,
+}
+
+/// The level of each service that may have one: telemetry says its own in
+/// [`TelemetrySettings`](super::TelemetrySettings), and messages admit none. A
+/// level is said in `asks.services` only while the service is offered and takes
+/// new ones (L-5.12-1); a required one is asked at pairing alone, and no paired
+/// device is held for it (L-5.12-10).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ServiceLevels {
+    /// The apps' own backups (§ 9.5).
+    pub app_backups: ServiceLevel,
+    /// Save backups (§ 9).
+    pub saves: ServiceLevel,
+}
+
+impl ServiceLevels {
+    /// Whether a service that the server has no store for has a level.
+    pub(super) fn without_store(self, app_backups: bool, saves: bool) -> bool {
+        (!app_backups && self.app_backups != ServiceLevel::Optional)
+            || (!saves && self.saves != ServiceLevel::Optional)
+    }
+}
 
 fn has<S: AsRef<str>>(some: &[S], word: &str) -> bool {
     some.iter().any(|x| x.as_ref() == word)
@@ -155,11 +195,30 @@ impl TelemetryRecords<'_> {
 
 impl Server {
     /// The handshake's `asks`, the same for every caller (L-4.2-19,
-    /// L-5.10-65); `None` while its owner proposes and requires nothing, and
-    /// on a server that does not pair.
+    /// L-5.10-65): what telemetry asks and the services that are proposed or
+    /// required; `None` while there is neither, and on a server that does not
+    /// pair.
     #[must_use]
     pub fn asks(&self) -> Option<Asks> {
         self.gate.as_ref()?;
+        let telemetry = self.telemetry_asks();
+        let (required, proposed) = self.services_asked();
+        let services = (!required.is_empty() || !proposed.is_empty()).then(|| ServicesAsks {
+            required,
+            proposed,
+            extra: Map::new(),
+        });
+        if telemetry.is_none() && services.is_none() {
+            return None;
+        }
+        Some(Asks {
+            telemetry,
+            services,
+            extra: Map::new(),
+        })
+    }
+
+    fn telemetry_asks(&self) -> Option<TelemetryAsks> {
         let settings = self.telemetry()?.settings();
         if settings.required.is_empty() && settings.proposed.is_empty() {
             return None;
@@ -167,19 +226,85 @@ impl Server {
         // Absent as they are in `limits` (L-5.10-66).
         let (said, limits) = self.telemetry_said()?;
         let [_, _, history_days, rankings_accounts] = limits;
-        Some(Asks {
-            telemetry: Some(TelemetryAsks {
-                sections: said.sections,
-                uses: said.uses,
-                required: settings.required,
-                proposed: settings.proposed,
-                history_days,
-                rankings_accounts,
-                held_from: settings.held_from.map(format_rfc3339),
-                extra: Map::new(),
-            }),
+        Some(TelemetryAsks {
+            sections: said.sections,
+            uses: said.uses,
+            required: settings.required,
+            proposed: settings.proposed,
+            history_days,
+            rankings_accounts,
+            held_from: settings.held_from.map(format_rfc3339),
             extra: Map::new(),
         })
+    }
+
+    /// (required, proposed) as `asks.services` says them now: what the owner
+    /// set, of the services that are offered and take new ones.
+    pub(super) fn services_asked(&self) -> (Vec<String>, Vec<String>) {
+        let levels = self.service_levels();
+        let taking = [
+            (
+                "app_backups",
+                levels.app_backups,
+                self.app_backups_mode() == AppBackupsMode::Open,
+            ),
+            (
+                "saves",
+                levels.saves,
+                self.saves.is_some() && self.saves_new(),
+            ),
+        ];
+        let at = |wanted: ServiceLevel| -> Vec<String> {
+            taking
+                .iter()
+                .filter(|(_, level, open)| *open && *level == wanted)
+                .map(|(name, ..)| (*name).to_owned())
+                .collect()
+        };
+        (at(ServiceLevel::Required), at(ServiceLevel::Proposed))
+    }
+
+    /// What the owner set of each service (SPEC.md § 5.12).
+    #[must_use]
+    pub fn service_levels(&self) -> ServiceLevels {
+        *self
+            .service_levels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Changes what the owner requires or proposes of each service, from the
+    /// next request.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Document`](crate::Error::Document) for a level of a service
+    /// that the server has no store for.
+    pub fn set_service_levels(&self, levels: ServiceLevels) -> crate::Result<()> {
+        if levels.without_store(self.app_backups.is_some(), self.saves.is_some()) {
+            return Err(crate::Error::field(
+                "a level needs the store of its service",
+                "service_levels",
+            ));
+        }
+        *self
+            .service_levels
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = levels;
+        Ok(())
+    }
+
+    /// Whether the server takes new saves (SPEC.md § 9.1).
+    #[must_use]
+    pub fn saves_new(&self) -> bool {
+        self.saves_new.load(Ordering::SeqCst)
+    }
+
+    /// Closes the saves to new ones, or opens them again, from the next
+    /// request: those kept are listed, given and erased, and the handshake says
+    /// `limits.saves_new` (L-9.1-4).
+    pub fn set_saves_new(&self, open: bool) {
+        self.saves_new.store(open, Ordering::SeqCst);
     }
 
     /// The `403` of a pairing without what the server requires, and of a

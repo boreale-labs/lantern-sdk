@@ -653,6 +653,20 @@ the contract of the stores; `unit/server_message_parts_tests.cpp` does it for wh
 `MessageStore` of the app's own keeps working as it is, for texts alone: to take the parts, it says `keeps_parts()` and
 implements what follows it in the class.
 
+**Services** (§ 5.12) and saves closed to new ones (§ 9.1):
+
+```cpp
+options.services = { .app_backups = lantern::ServiceLevel::required, .saves = lantern::ServiceLevel::proposed };
+server->set_saves_new(false);   // no new save; those kept are listed, given and erased
+```
+
+`ServerOptions::services` (`optional` by default) is said to every caller in the handshake's `asks`, only for a
+service that is offered and takes new ones; `Server::set_service_levels()` changes it while the server runs. A
+pairing that asks the scope of a required service without naming it in `agreed_services` gets `403`
+`agreement_required`, an invitation's too, and the invitation is not spent. Show `PendingPairing::agreed_services`
+on your approval page, and keep it in your `AccountStore`; `/v1/admin/pairings` lists it. A paired device is never
+held for a service.
+
 **The apps' own backups** (§ 9.5; `options.app_backups`, an `AppBackupStore`, which needs accounts), for the scope
 `app_backups`, which `saves` does not give. A server does not take them until its owner says so:
 `options.app_backups_mode` is `AppBackupsMode::off` by default, `open`, or `closed` (those kept are still listed, given
@@ -1366,6 +1380,30 @@ auto pairing   = client->start_pairing(options);
   before a choice became required (`parse_sync_time()` reads it).
 - Before its user stops a required choice, the app says that this server requires it and that the app will
   no longer use the server (Annex B.18); stopping stays as easy.
+
+### Services
+
+A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks
+for a code, a client asks its user about the required ones that its app offers, beside what `plan_pairing()` says,
+and asks for its code when both plans say so:
+
+```cpp
+const lantern::Services offers { lantern::Service::app_backups, lantern::Service::saves };
+auto services = client->plan_services(offers);
+if (services->why == lantern::PairingRefusal::older)  // it requires a service of a later version
+    return say("This app is older than what this server asks. Update it.");
+if (services->screen)                                 // one of them is required: the screen first
+    services = client->plan_services(offers, ask(*services->screen));  // what they accepted; nothing: refused
+if (!services->pair)                                  // no code, nothing sent
+    return;
+options.agreed_services = services->agreed_services;  // the required ones, or nothing
+```
+
+`start_pairing()` sends only the required services among the scopes asked, and nothing to a server that requires
+none; without them it sends nothing (`Reason::agreement_needed`, or `Reason::asks_older` for one it does not know).
+A requirement is for pairing alone: nothing holds a paired device. Send nothing for `saves` or `app_backups` before
+an act of the user for this server, proposed or required. No new save is sent to a server closed to them
+(`client->saves_open()`, `limits.saves_new`).
 
 An invitation's link gives its code and the server's whole fingerprint:
 

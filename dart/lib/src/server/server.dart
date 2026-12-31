@@ -39,6 +39,7 @@ import 'dart:typed_data';
 
 import 'package:libcompress/libcompress.dart' show BrotliCodec, ZstdCodec;
 
+import '../asks.dart' show requirableServices;
 import '../bytes.dart' show fromBase64, fromHex, toBase64, toHex;
 import '../client.dart' show Entropy, secureEntropy;
 import '../digest.dart' show digestSha256, formatDigest, sha256Hex;
@@ -94,6 +95,7 @@ import 'rankings.dart';
 import 'requests.dart';
 import 'saves.dart';
 import 'seal.dart';
+import 'services.dart';
 import 'sync.dart';
 import 'telemetry.dart';
 import 'time.dart';
@@ -219,6 +221,12 @@ final class ServerOptions {
   /// belong to the accounts that hold the scope `app_backups`: it needs [auth].
   final AppBackupOptions? appBackups;
 
+  /// What the server's owner proposes or requires of `app_backups` and `saves`
+  /// (SPEC.md § 5.12); a service left out is [ServiceLevel.optional]. A level
+  /// other than it needs the service's store. [LanternServer.services] changes
+  /// it while the server runs.
+  final Map<String, ServiceLevel> services;
+
   /// Where the requests of the accounts are kept (SPEC.md § 11); `null` offers
   /// none. They belong to accounts: it needs [auth].
   final RequestStore? requests;
@@ -335,6 +343,7 @@ final class ServerOptions {
     this.auth,
     this.saves,
     this.appBackups,
+    this.services = const <String, ServiceLevel>{},
     this.requests,
     this.activity,
     this.activityDays = 30,
@@ -532,6 +541,45 @@ final class LanternServer extends _Core
     permits.settings = settings;
   }
 
+  /// Whether new saves are taken ([SaveOptions.savesNew] at first). `false`:
+  /// those kept are listed, given and erased, a new one gets `403`
+  /// `forbidden`, and the handshake says `limits.saves_new` (SPEC.md § 9.1).
+  /// Nothing kept is erased by it.
+  bool savesNew;
+
+  /// What the server's owner proposes or requires of `app_backups` and `saves`
+  /// (SPEC.md § 5.12); a service left out is optional. A level is said in the
+  /// handshake's `asks` only while the service is offered and takes new ones
+  /// (L-5.12-1). A required one is asked at pairing alone: no paired device is
+  /// held for it (L-5.12-10). It may be set while the server runs.
+  ///
+  /// Throws a [DocumentException] for a service that admits no requirement
+  /// (telemetry says its own in its settings, messages admit no level), or a
+  /// level above optional of a service without its store.
+  Map<String, ServiceLevel> get services => Map.unmodifiable(_services);
+
+  set services(Map<String, ServiceLevel> levels) {
+    for (final MapEntry(key: name, value: level) in levels.entries) {
+      if (!requirableServices.contains(name)) {
+        throw DocumentException(
+          'levels are of ${requirableServices.join(', ')}',
+          'services',
+        );
+      }
+      final kept = name == 'saves' ? _saves != null : _appBackups != null;
+      if (level != ServiceLevel.optional && !kept) {
+        throw DocumentException(
+          '$name is ${level.name} and has no store',
+          'services',
+        );
+      }
+    }
+    _services = {
+      for (final MapEntry(:key, :value) in levels.entries)
+        if (value != ServiceLevel.optional) key: value,
+    };
+  }
+
   /// The path every route lives under.
   @override
   final String base;
@@ -565,6 +613,7 @@ final class LanternServer extends _Core
   AppBackupParts? _appBackupParts;
   // Whether what was said of backups is still to be erased, the server asking none
   bool _partsToErase;
+  Map<String, ServiceLevel> _services = const <String, ServiceLevel>{};
   final RequestStore? _requests;
   final SyncStore? _sync;
   final int _syncItems;
@@ -633,6 +682,7 @@ final class LanternServer extends _Core
       _appBackupsMode = o.appBackups?.mode ?? AppBackupsMode.off,
       _appBackupParts = o.appBackups?.parts,
       _partsToErase = o.appBackups != null && o.appBackups?.parts == null,
+      savesNew = o.saves?.savesNew ?? true,
       _requests = o.requests,
       _activity = o.activityDays > 0 ? o.activity : null,
       _activityDays = o.activity == null ? 0 : o.activityDays,
@@ -674,6 +724,7 @@ final class LanternServer extends _Core
           ),
       queue = o.queue,
       _clock = o.clock {
+    services = o.services;
     if (_hub != null) {
       _unwatched = maintenance.listen(_announceMaintenance);
     }
@@ -1178,8 +1229,34 @@ final class LanternServer extends _Core
     return route.first.handler(request, caller, segments);
   }
 
+  // The handshake's `asks`, the same for every caller (L-4.2-19): what
+  // telemetry asks and the services that are proposed or required
   @override
-  Asks? get _asks => _gate == null ? null : telemetry?.asks;
+  Asks? get _asks {
+    if (_gate == null) {
+      return null;
+    }
+    final asked = telemetry?.asks;
+    final required = _servicesAt(ServiceLevel.required);
+    final proposed = _servicesAt(ServiceLevel.proposed);
+    if (required.isEmpty && proposed.isEmpty) {
+      return asked;
+    }
+    return Asks(
+      telemetry: asked?.telemetry,
+      services: ServicesAsks(required: required, proposed: proposed),
+    );
+  }
+
+  // The services of [level] that are offered and take new ones (L-5.12-1)
+  List<String> _servicesAt(ServiceLevel level) => [
+    for (final name in requirableServices)
+      if (_services[name] == level &&
+          (name == 'saves'
+              ? _saves != null && savesNew
+              : _appBackupsMode == AppBackupsMode.open))
+        name,
+  ];
 
   /// Whether the device of [caller] is held to what the server requires
   /// (L-5.10-75): it no longer meets it, and is past what L-5.10-77,
@@ -1363,6 +1440,8 @@ final class LanternServer extends _Core
         saveBody: _saves?.limits.body,
         saveSize: _saves?.limits.size,
         savesKeptPerTitle: _saves?.limits.kept,
+        // Closed to new ones (§ 9.1)
+        savesNew: features['saves'] == docs.schema && !savesNew ? false : null,
         saveLineage: _saves?.store is SaveLineageStore ? true : null,
         savesTotalSize: _saves?.total,
         heartbeat: features['events'] == docs.schema

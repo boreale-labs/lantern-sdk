@@ -41,9 +41,16 @@ extension ClientPairing on Client {
   /// screen shown first, `pairingPlan().agreed`. It is sent only to such a
   /// server (L-5.10-72).
   ///
+  /// [agreedServices]: where the server requires a service whose scope is asked
+  /// for (§ 5.12), those that its user accepted,
+  /// `servicesPlan().agreedServices`. Only the required ones among [scopes] are
+  /// sent (L-5.12-8).
+  ///
   /// Throws a [NotAgreedException], and sends nothing, when a required use is
   /// not in [agreed] (L-5.10-70), or when the server requires a choice that
-  /// this version does not know (L-5.10-71); a [ProblemException] of the kind
+  /// this version does not know (L-5.10-71), and likewise for a required
+  /// service that [agreedServices] lacks (L-5.12-13) or that this version does
+  /// not know (L-5.12-7); a [ProblemException] of the kind
   /// [ProblemKind.agreementRequired] when the server refuses the pairing for
   /// what it requires.
   ///
@@ -58,11 +65,13 @@ extension ClientPairing on Client {
     String? invitation,
     ClientApp? app,
     List<String>? agreed,
+    List<String>? agreedServices,
   }) async {
     if (_hello == null) {
       await handshake();
     }
     final said = _agreedFor(agreed);
+    final services = _agreedServicesFor(scopes, agreedServices);
     if (device.trim().isEmpty || utf8Length(device) > 512) {
       throw const DocumentException(
         'device is the device\'s name, 512 bytes at most',
@@ -86,6 +95,7 @@ extension ClientPairing on Client {
         'invitation': ?invitation,
         'app': ?app?.toJson(),
         'agreed': ?said,
+        'agreed_services': ?services,
       })
       ..jsonBody = true;
     final reply = await _send(call);
@@ -124,6 +134,24 @@ extension ClientPairing on Client {
       throw const NotAgreedException('refused');
     }
     return said.required.where(agreed.contains).toList();
+  }
+
+  /// What a pairing request says in `agreed_services`: nothing to a server
+  /// that requires no service of those asked for (L-5.12-8), the required ones
+  /// its user agreed to otherwise.
+  List<String>? _agreedServicesFor(
+    List<String> scopes,
+    List<String>? agreedServices,
+  ) {
+    final plan = servicesPlan(
+      _hello?.asks,
+      scopes,
+      agreedServices ?? const <String>[],
+    );
+    if (plan.why case final why?) {
+      throw NotAgreedException(why);
+    }
+    return plan.agreedServices;
   }
 
   /// One poll: the token once approved (the client then uses it), `null`

@@ -154,6 +154,12 @@ public sealed record PairOptions
     /// </summary>
     public IReadOnlyList<string>? Agreed { get; init; }
 
+    /// <summary>
+    /// Where the server requires a service whose scope is asked for (SPEC.md § 5.12), those that its user accepted:
+    /// <see cref="ServicesPlan.AgreedServices"/>. Only the required ones are sent, and only to such a server.
+    /// </summary>
+    public IReadOnlyList<string>? AgreedServices { get; init; }
+
     // The invitation's code is a secret: it is kept out of logs and debugger output.
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -172,7 +178,7 @@ public sealed partial class LanternClient
     /// <param name="scopes">The scopes asked for.</param>
     /// <param name="options">The device key, a bearer-only token, an invitation, the application, what its user agreed to.</param>
     /// <param name="cancellationToken">Cancels the call.</param>
-    /// <exception cref="NotAgreedException">Nothing was sent: the server requires a use that <see cref="PairOptions.Agreed"/> lacks, or a choice that this version does not know.</exception>
+    /// <exception cref="NotAgreedException">Nothing was sent: the server requires a use that <see cref="PairOptions.Agreed"/> lacks, a service that <see cref="PairOptions.AgreedServices"/> lacks, or a choice or a service that this version does not know.</exception>
     public async Task<Pairing> PairAsync(string device, IEnumerable<string> scopes, PairOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(device);
@@ -192,6 +198,7 @@ public sealed partial class LanternClient
         }
 
         var agreed = AgreedFor(options.Agreed);
+        var services = AgreedServicesFor(asked, options.AgreedServices);
         var key = options.Key ?? (options.Bearer ? null : await DeviceKeyAsync(options.Store, cancellationToken).ConfigureAwait(false));
         var request = new PairingRequest
         {
@@ -202,6 +209,7 @@ public sealed partial class LanternClient
             Invitation = options.Invitation,
             App = options.App,
             Agreed = agreed,
+            AgreedServices = services,
         };
         var call = new Call("pairing", "/pairing")
         {
@@ -272,6 +280,17 @@ public sealed partial class LanternClient
         }
 
         return [.. said.Required.Where(accepted.Contains)];
+    }
+
+    /// <summary>
+    /// What a pairing request says in <c>agreed_services</c>: nothing to a server that requires no service of those asked
+    /// for (L-5.12-8), the required ones its user agreed to otherwise.
+    /// </summary>
+    /// <exception cref="NotAgreedException">Before anything is sent: the server requires a service that this version does not know (L-5.12-7), or one that <paramref name="agreedServices"/> lacks (L-5.12-13).</exception>
+    private IReadOnlyList<string>? AgreedServicesFor(IReadOnlyList<string> scopes, IReadOnlyList<string>? agreedServices)
+    {
+        var plan = AsksRules.PlanServices(Hello?.Asks, scopes, agreedServices ?? []);
+        return plan.Why is { } why ? throw new NotAgreedException(why) : plan.AgreedServices;
     }
 
     /// <summary>

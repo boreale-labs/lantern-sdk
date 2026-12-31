@@ -358,12 +358,22 @@ public sealed partial class LanternServer
         return JsonReply(request, 200, new Saves { Schema = Documents.Schema, SavesValue = found }.ToJson());
     }
 
+    // Closed to new ones: those kept are still listed, given and erased (L-9.1-4).
+    private void CheckSavesNew()
+    {
+        if (!SavesNew)
+        {
+            throw new ServerProblemException(403, "forbidden", "This server takes no new save.");
+        }
+    }
+
     /// <summary><c>POST &lt;base&gt;/v1/saves/{title_id}</c>: a save in one request (SPEC.md § 9.2).</summary>
     private async Task<ServerReply> SavePostAsync(ServerRequest request, Caller caller, string titleId, CancellationToken ct)
     {
         var q = Query(request);
         var saves = SavesOf();
         var platform = SaveTarget(request, q, titleId);
+        CheckSavesNew();
         var announced = AnnouncedDigest(request);
         long? version = null;
         var rawVersion = request.Headers["Lantern-Game-Version"]?.Trim();
@@ -459,6 +469,7 @@ public sealed partial class LanternServer
         var raw = DocumentOf(request);
         var body = Model("An upload is {schema, size, sha256, kind?, slot?, …}.", () => UploadRequest.FromJson(raw));
         var platform = SaveTarget(request, q, titleId);
+        CheckSavesNew();
         if (body.Size < 0 || !Vocabulary.IsLowerSha256(body.Sha256))
         {
             throw ServerProblemException.BadRequest("size is an integer, 0 or more, and sha256 a lower-case hex SHA-256.");

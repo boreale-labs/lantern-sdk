@@ -77,7 +77,7 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `LanternClient.Maintenance`, `HandshakeDue`, `MaintenanceRules`, `Lantern.Server.ServerMaintenance`, `PlannedMaintenance` | A maintenance of the server, on both sides (SPEC.md § 4.4, [below](#a-maintenance)): what is closed is not asked for, a file waits and goes on where it stopped, and a server plans, says and ends it |
 | `LanternClient.Place`, `QueuePlaceAsync`, `UseQueuePassAsync`, `LeaveQueueAsync`, `QueueRules`, `Lantern.Server.IFileLine` | A line for the files of a server whose bytes are too few for all, on both sides (SPEC.md § 25, [below](#waiting-ones-turn)): a file waits for its turn and begins by itself |
 | `LanternClient.PermitAsync`, `DownloadWithoutServerAsync`, `ReadWithoutServerAsync`, `KeptPermit`, `OfflineRules`, `Lantern.Server.Holder`, `OfflineOptions` | Files that go on while the server is away, on a permit it signed in advance, on both sides (SPEC.md § 27, [below](#while-the-server-is-away)) |
-| `Lantern.AsksRules`, `PairingPlan`, `AsksScreen`, `PairingProgress` | What a server proposes and requires before a device pairs (SPEC.md § 5.10), and where a pairing stands (§ 5.2, [below](#what-a-server-asks-for-and-where-a-pairing-stands)): `Read`, `Plan` and `PlanOf` say what to ask before the code and what to send in `PairOptions.Agreed`; `State` reads a poll, and `Pairing.Progress` is what to show under the code |
+| `Lantern.AsksRules`, `PairingPlan`, `AsksScreen`, `PairingProgress` | What a server proposes and requires before a device pairs (SPEC.md § 5.10), and where a pairing stands (§ 5.2, [below](#what-a-server-asks-for-and-where-a-pairing-stands)): `Read`, `Plan` and `PlanOf` say what to ask before the code and what to send in `PairOptions.Agreed`, `PlanServices` and `PlanServicesOf` (`ServicesPlan`, `ServicesScreen`) the same for the [services](#services) and `PairOptions.AgreedServices`; `State` reads a poll, and `Pairing.Progress` is what to show under the code |
 | `Lantern.LanternClient` (telemetry), `TelemetryRules`, `TelemetryAgreement`, `TelemetryPlan` | What a console says of itself, once its user agreed (SPEC.md § 5.10, below): `PlanTelemetryAsync`, `SendTelemetryAsync`, `TelemetryAsync`, `AllTelemetryAsync`, `TelemetryEntryAsync`, `StopTelemetryAsync`, `StopAllTelemetryAsync`; the rules, the weeks and the console's id are in `TelemetryRules`, with `RankingOf`, which tells a ranking (§ 6.5) from another section |
 | `Lantern.Consoles`, `ServerIcons` | The console a package is made for (SPEC.md § 6.1): `Consoles.Check` (`Unsaid`, `Listed`, `Other`), `Pick` (a homebrew's package for this console), `ProgramConsole`, `ArchiveConsole` and `OfFile` (what a file states); `ServerIcons.Check`, a server's icon checked before it is decoded (§ 4.2) |
 | `Lantern.HomebrewRules` | Homebrew's rules (SPEC.md § 8) without input or output: `PathProblem` and `CheckPath` (device paths), `CaselessKey` and `CheckManifest`, `ManifestDigest`, `SignedBytes` and `SignatureOk`, `CheckPackage`, `CheckAuthorPin` (the key pinned at the first install of an `id`), `PlanInstall` (the paths a package writes freely and those it shows first, by the profile's roots), `PackagesFor` (by architecture), `Offer` (what a device can run: offer, warn or refuse, SPEC.md § 8.7) |
@@ -150,6 +150,39 @@ if (plan.Pair)
 - `PairOptions.Agreed` is sent only to a server that requires something. `PairAsync` throws `NotAgreedException`, and sends nothing, when a required use is not in it (`Why` is `refused`) or when the server requires a choice that this version does not know (`older`): no code is asked for.
 - A `ProblemException` of kind `AgreementRequired` (403 `agreement_required`) is a server's own refusal, at the pairing or later on any route when the device no longer shares what is required; its `Asks` is what the server asks for. The app then calls nothing of that server but the handshake, the account's routes and telemetry, says which choice is required and where to agree again, and does not ask by itself. Before a required choice is stopped, say that the server requires it and that the app will no longer use that server.
 - `pairing.Progress` is what to show under the code: `State` (`waiting`; `seen` once someone gave the code on the server's page; then `paired`, `refused`, `expired`, or `ended` when the server did not say which) and `Left`, the seconds left to the code, counted by a clock that does not jump from the last time the server said. An older server says neither: the state stays `waiting`, and the count starts from the code's own `expires`. At the end, stop, say which end it was and offer a new code: ask for none without that press.
+
+### Services
+
+A server may propose or require a **service** (SPEC.md § 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks for a code, a client asks its user about the required ones that its app offers, and sends what they accepted in `AgreedServices`, beside `Agreed`:
+
+```csharp
+var services = AsksRules.PlanServicesOf(client.Hello!, ["app_backups", "saves"]);   // the services this app offers
+if (services.Screen is { } wanted)
+{
+    services = AsksRules.PlanServicesOf(client.Hello!, ["app_backups", "saves"], Show(wanted));   // the services accepted
+}
+
+if (plan.Pair && services.Pair)
+{
+    await client.PairAsync("Lea's console", ["library", "saves"], new PairOptions { Agreed = plan.Agreed, AgreedServices = services.AgreedServices });
+}
+```
+
+`services.Why` is `refused` or `older` when no code is to be asked for. `PairAsync` throws `NotAgreedException`, and sends nothing, where a required service whose scope it asks is not in `AgreedServices`. A requirement is for pairing alone: nothing holds a paired device. Send nothing for `saves` or `app_backups` before an act of the user for this server, proposed or required. No new save is sent to a server closed to them (`SavesOpenAsync`, `limits.saves_new`).
+
+On the server:
+
+```csharp
+var options = new ServerOptions
+{
+    // …
+    Saves = new SaveOptions(new FileSaves("/var/lib/shelf/saves")),
+    Services = new Dictionary<string, ServiceLevel> { ["saves"] = ServiceLevel.Proposed },   // optional by default
+};
+server.SavesNew = false;   // no new save; those kept are listed, given and erased
+```
+
+`Services` (which `server.Services` changes while the server runs) is said to every caller in the handshake's `asks`, only for a service that is offered and takes new ones. A pairing that asks the scope of a required service without naming it in `agreed_services` gets `403` `agreement_required`, an invitation's too, and the invitation is not spent. Show `PendingPairing.AgreedServices` on your approval page; the page at `auth.pair_path` and `/v1/admin/pairings` do. `SaveOptions.TakesNew` sets `SavesNew` at the start.
 
 ### The account, its devices and its messages
 

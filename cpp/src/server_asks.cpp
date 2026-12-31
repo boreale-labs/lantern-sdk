@@ -62,16 +62,37 @@ Result<Vector<PairedDevice>> devices_of(
 namespace detail
 {
 
-String asks_text(const ServerState& state)
+ServicesAsked services_asked(const ServerState& state)
 {
-    String out(state.allocator);
-    if (state.accounts == nullptr || state.telemetry == nullptr)
-        return out;
-    const TelemetrySettings settings = telemetry_now(state);
-    if (settings.uses.empty() || (settings.required.empty() && settings.proposed.empty()))
-        return out;
-    json::Writer w(out);
-    w.begin_object();
+    ServicesAsked out;
+    const auto put = [&out](Service service, ServiceLevel level, bool taking)
+    {
+        if (!taking || level == ServiceLevel::optional)
+            return;
+        (level == ServiceLevel::required ? out.required : out.proposed).insert(service);
+    };
+    put(Service::app_backups, state.app_backups_level.load(),
+        state.app_backups != nullptr && state.app_backups_mode.load() == AppBackupsMode::open);
+    put(Service::saves, state.saves_level.load(), state.saves != nullptr && state.saves_new.load());
+    return out;
+}
+
+namespace
+{
+
+void write_services(json::Writer& w, Services services)
+{
+    w.begin_array();
+    for (const Service service : all_services)
+    {
+        if (services.contains(service))
+            w.string(service_word(service));
+    }
+    w.end_array();
+}
+
+void write_telemetry_asks(json::Writer& w, const ServerState& state, const TelemetrySettings& settings)
+{
     w.key("telemetry");
     w.begin_object();
     // What an account of its own reads in `telemetry` and in `limits` (L-5.10-66)
@@ -99,6 +120,40 @@ String asks_text(const ServerState& state)
         w.string(utc_text(*settings.held_from, state.allocator));
     }
     w.end_object();
+}
+
+} // namespace
+
+String asks_text(const ServerState& state)
+{
+    String out(state.allocator);
+    if (state.accounts == nullptr)
+        return out;
+    TelemetrySettings settings;
+    bool telemetry = false;
+    if (state.telemetry != nullptr)
+    {
+        settings  = telemetry_now(state);
+        telemetry = !settings.uses.empty() && (!settings.required.empty() || !settings.proposed.empty());
+    }
+    const ServicesAsked services = services_asked(state);
+    const bool named             = !services.required.empty() || !services.proposed.empty();
+    if (!telemetry && !named)
+        return out;
+    json::Writer w(out);
+    w.begin_object();
+    if (telemetry)
+        write_telemetry_asks(w, state, settings);
+    if (named)
+    {
+        w.key("services");
+        w.begin_object();
+        w.key("required");
+        write_services(w, services.required);
+        w.key("proposed");
+        write_services(w, services.proposed);
+        w.end_object();
+    }
     w.end_object();
     return out;
 }

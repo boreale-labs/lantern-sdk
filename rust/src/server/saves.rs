@@ -683,6 +683,19 @@ impl Server {
         Ok(platform)
     }
 
+    /// Refuses a new save where the server takes none: those kept are still
+    /// listed, given and erased (L-9.1-4).
+    fn open_to_new_saves(&self) -> Result<(), Problem> {
+        if self.saves_new() {
+            return Ok(());
+        }
+        Err(Problem::new(
+            403,
+            "forbidden",
+            "This server takes no new save.",
+        ))
+    }
+
     /// A backup's encryption (SPEC.md § 9.4): `lantern-save-e2e-1` with a key
     /// id; 400 for another, and for any when the server keeps no encrypted
     /// backup (L-9.4-5).
@@ -915,6 +928,7 @@ impl Server {
         let q = query(request)?;
         let saves = self.saves_of()?;
         let platform = Self::save_target(request, &q, title_id)?;
+        self.open_to_new_saves()?;
         let announced = announced_digest(request)?;
         let version = match request.headers.get("Lantern-Game-Version").map(str::trim) {
             None => None,
@@ -1036,6 +1050,7 @@ impl Server {
             "An upload is {schema, size, sha256, kind?, slot?, …}.",
         )?;
         let platform = Self::save_target(request, &q, title_id)?;
+        self.open_to_new_saves()?;
         let size = u64::try_from(body.size)
             .ok()
             .filter(|_| SHA256_HEX.is_match(&body.sha256))

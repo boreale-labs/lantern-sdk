@@ -51,8 +51,8 @@ use lantern_protocol::server::{
     AccountInfo, ActivityStore, AppBackupsMode, Auth, Discovery, EventOptions, Holder, HolderAsk,
     HolderOptions, MemoryAccounts, MemoryAppBackups, MemoryOffline, MemoryRequests, MemorySaves,
     MemorySync, MemoryTelemetry, MemoryTokens, MessageParts, MessageStore, OfflineOptions, Options,
-    PeersOptions, PlannedMaintenance, Request, SaveOptions, Server, TelemetrySettings,
-    TelemetryStore, TokenRecord, Tokens, spread, token_hash,
+    PeersOptions, PlannedMaintenance, Request, SaveOptions, Server, ServiceLevel,
+    TelemetrySettings, TelemetryStore, TokenRecord, Tokens, spread, token_hash,
 };
 #[cfg(not(feature = "sqlite"))]
 use lantern_protocol::server::{MemoryActivity, MemoryMessages};
@@ -723,6 +723,9 @@ fn paired(
     if let Some(agreed) = agreed {
         request["agreed"] = serde_json::json!(agreed);
     }
+    if let Some(services) = server.asks().and_then(|asks| asks.services) {
+        request["agreed_services"] = serde_json::json!(services.required);
+    }
     let body = serde_json::to_vec(&request).unwrap();
     let (status, answer) = http(
         port,
@@ -814,6 +817,46 @@ fn the_suite_passes_on_a_server_that_requires() {
         "pairing.state",
         "pairing.code",
     ] {
+        let passed = Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(check)));
+        assert!(passed.unwrap().is_match(&report), "{check}:\n{report}");
+    }
+}
+
+#[test]
+fn the_suite_passes_on_a_server_that_requires_services() {
+    // L-5.12-1, L-5.12-9
+    if !python_available() {
+        return;
+    }
+    let accounts = Arc::new(MemoryAccounts::new());
+    accounts.insert(AccountInfo::new("lea", &demo::SCOPES));
+    let mut auth = Auth::new(
+        Arc::clone(&accounts) as _,
+        Arc::new(MemoryTokens::new()),
+        Arc::new(Counter),
+    )
+    .with_admin(accounts);
+    auth.public = false;
+    let mut options = options();
+    options.auth = Some(auth);
+    options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+    options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+    options.app_backups_mode = AppBackupsMode::Open;
+    options.service_levels.app_backups = ServiceLevel::Required;
+    options.service_levels.saves = ServiceLevel::Proposed;
+    let server = demo_server(options);
+    let port = serve(&server);
+    let (token, _, seed_file) = paired(&server, port, None);
+    let args = [
+        "--admin-writes",
+        "--token",
+        &token,
+        "--key",
+        seed_file.to_str().unwrap(),
+    ];
+    let report = report_of(&args.map(str::to_owned), port);
+    std::fs::remove_file(seed_file).unwrap();
+    for check in ["handshake.asks", "pairing.agreement"] {
         let passed = Regex::new(&format!(r"(?m)^PASS\s+§ \S+\s+{}\s", regex::escape(check)));
         assert!(passed.unwrap().is_match(&report), "{check}:\n{report}");
     }

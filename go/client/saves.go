@@ -182,6 +182,33 @@ func contentDigest(data []byte) string {
 	return "sha-256=:" + base64.StdEncoding.EncodeToString(sum[:]) + ":"
 }
 
+// SavesOpen is whether a save may be sent here: false where the server does not offer saves, and where it is closed
+// to new ones (SPEC.md § 9.1), which Offers(ctx, "saves") tells apart: those it has can then still be read and erased.
+func (c *Client) SavesOpen(ctx context.Context) (bool, error) {
+	offered, err := c.Offers(ctx, "saves")
+	if err != nil || !offered {
+		return false, err
+	}
+	return !savesClosed(c.Hello()), nil
+}
+
+func savesClosed(hello *lantern.Handshake) bool {
+	return hello != nil && hello.Limits != nil && hello.Limits.SavesNew != nil && !*hello.Limits.SavesNew
+}
+
+// needsNewSaves refuses, before anything leaves, a save for a server closed to new ones (L-9.1-5).
+func (c *Client) needsNewSaves(ctx context.Context) error {
+	if c.Hello() == nil {
+		if _, err := c.Handshake(ctx); err != nil {
+			return err
+		}
+	}
+	if savesClosed(c.Hello()) {
+		return errors.New("lantern: the server takes no more saves; those it has can be read and erased")
+	}
+	return nil
+}
+
 // UploadSave sends a backup in one request (SPEC.md § 9.2), for a save of at most the server's
 // limits.save_body bytes (a larger one is refused with 413: UploadSaveResumable has no such
 // limit). archive is the zip, or the encrypted bytes when meta.Encryption is set.
@@ -191,6 +218,9 @@ func (c *Client) UploadSave(ctx context.Context, titleID string, meta SaveMeta, 
 		return nil, err
 	}
 	if err := meta.check(); err != nil {
+		return nil, err
+	}
+	if err := c.needsNewSaves(ctx); err != nil {
 		return nil, err
 	}
 	h := http.Header{"Content-Type": {"application/zip"}, "Content-Digest": {contentDigest(archive)}}
@@ -250,6 +280,9 @@ func (c *Client) StartSaveUpload(ctx context.Context, titleID string, meta SaveM
 	}
 	if size < 0 || size > lantern.MaxIJSONInteger || !lantern.SHA256Pattern.MatchString(sha256Hex) {
 		return nil, fmt.Errorf("lantern: an upload needs a size and a SHA-256")
+	}
+	if err := c.needsNewSaves(ctx); err != nil {
+		return nil, err
 	}
 	body := &lantern.UploadRequest{Schema: 1, Size: size, SHA256: sha256Hex, GameVersionCode: meta.GameVersionCode, Encryption: meta.Encryption, Parents: meta.Parents}
 	if meta.Sealed != "" {

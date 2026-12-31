@@ -283,6 +283,23 @@ inline lantern_handshake_asks_telemetry* wrap_mutable(lantern::HandshakeAsksTele
     return reinterpret_cast<lantern_handshake_asks_telemetry*>(value);
 }
 
+inline const lantern::HandshakeAsksServices* as(const lantern_handshake_asks_services* value) noexcept
+{
+    return reinterpret_cast<const lantern::HandshakeAsksServices*>(value);
+}
+inline lantern::HandshakeAsksServices* as_mutable(lantern_handshake_asks_services* value) noexcept
+{
+    return reinterpret_cast<lantern::HandshakeAsksServices*>(value);
+}
+inline const lantern_handshake_asks_services* wrap(const lantern::HandshakeAsksServices* value) noexcept
+{
+    return reinterpret_cast<const lantern_handshake_asks_services*>(value);
+}
+inline lantern_handshake_asks_services* wrap_mutable(lantern::HandshakeAsksServices* value) noexcept
+{
+    return reinterpret_cast<lantern_handshake_asks_services*>(value);
+}
+
 inline const lantern::HandshakeAsks* as(const lantern_handshake_asks* value) noexcept
 {
     return reinterpret_cast<const lantern::HandshakeAsks*>(value);

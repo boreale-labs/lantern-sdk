@@ -149,6 +149,25 @@ extension ClientSaves on Client {
     return Client._platformQuery(platform);
   }
 
+  /// Whether a save may be sent here: `false` where the server does not offer
+  /// saves, and where it is closed to new ones (`offers('saves')` is then
+  /// `true`: those it has can still be read and erased, SPEC.md § 9.1).
+  Future<bool> savesOpen() async =>
+      await offers('saves') && hello?.limits?.savesNew != false;
+
+  // Refuses, before anything leaves, a save for a server closed to new ones
+  // (L-9.1-5)
+  Future<void> _needsNewSaves() async {
+    if (_hello == null) {
+      await handshake();
+    }
+    if (_hello?.limits?.savesNew == false) {
+      throw const DocumentException(
+        'the server takes no new save; those it has can be read and erased',
+      );
+    }
+  }
+
   // A block still to seal reaches here only from a send in clear
   void _checkNoBlock(SaveMeta meta) {
     if (meta.block != null) {
@@ -238,6 +257,7 @@ extension ClientSaves on Client {
     _checkId(titleId, 'title_id');
     meta.check();
     _checkNoBlock(meta);
+    await _needsNewSaves();
     final call = _Call('save upload', '/saves/${quote(titleId)}')
       ..method = 'POST'
       ..query = _savePlatform(platform)
@@ -295,6 +315,7 @@ extension ClientSaves on Client {
     _checkId(titleId, 'title_id');
     meta.check();
     _checkNoBlock(meta);
+    await _needsNewSaves();
     final request = UploadRequest(
       schema: schema,
       size: size,

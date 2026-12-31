@@ -114,6 +114,12 @@ data class Save(
     val sealed: String = "",
 )
 
+/**
+ * Whether the server takes new saves (SPEC.md 9.1): false where it offers none, and where it is closed to new
+ * ones, those it has being still listed, given and erased. `uploadSave()` then sends nothing.
+ */
+fun Client.savesOpen(): Boolean = Native.clientSavesOpen(open())
+
 /** The account's backups of a title, or of all of them, the newest first; null for a document of a newer schema. */
 fun Client.saves(titleId: String? = null): List<Save>? =
     Native.clientSaves(open(), titleId)?.let { Fields(it).list { save() } }

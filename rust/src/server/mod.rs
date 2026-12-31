@@ -52,7 +52,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
@@ -139,7 +140,7 @@ pub use admin::{AccountAdmin, AdminError, Invitation};
 pub use app_backups::{
     AppBackupLimits, AppBackupStore, AppBackupsMode, MemoryAppBackups, StoredAppBackup,
 };
-pub use asks::{GRACE, chosen, held, lacking, meets};
+pub use asks::{GRACE, ServiceLevel, ServiceLevels, chosen, held, lacking, meets};
 pub use auth::{
     AccountInfo, Accounts, Approver, Auth, Hold, MemoryAccounts, MemoryTokens, StoreError,
     Suspension, TokenRecord, Tokens, token_hash,
@@ -408,6 +409,15 @@ pub struct Options {
     pub app_backup_parts: Option<AppBackupPartsAsk>,
     /// The limits of the apps' own backups.
     pub app_backup_limits: AppBackupLimits,
+    /// Whether new saves are taken (`true`, the default). Closed, those kept are listed,
+    /// given and erased, and the handshake says `limits.saves_new` (SPEC.md § 9.1).
+    /// [`Server::set_saves_new`] changes it while the server runs.
+    pub saves_new: bool,
+    /// What the owner requires or proposes of `app_backups` and `saves` (SPEC.md § 5.12),
+    /// said in the handshake's `asks`; a required one is agreed to at pairing. Each is
+    /// optional by default, and one without its store stays so.
+    /// [`Server::set_service_levels`] changes them while the server runs.
+    pub service_levels: ServiceLevels,
     /// Where the requests for games are kept (SPEC.md § 11); `None`, the
     /// default, serves none. They need [`Options::auth`].
     pub requests: Option<Arc<dyn RequestStore>>,
@@ -513,6 +523,8 @@ impl Options {
             app_backups_mode: AppBackupsMode::Off,
             app_backup_parts: None,
             app_backup_limits: AppBackupLimits::default(),
+            saves_new: true,
+            service_levels: ServiceLevels::default(),
             requests: None,
             events: None,
             peers: None,
@@ -574,6 +586,8 @@ pub struct Server {
     on_error: Option<ErrorHook>,
     pub(crate) gate: Option<Gate>,
     saves: Option<SaveOptions>,
+    saves_new: AtomicBool,
+    service_levels: Mutex<ServiceLevels>,
     saves_lock: std::sync::Mutex<()>,
     app_backups: Option<app_backups::Kept>,
     requests: Option<requests::Requests>,
@@ -730,6 +744,15 @@ impl Server {
                 .ask_parts(options.app_backup_parts)
                 .map_err(|error| Error::Io(error.to_string()))?;
         }
+        if options
+            .service_levels
+            .without_store(app_backups.is_some(), options.saves.is_some())
+        {
+            return Err(Error::field(
+                "a level needs the store of its service",
+                "service_levels",
+            ));
+        }
         if let Some(events) = &options.events
             && let Err((field, expected)) = events.valid()
         {
@@ -828,6 +851,8 @@ impl Server {
             on_error: options.on_error,
             gate: options.auth.map(Gate::new),
             saves: options.saves,
+            saves_new: AtomicBool::new(options.saves_new),
+            service_levels: Mutex::new(options.service_levels),
             saves_lock: std::sync::Mutex::new(()),
             app_backups,
             requests: options.requests.map(|store| requests::Requests {
@@ -1204,6 +1229,9 @@ impl Server {
             telemetry_history_days,
             rankings_accounts,
         ] = telemetry_limits;
+        // Closed to new ones (§ 9.1), said to whom the family is offered.
+        let saves_closed =
+            !self.saves_new() && features.get("saves").is_some_and(|level| *level > 0);
         let backups = self
             .app_backups
             .as_ref()
@@ -1301,6 +1329,7 @@ impl Server {
                 telemetry_days,
                 telemetry_history_days,
                 rankings_accounts,
+                saves_new: saves_closed.then_some(false),
                 app_backup_size: backups.map(|b| count(b.limits.size)),
                 app_backups_kept: backups.map(|b| count(b.limits.kept)),
                 app_backup_parts: backups

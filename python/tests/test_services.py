@@ -283,3 +283,11 @@ def test_the_suite_passes_a_server_that_requires_services(tmp_path: Path) -> Non
     assert code == 0 and not [line for line in report.splitlines() if line.startswith("FAIL")], report
     for check in ("handshake.asks", "pairing.agreement"):
         assert status.get(check) == "PASS", f"{check}: {status.get(check)}\n{report}"
+
+
+def test_a_client_reads_the_handshake_before_a_first_save() -> None:
+    """L-9.1-5: a client made from a kept token has read none yet, and sends nothing to a closed server."""
+    c, t = client_of(saves_new=False)
+    with pytest.raises(LanternError, match="no more saves"):
+        c.save(TITLE, b"PK\x05\x06" + bytes(18), platform="switch")
+    assert [r.url.rsplit("/", 1)[1] for r in t.requests] == ["lantern"]

@@ -5,7 +5,7 @@ use super::{
     Value, check_pairing_code, document, json, set,
 };
 use super::{Reply, load_json};
-use crate::asks::{PairingStage, Why, read_asks_of};
+use crate::asks::{PairingStage, Why, read_asks_of, services_plan};
 use crate::generated::models::ClientApp;
 use crate::telemetry::USES;
 
@@ -26,6 +26,8 @@ impl<T: Transport> Client<T> {
     /// code fails the checks of § 5.2, or any error of the exchange;
     /// [`Error::NotAgreed`], and nothing sent, to a server that requires
     /// something (SPEC.md § 5.10): ask first, then [`pair_agreed`](Self::pair_agreed).
+    /// Likewise for a required service whose scope is asked for (§ 5.12):
+    /// [`pair_agreed_services`](Self::pair_agreed_services).
     pub fn pair(
         &mut self,
         device: &str,
@@ -34,7 +36,7 @@ impl<T: Transport> Client<T> {
         invitation: Option<&str>,
         app: Option<&ClientApp>,
     ) -> Result<Pairing> {
-        self.pair_with(device, scopes, key, invitation, app, None)
+        self.pair_with(device, scopes, key, invitation, app, None, &[])
     }
 
     /// [`pair`](Self::pair) with a server that requires something (the
@@ -58,7 +60,60 @@ impl<T: Transport> Client<T> {
         agreed: &[A],
     ) -> Result<Pairing> {
         let agreed: Vec<&str> = agreed.iter().map(AsRef::as_ref).collect();
-        self.pair_with(device, scopes, key, invitation, app, Some(&agreed))
+        self.pair_with(device, scopes, key, invitation, app, Some(&agreed), &[])
+    }
+
+    /// [`pair_agreed`](Self::pair_agreed) with a server that requires a service
+    /// (SPEC.md § 5.12): `agreed_services` is those its user accepted, the
+    /// `agreed_services` of [`services_plan`]. Only
+    /// the required ones among the asked `scopes` are sent, and only to a server
+    /// that requires one (L-5.12-8). `agreed` is empty where nothing of
+    /// telemetry is required. An invitation is redeemed the same way.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`pair_agreed`](Self::pair_agreed); [`Error::NotAgreed`], and
+    /// nothing sent, when a required service whose scope is asked for is not in
+    /// `agreed_services` (L-5.12-13), or when the server requires a service that
+    /// this version does not know (L-5.12-7).
+    #[allow(clippy::too_many_arguments)]
+    pub fn pair_agreed_services<A: AsRef<str>, S: AsRef<str>>(
+        &mut self,
+        device: &str,
+        scopes: &[&str],
+        key: Option<DeviceKey>,
+        invitation: Option<&str>,
+        app: Option<&ClientApp>,
+        agreed: &[A],
+        agreed_services: &[S],
+    ) -> Result<Pairing> {
+        let agreed: Vec<&str> = agreed.iter().map(AsRef::as_ref).collect();
+        let services: Vec<&str> = agreed_services.iter().map(AsRef::as_ref).collect();
+        self.pair_with(
+            device,
+            scopes,
+            key,
+            invitation,
+            app,
+            Some(&agreed),
+            &services,
+        )
+    }
+
+    /// What a pairing request says in `agreed_services`, by the handshake's
+    /// `asks`: nothing to a server that requires no service of those asked for,
+    /// the required ones its user agreed to otherwise.
+    fn agreed_services_for(
+        &self,
+        scopes: &[&str],
+        accepted: &[&str],
+    ) -> Result<Option<Vec<String>>> {
+        let asks = self.hello.as_ref().and_then(|h| h.asks.as_ref());
+        let plan = services_plan(asks.map(|a| json!(a)).as_ref(), scopes, Some(accepted));
+        match plan.why {
+            Some(why) => Err(Error::NotAgreed { why }),
+            None => Ok(plan.agreed_services),
+        }
     }
 
     /// What a pairing request says in `agreed`, by the handshake's `asks`:
@@ -84,6 +139,7 @@ impl<T: Transport> Client<T> {
         Ok(Some(said.required.into_iter().filter(has).collect()))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pair_with(
         &mut self,
         device: &str,
@@ -92,6 +148,7 @@ impl<T: Transport> Client<T> {
         invitation: Option<&str>,
         app: Option<&ClientApp>,
         agreed: Option<&[&str]>,
+        agreed_services: &[&str],
     ) -> Result<Pairing> {
         self.known()?;
         if device.trim().is_empty() || device.len() > 512 {
@@ -122,6 +179,9 @@ impl<T: Transport> Client<T> {
         }
         if let Some(agreed) = self.agreed_for(agreed)? {
             set(&mut body, "agreed", json!(agreed));
+        }
+        if let Some(services) = self.agreed_services_for(&unique, agreed_services)? {
+            set(&mut body, "agreed_services", json!(services));
         }
         let mut call = Call::get("pairing", "/pairing");
         call.method = "POST";
