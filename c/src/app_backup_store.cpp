@@ -35,7 +35,8 @@ lantern_error fresh_error() noexcept
 }
 
 // A backup as the callback is given it, over a C++ one (borrowed for the call).
-lantern_stored_app_backup entry_of(const lantern::AppBackup& backup) noexcept
+lantern_stored_app_backup entry_of(
+    const lantern::AppBackup& backup, std::span<const char* const> parts) noexcept
 {
     lantern_stored_app_backup entry {};
     entry.struct_size = sizeof(entry);
@@ -49,6 +50,9 @@ lantern_stored_app_backup entry_of(const lantern::AppBackup& backup) noexcept
     entry.device_id         = backup.device_id.c_str();
     entry.encryption_scheme = backup.encryption.scheme.c_str();
     entry.encryption_key_id = backup.encryption.key_id.c_str();
+    entry.parts             = parts.data();
+    entry.part_count        = parts.size();
+    entry.app_version       = backup.app_version.c_str();
     return entry;
 }
 
@@ -91,8 +95,12 @@ class CallbackAppBackupStore final : public lantern::AppBackupStore,
     [[nodiscard]] lantern::Result<void> keep(
         std::string_view user, const lantern::AppBackup& entry, std::span<const std::byte> bytes) override
     {
-        const String given                   = terminated(user);
-        const lantern_stored_app_backup kept = entry_of(entry);
+        const String given = terminated(user);
+        Vector<const char*> parts { Allocator(resource()) };
+        parts.reserve(entry.parts.size());
+        for (const String& part : entry.parts)
+            parts.push_back(part.c_str());
+        const lantern_stored_app_backup kept = entry_of(entry, parts);
         lantern_error error                  = fresh_error();
         const lantern_status status          = callbacks().keep(callbacks().user, view(given), &kept,
                      reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size(), &error);
@@ -130,6 +138,17 @@ class CallbackAppBackupStore final : public lantern::AppBackupStore,
         return {};
     }
 
+    [[nodiscard]] lantern::Result<void> forget_parts() override
+    {
+        if (callbacks().forget_parts == nullptr) // it keeps none: a server over it never asks
+            return {};
+        lantern_error error         = fresh_error();
+        const lantern_status status = callbacks().forget_parts(callbacks().user, &error);
+        if (auto failed = problem(status, error, "erasing what backups hold"))
+            return std::unexpected(*failed);
+        return {};
+    }
+
   private:
     [[nodiscard]] String terminated(std::string_view value) const
     {
@@ -156,12 +175,12 @@ bool complete(const lantern_app_backup_callbacks& c) noexcept
 
 // A store from `impl`, in `object`, a box of its own
 template <class Object>
-lantern_app_backup_store* give_store(
-    Resource* resource, lantern::AppBackupStore* impl, Object* object, lantern_durable_state state)
+lantern_app_backup_store* give_store(Resource* resource, lantern::AppBackupStore* impl, Object* object,
+    lantern_durable_state state, bool forgets_parts = true)
 {
     return box_new<lantern_app_backup_store>(resource,
-        lantern_app_backup_store {
-            impl, object, [](void* held) noexcept { unbox(static_cast<Object*>(held)); }, state });
+        lantern_app_backup_store { impl, object,
+            [](void* held) noexcept { unbox(static_cast<Object*>(held)); }, state, forgets_parts });
 }
 
 } // namespace
@@ -177,7 +196,13 @@ LANTERN_API lantern_status lantern_app_backup_sink_add(
         || text(given.created).empty() || text(given.encryption_scheme).empty()
         || text(given.encryption_key_id).empty() || given.seq == 0)
         return LANTERN_ERROR_USAGE;
+    if ((given.parts == nullptr && given.part_count != 0)
+        || given.part_count > lantern::detail::max_app_parts)
+        return LANTERN_ERROR_USAGE;
     lantern::StoredAppBackup out { sink->out->get_allocator() };
+    for (std::size_t i = 0; i < given.part_count; ++i)
+        out.entry.parts.emplace_back(text(given.parts[i]));
+    out.entry.app_version.assign(text(given.app_version));
     out.seq = given.seq;
     out.entry.platform.assign(text(given.platform));
     out.entry.homebrew.assign(text(given.homebrew));
@@ -208,7 +233,7 @@ LANTERN_API lantern_status lantern_app_backup_store_create(const lantern_app_bac
     if (!resource)
         return usage(error, "an allocator without its functions");
     auto* impl = box_new<CallbackAppBackupStore>(resource.get(), resource.get(), copy);
-    *out       = give_store(resource.get(), impl, impl, LANTERN_DURABLE_NOTHING);
+    *out = give_store(resource.get(), impl, impl, LANTERN_DURABLE_NOTHING, copy.forget_parts != nullptr);
     return ok(error);
 }
 

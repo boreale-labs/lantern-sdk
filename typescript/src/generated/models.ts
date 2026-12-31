@@ -968,7 +968,7 @@ export function readAdminUsers(value: unknown, where = "AdminUsers"): AdminUsers
 }
 
 /**
- * An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+ * An app's own backup (SPEC.md § 9.5), always encrypted on the device: of what it holds, only what its user agreed to say.
  *
  * From common.json#/$defs/app_backup.
  */
@@ -983,6 +983,8 @@ export interface AppBackup {
   device: string;
   device_id: string;
   encryption: AppEncryption;
+  parts?: string[];
+  app_version?: string;
 }
 
 export function readAppBackup(value: unknown, where = "AppBackup"): AppBackup {
@@ -997,6 +999,8 @@ export function readAppBackup(value: unknown, where = "AppBackup"): AppBackup {
   m.req(o, "device", where, m.str);
   m.req(o, "device_id", where, m.str);
   m.req(o, "encryption", where, readAppEncryption);
+  m.opt(o, "parts", where, m.list(m.str));
+  m.opt(o, "app_version", where, m.str);
   return o as unknown as AppBackup;
 }
 
@@ -1667,6 +1671,7 @@ export interface Limits {
   message_views?: boolean;
   app_backup_size?: number;
   app_backups_kept?: number;
+  app_backup_parts?: string;
   app_backups_new?: boolean;
   telemetry_size?: number;
   telemetry_days?: number;
@@ -1701,6 +1706,7 @@ export function readLimits(value: unknown, where = "Limits"): Limits {
   m.opt(o, "message_views", where, m.bool);
   m.opt(o, "app_backup_size", where, m.int);
   m.opt(o, "app_backups_kept", where, m.int);
+  m.opt(o, "app_backup_parts", where, m.str);
   m.opt(o, "app_backups_new", where, m.bool);
   m.opt(o, "telemetry_size", where, m.int);
   m.opt(o, "telemetry_days", where, m.int);

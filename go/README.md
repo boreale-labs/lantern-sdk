@@ -485,6 +485,8 @@ err = c.DeleteAppBackups(ctx, app, "") // all of them, from every device
 - `SendAppBackup` takes bytes already encrypted, never the content nor the key: it refuses, before anything leaves, what is not an app's encrypted backup, one larger than `limits.app_backup_size`, and any where the family is absent or closed. It sends the digest, the scheme and the key's id, and nothing else about it.
 - Where the server takes no new one, `AppBackupsOpen` is false while `c.Offers(ctx, "app_backups")` is still true: offer to restore and to erase those it has.
 - `OpenAppBackup` compares the homebrew, the scheme and the key's id before it downloads. A backup opens for the homebrew it was made for alone: another's, or a game's save, does not.
+- **What a backup holds** is said only once the user agreed, for this server: `c.AppBackupParts(ctx)` is how it asks (`"optional"`, `"proposed"`, `"required"`, or `""`: offer nothing). Where it asks, say that the server will read the kinds of data and the app's version, name them (L-9.5-27), and ask again once it asks more than when the user answered (L-9.5-29). Then `c.SendAppBackup(ctx, app, "", sealed, client.AppBackupTold{Parts: []string{"activity", "settings"}, Version: "1.5.0"})`: ids of kinds of data, never a name, a count or a size. At `"required"` nothing leaves without them.
+- **One part at a time.** `reader, err := c.AppBackupReader(ctx, key, app, backup)` opens the header and the last chunk; `reader.ReadRange(ctx, offset, length)` then fetches only the chunks that hold those bytes, `reader.Size()` being all of them. Where the parts are is the app's format: restore one only once its digest, read from inside the backup, matches (L-9.5-25).
 - What only the app can do is the app's: showing the phrase before the first backup under a new key (L-9.5-16), asking before a restored one replaces anything (L-9.5-18), and putting no token and no key in the content (L-9.5-13).
 
 On the server's side:
@@ -505,6 +507,8 @@ err = srv.SetAppBackupsMode(server.AppBackupsClosed) // later, from the server's
 - Beyond `Kept` per homebrew, platform and device, the oldest of those goes, and no other's. `Total` bounds an account: `413`, and nothing is dropped. The same bytes sent again by the same device give the backup already kept (`200`).
 - An account sees its own, from all its devices, and nobody sees another's, an administrator included. Deleting the account erases them, whatever the mode.
 - `OpenFileAppBackups` keeps an `index.json` with its `schema` and the bytes as sent, in the folder that the Python library's `FileAppBackups` keeps too; one process at a time. An index of a newer schema is read as empty and never written over: a backup sent gets `503`.
+
+`AppBackupParts: server.AppBackupPartsOptional` (or `Proposed`, `Required`) asks what each backup holds, and `srv.SetAppBackupParts` changes it while the server runs; without it, the server takes none of it and erases what its store kept, at start too. An `AppBackupStore` of your own now has `ForgetParts`.
 
 ### Mirrors that ask for a grant
 

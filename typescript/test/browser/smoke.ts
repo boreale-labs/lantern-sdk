@@ -9,7 +9,8 @@
  * event of an app the server adds) and long-polls; and decrypts an encrypted
  * backup of the specification's vectors (XChaCha20-Poly1305 in TypeScript,
  * HKDF by WebCrypto), then encrypts and decrypts one of its own; the same of
- * an app's own backup (§ 9.5), which it sends to the server and opens again.
+ * an app's own backup (§ 9.5), which it sends to the server and opens again, then one whose parts it says and reads by
+ * ranges.
  *
  *     npm run build && node test/browser/smoke.ts
  *
@@ -78,6 +79,16 @@ try {
   const listed = (await c.appBackups({ homebrew: app1 })).items;
   out.appBackup = [listed.length, listed[0].backup_id === kept.backup_id, new TextDecoder().decode(await c.openAppBackup(app1, kept, again))];
   out.otherApp = await e2e.decryptBytes(again, mineSealed, { homebrew: "org.example.lamp" }).then(() => "opened", (e) => e.name);
+  // What it holds, said to a server that asks; then a part of it, read by ranges.
+  out.partsAsked = await c.appBackupParts();
+  const large = Uint8Array.from({ length: 2 * e2e.CHUNK + 100 }, (_, i) => i % 251);
+  const told = await c.sendAppBackup(app1, await e2e.encryptBytes(mine, large, { homebrew: app1 }), { parts: ["activity"], appVersion: "1.5.0" });
+  out.parts = [told.parts, told.app_version];
+  const reader = await c.appBackupReader(app1, told, again);
+  const piece = await reader.read(e2e.CHUNK - 3, 6);
+  out.partial = [reader.size === large.length, bytes.toHex(piece) === bytes.toHex(large.subarray(e2e.CHUNK - 3, e2e.CHUNK + 3))];
+  reader.wipe();
+  await c.deleteAppBackup(told);
   await c.deleteAppBackup(kept);
   out.appBackupsLeft = (await c.appBackups()).total;
 } catch (e) {
@@ -87,7 +98,7 @@ window.result = out;
 </script></body></html>`;
 
 async function main(): Promise<void> {
-  const app = await makeLantern();
+  const app = await makeLantern({ appBackupParts: "optional" });
   if (app.desk) app.desk.interval = 1;
   const dist = join(PACKAGE, "dist");
   const handler = nodeHandler(app, {
@@ -174,6 +185,9 @@ async function main(): Promise<void> {
       appDecrypted: true,
       appBackup: [1, true, "Mira's lists"],
       otherApp: "DecryptionError",
+      partsAsked: "optional",
+      parts: [["activity"], "1.5.0"],
+      partial: [true, true],
       appBackupsLeft: 0,
     });
     assert.deepEqual(errors, []);

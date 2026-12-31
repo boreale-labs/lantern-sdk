@@ -330,6 +330,120 @@ int encryptedSize(int size) {
   return e2eHeader + size + e2eTag * chunks;
 }
 
+/// The chunks of an app's encrypted backup of [size] bytes (SPEC.md § 9.5).
+///
+/// Throws a [RefusedBackupException] when no backup has that size.
+int appChunkCount(int size) {
+  final body = size - e2eHeader;
+  const span = e2eChunk + e2eTag;
+  if (body >= e2eTag) {
+    final count = (body + span - 1) ~/ span;
+    if (body - (count - 1) * span >= e2eTag) {
+      return count;
+    }
+  }
+  throw _refused('no backup is $size bytes long');
+}
+
+/// The first and last byte of chunk [index] of an app's backup of [size] bytes,
+/// as a `Range` asks for them (SPEC.md § 9.5).
+///
+/// Throws a [RangeError] for a chunk that such a backup does not have; a
+/// [RefusedBackupException] as [appChunkCount] does.
+(int, int) appChunkRange(int size, int index) {
+  RangeError.checkValueInInterval(index, 0, appChunkCount(size) - 1, 'index');
+  final start = e2eHeader + index * (e2eChunk + e2eTag);
+  final end = start + e2eChunk + e2eTag;
+  return (start, (end < size ? end : size) - 1);
+}
+
+/// An app's backup opened in part (SPEC.md § 9.5): made of its header, its
+/// entry's `size` and its last chunk, which opens as the one marked last, so
+/// that a backup cut short, or longer than it was, is refused like a whole one
+/// (L-9.5-24). Once a chunk did not open, nothing more is given.
+///
+/// A part is restored only once it is known to be whole, by a digest read from
+/// inside the backup (L-9.5-25): that is the app's format.
+final class AppBackupChunks {
+  /// The backup's size.
+  final int size;
+
+  /// How many chunks it has.
+  final int count;
+
+  /// The bytes it holds, decrypted.
+  final int contentSize;
+
+  final Uint8List _fileKey;
+  final Uint8List _head;
+  late final Uint8List _last;
+  bool _refusedOne = false;
+
+  AppBackupChunks._(this._fileKey, this._head, this.size, this.count)
+    : contentSize = size - e2eHeader - count * e2eTag;
+
+  /// Opens the [header] of a backup of [homebrew] of [size] bytes, and its
+  /// [last] chunk.
+  ///
+  /// Throws a [RefusedBackupException] for another key's or homebrew's backup,
+  /// a size that no backup has, or a header or last chunk that does not open.
+  static Future<AppBackupChunks> open(
+    SaveKey key,
+    List<int> header,
+    int size,
+    List<int> last, {
+    required String homebrew,
+  }) async {
+    final count = appChunkCount(size);
+    if (header.length < e2eHeader) {
+      throw _refused('the header is cut');
+    }
+    final head = Uint8List.fromList(header.sublist(0, e2eHeader));
+    final fileKey = await openHeader(key, head, homebrew: homebrew);
+    final chunks = AppBackupChunks._(fileKey, head, size, count);
+    chunks._last = await chunks.chunk(count - 1, last);
+    return chunks;
+  }
+
+  /// The last chunk, opened.
+  Uint8List get last => _last;
+
+  /// Throws a [RefusedBackupException] once a chunk did not open: what was
+  /// opened before is not restored either.
+  void checkStillOpens() {
+    if (_refusedOne) {
+      throw _refused(
+        'a chunk of this backup did not open: nothing of it is restored',
+      );
+    }
+  }
+
+  /// Chunk [index], from 0, opened.
+  ///
+  /// Throws a [RefusedBackupException] when it is not of its size or does not
+  /// open, and from then on.
+  Future<Uint8List> chunk(int index, List<int> sealed) async {
+    checkStillOpens();
+    final (start, end) = appChunkRange(size, index);
+    final piece = sealed.length == end - start + 1
+        ? await xchacha20Poly1305Open(
+            _fileKey,
+            chunkNonce(index, index == count - 1),
+            sealed,
+            _head,
+          )
+        : null;
+    if (piece == null) {
+      _refusedOne = true;
+      throw _refused(
+        'chunk $index does not open: cut, changed, moved, or of another backup',
+      );
+    }
+    checkStillOpens(); // another may have failed meanwhile
+    return piece;
+  }
+}
+
 /// Chunk [index]'s nonce: 16 zero bytes, the index on 7 bytes big-endian, then
 /// `01` for the last chunk.
 Uint8List chunkNonce(int index, bool last) {

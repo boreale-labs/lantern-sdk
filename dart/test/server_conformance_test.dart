@@ -148,6 +148,7 @@ const List<String> requiredWithWrite = [
   'app-backups.list',
   'app-backups.refused',
   'app-backups.cycle',
+  'app-backups.parts',
   'app-backups.erase',
   'telemetry.limits',
   'telemetry.list',

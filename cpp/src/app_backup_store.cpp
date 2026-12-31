@@ -75,4 +75,15 @@ Result<void> MemoryAppBackupStore::forget(std::string_view user)
     return {};
 }
 
+Result<void> MemoryAppBackupStore::forget_parts()
+{
+    const std::scoped_lock lock(mutex_);
+    for (Kept& item : kept_)
+    {
+        item.backup.entry.parts.clear();
+        item.backup.entry.app_version.clear();
+    }
+    return {};
+}
+
 } // namespace lantern

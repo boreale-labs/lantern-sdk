@@ -98,6 +98,27 @@ public sealed partial class FileAppBackups : IAppBackupStore
     /// <inheritdoc />
     public async ValueTask ForgetAsync(string user, CancellationToken cancellationToken = default) => await EraseAsync(user, _ => true).ConfigureAwait(false);
 
+    /// <inheritdoc />
+    /// <remarks>An index of a newer <c>schema</c> is left as it is.</remarks>
+    public async ValueTask ForgetPartsAsync(CancellationToken cancellationToken = default) => await _changes.RunAsync(async () =>
+    {
+        static bool Told(JsonNode? entry) => entry is JsonObject o && (o.ContainsKey("parts") || o.ContainsKey("app_version"));
+        if (!_index.Writable || !_index.Holds(document => Entries(document).Any(Told)))
+        {
+            return 0;
+        }
+
+        await _index.ChangeAsync(document =>
+        {
+            foreach (var entry in Entries(document).Where(Told).Cast<JsonObject>())
+            {
+                entry.Remove("parts");
+                entry.Remove("app_version");
+            }
+        }).ConfigureAwait(false);
+        return 0;
+    }).ConfigureAwait(false);
+
     private Task<int> EraseAsync(string user, Func<string, bool> chosen) => _changes.RunAsync(async () =>
     {
         _index.CheckWritable();

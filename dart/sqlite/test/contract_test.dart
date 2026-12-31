@@ -140,6 +140,41 @@ void main() {
     });
   }
 
+  // [L-9.5-36]
+  test("erasing what was said keeps an index's unknown keys", () async {
+    final dir = Directory('${folder.path}/told')..createSync();
+    final index = File('${dir.path}/index.json');
+    index.writeAsStringSync(
+      jsonEncode({
+        'schema': 1,
+        'x_top': true,
+        'backups': [
+          {
+            'user': 'lea',
+            'seq': 1,
+            'x_entry': 'kept',
+            'parts': ['activity'],
+            'app_version': '1.5.0',
+          },
+        ],
+      }),
+    );
+    await (await FileAppBackups.open(dir.path)).forgetParts();
+    expect(jsonDecode(index.readAsStringSync()), {
+      'schema': 1,
+      'x_top': true,
+      'backups': [
+        {'user': 'lea', 'seq': 1, 'x_entry': 'kept'},
+      ],
+    });
+
+    const newer =
+        '{"schema": 2, "backups": [{"user": "lea", "parts": ["activity"]}]}';
+    index.writeAsStringSync(newer);
+    await (await FileAppBackups.open(dir.path)).forgetParts();
+    expect(index.readAsStringSync(), newer);
+  });
+
   for (final (where, open) in <(String, Future<SaveStore> Function())>[
     ('memory', () async => MemorySaves()),
     ('a folder', () => FileSaves.open('${folder.path}/saves')),
@@ -1192,6 +1227,21 @@ Future<void> _appBackups(AppBackupStore store) async {
     greaterThan(third.seq),
     reason: 'an order is never given again',
   );
+
+  // [L-9.5-32, L-9.5-36]
+  final told = AppBackup.fromJson({
+    ..._backup('b_9').toJson(),
+    'parts': ['activity'],
+    'app_version': '1.5.0',
+  });
+  await store.keep('mila', told, bytes('nine'));
+  expect((await store.backups('mila')).single.entry.parts, ['activity']);
+  await store.forgetParts();
+  await store.forgetParts();
+  final kept = (await store.backups('mila')).single.entry;
+  expect((kept.backupId, kept.parts, kept.appVersion), ('b_9', null, null));
+  expect(kept.toJson(), _backup('b_9').toJson());
+  expect(await store.archive('mila', 'b_9'), isNotNull);
 }
 
 Save _backupOf(

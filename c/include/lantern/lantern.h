@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 61
+#define LANTERN_C_API_VERSION 62
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -3206,6 +3206,61 @@ LANTERN_API lantern_status lantern_encrypt_app_backup(const lantern_save_key* ke
 LANTERN_API lantern_status lantern_decrypt_app_backup(const lantern_save_key* key, const char* homebrew,
     const uint8_t* backup, size_t size, lantern_download_sink* out, lantern_error* error);
 
+/* Since API 62. A backup read in part (§ 9.5). Each chunk of the scheme opens
+ * alone: of a backup of `size` bytes (its entry's), how many there are, and the
+ * first and last byte of chunk `index` (from 0), as a Range asks for them.
+ * REFUSED for a size no backup has, USAGE for a chunk it has not. */
+LANTERN_API lantern_status lantern_app_backup_chunk_count(
+    uint64_t size, uint64_t* count, lantern_error* error);
+LANTERN_API lantern_status lantern_app_backup_chunk_range(
+    uint64_t size, uint64_t index, uint64_t* first, uint64_t* last, lantern_error* error);
+/* What opens those chunks: made of the backup's header (its first 88 bytes,
+ * more is ignored), its entry's `size` and its last chunk, sealed, which must
+ * open as the one marked last, so that a backup cut short, or longer than it
+ * was, is refused like a whole one (L-9.5-24). A part is restored only once it
+ * is known to be whole, by a digest read from inside the backup (L-9.5-25):
+ * that is the app's format. */
+typedef struct lantern_app_backup_chunks lantern_app_backup_chunks;
+LANTERN_API lantern_status lantern_app_backup_chunks_create(const lantern_save_key* key,
+    const uint8_t* header, size_t header_size, uint64_t size, const uint8_t* last, size_t last_size,
+    const char* homebrew, const lantern_allocator* allocator, lantern_app_backup_chunks** out,
+    lantern_error* error);
+/* The bytes the backup holds, decrypted. */
+LANTERN_API uint64_t lantern_app_backup_chunks_content_size(const lantern_app_backup_chunks* chunks);
+/* The last chunk, opened, borrowed; `*size` is set to its length, which may be 0. */
+LANTERN_API const uint8_t* lantern_app_backup_chunks_last(
+    const lantern_app_backup_chunks* chunks, size_t* size);
+/* Chunk `index` into `out`, of `capacity` bytes (LANTERN_SAVE_CHUNK_SIZE hold
+ * any); `*written` is what it opened to. INTEGRITY when it is not of its size
+ * or does not open, and from then on: restore nothing of the backup. */
+LANTERN_API lantern_status lantern_app_backup_chunks_open(lantern_app_backup_chunks* chunks, uint64_t index,
+    const uint8_t* sealed, size_t sealed_size, uint8_t* out, size_t capacity, size_t* written,
+    lantern_error* error);
+LANTERN_API void lantern_app_backup_chunks_free(lantern_app_backup_chunks* chunks);
+
+/* Since API 62. How a server asks what an app's backup holds
+ * (`limits.app_backup_parts`): a value this library does not know is NONE. */
+typedef int32_t lantern_app_backup_parts;
+enum
+{
+    LANTERN_APP_BACKUP_PARTS_NONE     = 0, /* it takes none of it: offer nothing, nothing is sent */
+    LANTERN_APP_BACKUP_PARTS_OPTIONAL = 1, /* offer it, nothing ticked */
+    LANTERN_APP_BACKUP_PARTS_PROPOSED = 2, /* it may be shown ticked, saying the server proposes it */
+    LANTERN_APP_BACKUP_PARTS_REQUIRED = 3 /* without it, no new backup on this server */
+};
+/* Since API 62. What a backup holds, as the user agreed to say for this server
+ * (L-9.5-26, L-9.5-30): `parts`, 1 to 32 ids of kinds of data, each once,
+ * `[a-z][a-z0-9_]{0,31}`, never the name of a game, a person or a profile, nor
+ * a count or a size; `app_version`, 1 to 64 printable ASCII characters with no
+ * space at an end. Both or neither (L-9.5-31). */
+typedef struct lantern_app_backup_told
+{
+    size_t struct_size;
+    const char* const* parts;
+    size_t part_count;
+    const char* app_version;
+} lantern_app_backup_told;
+
 /* The account's, the newest first, from every device (scope `app_backups`: a
  * device paired without it pairs again to get it). */
 typedef struct lantern_app_backups_query
@@ -3238,6 +3293,39 @@ LANTERN_API bool lantern_client_app_backups_open(const lantern_client* client);
 LANTERN_API lantern_status lantern_client_send_app_backup(lantern_client* client, const char* homebrew,
     lantern_upload_source* sealed, uint64_t size, const char* platform, lantern_app_backup** out,
     lantern_error* error);
+/* Since API 62. How the server asks what an app's backup holds, as the last
+ * handshake said (NONE before one). Where it asks, say that the server will
+ * read the kinds of data and the app's version, and name the kinds (L-9.5-27);
+ * ask again before the next backup once it asks more than when the user
+ * answered (L-9.5-29). */
+LANTERN_API lantern_app_backup_parts lantern_client_app_backup_parts(const lantern_client* client);
+/* Since API 62. lantern_client_send_app_backup() with what the backup holds
+ * (`told`, NULL: nothing), given only once the user agreed. It leaves only when
+ * lantern_client_app_backup_parts() is not NONE; one of its two alone, or a
+ * wrong form, is USAGE. At REQUIRED nothing is sent without it (UNSUPPORTED).
+ * After a 403 `forbidden`, the handshake is read again, the server perhaps
+ * asking more now. */
+LANTERN_API lantern_status lantern_client_send_app_backup_told(lantern_client* client, const char* homebrew,
+    lantern_upload_source* sealed, uint64_t size, const char* platform, const lantern_app_backup_told* told,
+    lantern_app_backup** out, lantern_error* error);
+/* Since API 62. A backup read in part, to restore one kind of data without the
+ * rest: the header and the last chunk are fetched by ranges and opened first
+ * (L-9.5-24), after the same checks as lantern_client_open_app_backup(). The
+ * reader borrows `client`, which must outlive it; the key is copied. */
+typedef struct lantern_app_backup_reader lantern_app_backup_reader;
+LANTERN_API lantern_status lantern_client_app_backup_reader(lantern_client* client, const char* homebrew,
+    const lantern_app_backup* backup, const lantern_save_key* key, lantern_app_backup_reader** out,
+    lantern_error* error);
+/* The bytes the backup holds. */
+LANTERN_API uint64_t lantern_app_backup_reader_size(const lantern_app_backup_reader* reader);
+/* What the backup holds from `offset` on, into `out`; `*read` is how many
+ * bytes, fewer than `size` at the end alone. Only the chunks that hold them are
+ * fetched, contiguous ones in one Range request, and kept until the reader is
+ * freed. On an error `out` is left as it was; once a chunk did not open
+ * (INTEGRITY) every read fails, and nothing of the backup is to be restored. */
+LANTERN_API lantern_status lantern_app_backup_reader_read(lantern_app_backup_reader* reader, uint64_t offset,
+    uint8_t* out, size_t size, size_t* read, lantern_error* error);
+LANTERN_API void lantern_app_backup_reader_free(lantern_app_backup_reader* reader);
 /* Downloads a backup of `homebrew` and gives what it holds to `out`, a chunk
  * at a time. One of another homebrew than `homebrew`, of another scheme or
  * key is REFUSED before anything is downloaded (L-9.5-15). Only on LANTERN_OK does `out` hold the content:
@@ -5514,6 +5602,12 @@ typedef struct lantern_stored_app_backup
     const char* encryption_scheme;
     const char* encryption_key_id;
     uint64_t seq; /* its order, 1 or more, which the store gives and never gives again (0 in `keep`) */
+    /* Since API 62. The kinds of data it holds and the app's version, where the
+     * server was told (part_count 0 and `app_version` NULL or "" otherwise): a
+     * store keeps them with the entry. */
+    const char* const* parts;
+    size_t part_count;
+    const char* app_version;
 } lantern_stored_app_backup;
 /* What the callback `backups` puts into: each one is copied at once. USAGE for
  * a backup without its platform, its homebrew, its id, its `created`, its
@@ -5553,6 +5647,11 @@ typedef struct lantern_app_backup_callbacks
     lantern_status (*forget)(void* user, lantern_str account, lantern_error* error);
     /* Called once, when the store is freed; may be NULL. */
     void (*release)(void* user);
+    /* Since API 62. Erases the parts and versions kept of every backup, of every
+     * account; the backups stay (§ 9.5). Never write over what a later version
+     * wrote and yours cannot read. NULL: the store keeps none, and a server over
+     * it cannot ask what backups hold. */
+    lantern_status (*forget_parts)(void* user, lantern_error* error);
 } lantern_app_backup_callbacks;
 typedef struct lantern_app_backup_store lantern_app_backup_store;
 LANTERN_API lantern_status lantern_app_backup_store_create(const lantern_app_backup_callbacks* callbacks,
@@ -6312,6 +6411,11 @@ typedef struct lantern_server_options
      * nothing; copied), among what `telemetry_settings` offers.
      * lantern_server_set_telemetry_asks() changes it while the server runs. */
     const lantern_telemetry_asks* telemetry_asks;
+    /* Since API 62. How it asks what an app's backup holds (§ 9.5); NONE takes
+     * none of it, and erases what the store kept when the server is made.
+     * Anything else needs `app_backups`, a store that can forget them.
+     * lantern_server_set_app_backup_parts() changes it while the server runs. */
+    lantern_app_backup_parts app_backup_parts;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -6574,6 +6678,14 @@ LANTERN_API lantern_status lantern_server_delete_account(
 LANTERN_API lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server* server);
 LANTERN_API lantern_status lantern_server_set_app_backups_mode(
     const lantern_server* server, lantern_app_backups_mode mode, lantern_error* error);
+/* Since API 62. How the server asks what an app's backup holds, from the next
+ * request on; at NONE what the store kept of it is erased (L-9.5-36), and an
+ * error says that it could not be: calling again tries again. USAGE for a value
+ * that is none of LANTERN_APP_BACKUP_PARTS_*, or without a store that can
+ * forget them. */
+LANTERN_API lantern_app_backup_parts lantern_server_app_backup_parts(const lantern_server* server);
+LANTERN_API lantern_status lantern_server_set_app_backup_parts(
+    const lantern_server* server, lantern_app_backup_parts asked, lantern_error* error);
 /* Since API 27. A message the administrators write from the app's own pages: to
  * one account, `user`, or to `everyone` there is now. */
 typedef struct lantern_server_message

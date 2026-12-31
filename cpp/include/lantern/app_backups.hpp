@@ -88,6 +88,9 @@ class AppBackupStore
         = 0;
     // Erases every backup of an account (§ 5.7).
     [[nodiscard]] virtual Result<void> forget(std::string_view user) = 0;
+    // Erases the parts and versions kept of every backup, of every account; the backups stay (§ 9.5). What a
+    // later version wrote and this one cannot read is never written over.
+    [[nodiscard]] virtual Result<void> forget_parts() = 0;
 };
 
 // An app's own backups, held in memory, behind a mutex.
@@ -105,6 +108,7 @@ class MemoryAppBackupStore final : public AppBackupStore
     [[nodiscard]] Result<void> drop(
         std::string_view user, std::span<const std::string_view> backup_ids) override;
     [[nodiscard]] Result<void> forget(std::string_view user) override;
+    [[nodiscard]] Result<void> forget_parts() override;
 
   private:
     struct Kept

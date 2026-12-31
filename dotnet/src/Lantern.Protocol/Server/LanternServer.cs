@@ -247,6 +247,7 @@ public sealed partial class LanternServer
 
         if (options.AppBackups is { } apps)
         {
+            CheckAsked(apps.Parts);
             if (apps.Limits.Problem is { } problem)
             {
                 throw new DocumentException(problem.Name, problem.Detail);
@@ -350,6 +351,7 @@ public sealed partial class LanternServer
         _saves = options.Saves;
         _appBackups = options.AppBackups;
         _appBackupsMode = options.AppBackups?.Mode ?? AppBackupsMode.Off;
+        _appBackupParts = options.AppBackups?.Parts ?? AppBackupPartsAsked.None;
         _requests = options.Requests;
         _sync = options.Sync;
         _syncItems = options.SyncItems;
@@ -391,6 +393,12 @@ public sealed partial class LanternServer
                     TaskContinuationOptions.OnlyOnFaulted,
                     TaskScheduler.Default);
             });
+        }
+
+        // L-9.5-36: a server that does not ask erases what it was told before; last, once every option was accepted
+        if (options.AppBackups is { Parts: AppBackupPartsAsked.None } untold)
+        {
+            Task.Run(() => untold.Store.ForgetPartsAsync().AsTask()).GetAwaiter().GetResult();
         }
     }
 
@@ -784,6 +792,7 @@ public sealed partial class LanternServer
                 MessageViews = parts.Views ? true : null,
                 AppBackupSize = appBackups?.Size,
                 AppBackupsKept = appBackups?.Kept,
+                AppBackupParts = appBackups is null ? null : AskedWord(AppBackupParts),
                 AppBackupsNew = appBackups is not null && AppBackupsMode == AppBackupsMode.Closed ? false : null, // absent, true (L-9.5-22)
                 TelemetrySize = telemetry?.Size,
                 TelemetryDays = telemetry?.Days,

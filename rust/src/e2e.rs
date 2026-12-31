@@ -923,6 +923,156 @@ pub fn decrypt_app(key: &SaveKey, homebrew: &str, data: &[u8]) -> Result<Vec<u8>
     Ok(out)
 }
 
+/// The chunks of an app's encrypted backup of `size` bytes (SPEC.md § 9.5).
+///
+/// # Errors
+///
+/// [`Error::RefusedBackup`] when no backup has that size.
+pub fn app_chunk_count(size: u64) -> Result<u64> {
+    let sealed = (CHUNK + TAG) as u64;
+    let tag = TAG as u64;
+    if let Some(body) = size.checked_sub(HEADER as u64)
+        && body >= tag
+    {
+        let count = body.div_ceil(sealed);
+        if body - (count - 1) * sealed >= tag {
+            return Ok(count);
+        }
+    }
+    Err(refused(format!("no backup is {size} bytes long")))
+}
+
+/// The first and last byte of chunk `index`, from 0, of an app's backup of
+/// `size` bytes, as a `Range` asks for them (SPEC.md § 9.5).
+///
+/// # Errors
+///
+/// As [`app_chunk_count`], and [`Error::Document`] when it has no such chunk.
+pub fn app_chunk_range(size: u64, index: u64) -> Result<(u64, u64)> {
+    if index >= app_chunk_count(size)? {
+        return Err(Error::field(
+            format!("no chunk {index} in a backup of {size} bytes"),
+            "index",
+        ));
+    }
+    let sealed = (CHUNK + TAG) as u64;
+    let start = HEADER as u64 + index * sealed;
+    Ok((start, size.min(start + sealed) - 1))
+}
+
+/// An app's backup opened in part (SPEC.md § 9.5): made of its header, its
+/// entry's `size` and its last chunk, which opens as the one marked last, so
+/// that a backup cut short, or longer than it was, is refused like a whole one
+/// (L-9.5-24). Once a chunk did not open, nothing more is given.
+///
+/// A part is restored only once it is known to be whole, by a digest read from
+/// inside the backup (L-9.5-25): that is the app's format.
+pub struct AppBackupChunks {
+    size: u64,
+    count: u64,
+    head: Vec<u8>,
+    file_key: Zeroizing<Vec<u8>>,
+    last: Vec<u8>,
+    refused: bool,
+}
+
+impl fmt::Debug for AppBackupChunks {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppBackupChunks")
+            .field("size", &self.size)
+            .field("refused", &self.refused)
+            .finish_non_exhaustive()
+    }
+}
+
+impl AppBackupChunks {
+    /// Opens the header and the last chunk of `homebrew`'s backup of `size`
+    /// bytes. `header` is its first [`HEADER`] bytes (more is ignored).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RefusedBackup`] for another key's or homebrew's backup, a
+    /// header or a last chunk that does not open, or a size no backup has.
+    pub fn new(
+        key: &SaveKey,
+        homebrew: &str,
+        header: &[u8],
+        size: u64,
+        last: &[u8],
+    ) -> Result<Self> {
+        let count = app_chunk_count(size)?;
+        let head = header.get(..HEADER).unwrap_or(header).to_vec();
+        let file_key = Zeroizing::new(open_app_header(key, homebrew, &head)?);
+        let mut chunks = Self {
+            size,
+            count,
+            head,
+            file_key,
+            last: Vec::new(),
+            refused: false,
+        };
+        chunks.last = chunks.chunk(count - 1, last)?;
+        Ok(chunks)
+    }
+
+    /// The size of the encrypted backup.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// Its chunks.
+    #[must_use]
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The bytes the backup holds, decrypted.
+    #[must_use]
+    pub fn content_size(&self) -> u64 {
+        self.size - HEADER as u64 - self.count * TAG as u64
+    }
+
+    /// The last chunk, opened.
+    #[must_use]
+    pub fn last(&self) -> &[u8] {
+        &self.last
+    }
+
+    /// Whether a chunk did not open: nothing of the backup is then restored.
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        self.refused
+    }
+
+    /// Chunk `index`, from 0, opened.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::RefusedBackup`] when it is not of its size or does not open,
+    /// and from then on; [`Error::Document`] when there is no such chunk.
+    pub fn chunk(&mut self, index: u64, sealed: &[u8]) -> Result<Vec<u8>> {
+        if self.refused {
+            return Err(refused(
+                "a chunk of this backup did not open: nothing of it is restored",
+            ));
+        }
+        let (start, end) = app_chunk_range(self.size, index)?;
+        let piece = if sealed.len() as u64 == end - start + 1 {
+            let nonce = chunk_nonce(index, index == self.count - 1);
+            xchacha20poly1305_open(&self.file_key, &nonce, sealed, &self.head)?
+        } else {
+            None
+        };
+        piece.ok_or_else(|| {
+            self.refused = true;
+            refused(format!(
+                "chunk {index} does not open: cut, changed, moved, or of another backup"
+            ))
+        })
+    }
+}
+
 /// `Lantern-Save-Encryption` of a backup sent in one request (SPEC.md § 9.4).
 #[must_use]
 pub fn encryption_header(key_id: &str) -> String {

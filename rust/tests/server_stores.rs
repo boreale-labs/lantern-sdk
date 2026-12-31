@@ -242,6 +242,20 @@ fn an_app_backup_store(store: &dyn AppBackupStore) {
         .keep("lea", backup("b_5", b"5"), b"5".to_vec())
         .unwrap();
     assert_eq!(store.backups("lea").unwrap()[0].seq, 5);
+    // L-9.5-32, L-9.5-36: what a backup holds is erased, the backup stays.
+    let mut told = backup("b_6", b"6");
+    told.parts = Some(vec!["activity".to_owned()]);
+    told.app_version = Some("1.5.0".to_owned());
+    store.keep("noa", told.clone(), b"6".to_vec()).unwrap();
+    assert_eq!(store.backups("noa").unwrap()[0].entry, told);
+    store.forget_parts().unwrap();
+    store.forget_parts().unwrap();
+    assert_eq!(store.backups("noa").unwrap()[0].entry, backup("b_6", b"6"));
+    assert_eq!(
+        bytes_of(&store.archive("noa", "b_6").unwrap().unwrap()),
+        b"6"
+    );
+    assert_eq!(store.backups("lea").unwrap().len(), 1);
 }
 
 fn a_request_store(store: &dyn RequestStore) {
@@ -596,7 +610,7 @@ fn the_stores_in_a_folder_keep_the_contracts() {
     assert_eq!(names(&path.join("uploads")), ["u_4"]);
     let path = folder.path();
     an_app_backup_store(&FileAppBackups::open(&path).unwrap());
-    assert_eq!(names(&path.join("data")), ["b_2", "b_5"]);
+    assert_eq!(names(&path.join("data")), ["b_2", "b_5", "b_6"]);
 }
 
 // The folders of the save and app backups.
@@ -635,6 +649,30 @@ fn a_folder_opened_again_has_what_was_kept() {
     keep("b_1");
     let kept = keep("b_2");
     assert_eq!((kept[0].seq, kept[1].seq), (1, 2));
+}
+
+/// L-9.5-36: erasing what backups hold keeps the keys this version does not know.
+#[test]
+fn erasing_the_parts_keeps_what_is_not_known() {
+    let folder = Folder::new();
+    let path = folder.path();
+    let store = FileAppBackups::open(&path).unwrap();
+    let mut told = backup("b_1", b"one");
+    told.parts = Some(vec!["activity".to_owned()]);
+    told.app_version = Some("1.5.0".to_owned());
+    store.keep("lea", told, b"one".to_vec()).unwrap();
+    let mut doc = index(&path);
+    doc["later"] = json!(1);
+    doc["backups"][0]["later"] = json!(2);
+    std::fs::write(path.join("index.json"), doc.to_string()).unwrap();
+    FileAppBackups::open(&path).unwrap().forget_parts().unwrap();
+    let after = index(&path);
+    assert_eq!(
+        (&after["later"], &after["backups"][0]["later"]),
+        (&json!(1), &json!(2))
+    );
+    assert_eq!(after["backups"][0]["parts"], Value::Null);
+    assert_eq!(after["backups"][0]["app_version"], Value::Null);
 }
 
 /// What another writer kept beside stays, and is not told.
@@ -693,6 +731,8 @@ fn an_index_of_a_newer_schema_reads_as_empty_and_is_never_written() {
             .unwrap_err(),
     );
     refused(store.forget("lea").unwrap_err());
+    // L-9.5-36: nothing to erase that is read, and nothing written.
+    store.forget_parts().unwrap();
     assert_eq!(names(&path), ["index.json"]);
     assert_eq!(
         std::fs::read_to_string(path.join("index.json")).unwrap(),

@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	lantern "github.com/boreale-labs/lantern-sdk/go"
@@ -29,6 +30,19 @@ const (
 	AppBackupsOff    = "off"    // at 0: its routes answer 404, and what was kept is neither given nor erased
 	AppBackupsOpen   = "open"   // offered
 	AppBackupsClosed = "closed" // no new one is taken; those kept are still listed, given and erased
+)
+
+// How a server may ask what a backup holds (Options.AppBackupParts, `limits.app_backup_parts`).
+const (
+	AppBackupPartsNone     = ""         // takes none of it, and erases what was kept
+	AppBackupPartsOptional = "optional" // a client offers it
+	AppBackupPartsProposed = "proposed" // a client may show it ticked
+	AppBackupPartsRequired = "required" // no backup without it
+)
+
+var (
+	appPartID  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	appVersion = regexp.MustCompile(`^[!-~]([ -~]{0,62}[!-~])?$`)
 )
 
 const appMagic = "LTNAPP01"
@@ -81,6 +95,9 @@ type AppBackupStore interface {
 	Drop(ctx context.Context, user string, backupIDs []string) error
 	// Forget erases every backup of an account (SPEC.md § 5.7).
 	Forget(ctx context.Context, user string) error
+	// ForgetParts erases the parts and versions kept of every backup, of every account; the backups stay
+	// (SPEC.md § 9.5). A store that may not write what it holds (a newer schema) leaves it and returns nil.
+	ForgetParts(ctx context.Context) error
 }
 
 // publicAppBackup is a backup as clients see it: without what another writer kept beside it.
@@ -153,6 +170,18 @@ func (m *MemoryAppBackups) Forget(_ context.Context, user string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.kept, user)
+	return nil
+}
+
+// ForgetParts implements AppBackupStore.
+func (m *MemoryAppBackups) ForgetParts(context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, kept := range m.kept {
+		for i := range kept {
+			kept[i].stored.Backup.Parts, kept[i].stored.Backup.AppVersion = nil, nil
+		}
+	}
 	return nil
 }
 
@@ -316,6 +345,42 @@ func (f *FileAppBackups) Forget(_ context.Context, user string) error {
 	return f.erase(user, func(string) bool { return true })
 }
 
+// ForgetParts implements AppBackupStore.
+func (f *FileAppBackups) ForgetParts(context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.writable { // a newer writer's index is never written over
+		return nil
+	}
+	entries, told := slices.Clone(f.entries), false
+	for i, raw := range entries {
+		var line map[string]json.RawMessage
+		if json.Unmarshal(raw, &line) != nil {
+			continue
+		}
+		_, parts := line["parts"]
+		_, version := line["app_version"]
+		if !parts && !version {
+			continue
+		}
+		delete(line, "parts")
+		delete(line, "app_version")
+		left, err := json.Marshal(line)
+		if err != nil {
+			return err
+		}
+		entries[i], told = left, true
+	}
+	if !told {
+		return nil
+	}
+	count := f.index["count"]
+	if count == nil {
+		count = json.RawMessage("0")
+	}
+	return f.commit(entries, count)
+}
+
 func (f *FileAppBackups) erase(user string, chosen func(backupID string) bool) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -368,7 +433,58 @@ func (s *Server) setupAppBackups(opts Options) error {
 	} else if opts.AppBackupLimits != (AppBackupLimits{}) {
 		return errors.New("lantern: AppBackupLimits needs Options.AppBackups")
 	}
-	return s.SetAppBackupsMode(mode)
+	if err := s.SetAppBackupsMode(mode); err != nil {
+		return err
+	}
+	return s.SetAppBackupParts(opts.AppBackupParts)
+}
+
+// AppBackupParts is how the server asks what an app's backup holds now: AppBackupPartsNone, AppBackupPartsOptional,
+// AppBackupPartsProposed or AppBackupPartsRequired.
+func (s *Server) AppBackupParts() string {
+	asked, _ := s.appBackupParts.Load().(string)
+	return asked
+}
+
+// SetAppBackupParts changes how the server asks what a backup holds, from the next request. AppBackupPartsNone takes
+// none of it and erases the parts and versions the store kept, the backups staying (SPEC.md § 9.5); an error there
+// means that some may be left: call it again.
+func (s *Server) SetAppBackupParts(asked string) error {
+	switch asked {
+	case AppBackupPartsNone:
+	case AppBackupPartsOptional, AppBackupPartsProposed, AppBackupPartsRequired:
+		if s.appBackups == nil {
+			return errors.New("lantern: AppBackupParts needs Options.AppBackups")
+		}
+	default:
+		return fmt.Errorf("lantern: what a server asks of an app's backups is optional, proposed, required or nothing, not %q", asked)
+	}
+	s.appBackupsMu.Lock() // no backup is kept between the change and the erasure
+	defer s.appBackupsMu.Unlock()
+	s.appBackupParts.Store(asked)
+	if asked == AppBackupPartsNone && s.appBackups != nil {
+		return s.appBackups.ForgetParts(context.Background())
+	}
+	return nil
+}
+
+// appBackupTold reads Lantern-App-Backup-Parts and Lantern-App-Version, both or neither; 400 otherwise (L-9.5-37).
+func appBackupTold(h http.Header) ([]string, *string, *Problem) {
+	parts, version := h.Values("Lantern-App-Backup-Parts"), h.Values("Lantern-App-Version")
+	if len(parts) == 0 && len(version) == 0 {
+		return nil, nil, nil
+	}
+	ids := strings.Split(strings.Join(parts, ","), ",")
+	ok := len(version) == 1 && appVersion.MatchString(version[0]) && len(ids) <= 32
+	for i := range ids {
+		ids[i] = strings.Trim(ids[i], " \t")
+		ok = ok && appPartID.MatchString(ids[i]) && !slices.Contains(ids[:i], ids[i])
+	}
+	if !ok {
+		return nil, nil, badRequest("Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with " +
+			"Lantern-App-Version, 1 to 64 printable characters (SPEC.md § 9.5).")
+	}
+	return ids, &version[0], nil
 }
 
 // AppBackupsMode is what the owner says of the apps' own backups now: AppBackupsOff, AppBackupsOpen or AppBackupsClosed.
@@ -395,6 +511,9 @@ func (s *Server) announceAppBackups(limits *lantern.Limits) {
 	limits.AppBackupSize, limits.AppBackupsKept = ptr(s.appBackupLimits.Size), ptr(int64(s.appBackupLimits.Kept))
 	if s.AppBackupsMode() == AppBackupsClosed {
 		limits.AppBackupsNew = ptr(false)
+	}
+	if asked := s.AppBackupParts(); asked != AppBackupPartsNone {
+		limits.AppBackupParts = &asked
 	}
 }
 
@@ -483,6 +602,17 @@ func (s *Server) handleAppBackupPost(w http.ResponseWriter, r *http.Request) *Pr
 		return badRequest("An app's backup is encrypted, and says so: Lantern-Save-Encryption: " + lantern.AppScheme +
 			"; key_id=<16 hex digits> (SPEC.md § 9.5).")
 	}
+	var parts []string
+	var version *string
+	if asked := s.AppBackupParts(); asked != AppBackupPartsNone { // otherwise ignored (L-9.5-35)
+		if parts, version, p = appBackupTold(r.Header); p != nil {
+			return p
+		}
+		if parts == nil && asked == AppBackupPartsRequired { // L-9.5-33
+			return NewProblem(403, "forbidden", "This server keeps a backup of an app only when it is told what kinds "+
+				"of data it holds: allow it in the app, or update the app.")
+		}
+	}
 	size := s.appBackupLimits.Size
 	data, p := readBytes(r, size, "An app's backup is "+strconv.FormatInt(size, 10)+" bytes at most here.")
 	if p != nil {
@@ -501,7 +631,8 @@ func (s *Server) handleAppBackupPost(w http.ResponseWriter, r *http.Request) *Pr
 	}
 	return s.keepAppBackup(w, r, lantern.AppBackup{Platform: platform, Homebrew: homebrew, BackupID: randomID("b_", 9),
 		Size: int64(len(data)), SHA256: announced, Device: device, DeviceID: c.deviceID,
-		Encryption: lantern.AppEncryption{Scheme: lantern.AppScheme, KeyID: keyID}}, data)
+		Encryption: lantern.AppEncryption{Scheme: lantern.AppScheme, KeyID: keyID},
+		Parts:      parts, AppVersion: version}, data)
 }
 
 func closedToAppBackups() *Problem {
@@ -520,6 +651,9 @@ func (s *Server) keepAppBackup(w http.ResponseWriter, r *http.Request, backup la
 		return unauthorized("This account is gone.", true)
 	case s.AppBackupsMode() != AppBackupsOpen:
 		return closedToAppBackups()
+	}
+	if s.AppBackupParts() == AppBackupPartsNone { // asked no more while the body came (L-9.5-36)
+		backup.Parts, backup.AppVersion = nil, nil
 	}
 	all, err := s.appBackups.Backups(ctx, owner)
 	if err != nil {

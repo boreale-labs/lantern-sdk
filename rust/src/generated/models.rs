@@ -830,7 +830,7 @@ pub struct AdminUsers {
     pub extra: Map<String, Value>,
 }
 
-/// An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+/// An app's own backup (SPEC.md § 9.5), always encrypted on the device: of what it holds, only what its user agreed to say.
 ///
 /// From `common.json#/$defs/app_backup`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -847,6 +847,10 @@ pub struct AppBackup {
     pub device: String,
     pub device_id: String,
     pub encryption: AppEncryption,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1391,6 +1395,8 @@ pub struct Limits {
     pub app_backup_size: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_kept: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_backup_parts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_new: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

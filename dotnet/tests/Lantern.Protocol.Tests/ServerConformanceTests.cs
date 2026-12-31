@@ -52,7 +52,7 @@ public sealed partial class ServerConformanceTests
         "account.view", "account.own", "account.devices", "account.activity", "account.download", "account.device", "account.sign-out",
         "messages.limits", "messages.list", "messages.write", "messages.admin", "messages.event", "messages.refused", "messages.rate-limit",
         "messages.parts", "messages.quiet", "messages.image", "messages.answer", "messages.views",
-        "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.erase",
+        "app-backups.limits", "app-backups.list", "app-backups.refused", "app-backups.cycle", "app-backups.parts", "app-backups.erase",
         "offline.handshake", "offline.permit", "offline.files", "offline.withdrawn", "offline.card", "offline.holder",
         "offline.restart", "offline.restart-withdrawn", "offline.restart-card", "features.offline",
         "peer.refused", "peer.serves", "peer.rate", "peer.discovery",
@@ -302,7 +302,7 @@ public sealed partial class ServerConformanceTests
             Auth = new ServerAuth(stores.Accounts, stores.Tokens) { PairInterval = 1, Admin = stores.Admin },
             Queue = new DemoLine(1000),
             Saves = new SaveOptions(stores.Saves),
-            AppBackups = new AppBackupOptions(stores.AppBackups) { Mode = AppBackupsMode.Open },
+            AppBackups = new AppBackupOptions(stores.AppBackups) { Mode = AppBackupsMode.Open, Parts = AppBackupPartsAsked.Required }, // L-9.5-32, L-9.5-33
             Requests = stores.Requests,
             Activity = stores.Activity,
             Messages = stores.Messages,

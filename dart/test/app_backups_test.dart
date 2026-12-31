@@ -262,6 +262,272 @@ void main() {
     );
   });
 
+  group('a backup read in part', () {
+    final backups = {for (final b in cases('backups')) b['name']: b};
+
+    // L-9.5-24
+    for (final c in cases('partial')) {
+      test('the vector: ${c['name']}', () async {
+        final b = backups[c['backup']]!;
+        final homebrew = b['homebrew']! as String;
+        final key = await SaveKey.fromBytes(hex(b['save_key']));
+        var data = await encryptBackup(
+          key,
+          contentOf(b['content']),
+          await makeHeader(
+            key,
+            hex(b['file_key']),
+            hex(b['wrap_nonce']),
+            homebrew: homebrew,
+          ),
+          homebrew: homebrew,
+        );
+        final size = c['size']! as int;
+        if (c['name'] == 'A chunk given for another') {
+          final one = appChunkRange(data.length, 0).$2 + 1;
+          data = Uint8List.fromList([
+            ...data.sublist(0, e2eHeader),
+            ...data.sublist(one),
+            ...Uint8List(one - e2eHeader - (data.length - one)),
+            ...data.sublist(one),
+          ]);
+        } else if (size > data.length) {
+          data = Uint8List(size)..setAll(0, data);
+        }
+        final chunks = {
+          for (final MapEntry(:key, :value) in map(c['ranges']).entries)
+            int.parse(key): data.sublist(
+              (value! as List<Object?>)[0]! as int,
+              ((value as List<Object?>)[1]! as int) + 1,
+            ),
+        };
+
+        Future<Map<String, String>> openAll() async {
+          final last = appChunkCount(size) - 1;
+          final sealed = chunks[last];
+          if (sealed == null) {
+            throw const RefusedBackupException('the last chunk was not read');
+          }
+          final reader = await AppBackupChunks.open(
+            key,
+            data.sublist(0, e2eHeader),
+            size,
+            sealed,
+            homebrew: homebrew,
+          );
+          return {
+            for (final MapEntry(key: index, value: bytes) in chunks.entries)
+              '$index': sha256Hex(await reader.chunk(index, bytes)),
+          };
+        }
+
+        if (c['opens']! as bool) {
+          expect(await openAll(), c['sha256']);
+        } else {
+          await expectLater(openAll(), refused);
+        }
+      });
+    }
+
+    // L-9.5-24
+    test('refused for good once a chunk did not open', () async {
+      final key = await SaveKey.generate(secureEntropy);
+      final sealed = await seal(key, Uint8List(e2eChunk + 10));
+      final (a, z) = appChunkRange(sealed.length, 1);
+      final (b, y) = appChunkRange(sealed.length, 0);
+      final chunks = await AppBackupChunks.open(
+        key,
+        sealed,
+        sealed.length,
+        sealed.sublist(a, z + 1),
+        homebrew: frostline,
+      );
+      expect(chunks.contentSize, e2eChunk + 10);
+      await expectLater(chunks.chunk(0, sealed.sublist(b, y)), refused);
+      await expectLater(chunks.chunk(0, sealed.sublist(b, y + 1)), refused);
+      for (final size in [0, 103, 88 + 65552 + 15]) {
+        expect(() => appChunkCount(size), refused);
+      }
+      expect(() => appChunkRange(sealed.length, 2), throwsRangeError);
+    });
+
+    // L-9.5-24
+    test('by ranges, what was opened asked no more', () async {
+      final (_, client, recorder) = await served();
+      final key = await SaveKey.generate(secureEntropy);
+      final content = contentOf(<String, Object?>{'size': 3 * e2eChunk + 100});
+      final kept = await client.sendAppBackup(
+        frostline,
+        await seal(key, content),
+      );
+      List<String> ranges() => [
+        for (final r in recorder.sent)
+          if (r.headers.contains('Range')) r.headers['Range']!,
+      ];
+      final reader = await client.appBackupReader(frostline, kept, key);
+      expect((reader.size, ranges().length), (content.length, 2));
+      for (final (offset, length) in [
+        (0, 10),
+        (e2eChunk - 5, 10),
+        (content.length - 7, 50),
+        (content.length, 4),
+        (0, 0),
+      ]) {
+        final end = offset + length;
+        expect(
+          await reader.read(offset, length),
+          content.sublist(offset, end < content.length ? end : content.length),
+        );
+      }
+      expect(ranges().length, 4);
+      expect(await reader.read(0, reader.size), content);
+      expect(ranges().length, 5);
+      await expectLater(reader.read(-1, 1), throwsRangeError);
+      await expectLater(
+        client.appBackupReader(
+          frostline,
+          kept,
+          await SaveKey.generate(secureEntropy),
+        ),
+        refusedFor('of the key'),
+      );
+      await expectLater(
+        client.appBackupReader(lamp, kept, key),
+        refusedFor('another homebrew'),
+      );
+
+      final small = await client.sendAppBackup(
+        frostline,
+        await seal(key, utf8.encode('history')),
+      );
+      final before = ranges().length;
+      final whole = await client.appBackupReader(frostline, small, key);
+      expect(await whole.read(2, 3), utf8.encode('sto'));
+      expect(ranges().length, before + 1);
+    });
+
+    test('an answer that is not the range is refused', () async {
+      final key = await SaveKey.generate(secureEntropy);
+      final sealed = await seal(key, utf8.encode('history'));
+      final entry = AppBackup(
+        platform: 'switch',
+        homebrew: frostline,
+        backupId: 'b_1',
+        created: '2026-12-31T12:00:00Z',
+        size: sealed.length,
+        sha256: sha256Hex(sealed),
+        device: 'Living room Switch',
+        deviceId: 'd_1',
+        encryption: AppEncryption(scheme: e2eAppScheme, keyId: key.keyId),
+      );
+      final all = 'bytes 0-${sealed.length - 1}/${sealed.length}';
+      for (final (status, range, body, digest) in [
+        (206, 'bytes 0-1/${sealed.length}', sealed, null),
+        (206, all, sealed.sublist(1), null),
+        (206, all, Uint8List.fromList([...sealed, 0]), null),
+        (206, all, sealed, contentDigest(const [1])),
+      ]) {
+        final client = over(
+          Scripted((request, _) {
+            if (request.url.contains('.well-known')) {
+              return offering({}).send(request, timeout: Duration.zero);
+            }
+            return Response.bytes(
+              status,
+              Headers.of({'Content-Range': range, 'Repr-Digest': ?digest}),
+              body,
+            );
+          }),
+        );
+        await expectLater(
+          client.appBackupReader(frostline, entry, key),
+          throwsA(isA<LanternException>()),
+          reason: '$status $range',
+        );
+      }
+    });
+  });
+
+  // L-9.5-26, L-9.5-28, L-9.5-31
+  test('parts leave only when asked for and agreed', () async {
+    const most = {'app_backup_size': 1 << 20, 'app_backups_kept': 2};
+    for (final (asked, level) in [
+      (null, null),
+      ('a_new_value', null),
+      ('optional', AppBackupParts.optional),
+      ('proposed', AppBackupParts.proposed),
+      ('required', AppBackupParts.required),
+    ]) {
+      final sent = <Request>[];
+      var hellos = 0;
+      final hello = offering({...most, 'app_backup_parts': ?asked});
+      final client = over(
+        Scripted((request, _) {
+          if (request.url.contains('.well-known')) {
+            hellos++;
+            return hello.send(request, timeout: Duration.zero);
+          }
+          sent.add(request);
+          return Response.bytes(
+            403,
+            Headers.of({'Content-Type': 'application/problem+json'}),
+            utf8.encode(
+              jsonEncode({
+                'schema': 1,
+                'type': 'https://lantern.boreale.dev/errors/forbidden',
+                'title': 'Forbidden',
+                'status': 403,
+                'code': 'forbidden',
+              }),
+            ),
+          );
+        }),
+      );
+      expect(await client.appBackupParts(), level);
+      await expectLater(
+        client.sendAppBackup(
+          frostline,
+          looksSealed(),
+          parts: ['activity', 'settings'],
+          appVersion: '1.5.0',
+        ),
+        throwsA(isA<ProblemException>()),
+      );
+      expect((
+        sent.single.headers['Lantern-App-Backup-Parts'],
+        sent.single.headers['Lantern-App-Version'],
+      ), level == null ? (null, null) : ('activity, settings', '1.5.0'));
+      expect(hellos, 2, reason: 'read again after a 403');
+      if (level == AppBackupParts.required) {
+        await expectLater(
+          client.sendAppBackup(frostline, looksSealed()),
+          wrong('unless told'),
+        );
+      }
+      for (final (parts, version) in <(List<String>?, String?)>[
+        (['activity'], null),
+        (null, '1'),
+        ([], '1'),
+        (['Name'], '1'),
+        (['a', 'a'], '1'),
+        ([for (var i = 0; i < 33; i++) 'p$i'], '1'),
+        (['a'], ' 1'),
+        (['a'], '1\n'),
+      ]) {
+        await expectLater(
+          client.sendAppBackup(
+            frostline,
+            looksSealed(),
+            parts: parts,
+            appVersion: version,
+          ),
+          wrong('parts are'),
+        );
+      }
+      expect(sent.length, 1);
+    }
+  });
+
   group('the client', () {
     // L-9.5-2, L-9.5-23
     test('sends nothing when it should not', () async {

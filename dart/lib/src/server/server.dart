@@ -43,6 +43,7 @@ import '../bytes.dart' show fromBase64, toBase64, toHex;
 import '../client.dart' show Entropy, secureEntropy;
 import '../digest.dart' show digestSha256, formatDigest, sha256Hex;
 import '../documents.dart' show e2eAppScheme;
+import '../documents.dart' show AppBackupParts;
 import '../documents.dart' as docs show schema, schemaOf;
 import '../e2e.dart' show e2eHeader, e2eTag, keyIdOf;
 import '../error.dart';
@@ -560,6 +561,9 @@ final class LanternServer extends _Core
   final SaveOptions? _saves;
   final AppBackupOptions? _appBackups;
   AppBackupsMode _appBackupsMode;
+  AppBackupParts? _appBackupParts;
+  // Whether what was said of backups is still to be erased, the server asking none
+  bool _partsToErase;
   final RequestStore? _requests;
   final SyncStore? _sync;
   final int _syncItems;
@@ -626,6 +630,8 @@ final class LanternServer extends _Core
       _saves = o.saves,
       _appBackups = o.appBackups,
       _appBackupsMode = o.appBackups?.mode ?? AppBackupsMode.off,
+      _appBackupParts = o.appBackups?.parts,
+      _partsToErase = o.appBackups != null && o.appBackups?.parts == null,
       _requests = o.requests,
       _activity = o.activityDays > 0 ? o.activity : null,
       _activityDays = o.activity == null ? 0 : o.activityDays,
@@ -685,6 +691,10 @@ final class LanternServer extends _Core
     if (_viewsToErase || _targetsToErase) {
       // At once; what fails is tried again with the next message
       unawaited(_messagesLock.run(_eraseUnshared).catchError((Object _) {}));
+    }
+    if (_partsToErase) {
+      // At once; what fails is tried again with the next request of the family
+      unawaited(_appBackupsLock.run(_eraseUntold).catchError((Object _) {}));
     }
     final hub = _hub;
     if (hub != null || _requests != null) {
@@ -1379,6 +1389,7 @@ final class LanternServer extends _Core
             appLimits != null && _appBackupsMode == AppBackupsMode.closed
             ? false
             : null,
+        appBackupParts: appLimits == null ? null : _appBackupParts?.name,
         telemetrySize: asked?.size,
         telemetryDays: asked?.days,
         // Without it, there is no limit (L-5.10-35)

@@ -1685,7 +1685,7 @@ class AdminUsers:
 
 @dataclass(kw_only=True, slots=True)
 class AppBackup:
-    """An app's own backup (SPEC.md § 9.5), always encrypted on the device: nothing of what it holds.
+    """An app's own backup (SPEC.md § 9.5), always encrypted on the device: of what it holds, only what its user agreed to say.
 
     From common.json#/$defs/app_backup.
     """
@@ -1700,9 +1700,11 @@ class AppBackup:
     device: str
     device_id: str
     encryption: AppEncryption
+    parts: list[str] | None = None
+    app_version: str | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "homebrew", "backup_id", "created", "size", "sha256", "device", "device_id", "encryption"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "platform", "homebrew", "backup_id", "created", "size", "sha256", "device", "device_id", "encryption", "parts", "app_version"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AppBackup") -> AppBackup:
@@ -1718,6 +1720,8 @@ class AppBackup:
             device=_m.req(o, "device", where, _m.as_str),
             device_id=_m.req(o, "device_id", where, _m.as_str),
             encryption=_m.req(o, "encryption", where, AppEncryption.from_json),
+            parts=_m.opt(o, "parts", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            app_version=_m.opt(o, "app_version", where, _m.as_str),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1734,6 +1738,10 @@ class AppBackup:
         out["device"] = self.device
         out["device_id"] = self.device_id
         out["encryption"] = self.encryption.to_json()
+        if self.parts is not None:
+            out["parts"] = _m.json_list(self.parts)
+        if self.app_version is not None:
+            out["app_version"] = self.app_version
         out.update(self.extra)
         return out
 
@@ -2895,6 +2903,7 @@ class Limits:
     message_views: bool | None = None
     app_backup_size: int | None = None
     app_backups_kept: int | None = None
+    app_backup_parts: str | None = None
     app_backups_new: bool | None = None
     telemetry_size: int | None = None
     telemetry_days: int | None = None
@@ -2905,7 +2914,7 @@ class Limits:
     pickups_per_account: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2933,6 +2942,7 @@ class Limits:
             message_views=_m.opt(o, "message_views", where, _m.as_bool),
             app_backup_size=_m.opt(o, "app_backup_size", where, _m.as_int),
             app_backups_kept=_m.opt(o, "app_backups_kept", where, _m.as_int),
+            app_backup_parts=_m.opt(o, "app_backup_parts", where, _m.as_str),
             app_backups_new=_m.opt(o, "app_backups_new", where, _m.as_bool),
             telemetry_size=_m.opt(o, "telemetry_size", where, _m.as_int),
             telemetry_days=_m.opt(o, "telemetry_days", where, _m.as_int),
@@ -2990,6 +3000,8 @@ class Limits:
             out["app_backup_size"] = self.app_backup_size
         if self.app_backups_kept is not None:
             out["app_backups_kept"] = self.app_backups_kept
+        if self.app_backup_parts is not None:
+            out["app_backup_parts"] = self.app_backup_parts
         if self.app_backups_new is not None:
             out["app_backups_new"] = self.app_backups_new
         if self.telemetry_size is not None:

@@ -472,3 +472,200 @@ TEST_CASE("app backups: one erased, or all of a homebrew's, and never all by mis
     CHECK_FALSE(setup.client->delete_app_backups(""));
     CHECK(setup.transport.requests.size() == 3);
 }
+
+TEST_CASE("app backups: a part is read by ranges, only the chunks it needs (L-9.5-24)")
+{
+    const auto key            = lea_key();
+    const std::string content = content_of(3 * save_chunk_size + 100);
+    const std::string sealed  = seal(key, content);
+    Setup setup;
+    std::string served = sealed;
+    std::vector<std::string> ranges;
+    std::string digest_of   = sealed;
+    bool honours            = true;
+    setup.transport.respond = [&](const Recorded& request)
+    {
+        const std::string* range = request.header("Range");
+        REQUIRE(range != nullptr);
+        ranges.push_back(*range);
+        const std::size_t dash  = range->find('-');
+        const std::size_t first = std::stoul(range->substr(6, dash - 6));
+        const std::size_t last  = std::stoul(range->substr(dash + 1));
+        Answer a                = answer_of(honours ? served.substr(first, last - first + 1) : served,
+            static_cast<std::uint16_t>(honours ? 206 : 200));
+        String digest;
+        format_digest_field(Sha256::of(bytes_of(digest_of)), digest);
+        a.headers = { { "Repr-Digest", std::string(digest) } };
+        if (honours)
+            a.headers.push_back({ "Content-Range",
+                "bytes " + std::to_string(first) + '-' + std::to_string(last) + '/'
+                    + std::to_string(served.size()) });
+        return a;
+    };
+    const AppBackup entry = setup.entry(entry_of(sealed, key));
+    auto reader           = setup.client->app_backup_reader(frostline, entry, key);
+    REQUIRE(reader);
+    CHECK(reader->size() == content.size());
+    CHECK(ranges == std::vector<std::string> { "bytes=0-87", "bytes=196744-196859" });
+
+    const auto read = [&](std::uint64_t offset, std::size_t length)
+    {
+        std::string out(length, '?');
+        const auto got = reader->read(offset, std::as_writable_bytes(std::span(out.data(), out.size())));
+        REQUIRE(got);
+        out.resize(*got);
+        return out;
+    };
+    const auto part = [&](std::size_t offset, std::size_t length)
+    { return offset >= content.size() ? std::string {} : content.substr(offset, length); };
+    for (const auto& [offset, length] : { std::pair<std::size_t, std::size_t> { 0, 10 },
+             { save_chunk_size - 5, 10 }, { content.size() - 7, 50 }, { content.size(), 4 }, { 0, 0 } })
+    {
+        CAPTURE(offset);
+        CHECK(read(offset, length) == part(offset, length));
+    }
+    CHECK(ranges.size() == 4); // chunk 0, then chunk 1: what was opened is not asked again
+    CHECK(read(0, content.size()) == content);
+    CHECK(ranges.size() == 5);
+
+    // Contiguous chunks in one request
+    ranges.clear();
+    auto again = setup.client->app_backup_reader(frostline, entry, key);
+    REQUIRE(again);
+    std::string out(content.size(), '?');
+    REQUIRE(again->read(0, std::as_writable_bytes(std::span(out.data(), out.size()))));
+    CHECK(out == content);
+    REQUIRE(ranges.size() == 3);
+    CHECK(ranges.back() == "bytes=88-196743");
+
+    // Nothing is asked for a backup the entry already refuses
+    ranges.clear();
+    CHECK_FALSE(setup.client->app_backup_reader(frostline, entry, SaveKey::from_bytes({ 9 })));
+    CHECK_FALSE(setup.client->app_backup_reader(notes, entry, key));
+    CHECK(ranges.empty());
+
+    // Another file's digest, or the whole file for a part of it
+    digest_of  = "another";
+    auto other = setup.client->app_backup_reader(frostline, entry, key);
+    REQUIRE_FALSE(other);
+    CHECK(other.error().category() == Category::integrity);
+    digest_of  = sealed;
+    honours    = false;
+    auto whole = setup.client->app_backup_reader(frostline, entry, key);
+    REQUIRE_FALSE(whole);
+    CHECK(whole.error().category() == Category::invalid_response);
+    honours = true;
+
+    // A chunk that does not open: `out` left as it was, and nothing more, even of what had opened
+    auto changed = setup.client->app_backup_reader(frostline, entry, key);
+    REQUIRE(changed);
+    std::string first(10, '?');
+    REQUIRE(changed->read(0, std::as_writable_bytes(std::span(first.data(), first.size()))));
+    served[save_header_size + save_chunk_size + save_tag_size + 3] ^= 1; // chunk 1
+    std::string untouched(10, '?');
+    for (const std::uint64_t offset : { std::uint64_t { save_chunk_size }, std::uint64_t { 0 } })
+    {
+        const auto failed
+            = changed->read(offset, std::as_writable_bytes(std::span(untouched.data(), untouched.size())));
+        REQUIRE_FALSE(failed);
+        CHECK(failed.error().category() == Category::integrity);
+        CHECK(untouched == std::string(10, '?'));
+    }
+}
+
+TEST_CASE("app backups: a backup of one chunk is read in one request (L-9.5-24)")
+{
+    const auto key           = lea_key();
+    const std::string sealed = seal(key, "history");
+    Setup setup;
+    setup.transport.respond = [&](const Recorded&) { return answer_of(sealed); }; // 200: the range is all
+    auto reader = setup.client->app_backup_reader(frostline, setup.entry(entry_of(sealed, key)), key);
+    REQUIRE(reader);
+    CHECK(setup.transport.requests.size() == 1);
+    std::string out(3, '?');
+    const auto got = reader->read(2, std::as_writable_bytes(std::span(out.data(), out.size())));
+    REQUIRE(got);
+    CHECK(out == "sto");
+}
+
+TEST_CASE("app backups: parts leave only when asked for and agreed (L-9.5-26, L-9.5-28, L-9.5-31)")
+{
+    const auto key           = lea_key();
+    const std::string sealed = seal(key, "a");
+    const std::array<std::string_view, 2> parts { "activity", "settings" };
+    const AppBackupTold told { parts, "1.5.0" };
+    const std::array<std::pair<std::string_view, AppBackupParts>, 5> levels { {
+        { "", AppBackupParts::none },
+        { "a_new_value", AppBackupParts::none },
+        { "optional", AppBackupParts::optional },
+        { "proposed", AppBackupParts::proposed },
+        { "required", AppBackupParts::required },
+    } };
+    for (const auto& [value, level] : levels)
+    {
+        CAPTURE(value);
+        std::string limits = R"(,"app_backup_size":8388608,"app_backups_kept":10)";
+        if (!value.empty())
+            limits += R"(,"app_backup_parts":")" + std::string(value) + '"';
+        Setup setup(R"("app_backups":1,)", limits);
+        CHECK(setup.client->app_backup_parts() == level);
+        setup.transport.respond = [&](const Recorded&)
+        { return answer_of(R"({"schema":1,)" + entry_of(sealed, key) + "}", 201); };
+        REQUIRE(setup.client->send_app_backup(frostline, bytes_of(sealed), {}, told));
+        const Recorded& sent = setup.transport.requests.back();
+        const bool leaves    = level != AppBackupParts::none;
+        CHECK((sent.header("Lantern-App-Backup-Parts") != nullptr) == leaves);
+        CHECK((sent.header("Lantern-App-Version") != nullptr) == leaves);
+        if (leaves)
+        {
+            CHECK(*sent.header("Lantern-App-Backup-Parts") == "activity, settings");
+            CHECK(*sent.header("Lantern-App-Version") == "1.5.0");
+        }
+    }
+
+    Setup required(R"("app_backups":1,)",
+        R"(,"app_backup_size":8388608,"app_backups_kept":10,"app_backup_parts":"required")");
+    const auto silent = required.client->send_app_backup(frostline, bytes_of(sealed));
+    REQUIRE_FALSE(silent);
+    CHECK(silent.error().category() == Category::unsupported);
+    const std::array<std::string_view, 1> one { "activity" };
+    const std::array<std::string_view, 1> name { "Name" };
+    const std::array<std::string_view, 2> twice { "a", "a" };
+    std::array<std::string_view, 33> many {};
+    std::vector<std::string> ids;
+    for (std::size_t i = 0; i < many.size(); ++i)
+        ids.push_back("p" + std::to_string(i));
+    std::ranges::copy(ids, many.begin());
+    const std::string long_version(65, 'a');
+    for (const AppBackupTold& bad :
+        { AppBackupTold { one, {} }, AppBackupTold { {}, "1" }, AppBackupTold { name, "1" },
+            AppBackupTold { twice, "1" }, AppBackupTold { many, "1" }, AppBackupTold { one, " 1" },
+            AppBackupTold { one, "1 " }, AppBackupTold { one, "1\n2" }, AppBackupTold { one, long_version } })
+    {
+        const auto sent = required.client->send_app_backup(frostline, bytes_of(sealed), {}, bad);
+        REQUIRE_FALSE(sent);
+        CHECK(sent.error().category() == Category::usage);
+    }
+    CHECK(required.transport.requests.empty());
+}
+
+TEST_CASE("app backups: after a 403 the handshake is read again, the error still said")
+{
+    const auto key           = lea_key();
+    const std::string sealed = seal(key, "a");
+    Setup setup;
+    CHECK(setup.client->app_backup_parts() == AppBackupParts::none);
+    setup.transport.respond = [](const Recorded& request)
+    {
+        if (request.method == "POST")
+            return answer_of(
+                R"({"schema":1,"type":"about:blank","title":"Forbidden","status":403,"code":"forbidden"})",
+                403);
+        return answer_of(handshake_of(R"("app_backups":1,)",
+            R"(,"app_backup_size":8388608,"app_backups_kept":10,"app_backup_parts":"required")"));
+    };
+    const auto sent = setup.client->send_app_backup(frostline, bytes_of(sealed));
+    REQUIRE_FALSE(sent);
+    CHECK(sent.error().code() == Code::forbidden);
+    CHECK(setup.client->app_backup_parts() == AppBackupParts::required);
+}

@@ -18,7 +18,7 @@ use crate::digest::sha256_hex;
 use crate::documents::{APP_BACKUP_LEAST, APP_BACKUP_MOST, APP_E2E_SCHEME, APP_MAGIC, SCHEMA};
 use crate::error::Error;
 use crate::generated::models::{AppBackup, AppBackups, AppEncryption};
-use crate::vocabulary::is_homebrew_id;
+use crate::vocabulary::{AppBackupPartsAsk, are_app_backup_parts, is_homebrew_id};
 
 /// What a server's owner says of the apps' own backups (SPEC.md § 9.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -126,6 +126,13 @@ pub trait AppBackupStore: Send + Sync {
     ///
     /// When the store fails.
     fn forget(&self, user: &str) -> Result<(), StoreError>;
+    /// Erases the parts and versions kept of every backup, of every account;
+    /// the backups stay (SPEC.md § 9.5, L-9.5-36).
+    ///
+    /// # Errors
+    ///
+    /// When the store fails.
+    fn forget_parts(&self) -> Result<(), StoreError>;
 }
 
 /// An [`AppBackupStore`] in memory, for tests, demos and small servers.
@@ -195,6 +202,14 @@ impl AppBackupStore for MemoryAppBackups {
         self.lock().kept.remove(user);
         Ok(())
     }
+
+    fn forget_parts(&self) -> Result<(), StoreError> {
+        for (backup, _) in self.lock().kept.values_mut().flatten() {
+            backup.entry.parts = None;
+            backup.entry.app_version = None;
+        }
+        Ok(())
+    }
 }
 
 /// The family as a server has it: the store, the limits and what its owner says now.
@@ -202,6 +217,7 @@ pub(super) struct Kept {
     store: Arc<dyn AppBackupStore>,
     pub(super) limits: AppBackupLimits,
     mode: Mutex<AppBackupsMode>,
+    parts: Mutex<Option<AppBackupPartsAsk>>,
     /// Serializes what the store keeps.
     lock: Mutex<()>,
 }
@@ -211,10 +227,14 @@ impl Kept {
     pub(super) fn new(
         store: Option<Arc<dyn AppBackupStore>>,
         mode: AppBackupsMode,
+        parts: Option<AppBackupPartsAsk>,
         limits: AppBackupLimits,
     ) -> Result<Option<Self>, (&'static str, &'static str)> {
         limits.valid()?;
         let Some(store) = store else {
+            if parts.is_some() {
+                return Err(("app_backup_parts", "it needs app_backups, a store"));
+            }
             return if mode == AppBackupsMode::Off {
                 Ok(None)
             } else {
@@ -225,12 +245,28 @@ impl Kept {
             store,
             limits,
             mode: Mutex::new(mode),
+            parts: Mutex::new(parts),
             lock: Mutex::new(()),
         }))
     }
 
     pub(super) fn mode(&self) -> AppBackupsMode {
         *self.mode.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn parts(&self) -> Option<AppBackupPartsAsk> {
+        *self.parts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes what the server asks now: one that asks nothing erases what was
+    /// kept of it (L-9.5-36).
+    pub(super) fn ask_parts(&self, asked: Option<AppBackupPartsAsk>) -> Result<(), StoreError> {
+        let _only_one = self.only_one();
+        *self.parts.lock().unwrap_or_else(PoisonError::into_inner) = asked;
+        if asked.is_none() {
+            self.store.forget_parts()?;
+        }
+        Ok(())
     }
 
     fn only_one(&self) -> MutexGuard<'_, ()> {
@@ -275,6 +311,51 @@ fn encrypted_under(request: &Request) -> Result<String, Problem> {
         })
 }
 
+/// `Lantern-App-Backup-Parts` and `Lantern-App-Version`, both or neither; 400
+/// otherwise (L-9.5-37).
+fn told(request: &Request) -> Result<Option<(Vec<String>, String)>, Problem> {
+    let parts = request.headers.get("Lantern-App-Backup-Parts");
+    let version = request.headers.get("Lantern-App-Version");
+    if parts.is_none() && version.is_none() {
+        return Ok(None);
+    }
+    let ids: Vec<&str> = parts
+        .unwrap_or("")
+        .split(',')
+        .map(|id| id.trim_matches([' ', '\t']))
+        .collect();
+    match version {
+        Some(version) if are_app_backup_parts(&ids, version) => Ok(Some((
+            ids.into_iter().map(str::to_owned).collect(),
+            version.to_owned(),
+        ))),
+        _ => Err(Problem::bad_request(
+            "Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with Lantern-App-Version, 1 to 64 printable characters (SPEC.md § 9.5).",
+        )),
+    }
+}
+
+/// What the request says the backup holds, as far as the server asks: ignored
+/// when it asks nothing (L-9.5-35), and 403 without it where it is required
+/// (L-9.5-33).
+fn told_as_asked(
+    request: &Request,
+    asked: Option<AppBackupPartsAsk>,
+) -> Result<Option<(Vec<String>, String)>, Problem> {
+    let Some(asked) = asked else {
+        return Ok(None);
+    };
+    let holds = told(request)?;
+    if holds.is_none() && asked == AppBackupPartsAsk::Required {
+        return Err(Problem::new(
+            403,
+            "forbidden",
+            "This server keeps a backup of an app only when it is told what kinds of data it holds: allow it in the app, or update the app.",
+        ));
+    }
+    Ok(holds)
+}
+
 /// Whether the bytes begin as a backup of that key. What does not is not said
 /// back: it may be in clear.
 fn begins_encrypted(data: &[u8], key_id: &str) -> bool {
@@ -310,6 +391,36 @@ impl Server {
             None => Err(Error::field(
                 "it needs app_backups, a store",
                 "app_backups_mode",
+            )),
+        }
+    }
+
+    /// How the server asks what an app's backup holds (SPEC.md § 9.5); `None`
+    /// takes none of it.
+    #[must_use]
+    pub fn app_backup_parts(&self) -> Option<AppBackupPartsAsk> {
+        self.app_backups.as_ref().and_then(Kept::parts)
+    }
+
+    /// Changes what the server asks of an app's backup, from the next request.
+    /// With `None` it takes none of it, and erases the parts and versions its
+    /// store kept (L-9.5-36).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Document`] for a value without
+    /// [`Options::app_backups`](super::Options::app_backups); [`Error::Io`]
+    /// when the store fails to erase: it is then asked no more, and calling
+    /// again erases.
+    pub fn set_app_backup_parts(&self, asked: Option<AppBackupPartsAsk>) -> crate::Result<()> {
+        match &self.app_backups {
+            Some(kept) => kept
+                .ask_parts(asked)
+                .map_err(|error| Error::Io(error.to_string())),
+            None if asked.is_none() => Ok(()),
+            None => Err(Error::field(
+                "it needs app_backups, a store",
+                "app_backup_parts",
             )),
         }
     }
@@ -407,6 +518,7 @@ impl Server {
         let platform = platform_of(request, &q, true)?.unwrap_or_default();
         let announced = announced_digest(request)?;
         let key_id = encrypted_under(request)?;
+        let holds = told_as_asked(request, kept.parts())?;
         let data = &request.body;
         let too_large = |detail: String| Problem::new(413, "too_large", &detail);
         if data.len() > kept.limits.size {
@@ -466,6 +578,8 @@ impl Server {
                 kept.limits.total
             )));
         }
+        // Asked no more since the headers were read: nothing of them is kept.
+        let (parts, app_version) = holds.filter(|_| kept.parts().is_some()).unzip();
         let mut random = [0u8; 9];
         gate.auth.entropy.fill(&mut random);
         let mut entry = AppBackup {
@@ -483,6 +597,8 @@ impl Server {
                 key_id,
                 extra: Map::new(),
             },
+            parts,
+            app_version,
             extra: Map::new(),
         };
         kept.store

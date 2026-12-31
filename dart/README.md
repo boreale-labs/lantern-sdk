@@ -406,6 +406,21 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   again: the server answers with the backup it has. `openAppBackup` downloads
   nothing that `key` cannot open, and a backup made for one homebrew opens for no
   other. `allAppBackups`, `deleteAppBackup` and `deleteAppBackups` do the rest.
+  - **What a backup holds** is said only once the user agreed, for this server:
+    `client.appBackupParts()` is how it asks (`AppBackupParts.optional`,
+    `proposed`, `required`, or `null`: offer nothing). Where it asks, say that
+    the server will read the kinds of data and the app's version, name them
+    (L-9.5-27), and ask again once it asks more than when the user answered
+    (L-9.5-29). Then `sendAppBackup(app, sealed, parts: ['activity',
+    'settings'], appVersion: '1.5.0')`: ids of kinds of data, never a name, a
+    count or a size. At `required` nothing leaves without them.
+  - **One part at a time.** `final reader = await client.appBackupReader(app,
+    backup, key)` opens the header and the last chunk; `await
+    reader.read(offset, length)` then fetches only the chunks that hold those
+    bytes, `reader.size` being all of them. Where the parts are is the app's
+    format: restore one only once its digest, read from inside the backup,
+    matches (L-9.5-25).
+
   Asking the user before the first one and before a restore, and keeping tokens
   and keys out of it, are the app's; a console paired before must be paired again
   to hold the scope.
@@ -743,6 +758,10 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   one homebrew, platform and device (10, the oldest dropped) and what one account
   keeps in all (256 MiB, refused beyond). `MemoryAppBackups` loses them at a
   restart; `FileAppBackups`, of the package `lantern_protocol_sqlite`, does not.
+  `AppBackupOptions(parts: AppBackupParts.optional)` (or `proposed`,
+  `required`) asks what each backup holds, and `setAppBackupParts` changes it
+  while the server runs; without it, the server takes none of it and erases what
+  its store kept, at start too. A store of your own now has `forgetParts()`.
 
   Given a `TelemetryStore` (`ServerOptions.telemetry`, `MemoryTelemetry`), it
   keeps the consoles' `telemetry` (§ 5.10) for the accounts that agreed. It is

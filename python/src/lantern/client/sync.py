@@ -192,6 +192,45 @@ I = TypeVar("I")  # noqa: E741
 Progress = Callable[[int, int], None]
 
 
+class AppBackupReader:
+    """What app_backup_reader() gives: random access to what a backup holds, fetched and opened chunk by chunk.
+    Restore a part only once its digest, read from inside the backup, matches what was read (L-9.5-25)."""
+
+    def __init__(self, client: LanternClient, url: str, sha256: str, chunks: e2e.AppBackupChunks) -> None:
+        self._client, self._url, self._sha256, self._chunks = client, url, sha256, chunks
+        self._opened = {chunks.count - 1: chunks.last}
+        #: The bytes the backup holds.
+        self.size = chunks.content_size
+
+    def read(self, offset: int, length: int) -> bytes:
+        """`length` bytes from `offset` of what the backup holds, fewer at its end; RefusedBackup when a chunk does
+        not open, and nothing of the backup is then restored."""
+        if offset < 0 or length < 0:
+            raise ValueError("a negative offset or length")
+        self._chunks.check_still_opens()
+        end = min(self.size, offset + length)
+        if offset >= end:
+            return b""
+        first, last = offset // e2e.CHUNK, (end - 1) // e2e.CHUNK
+        index = first
+        while index <= last:
+            if index in self._opened:
+                index += 1
+                continue
+            stop = index
+            while stop + 1 <= last and stop + 1 not in self._opened:
+                stop += 1
+            size = self._chunks.size
+            begin, finish = e2e.app_chunk_range(size, index)[0], e2e.app_chunk_range(size, stop)[1]
+            sealed = self._client._fetch_range(self._url, begin, finish, size=size, sha256=self._sha256)
+            for n in range(index, stop + 1):
+                a, z = e2e.app_chunk_range(size, n)
+                self._opened[n] = self._chunks.chunk(n, sealed[a - begin : z - begin + 1])
+            index = stop + 1
+        out = b"".join(self._opened[n] for n in range(first, last + 1))
+        return out[offset - first * e2e.CHUNK : end - first * e2e.CHUNK]
+
+
 class LanternClient:
     """A client of one Lantern server.
 
@@ -1682,16 +1721,45 @@ class LanternClient:
             self.handshake()
         return self.core.app_backups_open()
 
-    def send_app_backup(self, homebrew: str, sealed: bytes, *, platform: str | None = None) -> AppBackup:
+    def app_backup_parts(self) -> str | None:
+        """How the server asks what an app's backup holds: "optional" (offer it, nothing ticked), "proposed" (it may
+        be ticked, saying the server proposes it), "required" (no backup without it here), or None (offer nothing).
+        Where it asks, say that the server will read the kinds of data and the app's version, and name the kinds
+        (L-9.5-27); ask again before the next backup once it asks more than when the user answered (L-9.5-29)."""
+        if self.core.hello is None:
+            self.handshake()
+        return self.core.app_backup_parts()
+
+    def send_app_backup(
+        self,
+        homebrew: str,
+        sealed: bytes,
+        *,
+        platform: str | None = None,
+        parts: Sequence[str] | None = None,
+        app_version: str | None = None,
+    ) -> AppBackup:
         """Sends an app's own backup, which `sealed = e2e.encrypt(key, content, homebrew=homebrew)` encrypted: this
         never takes the content nor the key. After a cut, send the same `sealed` again, never a new encryption of
         it: the server answers with the one it has (L-9.5-9). Nothing leaves when the server does not take it
         (app_backups_open(); LanternError), when `sealed` is not encrypted (RefusedBackup) or is above
         `limits.app_backup_size` (ValueError). An app asks its user before the first one, naming the server
-        (L-9.5-12), and puts no token and no key in it (L-9.5-13)."""
+        (L-9.5-12), and puts no token and no key in it (L-9.5-13).
+
+        `parts` (ids of kinds of data, never a name, a count or a size) and `app_version` are given only once the
+        user agreed for this server (L-9.5-26, L-9.5-30); they leave only when app_backup_parts() is not None. At
+        "required", nothing is sent without them (LanternError). After a 403, the handshake is read again, the server
+        perhaps asking more now."""
         if self.core.hello is None:
             self.handshake()
-        return self._send(self.core.app_backup_post(homebrew, sealed, platform))
+        call = self.core.app_backup_post(homebrew, sealed, platform, parts, app_version)
+        try:
+            return self._send(call)
+        except ProblemError as e:
+            if e.status == 403 and e.code == "forbidden":
+                with contextlib.suppress(LanternError):
+                    self.handshake()
+            raise
 
     def open_app_backup(self, homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> bytes:
         """What a backup of `homebrew` holds: its key's id compared before anything is downloaded, its bytes checked
@@ -1702,6 +1770,42 @@ class LanternClient:
             self.handshake()
         url = self.core.v1(self.core.app_backup_path(homebrew, backup.backup_id))
         return e2e.decrypt(key, self.fetch(url, sha256=backup.sha256, size=backup.size), homebrew=homebrew)
+
+    def app_backup_reader(self, homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> AppBackupReader:
+        """A backup read in part, to restore one kind of data without the rest (SPEC.md § 9.5): the header and the
+        last chunk are read by ranges and opened, RefusedBackup otherwise; read() then gives any bytes of what it
+        holds, fetching the chunks that hold them."""
+        self.core.check_app_backup(homebrew, backup, key)
+        if self.core.base is None:
+            self.handshake()
+        url = self.core.v1(self.core.app_backup_path(homebrew, backup.backup_id))
+        count = e2e.app_chunk_count(backup.size)
+        start, end = e2e.app_chunk_range(backup.size, count - 1)
+        if count == 1:
+            whole = self._fetch_range(url, 0, end, size=backup.size, sha256=backup.sha256)
+            head, last = whole[: e2e.HEADER], whole[e2e.HEADER :]
+        else:
+            head = self._fetch_range(url, 0, e2e.HEADER - 1, size=backup.size, sha256=backup.sha256)
+            last = self._fetch_range(url, start, end, size=backup.size, sha256=backup.sha256)
+        chunks = e2e.AppBackupChunks(key, head, backup.size, last, homebrew=homebrew)
+        return AppBackupReader(self, url, backup.sha256, chunks)
+
+    def _fetch_range(self, url: str, start: int, end: int, *, size: int, sha256: str) -> bytes:
+        """The bytes `start` to `end` of the server's file at `url`, of `size` bytes, whole in memory."""
+        self._enter(self.core.file_family(url))
+        request = self.core.prepare("GET", self.core.url(url), headers=range_headers(start, end))
+        with self.transport.send(request, timeout=self.timeout) as response:
+            if response.status >= 400:
+                raise self.core.refusal(url, response.status, response.headers, _error_body(response))
+            check_range(response.status, response.headers, start=start, end=end, size=size, sha256=sha256, what=url)
+            out = bytearray()
+            for chunk in response.iter_bytes():
+                out += chunk
+                if len(out) > end - start + 1:
+                    break
+        if len(out) != end - start + 1:
+            raise UnexpectedResponse(f"{url}: {len(out)} bytes for bytes={start}-{end}", 206)
+        return bytes(out)
 
     def delete_app_backup(self, backup: AppBackup) -> None:
         self._send(self.core.app_backups_erase(backup.homebrew, backup.backup_id, backup.platform))

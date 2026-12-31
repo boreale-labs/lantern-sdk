@@ -497,6 +497,7 @@ struct ServerState final : LibraryObserver, std::enable_shared_from_this<ServerS
     AppBackupStore* app_backups = nullptr;
     AppBackupLimits app_backup_limits;
     mutable std::atomic<AppBackupsMode> app_backups_mode { AppBackupsMode::off };
+    mutable std::atomic<AppBackupParts> app_backup_parts { AppBackupParts::none };
     mutable std::mutex app_backups_mutex;
     // The requests for games (§ 11) and their store; this mutex makes the check (an open request for the
     // title already?) and the change it leads to one step.

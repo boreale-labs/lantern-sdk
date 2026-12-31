@@ -2,6 +2,7 @@
 
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Lantern.Server;
 using Xunit;
@@ -452,6 +453,27 @@ public sealed class StoreContractTests
         await using var stream = file!.Open(start, end ?? file.Size);
         using var text = new StreamReader(stream);
         return await text.ReadToEndAsync();
+    }
+
+    // L-9.5-32, L-9.5-36
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AppBackupPartsForgottenLeaveTheBackups(bool inFile)
+    {
+        using var stores = new Stores(inFile);
+        var store = stores.AppBackups;
+        var entry = Backup("b_1");
+        var document = entry.ToJson();
+        document["parts"] = new JsonArray("activity");
+        document["app_version"] = "1.5.0";
+        await store.KeepAsync("lea", AppBackup.FromJson(JsonSerializer.SerializeToElement(document)), "first"u8.ToArray());
+        Assert.Equal(["activity"], Assert.Single(await store.BackupsAsync("lea")).Entry.Parts);
+        await store.ForgetPartsAsync();
+        await store.ForgetPartsAsync();
+        var kept = Assert.Single(await store.BackupsAsync("lea")).Entry;
+        Assert.Equal((null, null), (kept.Parts, kept.AppVersion));
+        Assert.Equal("first", await TextAsync(await store.ArchiveAsync("lea", "b_1")));
     }
 
     // L-9.5-8

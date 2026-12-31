@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+using System.Text.Json;
+
 namespace Lantern.Server;
 
 /// <summary>What a server's owner says of the apps' own backups (SPEC.md § 9.5).</summary>
@@ -62,6 +64,12 @@ public interface IAppBackupStore
 
     /// <summary>Erases every backup of an account (SPEC.md § 5.7).</summary>
     ValueTask ForgetAsync(string user, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Erases the parts and versions kept of every backup, of every account; the backups stay (SPEC.md § 9.5). Nothing kept is
+    /// no error.
+    /// </summary>
+    ValueTask ForgetPartsAsync(CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -76,6 +84,13 @@ public sealed record AppBackupOptions(IAppBackupStore Store)
 
     /// <summary>The limits.</summary>
     public AppBackupLimits Limits { get; init; } = new();
+
+    /// <summary>
+    /// How the server asks what each backup holds (<c>limits.app_backup_parts</c>): none by default, which takes none of it and
+    /// erases what the store kept, when the server is made (L-9.5-36). <see cref="LanternServer.SetAppBackupPartsAsync"/>
+    /// changes it while the server runs.
+    /// </summary>
+    public AppBackupPartsAsked Parts { get; init; } = AppBackupPartsAsked.None;
 }
 
 /// <summary>An <see cref="IAppBackupStore"/> in memory, for tests, demos and small servers.</summary>
@@ -146,5 +161,31 @@ public sealed class MemoryAppBackups : IAppBackupStore
         }
 
         return ValueTask.CompletedTask;
+    }
+
+    /// <inheritdoc />
+    public ValueTask ForgetPartsAsync(CancellationToken cancellationToken = default)
+    {
+        lock (_lock)
+        {
+            foreach (var held in _kept.Values)
+            {
+                for (var i = 0; i < held.Count; i++)
+                {
+                    var (backup, data) = held[i];
+                    held[i] = (backup with { Entry = Untold(backup.Entry) }, data);
+                }
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    private static AppBackup Untold(AppBackup entry)
+    {
+        var document = entry.ToJson();
+        document.Remove("parts");
+        document.Remove("app_version");
+        return AppBackup.FromJson(JsonSerializer.SerializeToElement(document));
     }
 }

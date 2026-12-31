@@ -34,6 +34,68 @@ public sealed partial class LanternServer
         }
     }
 
+    private volatile AppBackupPartsAsked _appBackupParts;
+
+    /// <summary>How the server asks what an app's backup holds (SPEC.md § 9.5): <see cref="SetAppBackupPartsAsync"/> changes it.</summary>
+    public AppBackupPartsAsked AppBackupParts => _appBackupParts;
+
+    /// <summary>
+    /// Changes how the server asks what an app's backup holds, while it runs. At <see cref="AppBackupPartsAsked.None"/> it takes
+    /// none of it, and erases the parts and versions the store kept; the backups stay (L-9.5-36).
+    /// </summary>
+    /// <exception cref="DocumentException">Another value than <see cref="AppBackupPartsAsked.None"/> without <see cref="ServerOptions.AppBackups"/>.</exception>
+    public async Task SetAppBackupPartsAsync(AppBackupPartsAsked asked, CancellationToken cancellationToken = default)
+    {
+        CheckAsked(asked);
+        if (asked != AppBackupPartsAsked.None && _appBackups is null)
+        {
+            throw new DocumentException("app_backups", "the apps' own backups need a store: give app backups");
+        }
+
+        await _appBackupsLock.RunAsync(async () =>
+        {
+            _appBackupParts = asked;
+            if (asked == AppBackupPartsAsked.None && _appBackups is { } apps)
+            {
+                await apps.Store.ForgetPartsAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            return 0;
+        }).ConfigureAwait(false);
+    }
+
+    private static void CheckAsked(AppBackupPartsAsked asked)
+    {
+        if (!Enum.IsDefined(asked))
+        {
+            throw new DocumentException("app_backups.parts", "none, optional, proposed or required");
+        }
+    }
+
+    private static string? AskedWord(AppBackupPartsAsked asked) => asked switch
+    {
+        AppBackupPartsAsked.Optional => "optional",
+        AppBackupPartsAsked.Proposed => "proposed",
+        AppBackupPartsAsked.Required => "required",
+        _ => null,
+    };
+
+    /// <summary><c>Lantern-App-Backup-Parts</c> and <c>Lantern-App-Version</c>, both or neither; 400 otherwise (L-9.5-37).</summary>
+    private static (IReadOnlyList<string> Parts, string Version)? Told(ServerRequest request)
+    {
+        string? given = request.Headers["Lantern-App-Backup-Parts"], version = request.Headers["Lantern-App-Version"];
+        if (given is null && version is null)
+        {
+            return null;
+        }
+
+        string[] parts = given is null ? [] : [.. given.Split(',').Select(p => p.Trim(' ', '\t'))];
+        return version is not null && LanternClient.AreAppBackupParts(parts, version)
+            ? (parts, version)
+            : throw ServerProblemException.BadRequest(
+                "Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with Lantern-App-Version, 1 to 64 printable characters (SPEC.md § 9.5).");
+    }
+
     private AppBackupOptions AppBackupsOf() => _appBackups ?? throw NotOffered;
 
     private static void CheckHomebrew(string homebrew)
@@ -110,6 +172,18 @@ public sealed partial class LanternServer
                 $"An app's backup is encrypted on the device: Lantern-Save-Encryption is {Documents.E2eAppScheme}; key_id=<16 hex digits> (SPEC.md § 9.5)."));
         }
 
+        (IReadOnlyList<string> Parts, string Version)? told = null;
+        var asked = AppBackupParts;
+        if (asked != AppBackupPartsAsked.None) // otherwise ignored (L-9.5-35)
+        {
+            told = Told(request);
+            if (told is null && asked == AppBackupPartsAsked.Required) // L-9.5-33
+            {
+                throw new ServerProblemException(
+                    403, "forbidden", "This server keeps a backup of an app only when it is told what kinds of data it holds: allow it in the app, or update the app.");
+            }
+        }
+
         var data = request.Body;
         if (data.Length > limits.Size)
         {
@@ -150,6 +224,8 @@ public sealed partial class LanternServer
                     413, "too_large", Text.Format($"An account keeps {limits.Total} bytes of apps' backups here: erase some."));
             }
 
+            // Read under the lock: a server set to ask no more since keeps nothing of it
+            var kept = AppBackupParts == AppBackupPartsAsked.None ? null : told;
             var made = new AppBackup
             {
                 Platform = platform,
@@ -161,6 +237,8 @@ public sealed partial class LanternServer
                 Device = string.IsNullOrEmpty(caller.Device) ? deviceId : caller.Device,
                 DeviceId = deviceId,
                 Encryption = new AppEncryption { Scheme = Documents.E2eAppScheme, KeyId = keyId },
+                Parts = kept?.Parts,
+                AppVersion = kept?.Version,
             };
             await apps.Store.KeepAsync(user, made, data, ct).ConfigureAwait(false);
             if (going.Count > 0)

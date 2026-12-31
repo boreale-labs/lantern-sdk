@@ -213,6 +213,45 @@ def _answer(choice: PeerChoice) -> PeerChooser:
     return lambda _question: choice
 
 
+class AsyncAppBackupReader:
+    """What app_backup_reader() gives: random access to what a backup holds, fetched and opened chunk by chunk.
+    Restore a part only once its digest, read from inside the backup, matches what was read (L-9.5-25)."""
+
+    def __init__(self, client: AsyncLanternClient, url: str, sha256: str, chunks: e2e.AppBackupChunks) -> None:
+        self._client, self._url, self._sha256, self._chunks = client, url, sha256, chunks
+        self._opened = {chunks.count - 1: chunks.last}
+        #: The bytes the backup holds.
+        self.size = chunks.content_size
+
+    async def read(self, offset: int, length: int) -> bytes:
+        """`length` bytes from `offset` of what the backup holds, fewer at its end; RefusedBackup when a chunk does
+        not open, and nothing of the backup is then restored."""
+        if offset < 0 or length < 0:
+            raise ValueError("a negative offset or length")
+        self._chunks.check_still_opens()
+        end = min(self.size, offset + length)
+        if offset >= end:
+            return b""
+        first, last = offset // e2e.CHUNK, (end - 1) // e2e.CHUNK
+        index = first
+        while index <= last:
+            if index in self._opened:
+                index += 1
+                continue
+            stop = index
+            while stop + 1 <= last and stop + 1 not in self._opened:
+                stop += 1
+            size = self._chunks.size
+            begin, finish = e2e.app_chunk_range(size, index)[0], e2e.app_chunk_range(size, stop)[1]
+            sealed = await self._client._fetch_range(self._url, begin, finish, size=size, sha256=self._sha256)
+            for n in range(index, stop + 1):
+                a, z = e2e.app_chunk_range(size, n)
+                self._opened[n] = self._chunks.chunk(n, sealed[a - begin : z - begin + 1])
+            index = stop + 1
+        out = b"".join(self._opened[n] for n in range(first, last + 1))
+        return out[offset - first * e2e.CHUNK : end - first * e2e.CHUNK]
+
+
 class AsyncLanternClient:
     """LanternClient's calls, async. `transport` defaults to
     lantern.client.httpx_transport.AsyncHttpxTransport (the `httpx` extra).
@@ -1095,11 +1134,35 @@ class AsyncLanternClient:
             await self.handshake()
         return self.core.app_backups_open()
 
-    async def send_app_backup(self, homebrew: str, sealed: bytes, *, platform: str | None = None) -> AppBackup:
+    async def app_backup_parts(self) -> str | None:
+        """How the server asks what an app's backup holds: "optional" (offer it, nothing ticked), "proposed" (it may
+        be ticked, saying the server proposes it), "required" (no backup without it here), or None (offer nothing).
+        Where it asks, say that the server will read the kinds of data and the app's version, and name the kinds
+        (L-9.5-27); ask again before the next backup once it asks more than when the user answered (L-9.5-29)."""
+        if self.core.hello is None:
+            await self.handshake()
+        return self.core.app_backup_parts()
+
+    async def send_app_backup(
+        self,
+        homebrew: str,
+        sealed: bytes,
+        *,
+        platform: str | None = None,
+        parts: Sequence[str] | None = None,
+        app_version: str | None = None,
+    ) -> AppBackup:
         """LanternClient.send_app_backup(), awaited."""
         if self.core.hello is None:
             await self.handshake()
-        return await self._send(self.core.app_backup_post(homebrew, sealed, platform))
+        call = self.core.app_backup_post(homebrew, sealed, platform, parts, app_version)
+        try:
+            return await self._send(call)
+        except ProblemError as e:
+            if e.status == 403 and e.code == "forbidden":
+                with contextlib.suppress(LanternError):
+                    await self.handshake()
+            raise
 
     async def open_app_backup(self, homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> bytes:
         """LanternClient.open_app_backup(), awaited; decrypted in a worker thread."""
@@ -1109,6 +1172,42 @@ class AsyncLanternClient:
         url = self.core.v1(self.core.app_backup_path(homebrew, backup.backup_id))
         sealed = await self.fetch(url, sha256=backup.sha256, size=backup.size)
         return await asyncio.to_thread(e2e.decrypt, key, sealed, homebrew=homebrew)
+
+    async def app_backup_reader(self, homebrew: str, backup: AppBackup, key: e2e.SaveKey) -> AsyncAppBackupReader:
+        """A backup read in part, to restore one kind of data without the rest (SPEC.md § 9.5): the header and the
+        last chunk are read by ranges and opened, RefusedBackup otherwise; read() then gives any bytes of what it
+        holds, fetching the chunks that hold them."""
+        self.core.check_app_backup(homebrew, backup, key)
+        if self.core.base is None:
+            await self.handshake()
+        url = self.core.v1(self.core.app_backup_path(homebrew, backup.backup_id))
+        count = e2e.app_chunk_count(backup.size)
+        start, end = e2e.app_chunk_range(backup.size, count - 1)
+        if count == 1:
+            whole = await self._fetch_range(url, 0, end, size=backup.size, sha256=backup.sha256)
+            head, last = whole[: e2e.HEADER], whole[e2e.HEADER :]
+        else:
+            head = await self._fetch_range(url, 0, e2e.HEADER - 1, size=backup.size, sha256=backup.sha256)
+            last = await self._fetch_range(url, start, end, size=backup.size, sha256=backup.sha256)
+        chunks = e2e.AppBackupChunks(key, head, backup.size, last, homebrew=homebrew)
+        return AsyncAppBackupReader(self, url, backup.sha256, chunks)
+
+    async def _fetch_range(self, url: str, start: int, end: int, *, size: int, sha256: str) -> bytes:
+        """The bytes `start` to `end` of the server's file at `url`, of `size` bytes, whole in memory."""
+        await self._enter(self.core.file_family(url))
+        request = self.core.prepare("GET", self.core.url(url), headers=range_headers(start, end))
+        async with await self.transport.send(request, timeout=self.timeout) as response:
+            if response.status >= 400:
+                raise self.core.refusal(url, response.status, response.headers, await _error_body(response))
+            check_range(response.status, response.headers, start=start, end=end, size=size, sha256=sha256, what=url)
+            out = bytearray()
+            async for chunk in response.iter_bytes():
+                out += chunk
+                if len(out) > end - start + 1:
+                    break
+        if len(out) != end - start + 1:
+            raise UnexpectedResponse(f"{url}: {len(out)} bytes for bytes={start}-{end}", 206)
+        return bytes(out)
 
     async def delete_app_backup(self, backup: AppBackup) -> None:
         await self._send(self.core.app_backups_erase(backup.homebrew, backup.backup_id, backup.platform))

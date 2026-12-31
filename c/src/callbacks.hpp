@@ -601,6 +601,14 @@ struct lantern_app_backup_store
     void* object;
     void (*destroy)(void* object) noexcept;
     lantern_durable_state state;
+    // Whether it can erase the parts and versions it keeps
+    bool forgets_parts;
+};
+
+// A backup read in part.
+struct lantern_app_backup_reader
+{
+    lantern::AppBackupReader reader;
 };
 
 // A store of the telemetry, as the activity store above.
@@ -642,13 +650,16 @@ struct lantern_server
     lantern::Server server;
     // Whether the store of the messages can erase the images it keeps
     bool images;
+    // Whether the store of the apps' backups can erase the parts it keeps
+    bool forgets_parts;
 
     lantern_server(lantern_c::Resource* memory, std::shared_ptr<Told> observer, lantern::Server&& made,
-        bool keeps_images)
+        bool keeps_images, bool can_forget_parts)
         : resource(memory)
         , told(std::move(observer))
         , server(std::move(made))
         , images(keeps_images)
+        , forgets_parts(can_forget_parts)
     {
     }
 };

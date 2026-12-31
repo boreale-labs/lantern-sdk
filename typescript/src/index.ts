@@ -36,6 +36,7 @@ export {
   VERSION,
   whatFits,
 } from "./client/client.ts";
+export { AppBackupReader } from "./client/client_app_backups.ts";
 export type { WithoutServerOptions } from "./client/client_offline.ts";
 export { type DeltaFile, type DeltaReport, deltaDownload } from "./client/delta.ts";
 export {
@@ -138,4 +139,5 @@ export {
   requiresOfName,
   type VariantApp,
 } from "./variants.ts";
+export type { AppBackupParts } from "./vocabulary.ts";
 export * as vocabulary from "./vocabulary.ts";

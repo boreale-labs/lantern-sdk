@@ -5,7 +5,10 @@ package client_test
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -206,5 +209,169 @@ func TestAppBackupSaysNothingElse(t *testing.T) {
 		if strings.Contains(sent, key.Phrase()) || strings.Contains(sent, strings.ReplaceAll(key.Phrase(), "-", "")) {
 			t.Error("the recovery phrase was sent")
 		}
+	}
+}
+
+// L-9.5-26, L-9.5-28, L-9.5-30, L-9.5-31: what a backup holds leaves only when asked for and agreed.
+func TestAppBackupPartsLeaveOnlyWhenAsked(t *testing.T) {
+	ctx, key := context.Background(), newKey(t)
+	sealed := sealedFor(t, key, aFrostline, []byte("play history"))
+	said := client.AppBackupTold{Parts: []string{"activity", "settings"}, Version: "1.5.0"}
+	for asked, told := range map[string]bool{"": false, "a_new_value": false, "optional": true, "proposed": true, "required": true} {
+		limits := map[string]any{"app_backup_size": 1 << 20, "app_backups_kept": 2}
+		if asked != "" {
+			limits["app_backup_parts"] = asked
+		}
+		d, c := backupServer(t, "switch", 1, limits)
+		if got, err := c.AppBackupParts(ctx); err != nil || (got != "") != told || (told && got != asked) {
+			t.Errorf("%q: asked %q, %v", asked, got, err)
+		}
+		if _, err := c.SendAppBackup(ctx, aFrostline, "", sealed, said); err == nil {
+			t.Errorf("%q: sent to a server that answers 404", asked)
+		}
+		posts := 0
+		for _, r := range d.requests() {
+			if r.Method != http.MethodPost {
+				continue
+			}
+			posts++
+			parts, version := r.Header.Get("Lantern-App-Backup-Parts"), r.Header.Get("Lantern-App-Version")
+			if (told && (parts != "activity, settings" || version != "1.5.0")) || (!told && parts+version != "") {
+				t.Errorf("%q: sent with %q %q", asked, parts, version)
+			}
+		}
+		if posts != 1 {
+			t.Errorf("%q: %d sent", asked, posts)
+		}
+	}
+	d, c := backupServer(t, "switch", 1, map[string]any{"app_backup_parts": "required"})
+	if _, err := c.SendAppBackup(ctx, aFrostline, "", sealed); err == nil || !strings.Contains(err.Error(), "unless told") {
+		t.Errorf("sent without: %v", err)
+	}
+	for what, bad := range map[string]client.AppBackupTold{
+		"no version":     {Parts: []string{"activity"}},
+		"no parts":       {Version: "1"},
+		"empty":          {Parts: []string{}, Version: "1"},
+		"a name's form":  {Parts: []string{"Name"}, Version: "1"},
+		"twice":          {Parts: []string{"a", "a"}, Version: "1"},
+		"a long version": {Parts: []string{"a"}, Version: strings.Repeat("1", 65)},
+	} {
+		if _, err := c.SendAppBackup(ctx, aFrostline, "", sealed, bad); err == nil || !strings.Contains(err.Error(), "parts are") {
+			t.Errorf("%s: %v", what, err)
+		}
+	}
+	if left := calls(d); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+}
+
+// L-9.5-33: after a 403, the handshake is read again, the server perhaps asking more now.
+func TestAppBackupRefusedReadsTheHandshakeAgain(t *testing.T) {
+	ctx, key := context.Background(), newKey(t)
+	d, c := backupServer(t, "switch", 1, map[string]any{"app_backup_size": 1 << 20})
+	_, later := backupServer(t, "switch", 1, map[string]any{"app_backup_parts": "required"})
+	if _, err := later.AppBackupParts(ctx); err != nil {
+		t.Fatal(err)
+	}
+	inner, hellos := d.handler, 0
+	d.handler = func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"schema":1,"type":"https://lantern.boreale.dev/problems/forbidden","title":"Forbidden","status":403,"code":"forbidden"}`))
+			return
+		}
+		hellos++
+		inner(w, r)
+	}
+	var problem *lantern.ProblemError
+	_, err := c.SendAppBackup(ctx, aFrostline, "", sealedFor(t, key, aFrostline, []byte("a history")))
+	if !errors.As(err, &problem) || problem.Status != 403 || hellos != 2 {
+		t.Errorf("%d handshakes, %v", hellos, err)
+	}
+}
+
+// L-9.5-24: a part is read by ranges, each checked, what was opened never asked again.
+func TestAppBackupReadByRanges(t *testing.T) {
+	ctx, key := context.Background(), newKey(t)
+	content := make([]byte, 3*lantern.SaveChunk+100)
+	for i := range content {
+		content[i] = byte(i % 251)
+	}
+	sealed := sealedFor(t, key, aFrostline, content)
+	id, _ := key.KeyID()
+	entry := lantern.AppBackup{Platform: "switch", Homebrew: aFrostline, BackupID: "b_1", Created: "2026-12-22T09:00:00Z",
+		Size: int64(len(sealed)), SHA256: lantern.SHA256Hex(sealed), Device: "Living room Switch", DeviceID: "d_1",
+		Encryption: lantern.AppEncryption{Scheme: lantern.AppScheme, KeyID: id}}
+	d, c := backupServer(t, "switch", 1, nil)
+	inner, wrong := d.handler, ""
+	var ranges []string
+	d.handler = func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/.well-known/lantern" {
+			inner(w, r)
+			return
+		}
+		ranges = append(ranges, r.Header.Get("Range"))
+		var start, end int
+		if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil {
+			t.Errorf("no range: %v", err)
+			return
+		}
+		status, body := 206, sealed[start:end+1]
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(sealed)))
+		switch wrong {
+		case "the whole file":
+			status, body = 200, sealed
+		case "another range":
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", end-start, len(sealed)))
+		case "too short":
+			body = body[1:]
+		case "another digest":
+			w.Header().Set("Repr-Digest", "sha-256=:"+base64.StdEncoding.EncodeToString(make([]byte, 32))+":")
+		}
+		w.WriteHeader(status)
+		_, _ = w.Write(body)
+	}
+	reader, err := c.AppBackupReader(ctx, key, aFrostline, &entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reader.Size() != int64(len(content)) || len(ranges) != 2 {
+		t.Fatalf("%d bytes, %v", reader.Size(), ranges)
+	}
+	read := func(offset, length int64, asked int) {
+		t.Helper()
+		got, err := reader.ReadRange(ctx, offset, length)
+		want := content[min(offset, int64(len(content))):]
+		want = want[:min(length, int64(len(want)))]
+		if err != nil || !bytes.Equal(got, want) || len(ranges) != asked {
+			t.Errorf("%d+%d: %d bytes, %v, asked %v", offset, length, len(got), err, ranges)
+		}
+	}
+	read(0, 10, 3)
+	read(lantern.SaveChunk-5, 10, 4) // chunk 0 was opened
+	read(int64(len(content))-7, 50, 4)
+	read(int64(len(content)), 4, 4)
+	read(0, 0, 4)
+	read(0, math.MaxInt64, 5) // chunk 2 alone is left
+	if _, err := reader.ReadRange(ctx, -1, 1); err == nil {
+		t.Error("a negative offset")
+	}
+	for _, how := range []string{"the whole file", "another range", "too short", "another digest"} {
+		wrong = how
+		if _, err := c.AppBackupReader(ctx, key, aFrostline, &entry); !errors.Is(err, lantern.ErrUnexpectedResponse) && !errors.Is(err, lantern.ErrChunkRefused) {
+			t.Errorf("%s: %v", how, err)
+		}
+	}
+	wrong = ""
+	before := len(ranges)
+	if _, err := c.AppBackupReader(ctx, newKey(t), aFrostline, &entry); !errors.Is(err, lantern.ErrDecryption) || len(ranges) != before {
+		t.Errorf("another key's: %v", err)
+	}
+	// a backup cut short is refused like a whole one
+	cut := entry
+	cut.Size -= 50
+	if _, err := c.AppBackupReader(ctx, key, aFrostline, &cut); err == nil {
+		t.Error("a backup cut short opens")
 	}
 }

@@ -7,6 +7,61 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+/// How a server asks what an app's backup holds
+/// (`limits.app_backup_parts`, SPEC.md § 9.5). They are ordered: once a server
+/// asks more than when the user answered, ask again (L-9.5-29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AppBackupPartsAsk {
+    /// Offer it, with nothing ticked.
+    Optional,
+    /// It may be shown ticked, saying that the server proposes it.
+    Proposed,
+    /// Without it, no backup on this server.
+    Required,
+}
+
+impl AppBackupPartsAsk {
+    /// Its value in the handshake.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Optional => "optional",
+            Self::Proposed => "proposed",
+            Self::Required => "required",
+        }
+    }
+
+    /// The one a handshake names; `None` for another value, which reads as absent.
+    #[must_use]
+    pub fn named(value: &str) -> Option<Self> {
+        [Self::Optional, Self::Proposed, Self::Required]
+            .into_iter()
+            .find(|asked| asked.as_str() == value)
+    }
+}
+
+/// Whether `ids` and `version` are of the form of `Lantern-App-Backup-Parts`
+/// and `Lantern-App-Version` (SPEC.md § 9.5): 1 to 32 ids, each once, and 1 to
+/// 64 bytes of printable ASCII.
+pub(crate) fn are_app_backup_parts(ids: &[&str], version: &str) -> bool {
+    let id = |id: &str| {
+        id.len() <= 32
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    (1..=32).contains(&ids.len())
+        && ids
+            .iter()
+            .enumerate()
+            .all(|(n, one)| id(one) && !ids.iter().take(n).any(|other| other == one))
+        && (1..=64).contains(&version.len())
+        && version.bytes().all(|b| (b' '..=b'~').contains(&b))
+        && !version.starts_with(' ')
+        && !version.ends_with(' ')
+}
+
 /// A homebrew's kinds (SPEC.md § 8.1).
 pub const KINDS: &[&str] = &[
     "app",

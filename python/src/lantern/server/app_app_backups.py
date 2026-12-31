@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 
 from lantern import e2e
@@ -25,8 +26,30 @@ from lantern.server.http import (
 from lantern.server.library import Account
 from lantern.vocabulary import HOMEBREW_ID
 
+APP_PART_ID = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+APP_VERSION = re.compile(r"[!-~](?:[ -~]{0,62}[!-~])?\Z")
 #: The least an app's backup may be: a header, and the tag of an empty chunk.
 LEAST = e2e.HEADER + e2e.TAG
+
+
+def _told(request: ServerRequest) -> tuple[list[str] | None, str | None]:
+    """`Lantern-App-Backup-Parts` and `Lantern-App-Version`, both or neither; 400 otherwise (L-9.5-37)."""
+    parts, version = request.header("Lantern-App-Backup-Parts"), request.header("Lantern-App-Version")
+    if parts is None and version is None:
+        return None, None
+    ids = [p.strip(" \t") for p in (parts or "").split(",")]
+    if (
+        version is None
+        or not APP_VERSION.match(version)
+        or not 1 <= len(ids) <= 32
+        or len(set(ids)) != len(ids)
+        or not all(APP_PART_ID.match(p) for p in ids)
+    ):
+        raise bad_request(
+            "Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with Lantern-App-Version, "
+            "1 to 64 printable characters (SPEC.md § 9.5)."
+        )
+    return ids, version
 
 
 def _homebrew(homebrew: str) -> str:
@@ -84,6 +107,16 @@ class AppBackupRoutes(AppBase):
                 f"An app's backup is encrypted on the device: Lantern-Save-Encryption is {e2e.APP_SCHEME}; "
                 "key_id=<16 hex digits> (SPEC.md § 9.5)."
             )
+        parts, version = None, None
+        if self.app_backup_parts is not None:  # otherwise ignored (L-9.5-35)
+            parts, version = _told(request)
+            if parts is None and self.app_backup_parts == "required":  # L-9.5-33
+                raise ProblemError(
+                    403,
+                    "forbidden",
+                    "This server keeps a backup of an app only when it is told what kinds of data it holds: "
+                    "allow it in the app, or update the app.",
+                )
         data, limits = request.body, self.app_backup_limits
         if len(data) > limits.size:
             raise ProblemError(413, "too_large", f"An app's backup is {limits.size} bytes at most here.")
@@ -120,6 +153,8 @@ class AppBackupRoutes(AppBase):
                 device=account.device_name or account.device,
                 device_id=account.device,
                 encryption=AppEncryption(scheme=e2e.APP_SCHEME, key_id=key_id),
+                parts=parts,
+                app_version=version,
             )
             store.keep(owner, entry, data)
             if going:

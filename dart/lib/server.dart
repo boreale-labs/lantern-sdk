@@ -11,6 +11,7 @@
 /// (a `shelf` handler).
 library;
 
+export 'src/documents.dart' show AppBackupParts;
 export 'src/release.dart' show lanternVersion;
 export 'src/server/about.dart' show ServerAbout;
 export 'src/server/activity.dart';

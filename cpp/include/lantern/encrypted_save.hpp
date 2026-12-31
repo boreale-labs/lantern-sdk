@@ -270,6 +270,88 @@ class DecryptingSink final : public DownloadSink
     bool finished_ = false;
 };
 
+// An app's backup opened in part (§ 9.5). Each chunk opens alone: of a backup of `size` bytes (its entry's),
+// how many there are, and where chunk `index` (from 0) lies, as a Range asks for it. Category::refused for a
+// size no backup has, usage for a chunk it has not.
+[[nodiscard]] Result<std::uint64_t> app_backup_chunk_count(std::uint64_t size) noexcept;
+[[nodiscard]] Result<ByteRange> app_backup_chunk_range(std::uint64_t size, std::uint64_t index) noexcept;
+
+// What opens those chunks: made of the backup's header, its entry's `size` and its last chunk, which must
+// open as the one marked last, so that a backup cut short, or longer than it was, is refused like a whole one
+// (L-9.5-24). Once a chunk did not open, nothing more is given: restore nothing of the backup. A part is
+// restored only once it is known to be whole, by a digest read from inside the backup (L-9.5-25): that is the
+// app's format.
+class AppBackupChunks
+{
+  public:
+    // `header`: the backup's first 88 bytes (more is ignored); `last`: its last chunk, sealed.
+    [[nodiscard]] static Result<AppBackupChunks> open(const SaveKey& key, std::span<const std::byte> header,
+        std::uint64_t size, std::span<const std::byte> last, std::string_view homebrew,
+        Allocator allocator = {});
+
+    AppBackupChunks(const AppBackupChunks&)            = delete;
+    AppBackupChunks& operator=(const AppBackupChunks&) = delete;
+    AppBackupChunks(AppBackupChunks&&)                 = default;
+    AppBackupChunks& operator=(AppBackupChunks&&)      = delete;
+    ~AppBackupChunks();
+
+    [[nodiscard]] std::uint64_t size() const noexcept { return size_; }
+    [[nodiscard]] std::uint64_t chunk_count() const noexcept { return count_; }
+    // The bytes the backup holds, decrypted.
+    [[nodiscard]] std::uint64_t content_size() const noexcept
+    {
+        return size_ - save_header_size - count_ * save_tag_size;
+    }
+    // The last chunk, opened.
+    [[nodiscard]] std::span<const std::byte> last() const noexcept { return last_; }
+    [[nodiscard]] bool refused() const noexcept { return refused_; }
+    // Chunk `index` into `plain`, which holds what it opens to (save_chunk_size bytes hold any); how many
+    // bytes that is. Category::integrity when it is not of its size or does not open, and from then on.
+    [[nodiscard]] Result<std::size_t> open_chunk(
+        std::uint64_t index, std::span<const std::byte> sealed, std::span<std::byte> plain) noexcept;
+
+  private:
+    AppBackupChunks(SaveCipher cipher, std::uint64_t size, std::uint64_t count, const Allocator& allocator);
+
+    SaveCipher cipher_;
+    std::uint64_t size_;
+    std::uint64_t count_;
+    Vector<std::byte> last_;
+    bool refused_ = false;
+};
+
+// What Client::app_backup_reader() gives: random access to what a backup holds, fetched and opened chunk by
+// chunk. Only the chunks a read needs are fetched, contiguous ones in one Range request, each opened as it
+// comes; those opened are kept, from the client's allocator, until the reader goes. Restore a part only once
+// its digest, read from inside the backup, matches what was read (L-9.5-25).
+class AppBackupReader
+{
+  public:
+    AppBackupReader(const AppBackupReader&)            = delete;
+    AppBackupReader& operator=(const AppBackupReader&) = delete;
+    AppBackupReader(AppBackupReader&&)                 = default;
+    AppBackupReader& operator=(AppBackupReader&&)      = delete;
+    ~AppBackupReader();
+
+    // The bytes the backup holds.
+    [[nodiscard]] std::uint64_t size() const noexcept { return chunks_.content_size(); }
+    // What the backup holds from `offset` on, into `out`; how many bytes, fewer than out.size() at the end
+    // alone. On an error `out` is left as it was; once a chunk did not open (Category::integrity) every read
+    // fails, and nothing of the backup is to be restored.
+    [[nodiscard]] Result<std::size_t> read(std::uint64_t offset, std::span<std::byte> out);
+
+  private:
+    friend class Client;
+    AppBackupReader(Client& client, String url, const Digest& sha256, AppBackupChunks chunks);
+    [[nodiscard]] bool opened(std::uint64_t index) const noexcept;
+
+    Client* client_;
+    String url_;
+    Digest sha256_;
+    AppBackupChunks chunks_;
+    Vector<Vector<std::byte>> opened_; // by index; empty until opened (the last one is chunks_.last())
+};
+
 // The primitives, for the test vectors (vectors/encrypted-saves.json):
 // HChaCha20, and XChaCha20-Poly1305 as draft-irtf-cfrg-xchacha-03 builds it
 // (`sealed` is the ciphertext, then the 16-byte tag).

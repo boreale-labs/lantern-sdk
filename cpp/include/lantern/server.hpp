@@ -137,6 +137,7 @@
 
 #include <lantern/accounts.hpp>
 #include <lantern/activity.hpp>
+#include <lantern/app_backup_parts.hpp>
 #include <lantern/chunks.hpp>
 #include <lantern/device_key.hpp>
 #include <lantern/error.hpp>
@@ -1213,6 +1214,9 @@ struct ServerOptions
     // an account deleted takes its backups along. It must outlive the server.
     AppBackupStore* app_backups     = nullptr;
     AppBackupsMode app_backups_mode = AppBackupsMode::off;
+    // How it asks what a backup holds (`limits.app_backup_parts`); `none` takes none of it, and erases what
+    // the store kept when the server is made. Anything else needs `app_backups`.
+    AppBackupParts app_backup_parts = AppBackupParts::none;
     AppBackupLimits app_backup_limits;
 
     // The telemetry of the accounts' consoles, once their user agreed to it (§ 5.10), for the scope
@@ -1390,6 +1394,11 @@ class Server
     // Category::usage for a mode other than `off` without `app_backups`.
     [[nodiscard]] AppBackupsMode app_backups_mode() const noexcept;
     [[nodiscard]] Result<void> set_app_backups_mode(AppBackupsMode mode) const;
+    // How the server asks what an app's backup holds, from the next request on. At `none` what the store kept
+    // of it is erased (L-9.5-36): an error says that it could not be, and calling again tries again.
+    // Category::usage for anything else without a store.
+    [[nodiscard]] AppBackupParts app_backup_parts() const noexcept;
+    [[nodiscard]] Result<void> set_app_backup_parts(AppBackupParts asked) const;
 
     // What the server's owner says of telemetry (§ 5.10), from the next request on: what is no longer offered
     // is erased at once (L-5.10-42). Category::usage for settings a server does not take, or without a store.

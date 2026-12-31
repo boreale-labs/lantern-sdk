@@ -70,7 +70,7 @@ use crate::telemetry::RANKINGS;
 use crate::transfers::PACE_HEADER;
 use crate::transport::Headers;
 use crate::variants::{FORMAT_WORD, REQUIRES_TOKEN, WORDS_MAX};
-use crate::vocabulary::{CORE_ID, FAMILIES, WORD, is_platform};
+use crate::vocabulary::{AppBackupPartsAsk, CORE_ID, FAMILIES, WORD, is_platform};
 
 mod about;
 mod account;
@@ -402,6 +402,10 @@ pub struct Options {
     /// until they turn them on (L-9.5-1). [`Server::set_app_backups_mode`] changes it while
     /// the server runs.
     pub app_backups_mode: AppBackupsMode,
+    /// How the server asks what each app's backup holds (`limits.app_backup_parts`,
+    /// SPEC.md § 9.5); `None`, the default, takes none of it, and erases at start what
+    /// the store kept. [`Server::set_app_backup_parts`] changes it while the server runs.
+    pub app_backup_parts: Option<AppBackupPartsAsk>,
     /// The limits of the apps' own backups.
     pub app_backup_limits: AppBackupLimits,
     /// Where the requests for games are kept (SPEC.md § 11); `None`, the
@@ -507,6 +511,7 @@ impl Options {
             saves: None,
             app_backups: None,
             app_backups_mode: AppBackupsMode::Off,
+            app_backup_parts: None,
             app_backup_limits: AppBackupLimits::default(),
             requests: None,
             events: None,
@@ -715,9 +720,16 @@ impl Server {
         let app_backups = app_backups::Kept::new(
             options.app_backups,
             options.app_backups_mode,
+            options.app_backup_parts,
             options.app_backup_limits,
         )
         .map_err(|(field, expected)| Error::field(expected, field))?;
+        if let Some(backups) = &app_backups {
+            // A server that starts without it erases what an earlier one kept (L-9.5-36).
+            backups
+                .ask_parts(options.app_backup_parts)
+                .map_err(|error| Error::Io(error.to_string()))?;
+        }
         if let Some(events) = &options.events
             && let Err((field, expected)) = events.valid()
         {
@@ -1282,6 +1294,9 @@ impl Server {
                 rankings_accounts,
                 app_backup_size: backups.map(|b| count(b.limits.size)),
                 app_backups_kept: backups.map(|b| count(b.limits.kept)),
+                app_backup_parts: backups
+                    .and_then(app_backups::Kept::parts)
+                    .map(|asked| asked.as_str().to_owned()),
                 app_backups_new: backups
                     .filter(|b| b.mode() == AppBackupsMode::Closed)
                     .map(|_| false),

@@ -2,7 +2,7 @@ import { SCHEMA } from "../base.ts";
 import * as e2e from "../e2e.ts";
 import type { AppBackup } from "../generated/models.ts";
 import { sha256Hex } from "../sha256.ts";
-import { HOMEBREW_ID } from "../vocabulary.ts";
+import { HOMEBREW_ID, isAppBackupTold } from "../vocabulary.ts";
 import { utc } from "./accounts.ts";
 import { type AppBackupStore, newAppBackupId, type StoredAppBackup } from "./app_backups.ts";
 import { AppBase } from "./app_base.ts";
@@ -29,6 +29,19 @@ function homebrewId(homebrew: string | undefined): string {
   return homebrew;
 }
 
+/** `Lantern-App-Backup-Parts` and `Lantern-App-Version`, both or neither; 400 otherwise (L-9.5-37). */
+function toldBy(request: ServerRequest): { parts: string[]; app_version: string } | undefined {
+  const said = request.header("Lantern-App-Backup-Parts");
+  const version = request.header("Lantern-App-Version");
+  if (said === undefined && version === undefined) return undefined;
+  const parts = (said ?? "").split(",").map((p) => p.replace(/^[ \t]+|[ \t]+$/g, ""));
+  if (said === undefined || version === undefined || !isAppBackupTold(parts, version))
+    throw badRequest(
+      "Lantern-App-Backup-Parts is 1 to 32 ids, each once, and goes with Lantern-App-Version, 1 to 64 printable characters (SPEC.md § 9.5).",
+    );
+  return { parts, app_version: version };
+}
+
 /** The routes of the apps' own backups (SPEC.md § 9.5): the caller's account's, and nobody else's (L-9.5-4). */
 export abstract class AppAppBackups extends AppSaves {
   private get appBackups(): AppBackupStore {
@@ -52,7 +65,9 @@ export abstract class AppAppBackups extends AppSaves {
     const platform = platformOf(request);
     const asked = request.query.get("homebrew") ?? undefined;
     const homebrew = asked !== undefined ? homebrewId(asked) : undefined;
-    const page = this.cursors.page(await this.appBackupsOf(account, homebrew, platform), (b) => [-b.seq], {
+    // In turn with the changes: what is being erased is not listed.
+    const mine = await this.changingAppBackups(() => this.appBackupsOf(account, homebrew, platform));
+    const page = this.cursors.page(mine, (b) => [-b.seq], {
       size: this.size(request),
       cursor: request.query.get("cursor"),
       scope: this.cursors.scope("app-backups", AppBase.owner(account), homebrew, platform),
@@ -76,6 +91,7 @@ export abstract class AppAppBackups extends AppSaves {
       throw badRequest(
         `An app's backup is encrypted on the device: Lantern-Save-Encryption is ${e2e.APP_SCHEME}; key_id=<16 hex digits> (SPEC.md § 9.5).`,
       );
+    this.appBackupTold(request); // refused before anything is read further
     const data = request.body;
     const limits = this.appBackupLimits;
     if (data.length > limits.size)
@@ -88,6 +104,7 @@ export abstract class AppAppBackups extends AppSaves {
     const deviceId = account.device as string;
     return this.changingAppBackups(async () => {
       this.checkAppBackupsOpen(); // it may have changed while others were kept
+      const told = this.appBackupTold(request); // as may what is asked
       const every = (await this.appBackups.backups(owner)).map((b) => b.entry);
       const same = every.filter((e) => e.homebrew === homebrew && e.platform === platform && e.device_id === deviceId);
       const again = same.find((e) => e.sha256 === sha256);
@@ -111,11 +128,26 @@ export abstract class AppAppBackups extends AppSaves {
         device: account.deviceName || deviceId,
         device_id: deviceId,
         encryption: { scheme: e2e.APP_SCHEME, key_id },
+        ...told,
       };
       await this.appBackups.keep(owner, entry, data);
       if (going.size > 0) await this.appBackups.drop(owner, going);
       return jsonResponse(request, { schema: SCHEMA, ...entry }, 201);
     });
+  }
+
+  /** What the request says the backup holds, as far as the server asks; 400 or 403 as it must. */
+  private appBackupTold(request: ServerRequest): { parts: string[]; app_version: string } | undefined {
+    if (this.appBackupParts === undefined) return undefined; // the headers are ignored (L-9.5-35)
+    const told = toldBy(request);
+    if (told === undefined && this.appBackupParts === "required")
+      // L-9.5-33
+      throw new HttpProblem(
+        403,
+        "forbidden",
+        "This server keeps a backup of an app only when it is told what kinds of data it holds: allow it in the app, or update the app.",
+      );
+    return told;
   }
 
   /** 403 unless new ones are taken (L-9.5-22). */

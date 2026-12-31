@@ -47,7 +47,10 @@ internal sealed class FolderIndex<T>
     public T Now => _now;
 
     /// <summary>Whether it is of a schema this version writes.</summary>
-    private bool Writable { get; set; } = true;
+    public bool Writable { get; private set; } = true;
+
+    /// <summary>Whether the document, with what this version cannot read of it, is as <paramref name="found"/> says. Not while it changes.</summary>
+    public bool Holds(Func<JsonObject, bool> found) => found(_document);
 
     private JsonObject? Load()
     {

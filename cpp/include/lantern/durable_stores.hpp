@@ -198,6 +198,8 @@ class DurableAppBackupStore final : public AppBackupStore
     [[nodiscard]] Result<void> drop(
         std::string_view user, std::span<const std::string_view> backup_ids) override;
     [[nodiscard]] Result<void> forget(std::string_view user) override;
+    // A list of a newer schema is left as it is.
+    [[nodiscard]] Result<void> forget_parts() override;
 
     [[nodiscard]] DurableState state() const noexcept { return state_; }
 
@@ -223,6 +225,7 @@ class DurableAppBackupStore final : public AppBackupStore
     DurableState state_ = DurableState::nothing;
     std::uint64_t seq_  = 0;
     Vector<Kept> kept_;
+    bool parts_unsaved_ = false; // erased here, not yet in the list
     std::unique_ptr<detail::ExtrasMap> extras_;
 };
 

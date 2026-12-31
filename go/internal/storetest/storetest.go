@@ -601,6 +601,33 @@ func AppBackups(t *testing.T, store server.AppBackupStore) {
 	if kept, err = store.Backups(ctx, "lea"); err != nil || kept[len(kept)-1].Seq <= last {
 		t.Errorf("an order given again: %+v %v", kept, err)
 	}
+	// The parts and versions are erased for every account, the backups stay (L-9.5-32, L-9.5-36).
+	version := "1.5.0"
+	told := lantern.AppBackup{Platform: "switch", Homebrew: "org.example.frostline", BackupID: "b_6", Created: "2026-12-22T19:30:00Z",
+		Size: 3, SHA256: lantern.SHA256Hex([]byte("six")), Device: "Léa's Switch", DeviceID: "d_1",
+		Encryption: lantern.AppEncryption{Scheme: lantern.AppScheme, KeyID: "0a1b2c3d4e5f6071"},
+		Parts:      []string{"activity", "settings"}, AppVersion: &version}
+	if err := store.Keep(ctx, "noa", told, []byte("six")); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err = store.Backups(ctx, "noa"); err != nil || len(kept) != 2 || !reflect.DeepEqual(kept[1].Backup, told) {
+		t.Fatalf("kept %+v, not %+v: %v", kept, told, err)
+	}
+	for range 2 {
+		if err := store.ForgetParts(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	told.Parts, told.AppVersion = nil, nil
+	if kept, err = store.Backups(ctx, "noa"); err != nil || len(kept) != 2 || !reflect.DeepEqual(kept[1].Backup, told) {
+		t.Errorf("after the parts were forgotten: %+v, %v", kept, err)
+	}
+	if data, ok := archive("noa", "b_6"); !ok || data != "six" {
+		t.Errorf("its bytes: %q, %v", data, ok)
+	}
+	if err := store.Drop(ctx, "noa", []string{"b_6"}); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := store.Forget(ctx, "lea"); err != nil {
 			t.Fatal(err)
