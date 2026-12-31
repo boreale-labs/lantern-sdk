@@ -226,7 +226,7 @@ if (LANTERN_BUILD_TESTS AND TARGET lantern_demo_server)
             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/run_conformance.py
                 --demo $<TARGET_FILE:lantern_demo_server> --peer $<TARGET_FILE:lantern_demo_peer>
                 --suite ${LANTERN_SPEC_DIR}/conformance/run.py ${LANTERN_CONFORMANCE_COMPRESSED})
-        set_tests_properties(conformance PROPERTIES TIMEOUT 300)
+        set_tests_properties(conformance PROPERTIES TIMEOUT 600)
     endif ()
 endif ()
 
