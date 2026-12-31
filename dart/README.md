@@ -225,6 +225,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   written into a console unless its user asks; the backup sent after a choice
   names the heads shown in `parents` (`SaveAsk.parents`, the newest 8 at most).
 
+  A block can also name the copy itself (`copy` and `copyParents`, 32 lower-case hex digits each, drawn at random when a copy is made), so that it stays the same from one console or server to another. After writing a copy into a console, name it in the next one's `copyParents`. Sealing keeps the 8 newest and drops the oldest, then the field, rather than pass 1,024 bytes.
+
   ```dart
   switch (concludeSaves(mine, base)) {
     case SaveSame():

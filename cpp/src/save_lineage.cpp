@@ -51,7 +51,15 @@ bool seal_wrapping_key(
     return hkdf_sha256({}, key.bytes(), std::span(info).first(size), out);
 }
 
-void write_block(String& out, const SaveBlock& block)
+bool is_copy_id(std::string_view text) noexcept
+{
+    return text.size() == 32
+        && std::ranges::all_of(text, [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+// The block's JSON, with the `kept` newest of `copy_parents`, or none of the
+// field.
+void write_block(String& out, const SaveBlock& block, std::optional<std::size_t> kept)
 {
     const auto digest = [](json::Writer& w, const Digest& value)
     {
@@ -86,6 +94,19 @@ void write_block(String& out, const SaveBlock& block)
     {
         w.key("content_sha256");
         digest(w, *block.content_sha256);
+    }
+    if (!block.copy.empty())
+    {
+        w.key("copy");
+        w.string(block.copy);
+    }
+    if (kept && block.copy_parents)
+    {
+        w.key("copy_parents");
+        w.begin_array();
+        for (std::size_t i = 0; i < *kept; ++i)
+            w.string((*block.copy_parents)[i]);
+        w.end_array();
     }
     w.end_object();
 }
@@ -142,6 +163,17 @@ std::optional<SaveBlock> parse_block(std::string_view text, const Save& entry, c
         if (!block.content_sha256)
             return std::nullopt;
     }
+    // A field of another form is absent, the rest of the block read (L-9.6-13)
+    const auto copy_id = [](const json::Value& v) { return v.is_string() && is_copy_id(v.text()); };
+    if (const json::Value* copy = root.find("copy"); copy != nullptr && copy_id(*copy))
+        block.copy.assign(copy->text());
+    if (const json::Value* line = root.find("copy_parents"); line != nullptr && line->is_array()
+        && line->items().size() <= max_copy_parents && std::ranges::all_of(line->items(), copy_id))
+    {
+        block.copy_parents.emplace(allocator);
+        for (const json::Value& id : line->items())
+            block.copy_parents->emplace_back(id.text());
+    }
     return block;
 }
 
@@ -152,8 +184,27 @@ Result<String> seal_save_block(const SaveKey& key, std::string_view platform, st
 {
     if (block.parents && block.parents->size() > 8)
         return fail(Category::usage, "parents are 8 save_ids at most (SPEC.md 9.6)");
+    if (!block.copy.empty() && !is_copy_id(block.copy))
+        return fail(Category::usage, "a copy is 32 lower-case hex digits (SPEC.md 9.6)");
+    std::optional<std::size_t> kept;
+    if (block.copy_parents)
+    {
+        if (!std::ranges::all_of(*block.copy_parents, [](const String& id) { return is_copy_id(id); }))
+            return fail(Category::usage, "copy_parents are 32 lower-case hex digits each (SPEC.md 9.6)");
+        kept = std::min(block.copy_parents->size(), max_copy_parents);
+    }
     String plain(allocator);
-    write_block(plain, block);
+    write_block(plain, block, kept);
+    // The oldest go first, then the field (L-9.6-12)
+    while (plain.size() > max_save_block && kept)
+    {
+        if (*kept > 1)
+            --*kept;
+        else
+            kept.reset();
+        plain.clear();
+        write_block(plain, block, kept);
+    }
     if (plain.size() > max_save_block)
         return fail(Category::limit, "a sealed block holds 1,024 bytes at most (SPEC.md 9.6)");
 

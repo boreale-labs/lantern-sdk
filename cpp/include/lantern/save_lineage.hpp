@@ -47,8 +47,19 @@ inline constexpr std::size_t max_save_block = 1024;
 // A person's identifier: 32 lower-case hex digits.
 using PersonId = std::array<char, 32>;
 
-// What a sealed block says. `person` (for a save of kind `account`) and
-// `name` are empty when absent.
+// A copy's identifier and each of `copy_parents`: 32 lower-case hex digits.
+// A block names max_copy_parents of them at most.
+inline constexpr std::size_t max_copy_parents = 8;
+
+// What a sealed block says. `person` (for a save of kind `account`), `name`
+// and `copy` are empty when absent.
+//
+// `copy` names the copy the backup is, drawn at random when the copy is made
+// and kept for it wherever it goes (L-9.6-11); `copy_parents` the copies it
+// was made from, the newest first. After a copy is written into a console, the
+// next one made of that save names it (L-9.6-14). Sealing keeps the 8 newest
+// and drops the oldest, then the field, rather than pass max_save_block bytes
+// (L-9.6-12).
 struct SaveBlock
 {
     using allocator_type = Allocator;
@@ -58,6 +69,8 @@ struct SaveBlock
     String person;
     String name;
     std::optional<Digest> content_sha256;
+    String copy;
+    std::optional<Vector<String>> copy_parents;
 
     SaveBlock()
         : SaveBlock(allocator_type {})
@@ -66,14 +79,15 @@ struct SaveBlock
     explicit SaveBlock(const allocator_type& allocator)
         : person(allocator)
         , name(allocator)
+        , copy(allocator)
     {
     }
 };
 
 // The block sealed for a backup of that platform and title, in Base64: what
 // goes in `sealed`. Category::limit for a block above max_save_block bytes,
-// Category::usage for more than 8 parents or a platform or title id out of
-// form.
+// Category::usage for more than 8 parents, a `copy` or `copy_parents` not of
+// 32 lower-case hex digits, or a platform or title id out of form.
 [[nodiscard]] Result<String> seal_save_block(const SaveKey& key, std::string_view platform,
     std::string_view title_id, const SaveBlock& block, RandomSource& random, const Allocator& allocator = {});
 // The same with the file key and nonce given: the test vectors' way.

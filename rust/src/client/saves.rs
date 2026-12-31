@@ -591,6 +591,8 @@ impl<T: Transport> Client<T> {
         block.person = details.person;
         block.name = details.name;
         block.content_sha256 = details.content_sha256;
+        block.copy = details.copy;
+        block.copy_parents = details.copy_parents;
         meta.sealed = Some(crate::e2e::seal_block(
             key,
             platform,

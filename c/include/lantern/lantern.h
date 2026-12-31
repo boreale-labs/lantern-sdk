@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 64
+#define LANTERN_C_API_VERSION 65
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -3268,6 +3268,16 @@ typedef struct lantern_save_block_info
     const char* name;
     bool has_content_sha256;
     uint8_t content_sha256[32];
+    /* Since 65. The copy the backup is, 32 lower-case hex digits drawn at
+     * random when the copy is made and kept for it (L-9.6-11); "" (or NULL)
+     * when absent. `copy_parents`: those it was made from, the newest first.
+     * Sealing keeps the 8 newest, and drops the oldest, then the field, rather
+     * than pass LANTERN_SAVE_BLOCK_MAX bytes (L-9.6-12). One of another form
+     * is LANTERN_ERROR_USAGE to seal, and absent when read (L-9.6-13). */
+    const char* copy;
+    bool has_copy_parents;
+    const char* const* copy_parents;
+    size_t copy_parent_count;
 } lantern_save_block_info;
 /* Seals a block for a backup of that platform and title: NUL-terminated
  * Base64 into `out`, a new file key and nonce each time. LANTERN_ERROR_LIMIT

@@ -339,6 +339,8 @@ fn an_encrypted_send_seals_what_it_says_with_what_it_sends() {
         person: Some("5f0c9a1e7b3d4c2a8e6f1b9d0a4c7e35".to_owned()),
         name: Some("Lea".to_owned()),
         content_sha256: Some(content_sha256([])),
+        copy: Some("a".repeat(32)),
+        copy_parents: Some(vec!["b".repeat(32)]),
     });
     let mut entry = Save::default();
     entry.platform = "switch".to_owned();
@@ -354,6 +356,8 @@ fn an_encrypted_send_seals_what_it_says_with_what_it_sends() {
     assert!(from_base64(entry.sealed.as_deref().unwrap()).is_some());
     let block = read_block(&key, &entry).unwrap();
     assert_eq!(block.name.as_deref(), Some("Lea"));
+    assert_eq!(block.copy, Some("a".repeat(32)));
+    assert_eq!(block.copy_parents, Some(vec!["b".repeat(32)]));
 
     client
         .save_upload_encrypted_resumable(GAME, b"PK\x03\x04", &key, &said, None, 0)
@@ -382,4 +386,69 @@ fn a_listing_gives_both_back_the_limits_are_read_and_a_full_account_says_so() {
     let mut client = self::client(&full);
     let refused = client.save_upload(GAME, b"PK\x03\x04", &SaveMeta::default(), None);
     assert!(matches!(refused, Err(Error::Problem(p)) if p.status == 413));
+}
+
+// The copy a backup is (L-9.6-11 to L-9.6-13).
+#[test]
+fn the_vectors_copies_are_made_byte_for_byte_and_read() {
+    let file = vectors();
+    let key = SaveKey::from_bytes(&from_hex(text(&file, "save_key")).unwrap()).unwrap();
+    let sealed = &file["sealed"];
+    let cases = file["copies"].as_array().unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let entry = entry_of(&sealed["entry"], text(case, "sealed"));
+        let made = make_sealed_block(
+            &key,
+            &entry.platform,
+            &entry.title_id,
+            text(case, "block").as_bytes(),
+            &from_hex(text(sealed, "file_key")).unwrap(),
+            &from_hex(text(sealed, "wrap_nonce")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(made, text(case, "sealed"), "{}", case["name"]);
+        let block = read_block(&key, &entry).unwrap();
+        assert_eq!(block.name.as_deref(), Some("Lea"));
+        assert_eq!(json!(block.copy), case["copy"], "{}", case["name"]);
+        assert_eq!(
+            json!(block.copy_parents),
+            case["copy_parents"],
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn the_oldest_copy_parents_go_first_then_the_field() {
+    let key = SaveKey::from_bytes(&[3; 32]).unwrap();
+    let entropy = counter();
+    let ids: Vec<String> = (0..10).map(|n| format!("{n:032x}")).collect();
+    let mut entry = Save::default();
+    entry.platform = "switch".to_owned();
+    entry.title_id = GAME.to_owned();
+    entry.sha256 = sha256_hex(b"backup");
+    entry.parents = Some(vec!["s_03".to_owned()]);
+    let mut read = |line: Vec<String>, name: usize| {
+        let mut block = SaveBlock::new(&entry.sha256, entry.parents.clone());
+        block.name = Some("x".repeat(name));
+        block.copy = Some("a".repeat(32));
+        block.copy_parents = Some(line);
+        entry.sealed = Some(seal_block(&key, "switch", GAME, &block, &entropy).unwrap());
+        let said = read_block(&key, &entry).unwrap();
+        assert_eq!(said.copy, block.copy);
+        said.copy_parents
+    };
+    assert_eq!(read(ids.clone(), 1), Some(ids[..8].to_vec()));
+    let some = read(ids.clone(), 700).unwrap();
+    assert!(!some.is_empty() && some.len() < 8 && ids.starts_with(&some));
+    assert_eq!(read(ids.clone(), 840), None);
+    assert_eq!(read(Vec::new(), 1), Some(Vec::new()));
+    let mut bad = SaveBlock::new(&sha256_hex(b"backup"), None);
+    bad.copy = Some("A".repeat(32));
+    assert!(seal_block(&key, "switch", GAME, &bad, &entropy).is_err());
+    bad.copy = None;
+    bad.copy_parents = Some(vec!["no".to_owned()]);
+    assert!(seal_block(&key, "switch", GAME, &bad, &entropy).is_err());
 }

@@ -88,14 +88,20 @@ public struct SaveBlock: Equatable {
     public var person: String?
     public var name: String?
     public var contentSHA256: Data?
+    /// The copy the backup is: 32 lower-case hex digits drawn at random when the copy is made, kept wherever it goes.
+    public var copy: String?
+    /// The `copy` of each copy it was made from, the newest first; sealing keeps the 8 newest.
+    public var copyParents: [String]?
 
     public init(sha256: Data, parents: [String]?, person: String? = nil, name: String? = nil,
-                contentSHA256: Data? = nil) {
+                contentSHA256: Data? = nil, copy: String? = nil, copyParents: [String]? = nil) {
         self.sha256 = sha256
         self.parents = parents
         self.person = person
         self.name = name
         self.contentSHA256 = contentSHA256
+        self.copy = copy
+        self.copyParents = copyParents
     }
 }
 
@@ -177,16 +183,22 @@ extension SaveKey {
         }
         var out = [CChar](repeating: 0, count: Int(LANTERN_SAVE_SEALED_MAX) + 1)
         try withTexts(block.parents ?? []) { parents in
-            let sealed: Result<Void, Error> = withCStrings([block.person, block.name]) { texts in
-                info.has_parents = block.parents != nil
-                info.parents = parents.baseAddress
-                info.parent_count = parents.count
-                info.person = texts[0]
-                info.name = texts[1]
-                return Result {
-                    try withRandom { random in
-                        try check(lantern_seal_save_block(native, random, platform, titleId, &info, &out, &error),
-                                  error)
+            let sealed: Result<Void, Error> = withTexts(block.copyParents ?? []) { copyParents in
+                withCStrings([block.person, block.name, block.copy]) { texts in
+                    info.has_parents = block.parents != nil
+                    info.parents = parents.baseAddress
+                    info.parent_count = parents.count
+                    info.person = texts[0]
+                    info.name = texts[1]
+                    info.copy = texts[2]
+                    info.has_copy_parents = block.copyParents != nil
+                    info.copy_parents = copyParents.baseAddress
+                    info.copy_parent_count = copyParents.count
+                    return Result {
+                        try withRandom { random in
+                            try check(lantern_seal_save_block(native, random, platform, titleId, &info, &out, &error),
+                                      error)
+                        }
                     }
                 }
             }
@@ -217,7 +229,10 @@ extension SaveKey {
             parents: info.has_parents ? (0..<info.parent_count).map { String(cString: info.parents![$0]!) } : nil,
             person: text(info.person),
             name: text(info.name),
-            contentSHA256: info.has_content_sha256 ? withUnsafeBytes(of: info.content_sha256) { Data($0) } : nil)
+            contentSHA256: info.has_content_sha256 ? withUnsafeBytes(of: info.content_sha256) { Data($0) } : nil,
+            copy: text(info.copy),
+            copyParents: info.has_copy_parents
+                ? (0..<info.copy_parent_count).map { String(cString: info.copy_parents![$0]!) } : nil)
     }
 }
 

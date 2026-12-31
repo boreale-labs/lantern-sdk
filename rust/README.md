@@ -402,6 +402,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   shown in `parents`, 8 at most, the newest first. Write into a console only
   when its user asks. A full account is `413 too_large`.
 
+  A block can also name the copy itself (`copy` and `copy_parents`, 32 lower-case hex digits each, drawn at random when a copy is made), so that it stays the same from one console or server to another. After writing a copy into a console, name it in the next one's `copy_parents`. Sealing keeps the 8 newest and drops the oldest, then the field, rather than pass 1,024 bytes.
+
   ```rust
   use lantern_protocol::client::{SaveDetails, SaveMeta};
   use lantern_protocol::lineage::{Conclusion, conclude};

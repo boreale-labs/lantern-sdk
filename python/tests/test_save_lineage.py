@@ -320,3 +320,39 @@ def test_both_clients_send_every_way(awaited: bool, tmp_path: Path) -> None:
 @pytest.mark.parametrize("folder", [False, True], ids=["memory", "file"])
 def test_the_stores_pass_the_contract(check: Any, folder: bool, tmp_path: Path) -> None:
     check(FileSaveStore(tmp_path / "saves") if folder else MemorySaveStore())
+
+
+# The copy a backup is (L-9.6-11 to L-9.6-13).
+
+
+@needs_crypto
+@pytest.mark.parametrize("case", VECTORS["copies"], ids=lambda c: c["name"])
+def test_copies(case: dict[str, Any]) -> None:
+    v, e = VECTORS["sealed"], VECTORS["sealed"]["entry"]
+    listed = entry(parents=e["parents"], sha256=e["sha256"], sealed=case["sealed"])
+    block = e2e.read_block(KEY, listed)
+    assert block is not None and block.name == "Lea"
+    assert (block.copy, block.copy_parents) == (case["copy"], case["copy_parents"])
+    if block.copy is not None and block.copy_parents:  # made again from the fields: the same bytes
+        fixed = {"file_key": bytes.fromhex(v["file_key"]), "wrap_nonce": bytes.fromhex(v["wrap_nonce"])}
+        assert e2e.seal_block(KEY, e["platform"], e["title_id"], block, **fixed) == case["sealed"]
+
+
+@needs_crypto
+def test_the_oldest_copy_parents_go_first_then_the_field() -> None:
+    ids = [f"{n:032x}" for n in range(10)]
+
+    def sealed(**more: Any) -> e2e.SaveBlock:
+        block = e2e.SaveBlock("00" * 32, ["s_03"], copy="a" * 32, **more)
+        listed = entry(parents=["s_03"], sealed=e2e.seal_block(KEY, "switch", TID, block))
+        read = e2e.read_block(KEY, listed)
+        assert read is not None and read.copy == "a" * 32
+        return read
+
+    assert sealed(copy_parents=ids).copy_parents == ids[:8]
+    assert sealed(copy_parents=ids, name="x" * 700).copy_parents == ids[:4]
+    assert sealed(copy_parents=ids, name="x" * 840).copy_parents is None
+    assert sealed(copy_parents=[]).copy_parents == []
+    for bad in ({"copy": "A" * 32}, {"copy_parents": [*ids[:8], "no"]}):
+        with pytest.raises(ValueError, match="hex"):
+            e2e.seal_block(KEY, "switch", TID, e2e.SaveBlock("00" * 32, **bad))

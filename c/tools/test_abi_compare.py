@@ -2,8 +2,9 @@
 
     python3 -m unittest discover -s c/tools
 
-A struct may grow at its end, also one that a callback's parameter points to;
-anything else is a break. Needs gcc and abidiff, skipped without them.
+A struct may grow at its end, also one that a callback's parameter points to
+and one with `struct_size` that a function returns a pointer to; anything else
+is a break. Needs gcc and abidiff, skipped without them.
 """
 import shutil
 import subprocess
@@ -19,14 +20,23 @@ typedef struct found { size_t size; int port; } found;
 typedef int (*handler)(void*, const found*);
 typedef struct callbacks { size_t size; handler on_found; int (*send)(void*, const request*); void* user; } callbacks;
 int api(const callbacks* c);
+typedef struct info { size_t struct_size; int value; } info;
+typedef struct bare { size_t count; int value; } bare;
+const info* get_info(void);
+const bare* get_bare(void);
 """
-SOURCE = '#include "lantern/lantern.h"\nint api(const callbacks* c) { return (int)c->size; }\n'
+SOURCE = """#include "lantern/lantern.h"
+int api(const callbacks* c) { return (int)c->size; }
+const info* get_info(void) { static info made; return &made; }
+const bare* get_bare(void) { static bare made; return &made; }
+"""
 
 ALLOWED = {
     "nothing": ("", ""),
     "a member appended behind a callback": ("int kind; }", "int kind; void* check; }"),
     "a member appended behind a named callback": ("int port; }", "int port; void* uid; }"),
     "a member appended": ("void* user; }", "void* user; int more; }"),
+    "a member appended to a returned struct": ("int value; } info;", "int value; void* more; } info;"),
 }
 BREAKS = {
     "a parameter added": ("const request*)", "const request*, int)"),
@@ -39,6 +49,9 @@ BREAKS = {
     "a member's type, behind a callback": ("int kind;", "long kind;"),
     "a member inserted, behind a callback": ("int kind;", "void* check; int kind;"),
     "a member removed, behind a callback": ("int kind; }", "}"),
+    "a returned struct's member type": ("int value; } info;", "long value; } info;"),
+    "a member inserted in a returned struct": ("int value; } info;", "void* more; int value; } info;"),
+    "a returned struct without struct_size grows": ("int value; } bare;", "int value; void* more; } bare;"),
 }
 
 

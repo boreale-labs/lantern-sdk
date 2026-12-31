@@ -269,6 +269,8 @@ await client.SaveUploadEncryptedAsync(titleId, archive, key, new SaveMeta
 
 `person` comes from `SaveLineage.NewPersonId()`, once for each person, never from an account or a console. `Block` is sealed by the upload, which alone knows the SHA-256 of the encrypted bytes. `files` is a `SaveFile(path, size, sha256)` per file, in any order; `Digests` reads a large one as a stream. A full account gets a `ProblemException` of 413 `too_large`: say that the server is full and that its user can erase backups.
 
+`Block` can also name the copy itself (`Copy` and `CopyParents`, 32 lower-case hex digits each, drawn at random when a copy is made), so that it stays the same from one console or server to another. After writing a copy into a console, name it in the next one's `CopyParents`. Sealing keeps the 8 newest and drops the oldest, then the field, rather than pass 1,024 bytes.
+
 On the server, `MemorySaves` and `FileSaves` keep lineage (`ISaveLineageStore`): beyond `SaveLimits.Kept` they never drop a head nor each device's newest backup, and `SaveLimits.TotalSize` (2 GiB, never below `Size`) bounds an account. A store of your own that implements `ISaveStore` alone works as before: `parents` and `sealed` are ignored and `limits.save_lineage` is not said; the bound on an account applies all the same.
 
 ### An app's own backups

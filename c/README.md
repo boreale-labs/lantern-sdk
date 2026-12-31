@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 64).
+specification's **draft 0.11** (C API version 65).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -815,6 +815,12 @@ its user asks; the backup sent after a choice names the heads shown in `parents`
 app's that sets `lantern_save_callbacks.keeps_lineage` keeps `lantern_stored_save`'s new members, `device_id`
 among them, and the server then says `limits.save_lineage` and never drops a head nor a device's newest backup.
 One that does not works as before.
+
+Version 65 added to version 64 the copy a backup is (SPEC.md § 9.6): `copy`, `has_copy_parents`, `copy_parents` and
+`copy_parent_count` of `lantern_save_block_info`. `copy` is 32 lower-case hex digits drawn at random when the copy is
+made and kept wherever it goes; `copy_parents` names the copies it was made from, the newest first, and after a copy is
+written into a console the next one made of that save names it. Sealing keeps the 8 newest and drops the oldest, then
+the field, rather than pass `LANTERN_SAVE_BLOCK_MAX`.
 
 Version 62 of the API added to version 61 what an app's backup holds and reading one in part (SPEC.md § 9.5):
 `lantern_client_app_backup_parts()`, `lantern_client_send_app_backup_told()`, `lantern_client_app_backup_reader()`,

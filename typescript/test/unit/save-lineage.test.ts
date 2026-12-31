@@ -43,6 +43,7 @@ interface Vectors {
     concludes: "same" | "newer" | "ask";
     of: string | string[];
   }[];
+  copies: { name: string; sealed: string; copy: string | null; copy_parents: string[] | null }[];
 }
 
 const V = vectors<Vectors>("save-lineage");
@@ -375,4 +376,38 @@ describe("the server keeps lineage (SPEC.md § 9.6)", () => {
     assert.equal((await listed()).size, 2);
     for (const save of given) for (const k of ["parents", "sealed", "device_id"]) assert.equal(k in save, false, k);
   });
+});
+
+// The copy a backup is (L-9.6-11 to L-9.6-13).
+test("the vectors' copies are read, and made byte for byte", async () => {
+  const { entry, file_key, wrap_nonce } = V.sealed;
+  const fixed = { fileKey: fromHex(file_key), wrapNonce: fromHex(wrap_nonce) };
+  for (const c of V.copies) {
+    const block = await e2e.readBlock(KEY, { ...entry, sealed: c.sealed });
+    assert.ok(block, c.name);
+    assert.equal(block.name, "Lea", c.name);
+    assert.deepEqual([block.copy ?? null, block.copy_parents ?? null], [c.copy, c.copy_parents], c.name);
+    if (block.copy !== undefined && block.copy_parents?.length)
+      assert.equal(await e2e.sealBlock(KEY, entry.platform, entry.title_id, block, fixed), c.sealed, c.name);
+  }
+});
+
+test("the oldest copy_parents go first, then the field", async () => {
+  const ids = Array.from({ length: 10 }, (_, n) => n.toString(16).padStart(32, "0"));
+  const sha256 = "0".repeat(64);
+  const copy = "a".repeat(32);
+  const where = { platform: "switch", title_id: "0100ABCD00010000", sha256, parents: ["s_03"] };
+  const read = async (more: { copy_parents: string[]; name?: string }): Promise<string[] | undefined> => {
+    const block = { sha256, parents: ["s_03"], copy, ...more };
+    const sealed = await e2e.sealBlock(KEY, where.platform, where.title_id, block);
+    const said = await e2e.readBlock(KEY, { ...where, sealed });
+    assert.equal(said?.copy, copy);
+    return said?.copy_parents;
+  };
+  assert.deepEqual(await read({ copy_parents: ids }), ids.slice(0, 8));
+  assert.deepEqual(await read({ copy_parents: ids, name: "x".repeat(700) }), ids.slice(0, 4));
+  assert.equal(await read({ copy_parents: ids, name: "x".repeat(840) }), undefined);
+  assert.deepEqual(await read({ copy_parents: [] }), []);
+  for (const bad of [{ copy: "A".repeat(32) }, { copy_parents: [...ids.slice(0, 8), "no"] }])
+    await assert.rejects(e2e.sealBlock(KEY, where.platform, where.title_id, { sha256, ...bad }), RangeError);
 });

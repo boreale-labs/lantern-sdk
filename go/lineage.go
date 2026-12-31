@@ -30,6 +30,8 @@ const (
 	SealScheme = "lantern-save-seal-1"
 	// MaxSaveParents is the most backups one says it was made from.
 	MaxSaveParents = 8
+	// MaxCopyParents is the most copies a block says its copy was made from.
+	MaxCopyParents = 8
 	// MaxSaveBlock is the most a sealed block's JSON holds, in bytes.
 	MaxSaveBlock = 1024
 	// MaxSealedChars is the most a sealed block takes in Base64.
@@ -52,6 +54,13 @@ type SaveBlock struct {
 	Name string
 	// ContentSHA256 is ContentSHA256 of the save's files.
 	ContentSHA256 string
+	// Copy is the copy the backup is: 32 lower-case hex digits drawn at random when the copy is made, kept wherever it
+	// goes and given to no other (L-9.6-11). "" when absent.
+	Copy string
+	// CopyParents are the Copy of each copy it was made from, the newest first: nil when absent. After a copy is written
+	// into a console, the next one made of that save names it (L-9.6-14). Sealing keeps the 8 newest, and drops the
+	// oldest, then the field, rather than pass MaxSaveBlock bytes (L-9.6-12).
+	CopyParents []string
 }
 
 type saveBlockWire struct {
@@ -61,6 +70,8 @@ type saveBlockWire struct {
 	Person        string    `json:"person,omitempty"`
 	Name          string    `json:"name,omitempty"`
 	ContentSHA256 string    `json:"content_sha256,omitempty"`
+	Copy          string    `json:"copy,omitempty"`
+	CopyParents   *[]string `json:"copy_parents,omitempty"`
 }
 
 func sealUsage(platform, titleID string) (usage, error) {
@@ -72,21 +83,56 @@ func sealUsage(platform, titleID string) (usage, error) {
 }
 
 // SealSaveBlock seals what a backup of a platform's title says of itself, with a new file key and wrap nonce (L-9.4-3),
-// and gives it in Base64, for Save.Sealed. block.Schema is set to 1. An error for a block of more than MaxSaveBlock
-// bytes of JSON.
+// and gives it in Base64, for Save.Sealed. block.Schema is set to 1. An error for a Copy or CopyParents of another
+// form, or a block of more than MaxSaveBlock bytes of JSON once CopyParents is dropped.
 func SealSaveBlock(key *SaveKey, platform, titleID string, block SaveBlock) (string, error) {
-	wire := saveBlockWire{Schema: Schema, SHA256: block.SHA256, Person: block.Person, Name: block.Name,
-		ContentSHA256: block.ContentSHA256}
-	if block.Parents != nil {
-		wire.Parents = &block.Parents
-	}
-	var out bytes.Buffer
-	enc := json.NewEncoder(&out)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(wire); err != nil {
+	plain, err := block.document()
+	if err != nil {
 		return "", err
 	}
-	return SealSaveBlockFrom(key, platform, titleID, bytes.TrimSuffix(out.Bytes(), []byte("\n")), rand.Reader)
+	return SealSaveBlockFrom(key, platform, titleID, plain, rand.Reader)
+}
+
+// document is the block's JSON as sealed: the 8 newest CopyParents, the oldest dropped first, then the field, rather
+// than pass MaxSaveBlock bytes (L-9.6-12).
+func (b SaveBlock) document() ([]byte, error) {
+	wire := saveBlockWire{Schema: Schema, SHA256: b.SHA256, Person: b.Person, Name: b.Name,
+		ContentSHA256: b.ContentSHA256, Copy: b.Copy}
+	if b.Parents != nil {
+		wire.Parents = &b.Parents
+	}
+	if b.Copy != "" && !isCopyID(b.Copy) {
+		return nil, errors.New("lantern: a copy is 32 lower-case hex digits")
+	}
+	if b.CopyParents != nil {
+		if slices.ContainsFunc(b.CopyParents, func(id string) bool { return !isCopyID(id) }) {
+			return nil, errors.New("lantern: copy_parents are 32 lower-case hex digits each")
+		}
+		line := b.CopyParents[:min(len(b.CopyParents), MaxCopyParents)]
+		wire.CopyParents = &line
+	}
+	for {
+		var out bytes.Buffer
+		enc := json.NewEncoder(&out)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(wire); err != nil {
+			return nil, err
+		}
+		plain := bytes.TrimSuffix(out.Bytes(), []byte("\n"))
+		if len(plain) <= MaxSaveBlock || wire.CopyParents == nil {
+			return plain, nil
+		}
+		if line := *wire.CopyParents; len(line) > 1 {
+			line = line[:len(line)-1]
+			wire.CopyParents = &line
+		} else {
+			wire.CopyParents = nil
+		}
+	}
+}
+
+func isCopyID(id string) bool {
+	return len(id) == 32 && strings.Trim(id, "0123456789abcdef") == ""
 }
 
 // SealSaveBlockFrom is SealSaveBlock of the JSON given, with the file key (32 bytes) and the wrap nonce (24 bytes) read
@@ -150,6 +196,20 @@ func ReadSaveBlock(key *SaveKey, save *Save) (*SaveBlock, bool) {
 	if block.Schema != Schema || block.SHA256 != save.SHA256 || (block.Parents == nil) != (save.Parents == nil) ||
 		!slices.Equal(block.Parents, save.Parents) {
 		return nil, false
+	}
+	// A field of another form is absent, the rest of the block read (L-9.6-13)
+	var id string
+	if json.Unmarshal(object["copy"], &id) == nil && isCopyID(id) {
+		block.Copy = id
+	}
+	// pointers, so that a null among them is not taken for ""
+	var line []*string
+	if json.Unmarshal(object["copy_parents"], &line) == nil && line != nil && len(line) <= MaxCopyParents &&
+		!slices.ContainsFunc(line, func(p *string) bool { return p == nil || !isCopyID(*p) }) {
+		block.CopyParents = make([]string, len(line))
+		for i, p := range line {
+			block.CopyParents[i] = *p
+		}
 	}
 	return block, true
 }

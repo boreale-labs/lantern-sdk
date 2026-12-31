@@ -32,10 +32,14 @@ user's devices alone hold, so that the server keeps bytes it cannot read.
 (`parents`, in clear) and, sealed under the same key, whose it is and what it
 holds (scheme `lantern-save-seal-1`).
 
-    block = SaveBlock(sha256, parents, person, "Lea", content_sha256(files))
+    block = SaveBlock(sha256, parents, person, "Lea", content_sha256(files), copy, [base_copy])
     sealed = seal_block(key, "switch", title_id, block)   # sha256: of the bytes sent
     block = read_block(key, entry)                        # None: ignore it
     found = conclude(entries, base)                       # "same", "newer" or "ask"
+
+`copy` names the copy itself, `copy_parents` those it was made from, the
+newest first: 32 lower-case hex digits each (`secrets.token_hex(16)` when the
+copy is made), kept wherever the copy goes (L-9.6-11).
 
 Nothing is written into a console unless its user asks (L-9.6-8). After a
 choice, the next backup names every head shown in `parents`, the newest first,
@@ -586,22 +590,64 @@ class SaveBlock:
     """What an encrypted backup says of itself, which the server cannot read: the `sha256` of the backup's
     bytes as sent and its `parents` (both the entry's; None, no line, is not the empty list, a line of its
     own), the `person` of a save of kind `account` (new_person_id()), the profile's `name`, and the
-    `content_sha256` of what the save holds."""
+    `content_sha256` of what the save holds.
+
+    `copy` names the copy itself: 32 lower-case hex digits drawn at random when it is made
+    (`secrets.token_hex(16)`), kept wherever it goes and given to no other (L-9.6-11). `copy_parents` are the
+    copies it was made from, the newest first; after a copy is written into a console, the next one made of
+    that save names it (L-9.6-14). seal_block() keeps the 8 newest."""
 
     sha256: str
     parents: list[str] | None = None
     person: str | None = None
     name: str | None = None
     content_sha256: str | None = None
+    copy: str | None = None
+    copy_parents: list[str] | None = None
 
     def to_json(self) -> JSONObject:
         out: JSONObject = {"schema": 1, "sha256": self.sha256}
         if self.parents is not None:
             out["parents"] = [*self.parents]
-        for key, value in (("person", self.person), ("name", self.name), ("content_sha256", self.content_sha256)):
+        for key, value in (
+            ("person", self.person),
+            ("name", self.name),
+            ("content_sha256", self.content_sha256),
+            ("copy", self.copy),
+        ):
             if value is not None:
                 out[key] = value
+        if self.copy_parents is not None:
+            out["copy_parents"] = [*self.copy_parents]
         return out
+
+
+def _is_copy_id(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 32 and set(value) <= set("0123456789abcdef")
+
+
+def _document(block: SaveBlock) -> bytes:
+    """The block's JSON as sealed: the 8 newest `copy_parents`, the oldest dropped first, then the field,
+    rather than pass 1,024 bytes (L-9.6-12)."""
+    if block.copy is not None and not _is_copy_id(block.copy):
+        raise ValueError("a copy is 32 lower-case hex digits")
+    doc = block.to_json()
+    line: list[str] | None = None
+    if block.copy_parents is not None:
+        if not all(_is_copy_id(v) for v in block.copy_parents):
+            raise ValueError("copy_parents are 32 lower-case hex digits each")
+        line = [*block.copy_parents[:8]]
+    while True:
+        if line is not None:
+            doc["copy_parents"] = [*line]
+        data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(data) <= BLOCK_LIMIT or "copy_parents" not in doc:
+            return data
+        if line is not None and len(line) > 1:
+            line.pop()
+        else:
+            line = None
+            del doc["copy_parents"]
 
 
 def _seal_wrapping(key: SaveKey, platform: str, title_id: str) -> _Aead:
@@ -619,8 +665,9 @@ def seal_block(
 ) -> str:
     """A backup's `sealed`, in Base64: `block` under the save key, for one platform's title. A new file key and
     wrap nonce from the secure random source for each block; given here only by the vectors' tests. ValueError
-    for a block of more than 1,024 bytes of JSON."""
-    data = json.dumps(block.to_json(), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    for a `copy` or `copy_parents` of another form, or a block of more than 1,024 bytes of JSON once
+    `copy_parents` is dropped."""
+    data = _document(block)
     if len(data) > BLOCK_LIMIT:
         raise ValueError(f"a sealed block holds {BLOCK_LIMIT} bytes at most, this one {len(data)}")
     file_key = file_key if file_key is not None else secrets.token_bytes(KEY)
@@ -660,7 +707,11 @@ def read_block(key: SaveKey, entry: Save) -> SaveBlock | None:
     person, name, content = doc.get("person"), doc.get("name"), doc.get("content_sha256")
     if not all(v is None or isinstance(v, str) for v in (person, name, content)):
         return None
-    return SaveBlock(entry.sha256, entry.parents, person, name, content)
+    # A field of another form is absent, the rest of the block read (L-9.6-13).
+    copy, line = doc.get("copy"), doc.get("copy_parents")
+    if not (isinstance(line, list) and len(line) <= 8 and all(_is_copy_id(v) for v in line)):
+        line = None
+    return SaveBlock(entry.sha256, entry.parents, person, name, content, copy if _is_copy_id(copy) else None, line)
 
 
 def content_sha256(files: Iterable[tuple[str, int, str]]) -> str:
