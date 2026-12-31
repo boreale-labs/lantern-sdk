@@ -134,9 +134,6 @@ class MemoryGroupStore : public GroupStore
         std::int64_t at = 0;
     };
 
-    // After every change, with the mutex held: what a durable store writes.
-    [[nodiscard]] virtual Result<void> changed() { return {}; }
-
     Allocator allocator_;
     std::mutex mutex_;
     // From the clock: a `since` from before a restart stays behind what is kept after it.
@@ -147,6 +144,9 @@ class MemoryGroupStore : public GroupStore
     Vector<Seen> seen_;
 
   private:
+    // After every change, with the mutex held: what a durable store writes.
+    [[nodiscard]] virtual Result<void> changed() { return {}; }
+
     // The `seen` of devices that keep nothing go.
     void forget_unkept();
 };
