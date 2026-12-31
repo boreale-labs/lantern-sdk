@@ -29,6 +29,7 @@ HOMEBREW = "org.example.frostline"
 SAVE_KEY = e2e.SaveKey(bytes(range(32)))
 KEY = groups.GroupKey.from_save_key(SAVE_KEY, HOMEBREW)
 SCOPES = ("library", "saves", "groups")
+needs_crypto = pytest.mark.skipif(not e2e.available(), reason="sealing needs the crypto extra")
 
 
 def key_of(case: dict[str, Any]) -> groups.GroupKey:
@@ -42,6 +43,7 @@ def test_the_group_key(case: dict[str, Any]) -> None:
     assert case["group_key"] not in repr(key)
 
 
+@needs_crypto
 @pytest.mark.parametrize("case", VECTORS["sealed"], ids=lambda c: c["name"])
 def test_a_sealed_document(case: dict[str, Any]) -> None:
     """L-28-18, and the plaintext as this library writes it."""
@@ -62,6 +64,7 @@ def test_a_sealed_document(case: dict[str, Any]) -> None:
     assert read_back == groups.Plaintext(said["member"], said.get("every"), said.get("doc"))
 
 
+@needs_crypto
 @pytest.mark.parametrize("case", VECTORS["refused"], ids=lambda c: c["name"])
 def test_what_does_not_open(case: dict[str, Any]) -> None:
     """L-28-18"""
@@ -69,6 +72,7 @@ def test_what_does_not_open(case: dict[str, Any]) -> None:
         key_of(case).open_text(case["device_id"], case["document"], case["seq"], case["sealed"])
 
 
+@needs_crypto
 def test_a_new_nonce_each_time() -> None:
     """L-28-16"""
     one, two = (KEY.seal("d_1", "state", 1, b"{}") for _ in range(2))
@@ -140,8 +144,10 @@ def sealed(client_key: groups.GroupKey, device: str, seq: int, name: str = "pres
     return client_key.seal(device, name, seq, plain)
 
 
+@needs_crypto
 def test_two_consoles(home: Home) -> None:
     """L-28-6, L-28-7, L-28-8: each takes what the other left, since what it last read."""
+    pytest.importorskip("flask")
     with (
         serve("flask", home.app) as url,
         home.client(url, "salon") as salon,
@@ -196,8 +202,10 @@ def test_who_is_offered_it(home: Home) -> None:
         make_lantern(groups=MemoryGroups())
 
 
+@needs_crypto
 def test_the_owner_and_the_accesses(home: Home) -> None:
     """L-28-5, L-28-12: closed to new ones, a device signed out, an account deleted, the family turned off."""
+    pytest.importorskip("flask")
     app: LanternApp = home.app
     store = app.groups
     assert store is not None
@@ -231,8 +239,10 @@ def test_the_owner_and_the_accesses(home: Home) -> None:
         assert store.users() == set()
 
 
+@needs_crypto
 def test_the_limits(home: Home) -> None:
     """L-28-9, L-28-10: 16 names, 8 homebrews, 16,384 bytes, and nothing in clear."""
+    pytest.importorskip("flask")
     with serve("flask", home.app) as url, home.client(url, "salon") as salon:
         device = salon.group_exchange(HOMEBREW).devices[0].device_id
         salon.group_exchange(HOMEBREW, [sealed(KEY, device, 1, f"n{i}") for i in range(16)])
