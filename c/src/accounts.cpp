@@ -109,6 +109,32 @@ lantern_rating_cap_input cap_to_c(const lantern::RatingCap& cap) noexcept
     return out;
 }
 
+lantern::Suspension suspension_of(const lantern_suspension_input* given, const Allocator& allocator)
+{
+    lantern::Suspension out(allocator);
+    if (given == nullptr)
+        return out;
+    const lantern_suspension_input copy = copy_struct(given);
+    out.reason.assign(text(copy.reason));
+    out.language.assign(text(copy.language));
+    if (copy.has_until)
+        out.until = copy.until;
+    out.messages = !copy.closes_messages;
+    return out;
+}
+
+lantern_suspension_input suspension_to_c(const lantern::Suspension& why) noexcept
+{
+    lantern_suspension_input out {};
+    out.struct_size     = sizeof(out);
+    out.reason          = why.reason.c_str();
+    out.language        = why.language.c_str();
+    out.has_until       = why.until.has_value();
+    out.until           = why.until.value_or(0);
+    out.closes_messages = !why.messages;
+    return out;
+}
+
 lantern_client_app_input app_to_c(const lantern::ClientApp& app) noexcept
 {
     lantern_client_app_input out {};
@@ -457,12 +483,18 @@ class CallbackAccountStore final : public lantern::AccountStore,
     {
         const Vector<const char*> scopes = pointers_of(account.scopes, resource());
         lantern_account_info given {};
-        given.struct_size           = sizeof(given);
-        given.name                  = account.name.c_str();
-        given.scopes                = scopes.data();
-        given.scope_count           = scopes.size();
-        given.frozen                = account.frozen;
-        given.created               = account.created;
+        given.struct_size = sizeof(given);
+        given.name        = account.name.c_str();
+        given.scopes      = scopes.data();
+        given.scope_count = scopes.size();
+        given.frozen      = account.frozen;
+        given.created     = account.created;
+        lantern_suspension_input why {};
+        if (account.suspension)
+        {
+            why              = suspension_to_c(*account.suspension);
+            given.suspension = &why;
+        }
         bool created                = false;
         lantern_error error         = fresh_error();
         const lantern_status status = callbacks().create_account(callbacks().user, &given, &created, &error);
@@ -483,6 +515,24 @@ class CallbackAccountStore final : public lantern::AccountStore,
                   frozen.has_value(), frozen.value_or(false), scopes != nullptr ? pointed.data() : nullptr,
                   pointed.size(), &found, &error);
         if (auto failed = problem(status, error, "changing an account"))
+            return std::unexpected(*failed);
+        return found;
+    }
+
+    [[nodiscard]] lantern::Result<bool> suspend_account(
+        std::string_view name, const lantern::Suspension& why, const Vector<String>* scopes) override
+    {
+        if (callbacks().suspend_account == nullptr)
+            return AccountStore::suspend_account(name, why, scopes);
+        const String given                  = terminated(name);
+        const lantern_suspension_input said = suspension_to_c(why);
+        const Vector<const char*> pointed   = scopes != nullptr ? pointers_of(*scopes, resource())
+                                                                : Vector<const char*> { Allocator(resource()) };
+        bool found                          = false;
+        lantern_error error                 = fresh_error();
+        const lantern_status status = callbacks().suspend_account(callbacks().user, view(given), &said,
+            scopes != nullptr ? pointed.data() : nullptr, pointed.size(), &found, &error);
+        if (auto failed = problem(status, error, "suspending an account"))
             return std::unexpected(*failed);
         return found;
     }
@@ -677,6 +727,8 @@ LANTERN_API lantern_status lantern_account_sink_add(
     out.scopes  = scopes_of(given.scopes, given.scope_count, allocator);
     out.frozen  = given.frozen;
     out.created = given.created;
+    if (given.frozen && given.suspension != nullptr)
+        out.suspension.emplace(suspension_of(given.suspension, allocator), allocator);
     sink->out->push_back(std::move(out));
     return LANTERN_OK;
 }
@@ -916,10 +968,54 @@ LANTERN_API lantern_status lantern_account_store_add_account(
         return usage(error, "an account holds at most the scopes of § 4.2, each once");
     for (std::size_t i = 0; i < given.scope_count; ++i)
         scopes[i] = given.scopes[i];
+    std::optional<lantern::Suspension> why;
+    if (given.frozen && given.suspension != nullptr)
+    {
+        why = suspension_of(given.suspension, {});
+        if ((!why->reason.empty() && !lantern::is_suspension_reason(why->reason))
+            || (!why->language.empty() && !lantern::is_suspension_language(why->language)))
+            return usage(error, "a suspension's reason or language is not § 5.11's");
+    }
     auto added = store->memory->add_account(given.name,
         std::span<const std::string_view>(scopes.data(), given.scope_count), given.frozen, given.created);
     if (!added)
         return fail(error, added.error());
+    if (why)
+    {
+        if (auto kept = store->memory->suspend_account(given.name, *why, nullptr); !kept)
+            return fail(error, kept.error());
+    }
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_account_store_suspend(lantern_account_store* store, lantern_str account,
+    const lantern_suspension_input* suspension, lantern_error* error)
+{
+    if (store == nullptr || (account.size > 0 && account.data == nullptr))
+        return usage(error, "store and account are required");
+    if (store->memory == nullptr)
+        return usage(error, "only a store of the library's own, in memory or durable, is suspended this way");
+    const auto done = store->memory->suspend_account(
+        std::string_view(account.data, account.size), suspension_of(suspension, {}), nullptr);
+    if (!done)
+        return fail(error, done.error());
+    if (!*done)
+        return usage(error, "no such account");
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_account_store_unsuspend(
+    lantern_account_store* store, lantern_str account, lantern_error* error)
+{
+    if (store == nullptr || (account.size > 0 && account.data == nullptr))
+        return usage(error, "store and account are required");
+    if (store->memory == nullptr)
+        return usage(error, "only a store of the library's own, in memory or durable, is suspended this way");
+    const auto done = store->memory->set_frozen(std::string_view(account.data, account.size), false);
+    if (!done)
+        return fail(error, done.error());
+    if (!*done)
+        return usage(error, "no such account");
     return ok(error);
 }
 

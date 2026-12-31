@@ -1676,6 +1676,68 @@ static void the_app_s_store_keeps_a_device(void)
     }
 }
 
+/* SPEC.md § 5.11: suspended, the client reads why, and its messages alone stay open */
+static void a_suspended_account_keeps_its_messages(void)
+{
+    rig r;
+    if (rig_open(&r, STORE_MEMORY))
+    {
+        lantern_error error          = LANTERN_INIT(lantern_error);
+        lantern_suspension_input why = LANTERN_INIT(lantern_suspension_input);
+        why.reason                   = "Back on Monday.";
+        why.language                 = "en";
+        why.has_until                = true;
+        why.until                    = NOW + 3600;
+        CHECK_CALL(
+            lantern_account_store_suspend(r.accounts, str_of("lea"), &why, &error), LANTERN_OK, &error);
+        CHECK_STATUS(
+            lantern_account_store_suspend(r.accounts, str_of("nobody"), &why, &error), LANTERN_ERROR_USAGE);
+        why.reason = "a\tb";
+        CHECK_STATUS(
+            lantern_account_store_suspend(r.accounts, str_of("lea"), &why, &error), LANTERN_ERROR_USAGE);
+
+        lantern_handshake* shake = NULL;
+        CHECK_CALL(lantern_client_handshake(r.lea, &shake, &error), LANTERN_OK, &error);
+        const lantern_handshake_account* account = lantern_handshake_get_account(shake);
+        CHECK(STR_EQ(lantern_handshake_account_get_state(account), "frozen"));
+        const lantern_handshake_account_suspension* said = lantern_handshake_account_get_suspension(account);
+        CHECK(said != NULL);
+        if (said != NULL)
+        {
+            CHECK(STR_EQ(lantern_handshake_account_suspension_get_of(said), "account"));
+            CHECK(STR_EQ(lantern_handshake_account_suspension_get_reason(said), "Back on Monday."));
+            CHECK(STR_EQ(lantern_handshake_account_suspension_get_language(said), "en"));
+            CHECK(lantern_handshake_account_suspension_get_until(said).size == 20);
+        }
+        lantern_handshake_free(shake);
+
+        lantern_messages* page = NULL;
+        CHECK_CALL(lantern_client_messages(r.lea, NULL, &page, &error), LANTERN_OK, &error);
+        lantern_messages_free(page);
+        char client_id[LANTERN_CLIENT_ID_SIZE];
+        CHECK_CALL(lantern_client_new_client_id(r.lea, client_id, &error), LANTERN_OK, &error);
+        lantern_message_create draft = LANTERN_INIT(lantern_message_create);
+        draft.client_id              = client_id;
+        draft.body                   = "Why?";
+        lantern_message* sent        = NULL;
+        CHECK_CALL(lantern_client_send_message(r.lea, &draft, &sent, &error), LANTERN_OK, &error);
+        lantern_message_free(sent);
+        lantern_account_details* me = NULL;
+        /* The account family is at 0: the client asks nothing */
+        CHECK_STATUS(lantern_client_account(r.lea, &me, &error), LANTERN_ERROR_UNSUPPORTED);
+        CHECK(me == NULL);
+
+        CHECK_CALL(lantern_account_store_unsuspend(r.accounts, str_of("lea"), &error), LANTERN_OK, &error);
+        shake = NULL;
+        CHECK_CALL(lantern_client_handshake(r.lea, &shake, &error), LANTERN_OK, &error);
+        account = lantern_handshake_get_account(shake);
+        CHECK(STR_EQ(lantern_handshake_account_get_state(account), "active"));
+        CHECK(lantern_handshake_account_get_suspension(account) == NULL);
+        lantern_handshake_free(shake);
+    }
+    rig_close(&r);
+}
+
 const test_case account_messages_tests[] = {
     { "account and messages: over the app's callbacks", stores_of_callbacks },
     { "account and messages: in memory", stores_in_memory },
@@ -1692,5 +1754,7 @@ const test_case account_messages_tests[] = {
     { "messages: the event says no text", the_event_says_no_text },
     { "events: a deleted account leaves none", a_deleted_account_leaves_no_event },
     { "account and messages: what a misuse says", what_a_misuse_says },
+    { "account and messages: a suspended account keeps its messages",
+        a_suspended_account_keeps_its_messages },
 };
 const size_t account_messages_test_count = sizeof(account_messages_tests) / sizeof(account_messages_tests[0]);

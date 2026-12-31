@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 60).
+specification's **draft 0.11** (C API version 61).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -784,6 +784,15 @@ Version 58 of the API only added to version 57 the members of `asks` that came w
 specification, kept as they were written: `lantern_handshake_asks_get_extra_count()` and `_get_extra_at()`, and the same
 of a `lantern_problem_asks`. A client that reads there a `required` that is not empty cannot agree to it for its user,
 and does not pair (L-5.10-71).
+
+Version 61 of the API added to version 60 why an access is suspended (SPEC.md § 5.11) on a server:
+`lantern_suspension_input`, `lantern_account_info.suspension`, the optional `suspend_account` member of
+`lantern_account_callbacks`, `lantern_account_store_suspend()` and `lantern_account_store_unsuspend()`. The handshake
+says it to the one suspended (`lantern_handshake_account_get_suspension()`), the reason is also the detail of their
+`account_frozen` errors, and it ends by itself at `until`. Their messages stay open (`closes_messages` closes them),
+with no button but `answer` and `link`; nothing else does. Write in `reason` only what that person may read. A client
+of a suspended account calls the messages as usual: `lantern_client_messages()`, `lantern_client_send_message()`.
+An app's own account store erases the suspension when `change_account` is given a state.
 
 Version 60 of the API added to version 59 what keeps a device's key after its token, so that pairing again does not lift
 a suspension (SPEC.md § 5.4, § 5.11): `lantern_pairing_options.store`, `lantern_credentials.origin`, the `kept_key` and
