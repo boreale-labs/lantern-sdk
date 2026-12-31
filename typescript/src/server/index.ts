@@ -70,6 +70,7 @@ export {
   newAppBackupId,
   type StoredAppBackup,
 } from "./app_backups.ts";
+export { SERVICE_LEVELS, type ServiceLevel, type ServiceLevels } from "./app_common.ts";
 export type { WriteMessageOptions, WriteToConsolesOptions } from "./app_messages.ts";
 export { archiveConsole, packageConsoles } from "./consoles.ts";
 export { Deprecated, type DeprecatedOptions } from "./deprecation.ts";

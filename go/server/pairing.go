@@ -123,6 +123,9 @@ type Pairing struct {
 	// Agreed are the choices the server requires that the device's user agreed to (SPEC.md § 5.10), in the text's
 	// order: the approval page shows them to who approves.
 	Agreed []string
+	// AgreedServices are the required services that the device's user agreed to (SPEC.md § 5.12): the approval page
+	// shows them to who approves.
+	AgreedServices []string
 	// Seen is whether someone gave its code on the server's side, and decides: the state `seen` of its polls
 	// (L-5.2-19).
 	Seen bool
@@ -219,8 +222,9 @@ func randomText(prefix string, n int) string {
 	return prefix + base64.RawURLEncoding.EncodeToString(raw)
 }
 
-// start is a pairing waiting for its user; agreed, what the device's user agreed to of what the server requires.
-func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lantern.ClientApp, agreed []string) (*entry, *Problem) {
+// start is a pairing waiting for its user; agreed, what the device's user agreed to of what the server requires, and
+// services, the required services they agreed to.
+func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lantern.ClientApp, agreed, services []string) (*entry, *Problem) {
 	now := d.now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -244,7 +248,8 @@ func (d *PairingDesk) start(device string, scopes []string, key []byte, app *lan
 	}
 	e := &entry{
 		Pairing: Pairing{ID: randomText("pr_", 9), Code: code, Device: device, Scopes: scopes, Bound: key != nil,
-			Fingerprint: keyFingerprint(key), Created: now.UTC(), Expires: now.Add(time.Duration(d.expires) * time.Second).UTC(), App: app, Agreed: agreed},
+			Fingerprint: keyFingerprint(key), Created: now.UTC(), Expires: now.Add(time.Duration(d.expires) * time.Second).UTC(), App: app, Agreed: agreed,
+			AgreedServices: services},
 		poll: randomText("p_", 24), // 192 bits: whoever has it collects the token
 		key:  key, until: now.Add(time.Duration(d.expires) * time.Second), interval: d.interval, state: "pending",
 	}
@@ -269,7 +274,7 @@ func (d *PairingDesk) ByCode(typed string) *Pairing {
 	d.purge(d.now())
 	if e := d.byCode(typed); e != nil {
 		p := e.Pairing
-		p.Scopes, p.Agreed = slices.Clone(p.Scopes), slices.Clone(p.Agreed)
+		p.Scopes, p.Agreed, p.AgreedServices = slices.Clone(p.Scopes), slices.Clone(p.Agreed), slices.Clone(p.AgreedServices)
 		return &p
 	}
 	return nil
@@ -284,7 +289,7 @@ func (d *PairingDesk) Waiting() []Pairing {
 	for _, e := range d.pending {
 		if e.state == "pending" {
 			p := e.Pairing
-			p.Scopes, p.Agreed = slices.Clone(p.Scopes), slices.Clone(p.Agreed)
+			p.Scopes, p.Agreed, p.AgreedServices = slices.Clone(p.Scopes), slices.Clone(p.Agreed), slices.Clone(p.AgreedServices)
 			out = append(out, p)
 		}
 	}
@@ -346,8 +351,8 @@ func (d *PairingDesk) approveEntry(e *entry, account *User, opts ApproveOptions)
 
 // startInvited is a pairing approved at once by an invitation (SPEC.md § 5.5): its device collects its token at
 // its first poll.
-func (d *PairingDesk) startInvited(device string, scopes []string, key []byte, app *lantern.ClientApp, agreed []string, account *User, inv *Invitation) (*entry, *Problem) {
-	e, p := d.start(device, scopes, key, app, agreed)
+func (d *PairingDesk) startInvited(device string, scopes []string, key []byte, app *lantern.ClientApp, agreed, services []string, account *User, inv *Invitation) (*entry, *Problem) {
+	e, p := d.start(device, scopes, key, app, agreed, services)
 	if p != nil {
 		return nil, p
 	}
@@ -616,7 +621,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 	canonical, err := lantern.Canonical(raw)
 	var req lantern.PairingRequest
 	if err != nil || req.UnmarshalJSON(canonical) != nil {
-		return badRequest("A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?}.")
+		return badRequest("A pairing request is {schema, device, scopes, key?, invitation?, app?, agreed?, agreed_services?}.")
 	}
 	device, p := deviceName(req.Device)
 	if p != nil {
@@ -652,6 +657,15 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 			return s.agreementRequired("This server only pairs a device whose user agreed to what it requires.")
 		}
 		agreed = common(s.telemetry.Settings().Required, req.Agreed)
+	}
+	var services []string
+	required, _ := s.servicesAsked()
+	for _, name := range required {
+		if slices.Contains(req.AgreedServices, name) {
+			services = append(services, name)
+		} else if slices.Contains(scopes, name) { // likewise before an invitation is spent (L-5.12-9)
+			return s.agreementRequired("This server only pairs a device whose user agreed to the services it requires.")
+		}
 	}
 	if req.Invitation != nil && key != nil { // before the invitation is spent (L-5.11-11)
 		suspended, err := keySuspended(r.Context(), s.accounts, key, s.now())
@@ -701,9 +715,9 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) *Proble
 		if account == nil {
 			return Gone("This invitation is unknown, expired, revoked or used up.")
 		}
-		e, p = s.desk.startInvited(device, scopes, key, app, agreed, account, inv)
+		e, p = s.desk.startInvited(device, scopes, key, app, agreed, services, account, inv)
 	} else {
-		e, p = s.desk.start(device, scopes, key, app, agreed)
+		e, p = s.desk.start(device, scopes, key, app, agreed, services)
 	}
 	if p != nil {
 		return p

@@ -17,8 +17,9 @@ use lantern_protocol::asks::{PairingStage, Why, pairing_plan_of};
 use lantern_protocol::client::{Client, ClientOptions, Entropy};
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::server::{
-    AccountInfo, Approver, Auth, Body, GRACE, MemoryAccounts, MemoryTelemetry, MemoryTokens,
-    Options, Request, Server, StoredTelemetry, TelemetryKey, TelemetrySettings, TokenRecord,
+    AccountInfo, AppBackupsMode, Approver, Auth, Body, GRACE, MemoryAccounts, MemoryAppBackups,
+    MemorySaves, MemoryTelemetry, MemoryTokens, Options, Request, SaveOptions, Server,
+    ServiceLevel, ServiceLevels, StoredTelemetry, TelemetryKey, TelemetrySettings, TokenRecord,
     Tokens, chosen, held, lacking, meets, token_hash,
 };
 use lantern_protocol::telemetry::{SECTIONS, USES};
@@ -178,9 +179,20 @@ fn requiring(settings: &mut TelemetrySettings) {
 }
 
 fn shelf(tune: impl FnOnce(&mut TelemetrySettings)) -> Shelf {
+    shelf_with(tune, |_| {})
+}
+
+fn shelf_with(tune: impl FnOnce(&mut TelemetrySettings), more: impl FnOnce(&mut Options)) -> Shelf {
     let accounts = Arc::new(MemoryAccounts::new());
     let tokens = Arc::new(MemoryTokens::new());
-    let all = ["library", "titles", "account", "admin"];
+    let all = [
+        "library",
+        "titles",
+        "account",
+        "admin",
+        "saves",
+        "app_backups",
+    ];
     for user in ["lea", "noa"] {
         accounts.insert(AccountInfo::new(user, &all));
     }
@@ -188,6 +200,7 @@ fn shelf(tune: impl FnOnce(&mut TelemetrySettings)) -> Shelf {
         ("lea", "lea", &["library", "titles", "account"][..]),
         ("lea", "lea-2", &["library", "account"]),
         ("lea", "deck", &["library"]),
+        ("lea", "lea-saves", &["library", "saves"]),
         ("noa", "noa", &["library", "account", "admin"]),
     ];
     for (user, device, scopes) in devices {
@@ -209,6 +222,7 @@ fn shelf(tune: impl FnOnce(&mut TelemetrySettings)) -> Shelf {
     options.telemetry_settings = settings;
     let at = Arc::clone(&clock);
     options.clock = Arc::new(move || at.load(Ordering::SeqCst));
+    more(&mut options);
     let library = demo::library(Arc::new(Counter)).unwrap();
     Shelf {
         server: Arc::new(Server::new(Arc::new(library), options).unwrap()),
@@ -824,4 +838,174 @@ fn a_client_pairs_with_a_server_that_requires() {
         lantern_protocol::problem::ProblemKind::AgreementRequired
     );
     assert_eq!(json!(held.asks()), json!(hello.asks));
+}
+
+// Services (SPEC.md § 5.12) and saves closed to new ones (§ 9.1).
+
+const TITLE: &str = "0100000000010000";
+
+fn levels(app_backups: ServiceLevel, saves: ServiceLevel) -> ServiceLevels {
+    let mut levels = ServiceLevels::default();
+    levels.app_backups = app_backups;
+    levels.saves = saves;
+    levels
+}
+
+/// A shelf that keeps saves and apps' backups, with these levels.
+fn offering(service_levels: ServiceLevels) -> Shelf {
+    shelf_with(
+        |_| {},
+        |options| {
+            options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+            options.app_backups = Some(Arc::new(MemoryAppBackups::new()));
+            options.app_backups_mode = AppBackupsMode::Open;
+            options.service_levels = service_levels;
+        },
+    )
+}
+
+// L-4.2-19, L-5.12-1, L-5.12-2: nothing until the owner sets it, and never a service that takes nothing new.
+#[test]
+fn asks_says_the_services_offered_and_open() {
+    use ServiceLevel::{Optional, Proposed, Required};
+    let s = offering(ServiceLevels::default());
+    assert!(s.hello(None).get("asks").is_none());
+    s.server
+        .set_service_levels(levels(Required, Proposed))
+        .unwrap();
+    let said = json!({"services": {"required": ["app_backups"], "proposed": ["saves"]}});
+    assert_eq!(s.hello(None)["asks"], said);
+    assert_eq!(s.hello(Some("lea"))["asks"], said);
+    assert_eq!(s.hello(Some("deck"))["asks"], said);
+    s.server
+        .set_app_backups_mode(AppBackupsMode::Closed)
+        .unwrap();
+    s.server.set_saves_new(false);
+    assert!(s.hello(None).get("asks").is_none() && s.server.asks().is_none());
+    s.server.set_saves_new(true);
+    s.server
+        .set_service_levels(levels(Optional, Optional))
+        .unwrap();
+    assert!(s.hello(None).get("asks").is_none());
+    // Beside what telemetry asks.
+    let both = shelf_with(requiring, |options| {
+        options.saves = Some(SaveOptions::new(Arc::new(MemorySaves::new())));
+        options.service_levels = levels(Optional, Required);
+    });
+    let asks = both.hello(None)["asks"].clone();
+    assert_eq!(asks["services"]["required"], json!(["saves"]));
+    assert_eq!(asks["telemetry"]["required"], json!(["system", "view"]));
+    // A level without its store does not stand.
+    let without = shelf(|_| {});
+    assert!(
+        without
+            .server
+            .set_service_levels(levels(Optional, Required))
+            .is_err()
+    );
+    let mut options = Options::new(demo::UID, "Demo shelf", &Counter);
+    options.service_levels = levels(Proposed, Optional);
+    let library = demo::library(Arc::new(Counter)).unwrap();
+    assert!(Server::new(Arc::new(library), options).is_err());
+}
+
+// L-5.12-9.
+#[test]
+fn what_a_pairing_request_lacks_of_the_services() {
+    let all = cases("service_requests");
+    assert_eq!(all.len(), 5);
+    for case in all {
+        let name = case["name"].as_str().unwrap();
+        let required = list(&case["required"]).unwrap();
+        let level = |service: &str| {
+            if required.contains(&service) {
+                ServiceLevel::Required
+            } else {
+                ServiceLevel::Optional
+            }
+        };
+        let s = offering(levels(level("app_backups"), level("saves")));
+        let mut fields = json!({"scopes": case["scopes"]});
+        if !case["agreed_services"].is_null() {
+            fields["agreed_services"] = case["agreed_services"].clone();
+        }
+        let answer = s.ask(fields);
+        assert_eq!(
+            i64::from(answer.status),
+            case["status"].as_i64().unwrap(),
+            "{name}: {}",
+            answer.json()
+        );
+        if list(&case["lacks"]).unwrap().is_empty() {
+            let waiting = s.server.pairings();
+            let agreed = list(&case["agreed_services"]).unwrap_or_default();
+            let kept: Vec<&&str> = required.iter().filter(|r| agreed.contains(r)).collect();
+            assert_eq!(json!(waiting[0].agreed_services), json!(kept), "{name}");
+        } else {
+            let problem = answer.is(403, "agreement_required");
+            assert_eq!(problem["asks"], s.hello(None)["asks"], "{name}");
+            assert!(s.server.pairings().is_empty(), "{name}");
+        }
+    }
+}
+
+// L-5.12-9, L-5.12-10: an invitation is not spent, the approver reads what was agreed, no paired device is held.
+#[test]
+fn a_required_service_is_asked_at_pairing_alone() {
+    let s = offering(levels(ServiceLevel::Optional, ServiceLevel::Required));
+    assert_eq!(s.get("lea-saves", "/apps").status, 200);
+    assert_eq!(s.get("lea-saves", "/saves").status, 200);
+    let invitation = json!({"schema": 1, "user": "lea", "scopes": ["library", "saves"],
+                            "expires": "2026-12-23T09:30:12Z", "devices": 1});
+    let made = s.raw(
+        Some("noa"),
+        "POST",
+        "/admin/invitations",
+        Some(invitation.to_string().as_bytes()),
+    );
+    assert_eq!(made.status, 201, "{}", made.json());
+    let code = made.json()["code"].clone();
+    let scopes = json!(["library", "saves"]);
+    s.ask(json!({"scopes": scopes, "invitation": code}))
+        .is(403, "agreement_required");
+    for bad in [json!("saves"), json!(["saves", "saves"]), json!(["Saves"])] {
+        s.ask(json!({ "agreed_services": bad }))
+            .is(400, "bad_request");
+    }
+    let answer = s.ask(json!({"scopes": scopes, "invitation": code, "agreed_services": ["saves"]}));
+    assert_eq!(answer.status, 200, "{}", answer.json());
+    assert_eq!(
+        s.ask(json!({"scopes": scopes, "agreed_services": ["saves"]}))
+            .status,
+        200
+    );
+    let listed = s.get("noa", "/admin/pairings").json();
+    assert_eq!(listed["items"][0]["agreed_services"], json!(["saves"]));
+}
+
+// L-9.1-4: the family stays, a save sent either way gets 403, those kept are listed.
+#[test]
+fn saves_closed_to_new_ones() {
+    let s = offering(ServiceLevels::default());
+    s.server.set_saves_new(false);
+    assert!(!s.server.saves_new());
+    let hello = s.hello(Some("lea-saves"));
+    assert_eq!(hello["features"]["saves"], 1);
+    assert_eq!(hello["limits"]["saves_new"], false);
+    // Not said to whom the family is not offered.
+    assert!(s.hello(Some("deck"))["limits"].get("saves_new").is_none());
+    let one = format!("/saves/{TITLE}");
+    s.raw(Some("lea-saves"), "POST", &one, Some(b"PK\x05\x06"))
+        .is(403, "forbidden");
+    let open = json!({"schema": 1, "size": 1, "sha256": "0".repeat(64)}).to_string();
+    let uploads = format!("{one}/uploads");
+    s.raw(Some("lea-saves"), "POST", &uploads, Some(open.as_bytes()))
+        .is(403, "forbidden");
+    assert_eq!(s.get("lea-saves", "/saves").status, 200);
+    s.server.set_saves_new(true);
+    assert!(
+        s.hello(Some("lea-saves"))["limits"]
+            .get("saves_new")
+            .is_none()
+    );
 }

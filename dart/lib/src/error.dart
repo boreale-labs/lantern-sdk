@@ -195,7 +195,8 @@ final class ConsentRequiredException extends LanternException {
 /// No code was asked for, and nothing was sent (L-5.10-70, L-5.10-71): the
 /// server requires choices that its user did not agree to ([why] is `refused`:
 /// ask them first, `pairingPlan`), or one that this version does not know
-/// (`older`: say that the app is older than what this server asks).
+/// (`older`: say that the app is older than what this server asks). The same
+/// for a required service (§ 5.12, `servicesPlan`).
 final class NotAgreedException extends LanternException {
   /// `refused` or `older`.
   final String why;
@@ -207,8 +208,8 @@ final class NotAgreedException extends LanternException {
   String get message => why == 'older'
       ? 'this server requires a choice that this version does not know: '
             'update the app'
-      : 'this server requires choices that its user has not agreed to: ask '
-            'before pairing';
+      : 'this server requires choices or services that its user has not agreed '
+            'to: ask before pairing';
 }
 
 /// The generation a client kept is no longer the server's (SPEC.md § 20.3,

@@ -1282,6 +1282,8 @@ class LanternClient:
         data = e2e.encrypt(key, archive)
         if callable(sealed):
             sealed = sealed(sha256_hex(data))
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            self.handshake()
         return self._send(
             self.core.save_post(
                 title_id,
@@ -1347,6 +1349,8 @@ class LanternClient:
                 parents=parents,
                 sealed=sealed,
             )
+            if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+                self.handshake()
             address, chunk_size, offset = opened_upload(self._send(self.core.upload_open(title_id, request, platform)))
         else:
             address = resume
@@ -1488,6 +1492,7 @@ class LanternClient:
         invitation: str | None = None,
         app: ClientApp | None = None,
         agreed: Sequence[str] | None = None,
+        agreed_services: Sequence[str] | None = None,
         store: ServerStore | None = None,
     ) -> Pairing:
         """Asks to pair: makes a device key (`key=True`, a new one; a DeviceKey
@@ -1504,14 +1509,20 @@ class LanternClient:
         `agreed`: where the server requires something (the handshake's `asks`, SPEC.md § 5.10), the required
         choices that its user accepted on the screen shown first, `lantern.asks.pairing_plan().agreed`. It is
         sent only to such a server; NotAgreed, and nothing sent, when a required use is not in it, or when the
-        server requires a choice that this version does not know."""
+        server requires a choice that this version does not know.
+
+        `agreed_services`: where the server requires a service whose scope is asked for (§ 5.12), those that its
+        user accepted, `lantern.asks.services_plan().agreed_services`; NotAgreed likewise."""
         if self.core.hello is None:
             self.handshake()
         if key is True:
             device_key: DeviceKey | None = device_key_for(self.core, store)
         else:
             device_key = key if isinstance(key, DeviceKey) else None
-        doc = self._send(self.core.pairing(device, scopes, device_key, invitation, app, agreed=agreed))
+        call = self.core.pairing(
+            device, scopes, device_key, invitation, app, agreed=agreed, agreed_services=agreed_services
+        )
+        doc = self._send(call)
         check_pairing_code(doc, self.core.root)
         spki = self.core.last_spki
         self._pin_seen(spki)
@@ -1591,6 +1602,7 @@ class LanternClient:
         store: ServerStore | None = None,
         app: ClientApp | None = None,
         agreed: Sequence[str] | None = None,
+        agreed_services: Sequence[str] | None = None,
         **options: object,
     ) -> tuple[LanternClient, ServerRecord]:
         """Redeems an invitation's link (SPEC.md § 5.5): the key it names is pinned without asking the user,
@@ -1599,7 +1611,15 @@ class LanternClient:
         if found.spki is not None and "transport" not in options:
             options["pin"] = found.spki
         client = cls(found.url, **options)  # type: ignore[arg-type]
-        pairing = client.pair(device, scopes, invitation=found.code, app=app, agreed=agreed, store=store)
+        pairing = client.pair(
+            device,
+            scopes,
+            invitation=found.code,
+            app=app,
+            agreed=agreed,
+            agreed_services=agreed_services,
+            store=store,
+        )
         return client, client.wait_for_pairing(pairing, store=store, sleep=lambda s: time.sleep(min(s, 1.0)))
 
     # Saves (SPEC.md § 9).
@@ -1625,6 +1645,8 @@ class LanternClient:
         """A save of at most limits.save_body bytes, in one request with its Content-Digest (SPEC.md § 9.2).
         `parents`: the save ids it was made from (§ 9.6): None says nothing of its line, an empty list that it
         starts one; `sealed` goes with an encrypted backup."""
+        if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+            self.handshake()
         return self._send(
             self.core.save_post(
                 title_id,
@@ -1675,6 +1697,8 @@ class LanternClient:
                 parents=parents,
                 sealed=sealed,
             )
+            if self.core.hello is None:  # a server closed to new saves is sent nothing (L-9.1-5)
+                self.handshake()
             address, chunk_size, offset = opened_upload(self._send(self.core.upload_open(title_id, request, platform)))
         else:
             address = resume
@@ -1740,6 +1764,13 @@ class LanternClient:
         return self._pages(
             self.core.app_backups(homebrew, platform, page_size, None), lambda p: p.items, lambda p: p.next
         )
+
+    def saves_open(self) -> bool:
+        """Whether a save may be sent here: False where the server does not offer saves, and where it is closed to
+        new ones (offers("saves") is then True: those it has can still be read and erased, SPEC.md § 9.1)."""
+        if self.core.hello is None:
+            self.handshake()
+        return self.core.saves_open()
 
     def app_backups_open(self) -> bool:
         """Whether an app may send its backups here: False where the server does not offer them, and where it is

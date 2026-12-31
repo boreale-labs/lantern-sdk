@@ -360,6 +360,26 @@ held, err := srv.HeldDevices(ctx, "") // for the server's own pages: the devices
 - An app that does not know `asks` cannot pair with a server that requires something: its owner chose so. In European law a box ticked in advance is no consent, nor is one that access depends on: these are the owner's to decide, and to answer for.
 - A poll's `202` says where the pairing stands (`waiting`, then `seen` once `Saw` was called) and the seconds left to the code; the `410` of a pairing that was refused or that expired says which, for as long as a code lives, and one that was collected says nothing.
 
+#### Services
+
+A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks for a code, a client asks its user about the required ones that its app offers, and sends what they accepted, beside `Agreed`:
+
+```go
+services := lantern.PlanServicesOf(c.Hello(), []string{"app_backups", "saves"})
+if services.Screen != nil {
+	services = services.Answered(show(services.Screen)) // the services accepted; none when they refused
+}
+if services.Why != "" {
+	say("Pair without this server, or update the app.") // "refused" or "older": no code is asked for
+} else if plan.Pair {
+	p, err := c.Pair(ctx, "Lea's console", scopes, client.PairOptions{Agreed: plan.Agreed, AgreedServices: services.AgreedServices})
+}
+```
+
+`Pair` gives a `*lantern.NotAgreedError`, and sends nothing, where a required service whose scope it asks is not in `AgreedServices`; an invitation is redeemed with the same options. A requirement is for pairing alone: nothing holds a paired device. Send nothing for `saves` or `app_backups` before an act of the user for this server, proposed or required. No new save is sent to a server closed to them (`c.SavesOpen(ctx)`, `limits.saves_new`).
+
+On a server, `Options.Services` (or `SetServices`) gives each of the two a level, `server.ServiceOptional` (the default), `ServiceProposed` or `ServiceRequired`, said to every caller in the handshake's `asks` only while the service is offered and takes new ones. A pairing that asks the scope of a required service without naming it in `agreed_services` gets `403` `agreement_required`, an invitation's too, and the invitation is not spent. Show `Pairing.AgreedServices` on your approval page; `/v1/admin/pairings` lists it. `Options.SavesClosed` (or `SetSavesNew(false)`) takes no new save: those kept are still listed, given and erased.
+
 ### Telemetry
 
 What a console says of itself (its system, its installed apps, its homebrew, its play time), to a server that asks for it and once its user agreed, each section and each use on its own (§ 5.10). Package `lantern` holds the rules, with no input or output; the client sends nothing outside of them.

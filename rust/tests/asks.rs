@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use lantern_protocol::asks::{
     AsksRead, CODE_LIFE, PAIRING_STATES, PairingProgress, PairingStage, Why, pairing_plan,
-    pairing_plan_of, pairing_state, read_asks, read_asks_of,
+    pairing_plan_of, pairing_state, read_asks, read_asks_of, services_plan, services_plan_of,
 };
-use lantern_protocol::client::{Client, ClientOptions, Entropy};
+use lantern_protocol::client::{Client, ClientOptions, Entropy, SaveMeta};
 use lantern_protocol::error::{Error, Result};
 use lantern_protocol::generated::models::Handshake;
 use lantern_protocol::problem::ProblemKind;
@@ -486,4 +486,160 @@ fn the_code_expires_by_the_devices_own_count() {
     let pairing = client.pair(DEVICE, &["library"], None, None, None).unwrap();
     assert!(client.poll_pairing(&pairing).unwrap().is_none());
     assert_eq!(pairing.state, PairingStage::Waiting);
+}
+
+// Services (SPEC.md § 5.12) and saves closed to new ones (§ 9.1).
+
+fn services() -> Value {
+    json!({"services": {"required": ["app_backups"], "proposed": ["saves"]}})
+}
+
+// L-5.12-6 to L-5.12-8, L-5.12-13: the screen, whether a code is asked for, and `agreed_services`.
+#[test]
+fn what_a_client_does_of_the_services_before_it_asks_for_a_code() {
+    let all = cases("services");
+    assert_eq!(all.len(), 9);
+    for case in all {
+        let name = case["name"].as_str().unwrap();
+        let said = Some(&case["asks"]).filter(|a| !a.is_null());
+        let offers = words(&case["offers"]).unwrap();
+        let answer = words(&case["answer"]);
+        let plan = services_plan(said, &offers, answer.as_deref());
+        let screen = plan
+            .screen
+            .as_ref()
+            .map_or(Value::Null, lantern_protocol::asks::ServicesScreen::to_json);
+        assert_eq!(screen, case["screen"], "{name}");
+        assert_eq!(plan.pair, case["pair"].as_bool().unwrap(), "{name}");
+        assert_eq!(
+            json!(plan.agreed_services),
+            case["agreed_services"],
+            "{name}"
+        );
+        assert_eq!(plan.why.map(Why::as_str), case["why"].as_str(), "{name}");
+    }
+}
+
+// `services` is read, not taken for a member of a later version (L-5.10-71); what is no list requires nothing.
+#[test]
+fn services_are_not_a_member_of_a_later_version() {
+    assert_eq!(read_asks(Some(&services())), AsksRead::default());
+    let none: Option<&[&str]> = None;
+    assert!(pairing_plan(Some(&services()), &["system"], none).pair);
+    for odd in [
+        json!({"services": "all of them"}),
+        json!({"services": {"required": "saves"}}),
+    ] {
+        assert!(services_plan(Some(&odd), &["saves"], none).pair);
+    }
+    let mut hello = file("examples/v1", "handshake");
+    hello["asks"] = services();
+    let hello: Handshake = serde_json::from_value(hello).unwrap();
+    let plan = services_plan_of(&hello, &["app_backups"], none);
+    assert!(plan.screen.is_some() && !plan.pair);
+}
+
+// L-5.12-8: the required services whose scope is asked for, to a server that requires one, and no other.
+#[test]
+fn agreed_services_go_to_a_server_that_requires_and_to_no_other() {
+    let none: &[&str] = &[];
+    let both = ["saves", "app_backups"];
+    let (mut client, fake, _) = client_of(Some(services()), None, Vec::new());
+    let scopes = ["library", "app_backups", "saves"];
+    client
+        .pair_agreed_services(DEVICE, &scopes, None, None, None, none, &both)
+        .unwrap();
+    assert_eq!(fake.sent()["agreed_services"], json!(["app_backups"]));
+    assert!(fake.sent().get("agreed").is_none());
+    // The required one is not asked.
+    let scopes = ["library", "saves"];
+    client
+        .pair_agreed_services(DEVICE, &scopes, None, None, None, none, &both)
+        .unwrap();
+    assert!(fake.sent().get("agreed_services").is_none());
+    let proposed = json!({"services": {"required": [], "proposed": ["saves"]}});
+    for said in [None, Some(proposed)] {
+        let (mut client, fake, _) = client_of(said, None, Vec::new());
+        client
+            .pair_agreed_services(DEVICE, &scopes, None, None, None, none, &both)
+            .unwrap();
+        assert!(fake.sent().get("agreed_services").is_none());
+    }
+}
+
+// L-5.12-7, L-5.12-13: nothing but the handshake leaves.
+#[test]
+fn no_code_is_asked_for_without_a_required_service() {
+    let later = json!({"services": {"required": ["wishes"], "proposed": []}});
+    let all: [(Value, &[&str], Why); 4] = [
+        (services(), &[], Why::Refused),
+        (services(), &["saves"], Why::Refused),
+        (later.clone(), &["wishes"], Why::Older),
+        (later, &[], Why::Older),
+    ];
+    let scopes = ["library", "app_backups"];
+    for (said, agreed, why) in all {
+        let (mut client, fake, _) = client_of(Some(said), None, Vec::new());
+        let none: &[&str] = &[];
+        let found = if agreed.is_empty() {
+            client.pair(DEVICE, &scopes, None, None, None)
+        } else {
+            client.pair_agreed_services(DEVICE, &scopes, None, None, None, none, agreed)
+        };
+        let Err(Error::NotAgreed { why: found }) = found else {
+            panic!("{why:?}: a code was asked for");
+        };
+        assert_eq!(found, why);
+        assert_eq!(fake.requests().len(), 1);
+    }
+}
+
+// L-9.1-5: no save leaves for a server closed to new ones.
+#[test]
+fn no_save_is_sent_to_a_server_closed_to_new_ones() {
+    let title = "0100000000010000";
+    let archive = [b"PK\x05\x06".as_slice(), &[0; 18]].concat();
+    for closed in [true, false] {
+        let mut hello = file("examples/v1", "handshake");
+        hello["features"]["saves"] = json!(1);
+        if closed {
+            hello["limits"]["saves_new"] = json!(false);
+        }
+        let handler = move |r: &Request, _: usize| {
+            assert!(r.url.ends_with("/.well-known/lantern"), "{}", r.url);
+            let mut headers = Headers::new();
+            headers.set("Content-Type", "application/json");
+            Ok(Response {
+                status: 200,
+                headers,
+                spki: None,
+                body: Box::new(Cursor::new(hello.to_string().into_bytes())),
+            })
+        };
+        let fake = Fake {
+            seen: Arc::default(),
+            handler: Arc::new(handler),
+        };
+        let mut options = ClientOptions::new(Arc::new(Counter));
+        options.platform = Some("switch".to_owned());
+        let mut client = Client::new(URL, fake.clone(), options).unwrap();
+        assert_eq!(client.saves_open().unwrap(), !closed);
+        if !closed {
+            continue;
+        }
+        let meta = SaveMeta::default();
+        for refused in [
+            client.save_upload(title, &archive, &meta, None).map(|_| ()),
+            client
+                .upload_start(title, &archive, &meta, None)
+                .map(|_| ()),
+            client
+                .save_upload_resumable(title, &archive, &meta, None, 0)
+                .map(|_| ()),
+        ] {
+            let error = refused.unwrap_err().to_string();
+            assert!(error.contains("no more saves"), "{error}");
+        }
+        assert_eq!(fake.requests().len(), 1);
+    }
 }

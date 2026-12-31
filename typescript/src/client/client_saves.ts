@@ -1,7 +1,7 @@
 import { SCHEMA } from "../base.ts";
 import { contentDigest } from "../digest.ts";
 import { type EncryptedBackup, encryptionHeader } from "../e2e.ts";
-import { UnexpectedResponse } from "../errors.ts";
+import { LanternError, UnexpectedResponse } from "../errors.ts";
 import type { Save, Saves, Upload } from "../generated/models.ts";
 import * as models from "../generated/models.ts";
 import { quote } from "../http.ts";
@@ -9,6 +9,7 @@ import { NOTE, PROFILE, UPLOAD_CHUNK } from "../limits.ts";
 import { CORE_ID } from "../vocabulary.ts";
 import {
   asciiWord,
+  type Call,
   checkLineage,
   type DownloadOptions,
   type EncryptedUploadOptions,
@@ -30,6 +31,21 @@ export abstract class ClientSaves extends ClientPairing {
   saves(options: { titleId?: string; platform?: string } = {}): Promise<Saves> {
     const query = [...platformQuery(options.platform), ...listing(undefined, undefined, { title_id: options.titleId })];
     return this.send({ method: "GET", path: "/saves", what: "saves", query, read: models.readSaves });
+  }
+
+  /**
+   * Whether a save may be sent here: false where the server does not offer saves, and where it is closed to new ones
+   * (`offers("saves")` is then true: those it has can still be read and erased, SPEC.md § 9.1).
+   */
+  async savesOpen(): Promise<boolean> {
+    return (await this.offers("saves")) && this.hello?.limits?.saves_new !== false;
+  }
+
+  /** Refuses, before anything leaves, a save for a server closed to new ones (L-9.1-5). */
+  private async needsNewSaves(): Promise<void> {
+    const hello = this.hello ?? (await this.handshake());
+    if (hello.limits?.saves_new === false)
+      throw new LanternError("the server takes no more saves; those it has can be read and erased");
   }
 
   protected savePath(titleId: string, saveId?: string): string {
@@ -59,7 +75,7 @@ export abstract class ClientSaves extends ClientPairing {
     checkLineage(options.parents, options.sealed);
     if (options.parents !== undefined) headers["Lantern-Save-Parents"] = options.parents.join(",") || "none";
     if (options.sealed !== undefined) headers["Lantern-Save-Sealed"] = options.sealed;
-    return this.send({
+    const call: Call<Save> = {
       method: "POST",
       path: this.savePath(titleId),
       what: "save",
@@ -68,7 +84,8 @@ export abstract class ClientSaves extends ClientPairing {
       headers,
       statuses: [201],
       read: models.readSave,
-    });
+    };
+    return this.needsNewSaves().then(() => this.send(call));
   }
 
   protected async sha256Of(source: UploadSource): Promise<string> {
@@ -120,6 +137,7 @@ export abstract class ClientSaves extends ClientPairing {
     if (options.resume === undefined) {
       this.needsPlatform(options.platform, "writing a save");
       checkLineage(options.parents, options.sealed);
+      await this.needsNewSaves();
       const body: Record<string, unknown> = { schema: SCHEMA, size: source.size };
       body["sha256"] = sha256 ?? (await this.sha256Of(source));
       if (options.kind !== undefined) body["kind"] = options.kind;

@@ -114,7 +114,7 @@ from lantern._generated.models import (
     Homebrew as HomebrewEntry,
 )
 from lantern._version import __version__
-from lantern.asks import read_asks
+from lantern.asks import read_asks, services_plan
 from lantern.client.auth import Pairing
 from lantern.client.coding import accepted
 from lantern.client.line import Line
@@ -882,11 +882,13 @@ class ClientCore:
         app: ClientApp | None = None,
         *,
         agreed: Sequence[str] | None = None,
+        agreed_services: Sequence[str] | None = None,
     ) -> Call[PairingCode]:
         _device_text(device, "device")
         if not scopes:
             raise ValueError("ask for one scope at least")
         agreed = self.agreed_for(agreed)
+        agreed_services = self.agreed_services_for(scopes, agreed_services)
         doc = PairingRequest(
             schema=SCHEMA,
             device=device,
@@ -895,6 +897,7 @@ class ClientCore:
             invitation=invitation,
             app=app,
             agreed=agreed,
+            agreed_services=agreed_services,
         ).to_json()
         return Call("POST", "/pairing", _model(PairingCode), "pairing", body=doc, anonymous=True)
 
@@ -912,6 +915,17 @@ class ClientCore:
         if agreed is None or any(c in telemetering.USES and c not in accepted for c in said.required):
             raise NotAgreed("refused")
         return [c for c in said.required if c in accepted]
+
+    def agreed_services_for(self, scopes: Sequence[str], agreed_services: Sequence[str] | None) -> list[str] | None:
+        """What a pairing request says in `agreed_services`: nothing to a server that requires no service of those
+        asked for (L-5.12-8), the required ones its user agreed to otherwise. NotAgreed, before anything is sent,
+        where the server requires a service that this version does not know (L-5.12-7), or one that
+        `agreed_services` lacks (L-5.12-13)."""
+        asks = self.hello.asks if self.hello is not None else None
+        plan = services_plan(asks, scopes, agreed_services or ())
+        if plan.why is not None:
+            raise NotAgreed(plan.why)
+        return None if plan.agreed_services is None else list(plan.agreed_services)
 
     def poll(self, url: str, signer: RequestSigner | None) -> Call[PairingToken | PairingWaiting]:
         """One poll: the token's document once approved; while waiting (202), the body the server gave, if any."""
@@ -959,6 +973,7 @@ class ClientCore:
         with `key_id`, a backup encrypted on the device (§ 9.4), its bytes the encrypted ones. `parents` (None says
         nothing, an empty list that it starts a line) and `sealed` (§ 9.6)."""
         self._needs_platform(platform, "writing a save")
+        self._needs_new_saves()
         headers = {"Content-Type": "application/zip", "Content-Digest": format_digest(sha256_hex(data))}
         if key_id is not None:
             if len(key_id) != 16 or any(c not in "0123456789abcdef" for c in key_id):
@@ -997,8 +1012,22 @@ class ClientCore:
             statuses=(201,),
         )
 
+    def saves_open(self) -> bool:
+        """Whether the server takes new saves from this caller (SPEC.md § 9.1)."""
+        if not self.offers("saves"):
+            return False
+        limits = self.hello.limits if self.hello is not None else None
+        return limits is None or limits.saves_new is not False
+
+    def _needs_new_saves(self) -> None:
+        """Refuses, before anything leaves, a save for a server closed to new ones (L-9.1-5)."""
+        limits = self.hello.limits if self.hello is not None else None
+        if limits is not None and limits.saves_new is False:
+            raise LanternError("the server takes no more saves; those it has can be read and erased")
+
     def upload_open(self, title_id: str, request: UploadRequest, platform: str | None) -> Call[Upload]:
         self._needs_platform(platform, "writing a save")
+        self._needs_new_saves()
         return Call(
             "POST",
             self.save_path(title_id) + "/uploads",

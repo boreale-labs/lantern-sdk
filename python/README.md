@@ -235,6 +235,25 @@ if plan.pair:
   server says neither: the state stays `waiting`, and the count starts from the code's own `expires`. At the end,
   stop, say which end it was and offer a new code: ask for none without that press.
 
+#### Services
+
+A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks
+for a code, a client asks its user about the required ones that its app offers, and sends what they accepted in
+`agreed_services`, beside `agreed`:
+
+```python
+services = asks.services_plan_of(client.hello, offers=("app_backups", "saves"), answer=accepted)
+if services.why is not None:
+    say("Pair without this server, or update the app.")  # "refused" or "older": no code is asked for
+elif services.pair:
+    client.pair("Lea's Switch", scopes, agreed=plan.agreed, agreed_services=services.agreed_services)
+```
+
+`pair()` raises `NotAgreed`, and sends nothing, where a required service whose scope it asks is not in
+`agreed_services`. A requirement is for pairing alone: nothing holds a paired device. Send nothing for `saves` or
+`app_backups` before an act of the user for this server, proposed or required. No new save is sent to a server
+closed to them (`client.saves_open()`, `limits.saves_new`).
+
 ### Writing
 
 ```python
@@ -1716,6 +1735,22 @@ said = app.answer_requests(request_ids, "declined", "Not this year")  # many at 
 Deleting an account erases its backups, those of its apps, uploads and
 requests with the rest. The Flask and FastAPI adapters read bodies up to `app.body_limit`: a
 save sent in one request, a chunk, an app's backup, a cheat set's document.
+
+### Services, and saves closed to new ones
+
+```python
+app = LanternApp(
+    library,
+    ...,
+    services={"app_backups": "required", "saves": "proposed"},  # "optional" by default
+)
+app.saves_new = False  # no new save; those kept are listed, given and erased
+```
+
+`services` is said to every caller in the handshake's `asks`, only for a service that is offered and takes new ones.
+A pairing that asks the scope of a required service without naming it in `agreed_services` gets `403`
+`agreement_required`, an invitation's too, and the invitation is not spent. Show `Pending.agreed_services` on your
+approval page; `/v1/admin/pairings` lists it. A paired device is never held for a service (§ 5.12).
 
 ### The apps' own backups
 

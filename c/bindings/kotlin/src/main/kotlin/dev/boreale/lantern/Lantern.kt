@@ -343,6 +343,7 @@ internal object Native {
     external fun clientAnswerMessage(handle: Long, id: String, choice: String)
     external fun clientShareViews(handle: Long, share: Boolean)
     external fun clientSaySeen(handle: Long, ids: Array<ByteArray?>): Boolean
+    external fun clientSavesOpen(handle: Long): Boolean
     external fun saveKeyGenerate(): ByteArray
     external fun saveKeyFromPhrase(phrase: String): ByteArray
     external fun saveKeyPhrase(key: ByteArray): String

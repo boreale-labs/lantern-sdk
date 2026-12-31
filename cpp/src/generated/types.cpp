@@ -422,49 +422,54 @@ bool bind(BindContext& c, HandshakeLimits& out)
             if (!c.once(seen, 23, "HandshakeLimits.app_backups_kept") || !c.u64(out.app_backups_kept, 1U, UINT64_MAX, "HandshakeLimits.app_backups_kept"))
                 return false;
         }
+        else if (key == "saves_new")
+        {
+            if (!c.once(seen, 24, "HandshakeLimits.saves_new") || !c.boolean(out.saves_new, "HandshakeLimits.saves_new"))
+                return false;
+        }
         else if (key == "app_backup_parts")
         {
-            if (!c.once(seen, 24, "HandshakeLimits.app_backup_parts") || !c.string(out.app_backup_parts, 4096, "HandshakeLimits.app_backup_parts"))
+            if (!c.once(seen, 25, "HandshakeLimits.app_backup_parts") || !c.string(out.app_backup_parts, 4096, "HandshakeLimits.app_backup_parts"))
                 return false;
         }
         else if (key == "app_backups_new")
         {
-            if (!c.once(seen, 25, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
+            if (!c.once(seen, 26, "HandshakeLimits.app_backups_new") || !c.boolean(out.app_backups_new, "HandshakeLimits.app_backups_new"))
                 return false;
         }
         else if (key == "telemetry_size")
         {
-            if (!c.once(seen, 26, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
+            if (!c.once(seen, 27, "HandshakeLimits.telemetry_size") || !c.u64(out.telemetry_size, 65536U, 4194304U, "HandshakeLimits.telemetry_size"))
                 return false;
         }
         else if (key == "telemetry_days")
         {
-            if (!c.once(seen, 27, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
+            if (!c.once(seen, 28, "HandshakeLimits.telemetry_days") || !c.u64(out.telemetry_days, 30U, 366U, "HandshakeLimits.telemetry_days"))
                 return false;
         }
         else if (key == "telemetry_history_days")
         {
-            if (!c.once(seen, 28, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
+            if (!c.once(seen, 29, "HandshakeLimits.telemetry_history_days") || !c.u64(out.telemetry_history_days, 1U, UINT64_MAX, "HandshakeLimits.telemetry_history_days"))
                 return false;
         }
         else if (key == "rankings_accounts")
         {
-            if (!c.once(seen, 29, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
+            if (!c.once(seen, 30, "HandshakeLimits.rankings_accounts") || !c.u64(out.rankings_accounts, 1U, UINT64_MAX, "HandshakeLimits.rankings_accounts"))
                 return false;
         }
         else if (key == "pickup_days")
         {
-            if (!c.once(seen, 30, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
+            if (!c.once(seen, 31, "HandshakeLimits.pickup_days") || !c.u64(out.pickup_days, 1U, 30U, "HandshakeLimits.pickup_days"))
                 return false;
         }
         else if (key == "pickups_per_console")
         {
-            if (!c.once(seen, 31, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
+            if (!c.once(seen, 32, "HandshakeLimits.pickups_per_console") || !c.u64(out.pickups_per_console, 1U, 100U, "HandshakeLimits.pickups_per_console"))
                 return false;
         }
         else if (key == "pickups_per_account")
         {
-            if (!c.once(seen, 32, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
+            if (!c.once(seen, 33, "HandshakeLimits.pickups_per_account") || !c.u64(out.pickups_per_account, 1U, 1000U, "HandshakeLimits.pickups_per_account"))
                 return false;
         }
         else if (!c.skip())
@@ -852,6 +857,36 @@ bool bind(BindContext& c, HandshakeAsksTelemetry& out)
     return true;
 }
 
+bool bind(BindContext& c, HandshakeAsksServices& out)
+{
+    if (!c.begin_object("HandshakeAsksServices"))
+        return false;
+    std::uint64_t seen = 0;
+    std::string_view key;
+    while (c.next_key(key))
+    {
+        if (key == "required")
+        {
+            if (!c.once(seen, 0, "HandshakeAsksServices.required") || !c.strings(out.required, 32, 4096, "HandshakeAsksServices.required"))
+                return false;
+        }
+        else if (key == "proposed")
+        {
+            if (!c.once(seen, 1, "HandshakeAsksServices.proposed") || !c.strings(out.proposed, 32, 4096, "HandshakeAsksServices.proposed"))
+                return false;
+        }
+        else if (!c.skip())
+            return false;
+    }
+    if (c.failed())
+        return false;
+    if ((seen & (std::uint64_t{1} << 0U)) == 0)
+        return c.fail(Category::invalid_response, "HandshakeAsksServices.required", "missing");
+    if ((seen & (std::uint64_t{1} << 1U)) == 0)
+        return c.fail(Category::invalid_response, "HandshakeAsksServices.proposed", "missing");
+    return true;
+}
+
 bool bind(BindContext& c, HandshakeAsks& out)
 {
     if (!c.begin_object("HandshakeAsks"))
@@ -863,6 +898,11 @@ bool bind(BindContext& c, HandshakeAsks& out)
         if (key == "telemetry")
         {
             if (!c.once(seen, 0, "HandshakeAsks.telemetry") || !(out.telemetry.emplace(c.allocator()), bind(c, *out.telemetry)))
+                return false;
+        }
+        else if (key == "services")
+        {
+            if (!c.once(seen, 1, "HandshakeAsks.services") || !(out.services.emplace(c.allocator()), bind(c, *out.services)))
                 return false;
         }
         else if (!c.keep_member(out.extra, key, "HandshakeAsks"))
@@ -3174,6 +3214,11 @@ bool bind(BindContext& c, ProblemAsks& out)
             if (!c.once(seen, 0, "ProblemAsks.telemetry") || !(out.telemetry.emplace(c.allocator()), bind(c, *out.telemetry)))
                 return false;
         }
+        else if (key == "services")
+        {
+            if (!c.once(seen, 1, "ProblemAsks.services") || !(out.services.emplace(c.allocator()), bind(c, *out.services)))
+                return false;
+        }
         else if (!c.keep_member(out.extra, key, "ProblemAsks"))
             return false;
     }
@@ -3827,6 +3872,11 @@ bool bind(BindContext& c, AdminPairing& out)
         else if (key == "agreed")
         {
             if (!c.once(seen, 8, "AdminPairing.agreed") || !c.strings(out.agreed, 64, 4096, "AdminPairing.agreed"))
+                return false;
+        }
+        else if (key == "agreed_services")
+        {
+            if (!c.once(seen, 9, "AdminPairing.agreed_services") || !c.strings(out.agreed_services, 32, 4096, "AdminPairing.agreed_services"))
                 return false;
         }
         else if (!c.skip())
@@ -6391,6 +6441,11 @@ bool bind(BindContext& c, PairingRequest& out)
             if (!c.once(seen, 5, "PairingRequest.agreed") || !c.strings(out.agreed, 64, 4096, "PairingRequest.agreed"))
                 return false;
         }
+        else if (key == "agreed_services")
+        {
+            if (!c.once(seen, 6, "PairingRequest.agreed_services") || !c.strings(out.agreed_services, 32, 4096, "PairingRequest.agreed_services"))
+                return false;
+        }
         else if (!c.skip())
             return false;
     }
@@ -8000,6 +8055,16 @@ void write(json::Writer& w, const PairingRequest& value)
         w.key("agreed");
         w.begin_array();
         for (const auto& item : value.agreed)
+        {
+            w.string(item);
+        }
+        w.end_array();
+    }
+    if (!value.agreed_services.empty())
+    {
+        w.key("agreed_services");
+        w.begin_array();
+        for (const auto& item : value.agreed_services)
         {
             w.string(item);
         }

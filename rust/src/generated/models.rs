@@ -638,6 +638,8 @@ pub struct AdminPairing {
     pub app: Option<ClientApp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed_services: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -655,6 +657,7 @@ impl std::fmt::Debug for AdminPairing {
             .field("expires", &self.expires)
             .field("app", &self.app)
             .field("agreed", &self.agreed)
+            .field("agreed_services", &self.agreed_services)
             .field("extra", &self.extra)
             .finish()
     }
@@ -1401,6 +1404,8 @@ pub struct Limits {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_kept: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saves_new: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backup_parts: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_backups_new: Option<bool>,
@@ -1569,6 +1574,8 @@ pub struct HandshakeOffline {
 pub struct Asks {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telemetry: Option<TelemetryAsks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub services: Option<ServicesAsks>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1590,6 +1597,19 @@ pub struct TelemetryAsks {
     pub rankings_accounts: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_from: Option<String>,
+    /// The fields this version does not know, kept (SPEC.md § 3.2).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// The services that a server requires and proposes (SPEC.md § 5.12), by their family's name.
+///
+/// From `common.json#/$defs/services_asks`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ServicesAsks {
+    pub required: Vec<String>,
+    pub proposed: Vec<String>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2295,6 +2315,8 @@ pub struct PairingRequest {
     pub app: Option<ClientApp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed_services: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -2310,6 +2332,7 @@ impl std::fmt::Debug for PairingRequest {
             .field("invitation", &"<redacted>")
             .field("app", &self.app)
             .field("agreed", &self.agreed)
+            .field("agreed_services", &self.agreed_services)
             .field("extra", &self.extra)
             .finish()
     }

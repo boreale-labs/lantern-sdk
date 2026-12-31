@@ -15,6 +15,14 @@
  *       const pairing = await client.pair("Lea's Switch", ["library"], { agreed: plan.agreed });
  *     }
  *
+ * A server may also require a **service** (§ 5.12), `app_backups` or `saves`: `servicesPlan()` says what to ask first,
+ * of the services the app offers, and `agreedServices` is what goes with the pairing:
+ *
+ *     const services = asks.servicesPlanOf(await client.handshake(), ["saves"], accepted);
+ *     if (plan.pair && services.pair) {
+ *       await client.pair("Lea's Switch", scopes, { agreed: plan.agreed, agreedServices: services.agreedServices });
+ *     }
+ *
  * While the code is shown, `Pairing.progress` says the state in words and the seconds left (`pairingState()` is the
  * rule behind it).
  */
@@ -22,6 +30,12 @@
 import { isObject } from "./base.ts";
 import type { Asks, Handshake } from "./generated/models.ts";
 import { SECTIONS, USES } from "./telemetry.ts";
+
+/** The services of SPEC.md § 5.12 that this version knows. */
+export const SERVICES = ["app_backups", "saves", "telemetry", "messages"] as const;
+/** Those that may be required: telemetry says its own in `asks.telemetry`, and messages admit no level. */
+export const SERVICES_REQUIRABLE = ["app_backups", "saves"] as const;
+export type RequirableService = (typeof SERVICES_REQUIRABLE)[number];
 
 /** The longest life of a code, in seconds (SPEC.md § 5.2): an `expires` beyond it is not read. */
 export const CODE_LIFE = 600;
@@ -59,6 +73,7 @@ export function readAsks(asks: Said): AsksRead {
   let older = false;
   if (!isObject(asks)) return { required, proposed, older };
   for (const [member, said] of Object.entries(asks)) {
+    if (member === "services") continue; // read by servicesPlan() (§ 5.12)
     const wanted = isObject(said) ? said["required"] : undefined;
     if (member !== "telemetry" || !isObject(said)) {
       // A later member requires something when its `required` is there and holds anything.
@@ -155,6 +170,72 @@ export function pairingPlanOf(
   answer?: readonly string[] | null,
 ): PairingPlan {
   return pairingPlan(hello.asks, reads, answer);
+}
+
+/**
+ * What a client asks before the code, where a service that its app offers is required (L-5.12-6): `required`, the lines
+ * it marks, saying that to refuse one is not to use this server; `proposed`, those that may be shown as made, saying
+ * that the server proposes them; `optional`, the others.
+ */
+export interface ServicesScreen {
+  readonly required: readonly string[];
+  readonly proposed: readonly string[];
+  readonly optional: readonly string[];
+}
+
+/**
+ * What a client does of `asks.services` before it asks for a code (L-5.12-6 to L-5.12-8): `screen`, what to ask first,
+ * undefined where nothing its app offers is required; `pair`, whether it asks for a code now; `agreedServices`, what it
+ * sends with the request, undefined for nothing; `why` it never will: `older` (the server requires a service that this
+ * version does not know) or `refused` (its user refused a required one). A client asks for a code when this plan and
+ * `pairingPlan()` both say so.
+ */
+export interface ServicesPlan {
+  readonly screen: ServicesScreen | undefined;
+  readonly pair: boolean;
+  readonly agreedServices: readonly string[] | undefined;
+  readonly why: "older" | "refused" | undefined;
+}
+
+/**
+ * The plan, from the handshake's `asks` (absent: undefined or null), the services its app offers (those it has and asks
+ * the scope of), and its user's answer on the screen: the services they accepted, an empty list when they refused,
+ * undefined while they have not answered. A service in `proposed` that this version does not know is skipped; one in
+ * `required`, or that admits no requirement, means an app older than the server (L-5.12-7).
+ *
+ * Nothing is sent for `saves` or `app_backups` before an act of its user for this server, proposed or required
+ * (L-5.12-3): that is the app's to hold, each service on its own (L-5.12-5).
+ */
+export function servicesPlan(asks: Said, offers: readonly string[], answer?: readonly string[] | null): ServicesPlan {
+  const all = isObject(asks) ? asks["services"] : undefined;
+  const said: Readonly<Record<string, unknown>> = isObject(all) ? all : {};
+  const required = strings(said["required"]);
+  const proposed = strings(said["proposed"]);
+  const requirable: readonly string[] = SERVICES_REQUIRABLE;
+  if (required.some((s) => !requirable.includes(s)))
+    return { screen: undefined, pair: false, agreedServices: undefined, why: "older" };
+  const mine = requirable.filter((s) => offers.includes(s));
+  const needed = mine.filter((s) => required.includes(s));
+  if (needed.length === 0) return { screen: undefined, pair: true, agreedServices: undefined, why: undefined };
+  const screen: ServicesScreen = {
+    required: needed,
+    proposed: mine.filter((s) => proposed.includes(s) && !needed.includes(s)),
+    optional: mine.filter((s) => !needed.includes(s) && !proposed.includes(s)),
+  };
+  if (answer === undefined || answer === null)
+    return { screen, pair: false, agreedServices: undefined, why: undefined };
+  if (!needed.every((s) => answer.includes(s)))
+    return { screen, pair: false, agreedServices: undefined, why: "refused" };
+  return { screen, pair: true, agreedServices: needed, why: undefined };
+}
+
+/** `servicesPlan()` for the handshake a client read, with or without a token. */
+export function servicesPlanOf(
+  hello: Handshake,
+  offers: readonly string[],
+  answer?: readonly string[] | null,
+): ServicesPlan {
+  return servicesPlan(hello.asks, offers, answer);
 }
 
 /**

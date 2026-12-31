@@ -84,6 +84,12 @@ public sealed record ServerOptions
     /// </summary>
     public AppBackupOptions? AppBackups { get; init; }
 
+    /// <summary>
+    /// What the server's owner proposes or requires of <c>app_backups</c> and <c>saves</c> (SPEC.md § 5.12):
+    /// <see cref="LanternServer.Services"/>, which changes it while the server runs. A required one is agreed to at pairing.
+    /// </summary>
+    public IReadOnlyDictionary<string, ServiceLevel>? Services { get; init; }
+
     /// <summary>Where the requests for games (SPEC.md § 11) are kept. They belong to accounts, so <see cref="Auth"/> is needed.</summary>
     public IRequestStore? Requests { get; init; }
 

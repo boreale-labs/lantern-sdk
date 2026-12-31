@@ -4342,6 +4342,9 @@ internal static class GeneratedSchemas
         },
         "agreed": {
           "$ref": "common.json#/$defs/agreed"
+        },
+        "agreed_services": {
+          "$ref": "common.json#/$defs/agreed_services"
         }
       },
       "not": {
@@ -4694,7 +4697,50 @@ internal static class GeneratedSchemas
       "properties": {
         "telemetry": {
           "$ref": "common.json#/$defs/telemetry_asks"
+        },
+        "services": {
+          "$ref": "common.json#/$defs/services_asks"
         }
+      }
+    },
+    "services_asks": {
+      "description": "The services that a server requires and proposes (SPEC.md § 5.12), by their family's name. A service in neither list is optional; none is in both. A later version adds services: a client skips a proposed one it does not know, and does not pair where one it does not know is required.",
+      "type": "object",
+      "properties": {
+        "required": {
+          "description": "The services without which no device that offers them pairs.",
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          }
+        },
+        "proposed": {
+          "description": "Those a client may show as made, saying that the server proposes them.",
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          }
+        }
+      },
+      "required": [
+        "required",
+        "proposed"
+      ]
+    },
+    "agreed_services": {
+      "description": "In a pairing request: the services the server requires that the device's user agreed to (SPEC.md § 5.12). Sent only to a server that requires a service the app offers.",
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,31}$"
       }
     },
     "agreed": {
@@ -8049,6 +8095,10 @@ internal static class GeneratedSchemas
           "minimum": 1,
           "description": "An app's backups kept per homebrew, platform and device (SPEC.md § 9.5)."
         },
+        "saves_new": {
+          "type": "boolean",
+          "description": "false: the server takes no new save, and still lists, gives and erases those it has; absent, true (SPEC.md § 9.1)."
+        },
         "app_backup_parts": {
           "type": "string",
           "pattern": "^[a-z][a-z0-9_]{0,31}$",
@@ -9446,6 +9496,9 @@ internal static class GeneratedSchemas
     },
     "agreed": {
       "$ref": "common.json#/$defs/agreed"
+    },
+    "agreed_services": {
+      "$ref": "common.json#/$defs/agreed_services"
     }
   },
   "required": [

@@ -1269,9 +1269,10 @@ class AdminPairing:
     expires: str
     app: ClientApp | None = None
     agreed: list[str] | None = None
+    agreed_services: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "code", "device", "scopes", "key", "created", "expires", "app", "agreed"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"id", "code", "device", "scopes", "key", "created", "expires", "app", "agreed", "agreed_services"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "AdminPairing") -> AdminPairing:
@@ -1286,6 +1287,7 @@ class AdminPairing:
             expires=_m.req(o, "expires", where, _m.as_str),
             app=_m.opt(o, "app", where, ClientApp.from_json),
             agreed=_m.opt(o, "agreed", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            agreed_services=_m.opt(o, "agreed_services", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -1304,6 +1306,8 @@ class AdminPairing:
             out["app"] = self.app.to_json()
         if self.agreed is not None:
             out["agreed"] = _m.json_list(self.agreed)
+        if self.agreed_services is not None:
+            out["agreed_services"] = _m.json_list(self.agreed_services)
         out.update(self.extra)
         return out
 
@@ -2906,6 +2910,7 @@ class Limits:
     message_views: bool | None = None
     app_backup_size: int | None = None
     app_backups_kept: int | None = None
+    saves_new: bool | None = None
     app_backup_parts: str | None = None
     app_backups_new: bool | None = None
     telemetry_size: int | None = None
@@ -2917,7 +2922,7 @@ class Limits:
     pickups_per_account: int | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "save_lineage", "saves_total_size", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"page_size", "save_body", "save_size", "saves_kept_per_title", "save_lineage", "saves_total_size", "heartbeat", "event_streams", "wait", "sync_items", "activity_days", "message_size", "messages_per_minute", "messages_per_day", "messages_kept", "message_days", "message_levels", "message_displays", "message_actions", "message_rich", "message_image", "message_views", "app_backup_size", "app_backups_kept", "saves_new", "app_backup_parts", "app_backups_new", "telemetry_size", "telemetry_days", "telemetry_history_days", "rankings_accounts", "pickup_days", "pickups_per_console", "pickups_per_account"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Limits") -> Limits:
@@ -2947,6 +2952,7 @@ class Limits:
             message_views=_m.opt(o, "message_views", where, _m.as_bool),
             app_backup_size=_m.opt(o, "app_backup_size", where, _m.as_int),
             app_backups_kept=_m.opt(o, "app_backups_kept", where, _m.as_int),
+            saves_new=_m.opt(o, "saves_new", where, _m.as_bool),
             app_backup_parts=_m.opt(o, "app_backup_parts", where, _m.as_str),
             app_backups_new=_m.opt(o, "app_backups_new", where, _m.as_bool),
             telemetry_size=_m.opt(o, "telemetry_size", where, _m.as_int),
@@ -3009,6 +3015,8 @@ class Limits:
             out["app_backup_size"] = self.app_backup_size
         if self.app_backups_kept is not None:
             out["app_backups_kept"] = self.app_backups_kept
+        if self.saves_new is not None:
+            out["saves_new"] = self.saves_new
         if self.app_backup_parts is not None:
             out["app_backup_parts"] = self.app_backup_parts
         if self.app_backups_new is not None:
@@ -3350,15 +3358,17 @@ class Asks:
     """
 
     telemetry: TelemetryAsks | None = None
+    services: ServicesAsks | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"telemetry"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"telemetry", "services"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "Asks") -> Asks:
         o = _m.obj(data, where)
         return cls(
             telemetry=_m.opt(o, "telemetry", where, TelemetryAsks.from_json),
+            services=_m.opt(o, "services", where, ServicesAsks.from_json),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -3366,6 +3376,8 @@ class Asks:
         out: JSONObject = {}
         if self.telemetry is not None:
             out["telemetry"] = self.telemetry.to_json()
+        if self.services is not None:
+            out["services"] = self.services.to_json()
         out.update(self.extra)
         return out
 
@@ -3414,6 +3426,36 @@ class TelemetryAsks:
             out["rankings_accounts"] = self.rankings_accounts
         if self.held_from is not None:
             out["held_from"] = self.held_from
+        out.update(self.extra)
+        return out
+
+
+@dataclass(kw_only=True, slots=True)
+class ServicesAsks:
+    """The services that a server requires and proposes (SPEC.md § 5.12), by their family's name.
+
+    From common.json#/$defs/services_asks.
+    """
+
+    required: list[str]
+    proposed: list[str]
+    extra: JSONObject = field(default_factory=dict)
+
+    KEYS: ClassVar[frozenset[str]] = frozenset({"required", "proposed"})
+
+    @classmethod
+    def from_json(cls, data: JSONValue, where: str = "ServicesAsks") -> ServicesAsks:
+        o = _m.obj(data, where)
+        return cls(
+            required=_m.req(o, "required", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            proposed=_m.req(o, "proposed", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            extra=_m.extras(o, cls.KEYS),
+        )
+
+    def to_json(self) -> JSONObject:
+        out: JSONObject = {}
+        out["required"] = _m.json_list(self.required)
+        out["proposed"] = _m.json_list(self.proposed)
         out.update(self.extra)
         return out
 
@@ -4917,9 +4959,10 @@ class PairingRequest:
     invitation: str | None = None
     app: ClientApp | None = None
     agreed: list[str] | None = None
+    agreed_services: list[str] | None = None
     extra: JSONObject = field(default_factory=dict)
 
-    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "scopes", "key", "invitation", "app", "agreed"})
+    KEYS: ClassVar[frozenset[str]] = frozenset({"schema", "device", "scopes", "key", "invitation", "app", "agreed", "agreed_services"})
 
     @classmethod
     def from_json(cls, data: JSONValue, where: str = "PairingRequest") -> PairingRequest:
@@ -4932,6 +4975,7 @@ class PairingRequest:
             invitation=_m.opt(o, "invitation", where, _m.as_str),
             app=_m.opt(o, "app", where, ClientApp.from_json),
             agreed=_m.opt(o, "agreed", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
+            agreed_services=_m.opt(o, "agreed_services", where, lambda v, w: _m.as_list(v, w, _m.as_str)),
             extra=_m.extras(o, cls.KEYS),
         )
 
@@ -4948,6 +4992,8 @@ class PairingRequest:
             out["app"] = self.app.to_json()
         if self.agreed is not None:
             out["agreed"] = _m.json_list(self.agreed)
+        if self.agreed_services is not None:
+            out["agreed_services"] = _m.json_list(self.agreed_services)
         out.update(self.extra)
         return out
 
@@ -7412,6 +7458,7 @@ __all__ = [
     "Sections",
     "SectionsSectionsPeriod",
     "ServerIcon",
+    "ServicesAsks",
     "SharedTitles",
     "Signature",
     "Software",

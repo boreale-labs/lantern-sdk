@@ -115,6 +115,9 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 			limits.SaveLineage = ptr(true)
 		}
 	}
+	if !s.SavesNew() && s.allow(c, "saves") == nil {
+		limits.SavesNew = ptr(false) // closed to new ones (§ 9.1)
+	}
 	if s.allow(c, "app_backups") == nil {
 		s.announceAppBackups(limits)
 	}
@@ -141,8 +144,8 @@ func (s *Server) handleHandshake(w http.ResponseWriter, r *http.Request, c *call
 	if features["telemetry"] > 0 {
 		s.announceTelemetry(&hello)
 	}
-	if s.telemetry != nil && s.desk != nil { // the same for every caller, before any token (L-4.2-19)
-		hello.Asks = s.telemetry.Asks()
+	if s.desk != nil { // the same for every caller, before any token (L-4.2-19)
+		hello.Asks = s.asks()
 	}
 	if s.accounts != nil {
 		hello.Auth = &lantern.HandshakeAuth{BearerOnly: !s.boundOnly, Skew: int64(s.skew / time.Second)}

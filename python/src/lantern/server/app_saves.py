@@ -256,9 +256,14 @@ class SaveRoutes(AppBase):
         self.emit("save", data, user=owner, platform=save.platform, title_id=save.title_id)
         self._note(account, "save", save.platform, title_id=save.title_id)
 
+    def _saves_open(self) -> None:
+        if not self.saves_new:  # L-9.1-4: those kept are still listed, given and erased
+            raise ProblemError(403, "forbidden", "This server takes no new save.")
+
     def h_save_post(self, request: ServerRequest, account: Account, args: Sequence[str]) -> ServerResponse:
         title_id = args[0]
         platform = self._save_target(request, title_id)
+        self._saves_open()
         announced = announced_digest(request, "§ 9.2")
         version = request.header("Lantern-Game-Version")
         if version is not None and not decimal_text(version.strip()):
@@ -316,6 +321,7 @@ class SaveRoutes(AppBase):
         raw = read_document(request)
         title_id = args[0]
         platform = self._save_target(request, title_id)
+        self._saves_open()
         try:
             doc = UploadRequest.from_json(raw, "the body")
         except DocumentError as e:

@@ -25,8 +25,10 @@ namespace
 
 constexpr std::size_t max_cheat_text = std::size_t { 1024 } * 1024;
 constexpr std::size_t max_profile    = 64;
-constexpr std::size_t max_note       = 120;
-constexpr unsigned max_stalls        = 3;
+constexpr const char* saves_closed
+    = "the server takes no new save: those it has can be read and erased (SPEC.md 9.1)";
+constexpr std::size_t max_note = 120;
+constexpr unsigned max_stalls  = 3;
 
 constexpr std::string_view parents_form = "parents are 8 save_ids at most, each once (SPEC.md 9.6)";
 constexpr std::string_view sealed_form  = "sealed is a block in Base64, on an encrypted backup (SPEC.md 9.6)";
@@ -129,11 +131,20 @@ Result<void> Client::delete_save(const Save& save)
     return {};
 }
 
+bool Client::saves_open() const noexcept
+{
+    if (!handshake_ || offers(Family::saves) == 0)
+        return false;
+    return !handshake_->limits || handshake_->limits->saves_new.value_or(true);
+}
+
 Read<Save> Client::upload_save(
     std::string_view title_id, std::span<const std::byte> archive, const SaveInfo& info)
 {
     if (auto ok = ready(Family::saves); !ok)
         return std::unexpected(ok.error());
+    if (!saves_open()) // L-9.1-5
+        return fail(Category::unsupported, saves_closed);
     if (info.platform.empty() && platform_.empty())
         return fail(Category::usage, "a save is sent for a platform (SPEC.md 4.3)");
     if (archive.empty())
@@ -228,6 +239,8 @@ Read<UploadSession> Client::open_upload(
 {
     if (auto ok = ready(Family::saves); !ok)
         return std::unexpected(ok.error());
+    if (!saves_open()) // L-9.1-5
+        return fail(Category::unsupported, saves_closed);
     if (platform.empty() && platform_.empty())
         return fail(Category::usage, "a save is sent for a platform (SPEC.md 4.3)");
     if (request.size == 0)

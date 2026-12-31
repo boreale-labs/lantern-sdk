@@ -91,6 +91,21 @@ void give_message_parts(const lantern::MessageParts& parts, lantern_message_part
     give_struct(given, out);
 }
 
+std::optional<lantern::ServiceLevel> service_level_of(lantern_service_level level) noexcept
+{
+    switch (level)
+    {
+        case LANTERN_SERVICE_LEVEL_OPTIONAL:
+            return lantern::ServiceLevel::optional;
+        case LANTERN_SERVICE_LEVEL_PROPOSED:
+            return lantern::ServiceLevel::proposed;
+        case LANTERN_SERVICE_LEVEL_REQUIRED:
+            return lantern::ServiceLevel::required;
+        default:
+            return std::nullopt;
+    }
+}
+
 std::optional<lantern::AppBackupsMode> app_backups_mode_of(lantern_app_backups_mode mode) noexcept
 {
     switch (mode)
@@ -1438,7 +1453,13 @@ LANTERN_API lantern_status lantern_server_create(const lantern_server_options* o
     if (*parts_asked != lantern::AppBackupParts::none
         && (given.app_backups == nullptr || !given.app_backups->forgets_parts))
         return usage(error, forgetting_store);
-    made.app_backup_parts = *parts_asked;
+    made.app_backup_parts    = *parts_asked;
+    made.saves_new           = !given.saves_closed;
+    const auto backups_level = service_level_of(given.app_backups_level);
+    const auto saves_level   = service_level_of(given.saves_level);
+    if (!backups_level || !saves_level)
+        return usage(error, "app_backups_level or saves_level is not one of LANTERN_SERVICE_LEVEL_*");
+    made.services = { *backups_level, *saves_level };
     if (given.app_backups_kept != 0)
         made.app_backup_limits.kept = given.app_backups_kept;
     if (given.app_backup_size != 0)
@@ -2033,6 +2054,11 @@ LANTERN_API lantern_telemetry_choices lantern_waiting_pairing_get_agreed(
     return { bits_of(pairing->pairing.agreed.sections), bits_of(pairing->pairing.agreed.uses) };
 }
 
+LANTERN_API uint32_t lantern_waiting_pairing_get_agreed_services(const lantern_waiting_pairing* pairing)
+{
+    return pairing == nullptr ? 0 : bits_of(pairing->pairing.agreed_services);
+}
+
 LANTERN_API lantern_status lantern_server_saw_pairing(
     const lantern_server* server, lantern_str code, lantern_error* error)
 {
@@ -2108,6 +2134,34 @@ LANTERN_API lantern_status lantern_server_delete_account(
         return fail(error, found.error());
     ok(error);
     return *found ? LANTERN_OK : LANTERN_ABSENT;
+}
+
+LANTERN_API bool lantern_server_saves_new(const lantern_server* server)
+{
+    return server != nullptr && server->server.saves_new();
+}
+
+LANTERN_API lantern_status lantern_server_set_saves_new(
+    const lantern_server* server, bool taken, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is required");
+    server->server.set_saves_new(taken);
+    return ok(error);
+}
+
+LANTERN_API lantern_status lantern_server_set_service_levels(const lantern_server* server,
+    lantern_service_level app_backups, lantern_service_level saves, lantern_error* error)
+{
+    if (server == nullptr)
+        return usage(error, "server is required");
+    const auto backups_level = service_level_of(app_backups);
+    const auto saves_level   = service_level_of(saves);
+    if (!backups_level || !saves_level)
+        return usage(error, "a level is not one of LANTERN_SERVICE_LEVEL_*");
+    if (auto set = server->server.set_service_levels({ *backups_level, *saves_level }); !set)
+        return fail(error, set.error());
+    return ok(error);
 }
 
 LANTERN_API lantern_app_backups_mode lantern_server_app_backups_mode(const lantern_server* server)

@@ -1226,6 +1226,12 @@ typedef struct lantern_pairing_options
      * load(), else of kept_key(), when made at this origin or for this pinned key. A new key otherwise. NULL:
      * always a new key. */
     lantern_credential_store* store;
+    /* Since API 66. The services its user agreed to (§ 5.12), bits of LANTERN_SERVICE_*:
+     * lantern_services_plan.agreed_services. 0: none. Needed for a server that requires a
+     * service whose scope is asked for (USAGE, nothing sent, without it); only the required
+     * ones are sent, to such a server alone. A server that requires a service this library
+     * does not know is not asked: UNSUPPORTED. */
+    uint32_t agreed_services;
 } lantern_pairing_options;
 
 typedef struct lantern_pairing lantern_pairing;
@@ -1328,6 +1334,42 @@ typedef struct lantern_pairing_plan
     lantern_telemetry_choices agreed;
     lantern_pairing_refusal why;
 } lantern_pairing_plan;
+/* Since API 66. The services of § 5.12, each a bit of a set. */
+enum
+{
+    LANTERN_SERVICE_APP_BACKUPS = 1,
+    LANTERN_SERVICE_SAVES       = 2,
+    LANTERN_SERVICE_TELEMETRY   = 4, /* says what it asks in `asks.telemetry` */
+    LANTERN_SERVICE_MESSAGES    = 8 /* admits no level */
+};
+/* Since API 66. What to ask of the services before asking for a code (L-5.12-6 to
+ * L-5.12-8, L-5.12-13). Every set holds bits of LANTERN_SERVICE_*. A client asks
+ * for its code when this plan and lantern_pairing_plan both say so. */
+typedef struct lantern_services_plan
+{
+    size_t struct_size;
+    /* Whether to ask first: a service that the app offers is required. */
+    bool has_screen;
+    /* The screen's lines: required (to refuse one is not to use this server),
+     * proposed (may be shown as made, saying the server proposes them), and the
+     * others, not made. */
+    uint32_t required;
+    uint32_t proposed;
+    uint32_t optional;
+    /* Whether it asks for a code now. */
+    bool pair;
+    /* What goes in lantern_pairing_options.agreed_services; 0 where nothing is sent. */
+    uint32_t agreed_services;
+    lantern_pairing_refusal why;
+} lantern_services_plan;
+/* From the handshake's `asks`: `offers`, the services this app has and asks the
+ * scope of (bits of LANTERN_SERVICE_*); `answer`, what its user accepted on the
+ * screen, pointing at 0 when they refused, NULL while they have not answered.
+ * Nothing is sent for saves or an app's backup before an act of the user for
+ * this server, proposed or required (L-5.12-3). A requirement is for pairing
+ * alone: nothing holds a paired device. */
+LANTERN_API lantern_status lantern_client_plan_services(const lantern_client* client, uint32_t offers,
+    const uint32_t* answer, lantern_services_plan* plan, lantern_error* error);
 /* From the handshake's `asks`: `reads`, the sections this app can read (bits
  * of LANTERN_TELEMETRY_SECTION_*); `answer`, what its user accepted on the
  * screen, zeroes when they refused, NULL while they have not answered. A line
@@ -1871,6 +1913,12 @@ typedef struct lantern_save_info
     size_t parent_count;
     const char* sealed;
 } lantern_save_info;
+/* Since API 66. Whether the server takes new saves from this caller (§ 9.1): false
+ * where it does not offer them, and where it is closed to new ones, which
+ * lantern_client_offers(LANTERN_FAMILY_SAVES) above 0 then tells: those it has
+ * are still listed, read and erased. A save is then not sent, in one request or
+ * by opening an upload (UNSUPPORTED); an upload already open goes on. */
+LANTERN_API bool lantern_client_saves_open(const lantern_client* client);
 /* § 9.2: at most limits.save_body bytes, in one request. */
 LANTERN_API lantern_status lantern_client_upload_save(lantern_client* client, const char* title_id,
     const uint8_t* archive, size_t size, const lantern_save_info* info, lantern_save** out,
@@ -5023,6 +5071,10 @@ typedef struct lantern_pairing_info
     /* Since API 59. The choices the server requires that the device's user agreed
      * to (§ 5.10), shown to who approves: a store keeps them with the pairing. */
     lantern_telemetry_choices agreed;
+    /* Since API 66. The required services that the device's user agreed to (§ 5.12),
+     * bits of LANTERN_SERVICE_*, shown to who approves: a store keeps them with the
+     * pairing. 64 bits, so that it never falls in the padding of an older struct. */
+    uint64_t agreed_services;
 } lantern_pairing_info;
 
 /* An invitation (§ 5.5), as kept: the code is a secret while it can be redeemed. */
@@ -6377,6 +6429,16 @@ LANTERN_API lantern_status lantern_offline_app_create(const lantern_offline_app_
 LANTERN_API void lantern_offline_app_free(lantern_offline_app* app);
 
 /* What a server is: zero (or NULL) members keep the defaults. */
+/* Since API 66. The level of a service that may be required (§ 5.12). Disabled
+ * is the family at 0. */
+typedef int32_t lantern_service_level;
+enum
+{
+    LANTERN_SERVICE_LEVEL_OPTIONAL = 0, /* said nowhere */
+    LANTERN_SERVICE_LEVEL_PROPOSED = 1, /* an app may show it as chosen */
+    LANTERN_SERVICE_LEVEL_REQUIRED = 2 /* a device that offers it does not pair without it */
+};
+
 typedef struct lantern_server_options
 {
     size_t struct_size;
@@ -6631,6 +6693,17 @@ typedef struct lantern_server_options
      * (`limits.saves_total_size`, § 9.6); 0 keeps the default, 2 GiB; a value
      * below the largest save counts as it. Beyond: a 413, nothing dropped. */
     uint64_t saves_total_size;
+    /* Since API 66. True: closed to new saves (§ 9.1): those kept are listed, given
+     * and erased, the handshake says `limits.saves_new`, and a new one is a 403
+     * `forbidden`. lantern_server_set_saves_new() changes it while the server runs. */
+    bool saves_closed;
+    /* Since API 66. What the server proposes or requires of an app's backups and of
+     * saves (§ 5.12): said in `asks.services` while offered and taking new ones, and
+     * a required one is agreed to at pairing. No paired device is held for it. A
+     * level other than OPTIONAL needs the service's store.
+     * lantern_server_set_service_levels() changes them while the server runs. */
+    lantern_service_level app_backups_level;
+    lantern_service_level saves_level;
 } lantern_server_options;
 
 typedef struct lantern_server lantern_server;
@@ -6851,6 +6924,18 @@ LANTERN_API lantern_status lantern_server_refuse_pairing(
  * to (§ 5.10): show them to who approves. */
 LANTERN_API lantern_telemetry_choices lantern_waiting_pairing_get_agreed(
     const lantern_waiting_pairing* pairing);
+/* Since API 66. The required services that the device's user agreed to (§ 5.12),
+ * bits of LANTERN_SERVICE_*: show them to who approves. */
+LANTERN_API uint32_t lantern_waiting_pairing_get_agreed_services(const lantern_waiting_pairing* pairing);
+/* Since API 66. Whether the server takes new saves (§ 9.1), from the next request on. */
+LANTERN_API bool lantern_server_saves_new(const lantern_server* server);
+LANTERN_API lantern_status lantern_server_set_saves_new(
+    const lantern_server* server, bool taken, lantern_error* error);
+/* Since API 66. The levels of an app's backups and of saves (§ 5.12), from the next
+ * request on. USAGE for a value that is none of LANTERN_SERVICE_LEVEL_*, or for a
+ * level other than OPTIONAL without the service's store. */
+LANTERN_API lantern_status lantern_server_set_service_levels(const lantern_server* server,
+    lantern_service_level app_backups, lantern_service_level saves, lantern_error* error);
 /* Since API 59. Someone gave this pairing's code on the server's side, and
  * decides: the device's polls say `seen` from now, and nothing of who they are
  * nor from where (L-5.2-19). Call it where the approval page shows the pairing

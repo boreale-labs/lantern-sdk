@@ -122,6 +122,35 @@ pub struct UploadState {
 }
 
 impl<T: Transport> Client<T> {
+    /// Whether a save may be sent here: false where the server does not offer
+    /// saves, and where it is closed to new ones (`offers("saves")` is then
+    /// true: those it has can still be read and erased, SPEC.md § 9.1). Reads
+    /// the handshake when it was not read yet.
+    ///
+    /// # Errors
+    ///
+    /// When the handshake fails.
+    pub fn saves_open(&mut self) -> Result<bool> {
+        Ok(self.offers("saves")? && !self.saves_closed())
+    }
+
+    fn saves_closed(&self) -> bool {
+        let limits = self.hello.as_ref().and_then(|h| h.limits.as_ref());
+        limits.and_then(|l| l.saves_new) == Some(false)
+    }
+
+    /// Refuses, before anything leaves, a save for a server closed to new ones
+    /// (L-9.1-5).
+    fn needs_new_saves(&mut self) -> Result<()> {
+        self.known()?;
+        if self.saves_closed() {
+            return Err(Error::document(
+                "the server takes no more saves; those it has can be read and erased",
+            ));
+        }
+        Ok(())
+    }
+
     fn save_platform(&self, platform: Option<&str>) -> Result<Vec<(String, String)>> {
         if platform.is_none() && self.options.platform.is_none() {
             return Err(Error::field(
@@ -239,6 +268,7 @@ impl<T: Transport> Client<T> {
         let mut call = Call::get("save upload", &path);
         call.method = "POST";
         call.query = self.save_platform(platform)?;
+        self.needs_new_saves()?;
         call.statuses = &[201];
         call.body = Some(archive.to_vec());
         call.headers
@@ -333,6 +363,7 @@ impl<T: Transport> Client<T> {
         let mut call = Call::get("upload start", &path);
         call.method = "POST";
         call.query = self.save_platform(platform)?;
+        self.needs_new_saves()?;
         call.statuses = &[201];
         call.body = Some(serde_json::to_vec(&request).map_err(|e| Error::document(e.to_string()))?);
         call.json_body = true;

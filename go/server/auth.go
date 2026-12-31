@@ -325,9 +325,7 @@ func (s *Server) allow(c *caller, family string) *Problem {
 func (s *Server) agreementRequired(detail string) *Problem {
 	p := NewProblem(403, "agreement_required", detail+" An app that does not ask for it is older than this server: update it.")
 	p.Title = "Agreement required"
-	if s.telemetry != nil {
-		p.Asks = s.telemetry.Asks()
-	}
+	p.Asks = s.asks()
 	return p
 }
 

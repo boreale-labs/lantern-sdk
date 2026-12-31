@@ -443,6 +443,7 @@ extension _Admin on LanternServer {
           created: formatRfc3339(p.created),
           expires: formatRfc3339(p.expires),
           agreed: p.agreed.isEmpty ? null : p.agreed,
+          agreedServices: p.agreedServices.isEmpty ? null : p.agreedServices,
         ),
     ];
     final page = await _adminPage(

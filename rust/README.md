@@ -179,6 +179,28 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     format: restore one only once its digest, read from inside the backup,
     matches (L-9.5-25).
 
+- **Services** (SPEC.md § 5.12): a server may propose or require
+  `app_backups` or `saves` in `asks.services`. Before it asks for a code, a
+  client asks its user about the required ones that its app offers, and sends
+  what they accepted in `agreed_services`, beside `agreed`:
+
+  ```rust
+  let services = asks::services_plan_of(&hello, &["app_backups", "saves"], Some(&accepted[..]));
+  if services.why.is_some() {
+      say("Pair without this server, or update the app."); // `Refused` or `Older`: no code
+  } else if services.pair {
+      let required = services.agreed_services.unwrap_or_default();
+      client.pair_agreed_services("Lea's console", &scopes, key, None, None, &agreed, &required)?;
+  }
+  ```
+
+  `pair` and `pair_agreed` give `Error::NotAgreed`, and send nothing, where a
+  required service has its scope asked for. A requirement is for pairing
+  alone: nothing holds a paired device. Send nothing for `saves` or
+  `app_backups` before an act of the user for this server, proposed or
+  required. No new save is sent to a server closed to them
+  (`client.saves_open()`, `limits.saves_new`).
+
 - **What a server asks for, and where a pairing stands** (SPEC.md § 5.2,
   § 5.10; module `asks`): a server's owner may **propose** a choice of
   telemetry, or **require** it, and its handshake says so to every caller in
@@ -1132,6 +1154,18 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
     without that; to offer it, keep each `Save` whole and the sending device,
     and override `keeps_lineage`, `keep_from` and `senders` (and keep
     `UploadSession::device_id`).
+  - **Services** (SPEC.md § 5.12): `Options::service_levels`
+    (`ServiceLevels` of `app_backups` and `saves`: `ServiceLevel::Optional`,
+    the default, `Proposed` or `Required`), then `Server::set_service_levels`.
+    A level is said in the handshake's `asks` only while its service is
+    offered and takes new ones; one without its store does not stand. A pairing
+    that asks the scope of a required service without naming it in
+    `agreed_services` gets `403` `agreement_required`, an invitation's too,
+    which is not spent. Show `PendingPairing::agreed_services` on your own
+    approval page; `/pair` and `/v1/admin/pairings` do. A paired device is
+    never held for a service. `Options::saves_new: false`, or
+    `Server::set_saves_new(false)`, closes the saves to new ones (`403`,
+    `limits.saves_new: false`) and still lists, gives and erases the others.
   - **The apps' own backups** (`Options::app_backups`, `AppBackupStore`,
     `MemoryAppBackups`, `Options::app_backup_limits`; SPEC.md § 9.5), which the
     server cannot read. They are off until the owner says so:

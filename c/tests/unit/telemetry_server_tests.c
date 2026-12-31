@@ -1341,6 +1341,85 @@ static void what_the_server_requires(void)
     CHECK_STATUS(lantern_server_held_devices(NULL, str_of(""), NULL, NULL, NULL), LANTERN_ERROR_USAGE);
 }
 
+/* § 5.12 the services a server requires, § 9.1 saves closed to new ones (API 66) */
+static void the_services_it_requires(void)
+{
+    const lantern_telemetry_settings settings = settings_of(VIEW);
+    rig r;
+    lantern_client* fresh    = NULL;
+    lantern_save_store* kept = NULL;
+    lantern_error error      = LANTERN_INIT(lantern_error);
+    if (rig_prepare(&r, STORE_MEMORY) && open_client(&r, NULL, &fresh))
+    {
+        /* A level needs the service's store */
+        r.options.saves_level = LANTERN_SERVICE_LEVEL_REQUIRED;
+        CHECK_STATUS(rig_serve(&r, &settings, NULL), LANTERN_ERROR_USAGE);
+        r.options.saves_level = 7;
+        CHECK_STATUS(rig_serve(&r, &settings, NULL), LANTERN_ERROR_USAGE);
+        CHECK_CALL(lantern_save_store_create_memory(&r.allocator, &kept, &error), LANTERN_OK, &error);
+        r.options.saves       = kept;
+        r.options.saves_level = LANTERN_SERVICE_LEVEL_REQUIRED;
+        CHECK_CALL(rig_serve(&r, &settings, &error), LANTERN_OK, &error);
+
+        greet(fresh);
+        const lantern_handshake_asks* said = lantern_client_get_asks(fresh);
+        CHECK(said != NULL && lantern_handshake_asks_get_services(said) != NULL);
+
+        lantern_services_plan plan = LANTERN_INIT(lantern_services_plan);
+        const uint32_t offers      = LANTERN_SERVICE_SAVES;
+        CHECK_CALL(lantern_client_plan_services(fresh, offers, NULL, &plan, &error), LANTERN_OK, &error);
+        CHECK(plan.has_screen && !plan.pair && plan.agreed_services == 0);
+        CHECK(plan.required == LANTERN_SERVICE_SAVES && plan.proposed == 0 && plan.optional == 0);
+        const uint32_t refused = 0;
+        CHECK_CALL(lantern_client_plan_services(fresh, offers, &refused, &plan, &error), LANTERN_OK, &error);
+        CHECK(!plan.pair && plan.why == LANTERN_PAIRING_REFUSAL_REFUSED);
+        CHECK_CALL(lantern_client_plan_services(fresh, offers, &offers, &plan, &error), LANTERN_OK, &error);
+        CHECK(plan.pair && plan.agreed_services == LANTERN_SERVICE_SAVES);
+        CHECK_STATUS(lantern_client_plan_services(fresh, 1U << 20, NULL, &plan, NULL), LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_client_plan_services(NULL, offers, NULL, &plan, NULL), LANTERN_ERROR_USAGE);
+
+        /* No code without the agreement, and nothing is sent */
+        static const char* const scopes[] = { "library", "saves" };
+        lantern_pairing_options options   = LANTERN_INIT(lantern_pairing_options);
+        options.device                    = "Den console";
+        options.scopes                    = scopes;
+        options.scope_count               = COUNT(scopes);
+        lantern_pairing* pairing          = NULL;
+        CHECK_STATUS(lantern_client_start_pairing(fresh, &options, &pairing, &error), LANTERN_ERROR_USAGE);
+        options.agreed_services = LANTERN_SERVICE_SAVES;
+        CHECK_CALL(lantern_client_start_pairing(fresh, &options, &pairing, &error), LANTERN_OK, &error);
+        const lantern_str code           = lantern_pairing_code_get_code(lantern_pairing_get_code(pairing));
+        lantern_waiting_pairing* waiting = NULL;
+        CHECK_CALL(lantern_server_waiting_pairing(r.server, code, &waiting, &error), LANTERN_OK, &error);
+        CHECK(lantern_waiting_pairing_get_agreed_services(waiting) == LANTERN_SERVICE_SAVES);
+        lantern_waiting_pairing_free(waiting);
+        lantern_pairing_free(pairing);
+
+        /* Closed to new saves: said, and no longer required */
+        CHECK(lantern_client_saves_open(fresh) == false); /* no token: no saves offered */
+        CHECK(lantern_server_saves_new(r.server));
+        CHECK_CALL(lantern_server_set_saves_new(r.server, false, &error), LANTERN_OK, &error);
+        CHECK(!lantern_server_saves_new(r.server));
+        greet(fresh);
+        CHECK(lantern_client_get_asks(fresh) == NULL);
+        CHECK_CALL(lantern_server_set_service_levels(
+                       r.server, LANTERN_SERVICE_LEVEL_OPTIONAL, LANTERN_SERVICE_LEVEL_PROPOSED, &error),
+            LANTERN_OK, &error);
+        CHECK_STATUS(lantern_server_set_service_levels(
+                         r.server, LANTERN_SERVICE_LEVEL_REQUIRED, LANTERN_SERVICE_LEVEL_OPTIONAL, NULL),
+            LANTERN_ERROR_USAGE);
+        CHECK_STATUS(lantern_server_set_saves_new(NULL, true, NULL), LANTERN_ERROR_USAGE);
+        CHECK(lantern_waiting_pairing_get_agreed_services(NULL) == 0);
+        CHECK(!lantern_server_saves_new(NULL) && !lantern_client_saves_open(NULL));
+    }
+    lantern_client_free(fresh);
+    /* The server borrows the store: it goes first, and rig_close() counts what is left */
+    lantern_server_free(r.server);
+    r.server = NULL;
+    lantern_save_store_free(kept);
+    rig_close(&r);
+}
+
 const test_case telemetry_server_tests[] = {
     { "telemetry server: agreed, sent, read and stopped, over the app's callbacks", over_callbacks },
     { "telemetry server: agreed, sent, read and stopped, in memory", in_memory },
@@ -1352,5 +1431,6 @@ const test_case telemetry_server_tests[] = {
     { "telemetry server: a failing store", a_failing_store },
     { "telemetry server: what each refuses", what_each_refuses },
     { "telemetry server: what it requires, and where a pairing stands", what_the_server_requires },
+    { "services: what a server requires, and saves closed to new ones", the_services_it_requires },
 };
 const size_t telemetry_server_test_count = COUNT(telemetry_server_tests);

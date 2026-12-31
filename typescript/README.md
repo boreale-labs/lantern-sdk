@@ -227,6 +227,26 @@ if (plan.pair) {
   server says neither: the state stays `waiting`, and the count starts from the code's own `expires`. At the end,
   stop, say which end it was and offer a new code: ask for none without that press.
 
+#### Services
+
+A server may propose or require a **service** (§ 5.12), `app_backups` or `saves`, in `asks.services`. Before it asks
+for a code, a client asks its user about the required ones that its app offers, and sends what they accepted in
+`agreedServices`, beside `agreed`:
+
+```ts
+const services = asks.servicesPlanOf(await client.handshake(), ["app_backups", "saves"], accepted);
+if (services.why !== undefined) {
+  say("Pair without this server, or update the app."); // "refused" or "older": no code is asked for
+} else if (services.pair) {
+  await client.pair("Lea's console", scopes, { agreed: plan.agreed, agreedServices: services.agreedServices });
+}
+```
+
+`pair()` throws `NotAgreed`, and sends nothing, where a required service whose scope it asks is not in
+`agreedServices`. A requirement is for pairing alone: nothing holds a paired device. Send nothing for `saves` or
+`app_backups` before an act of the user for this server, proposed or required. No new save is sent to a server closed
+to them (`await client.savesOpen()`, `limits.saves_new`).
+
 ### Writing
 
 ```ts
@@ -1305,7 +1325,8 @@ What `LanternApp` serves, with `accounts`:
   going through the administration API;
 - where a pairing stands (§ 5.2): a poll that waits answers `202` with `{state, expires}`. A `pairPage` calls
   `app.desk.saw(entry)` once a signed-in user has given the code, which turns the state to `seen`, shows
-  `entry.agreed` (what the device's user agreed to of what the server requires) next to the device's name, and
+  `entry.agreed` (what the device's user agreed to of what the server requires) and `entry.agreedServices` (the
+  required services they agreed to) next to the device's name, and
   `app.desk.left(entry)`, the seconds left to the code, to count down the same time as the device. A pairing that
   was refused or that expired answers `410` with `pairing: refused` or `expired` for ten minutes; one that was
   collected says nothing. `desk.poll()` is as before (`undefined` while waiting), and `desk.answer()` gives the state;
@@ -1453,6 +1474,26 @@ What a homebrew keeps of its user (§ 9.5), for the accounts with the scope `app
 `appBackupParts: "optional"` (or `"proposed"`, `"required"`) asks what each backup holds, and may be set while the
 server runs (`await app.setAppBackupParts("required")`); without it, the server takes none of it and erases what its
 store kept, at start too. A store of your own now has `forgetParts()`.
+
+#### Services, and saves closed to new ones
+
+```ts
+const app = new LanternApp(library, {
+  uid: SERVER_UID,
+  name: "Living room shelf",
+  accounts,
+  saves: true,
+  appBackups: true,
+  appBackupsMode: "open",
+  services: { app_backups: "required", saves: "proposed" }, // "optional" by default
+});
+app.savesNew = false; // no new save; those kept are listed, given and erased
+```
+
+`services` is said to every caller in the handshake's `asks`, only for a service that is offered and takes new ones.
+A pairing that asks the scope of a required service without naming it in `agreed_services` gets `403`
+`agreement_required`, an invitation's too, and the invitation is not spent. Show `entry.agreedServices` on your
+approval page; `/v1/admin/pairings` lists it. A paired device is never held for a service (§ 5.12).
 
 #### Telemetry on a server
 
