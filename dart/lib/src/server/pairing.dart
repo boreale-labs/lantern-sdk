@@ -498,11 +498,11 @@ mixin _AuthPart on _Core {
         await gate.auth.tokens.update(hash, lastUsed: minute); // L-5.8-4
       }
     }
+    final suspension = _suspensionOf(account, record);
     return Caller._ofToken(
       key: key,
-      state: account.frozen || record.suspended
-          ? CallerState.frozen
-          : CallerState.active,
+      state: suspension == null ? CallerState.active : CallerState.frozen,
+      suspension: suspension,
       name: account.name,
       scopes: [
         for (final s in record.scopes)
@@ -513,6 +513,53 @@ mixin _AuthPart on _Core {
       device: record.device,
       paired: record.created,
     );
+  }
+
+  /// Why [record] of [account] is suspended now, the account's before the
+  /// device's; `null` when neither is.
+  AccessSuspension? _suspensionOf(AccountInfo account, TokenRecord record) {
+    final now = _now();
+    final AccessSuspension? kept;
+    final String of;
+    if (account.frozenAt(now)) {
+      (kept, of) = (account.suspension, 'account');
+    } else if (record.suspendedAt(now)) {
+      (kept, of) = (record.suspension, 'device');
+    } else {
+      return null;
+    }
+    return AccessSuspension(
+      reason: kept?.reason,
+      language: kept?.language,
+      until: kept?.until,
+      messages: kept?.messages ?? true,
+      of: of,
+    );
+  }
+
+  /// Whether a suspended access keeps this: its own messages, unless its
+  /// operator closed them (L-5.11-8), and nothing else (L-5.11-9).
+  bool _keptOpen(Caller caller, String family) =>
+      (family == 'messages' || family == _messagesOrAdmin) &&
+      caller.scopes.contains('messages') &&
+      (caller.suspension?.messages ?? true);
+
+  /// What a suspended access is answered: the operator's own words when they
+  /// wrote some (L-5.11-7), in the language they said, if any.
+  ServerProblem _frozenProblem(AccessSuspension? why) {
+    final reason = why?.reason;
+    return reason == null
+        ? ServerProblem(
+            403,
+            'account_frozen',
+            'This account may do nothing for now.',
+          )
+        : ServerProblem(
+            403,
+            'account_frozen',
+            reason,
+            language: why?.language ?? '',
+          );
   }
 
   ServerProblem _signatureProblem(
@@ -627,12 +674,8 @@ mixin _AuthPart on _Core {
     if (family == _ownToken) {
       return; // a frozen account's device signs out too (L-5.8-7)
     }
-    if (caller.state == CallerState.frozen) {
-      throw ServerProblem(
-        403,
-        'account_frozen',
-        'This account may do nothing for now.',
-      );
+    if (caller.state == CallerState.frozen && !_keptOpen(caller, family)) {
+      throw _frozenProblem(caller.suspension);
     }
     if (family == _anyToken) {
       return; // whatever its scopes (SPEC.md § 5.8)
@@ -794,7 +837,9 @@ mixin _PairingPart on _AuthPart {
     }
     for (final (_, record) in await tokens.list()) {
       final bound = record.key;
-      if (record.suspended && bound != null && sameBytes(bound, key)) {
+      if (record.suspendedAt(_now()) &&
+          bound != null &&
+          sameBytes(bound, key)) {
         return true;
       }
     }
@@ -819,7 +864,7 @@ mixin _PairingPart on _AuthPart {
     if (holder == null) {
       throw ServerProblem.notFound('No such account.');
     }
-    if (holder.frozen) {
+    if (holder.frozenAt(_now())) {
       throw ServerProblem(
         403,
         'account_frozen',

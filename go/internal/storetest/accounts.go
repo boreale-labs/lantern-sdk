@@ -215,6 +215,8 @@ func Accounts(t *testing.T, store AccountStore) {
 		t.Fatal(err)
 	}
 
+	suspensions(t, store)
+
 	// an account deleted takes its devices and invitations with it, and one made again has none of them
 	fourth := invite(server.Invitation{User: "lea", Expires: later, Devices: 1})
 	if !done(store.DeleteUser(ctx, "lea")) || done(store.DeleteUser(ctx, "lea")) {
@@ -229,6 +231,96 @@ func Accounts(t *testing.T, store AccountStore) {
 	if len(holds()) != 0 || suspended(held) {
 		t.Error("a deleted account's holds")
 	}
+}
+
+// suspensions is for a store that keeps why an access is suspended (SPEC.md § 5.11); one without is left alone.
+func suspensions(t *testing.T, store AccountStore) {
+	t.Helper()
+	keeper, ok := store.(interface {
+		server.SuspensionKeeper
+		SuspendDevice(ctx context.Context, deviceID string, suspension *server.Suspension) (bool, error)
+	})
+	if !ok {
+		return
+	}
+	ctx, done := context.Background(), must[bool](t)
+	why := &server.Suspension{Reason: "Back soon.", Language: "en", Until: time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC), NoMessages: true}
+	if err := store.CreateUser(ctx, server.User{Name: "noa", Scopes: []string{"library"}}); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte(strings.Repeat("s", 32))
+	_, console, err := store.Issue(ctx, "noa", "console", []string{"library"}, server.IssueOptions{Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := func() *server.Suspension {
+		t.Helper()
+		return must[*server.User](t)(store.User(ctx, "noa")).Suspension
+	}
+	device := func() server.Device {
+		t.Helper()
+		return must[[]server.Device](t)(store.Devices(ctx, "noa"))[0]
+	}
+	change := func(state string, scopes []string) {
+		t.Helper()
+		must[*server.User](t)(store.UpdateUser(ctx, "noa", state, scopes))
+	}
+	if !done(keeper.SetSuspension(ctx, "noa", why)) || user() != nil { // an active account keeps none
+		t.Error("an active account's", user())
+	}
+	change("frozen", nil)
+	if !done(keeper.SetSuspension(ctx, "noa", why)) || !reflect.DeepEqual(user(), why) || done(keeper.SetSuspension(ctx, "nobody", why)) {
+		t.Errorf("kept: %+v", user())
+	}
+	if change("", []string{"library"}); !reflect.DeepEqual(user(), why) { // not named: left as it is
+		t.Errorf("left: %+v", user())
+	}
+	if change("frozen", nil); user() != nil {
+		t.Errorf("replaced: %+v", user())
+	}
+	done(keeper.SetSuspension(ctx, "noa", why))
+	if change("active", nil); user() != nil { // its reason erased (L-5.11-13)
+		t.Errorf("lifted: %+v", user())
+	}
+	if !done(keeper.SuspendDevice(ctx, console.ID, why)) || done(keeper.SuspendDevice(ctx, "d_unknown", why)) {
+		t.Error("not suspended once")
+	}
+	must[*server.Device](t)(store.UpdateDevice(ctx, console.ID, "salon", nil))
+	if d := device(); !d.Suspended || !reflect.DeepEqual(d.Suspension, why) {
+		t.Errorf("the device's: %+v", d)
+	}
+	if done(store.SetSuspended(ctx, console.ID, true)); device().Suspension != nil {
+		t.Error("suspended again with nothing")
+	}
+	done(keeper.SuspendDevice(ctx, console.ID, why))
+	if done(store.SetSuspended(ctx, console.ID, false)); device().Suspended || device().Suspension != nil {
+		t.Errorf("lifted: %+v", device())
+	}
+	// a key held until its suspension ends (L-5.11-11)
+	over := &server.Suspension{Until: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)}
+	for _, c := range []struct {
+		why  *server.Suspension
+		held bool
+	}{{why, true}, {over, false}} {
+		done(keeper.SuspendDevice(ctx, console.ID, c.why))
+		if got := done(store.KeySuspended(ctx, key)); got != c.held {
+			t.Errorf("paired until %v: %v", c.why.Until, got)
+		}
+		if err := store.Hold(ctx, device()); err != nil {
+			t.Fatal(err)
+		}
+		holds := must[[]server.Hold](t)(store.Holds(ctx))
+		i := slices.IndexFunc(holds, func(h server.Hold) bool { return h.ID == console.ID })
+		if i < 0 || !holds[i].Until.Equal(c.why.Until) {
+			t.Errorf("held until: %+v", holds)
+		}
+		done(store.SetSuspended(ctx, console.ID, false))
+		if got := done(store.KeySuspended(ctx, key)); got != c.held {
+			t.Errorf("held until %v: %v", c.why.Until, got)
+		}
+		done(store.ReleaseHold(ctx, console.ID))
+	}
+	done(store.DeleteUser(ctx, "noa"))
 }
 
 // Requests is what a RequestStore does, whatever keeps it; store is empty.

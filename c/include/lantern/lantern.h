@@ -45,7 +45,7 @@
  * adds to the API (functions, members appended to a struct, constants);
  * nothing is ever removed or changed while LANTERN_C_ABI_VERSION, the
  * shared library's SONAME version, stays the same. */
-#define LANTERN_C_API_VERSION 60
+#define LANTERN_C_API_VERSION 61
 #define LANTERN_C_ABI_VERSION 1
 #define LANTERN_VERSION_STRING "0.5.0"
 #define LANTERN_SPEC_DRAFT "0.11"
@@ -4648,6 +4648,21 @@ LANTERN_API void lantern_library_free(lantern_library* library);
  * in a sink is copied at once. A callback that fails (a status other than
  * LANTERN_OK) makes the request a 500. */
 
+/* Since API 61. Why an access is suspended and until when (§ 5.11). `reason` is what the person who runs the
+ * server wrote for the one suspended to read: plain text of 512 bytes at most, a line feed its only control
+ * character, never a private note; NULL or "": none. `language`: the tag of the language it is in; NULL or
+ * "": unsaid. A suspension with `has_until` is lifted at `until`. `closes_messages` closes their messages,
+ * which a suspension keeps open otherwise. */
+typedef struct lantern_suspension_input
+{
+    size_t struct_size;
+    const char* reason;
+    const char* language;
+    bool has_until;
+    int64_t until; /* Unix seconds */
+    bool closes_messages;
+} lantern_suspension_input;
+
 /* An account (§ 5.7): its name, its scopes (§ 4.2) and whether it may do
  * nothing. Signing in belongs to the app: an account has no password. */
 typedef struct lantern_account_info
@@ -4658,6 +4673,8 @@ typedef struct lantern_account_info
     size_t scope_count;
     bool frozen;
     int64_t created; /* Unix seconds */
+    /* Since API 61. Why, with `frozen` (NULL: nothing said): a store keeps it with the account. */
+    const lantern_suspension_input* suspension;
 } lantern_account_info;
 
 /* A paired device and its token (§ 5.1), as kept: the token itself is not. */
@@ -4845,7 +4862,8 @@ typedef struct lantern_account_callbacks
     lantern_status (*create_account)(
         void* user, const lantern_account_info* account, bool* created, lantern_error* error);
     /* Changes an account's state (`has_frozen`) and its scopes (`scopes`, not NULL: the
-     * devices' are cut back at every request); `*found` is false when there is no such account. */
+     * devices' are cut back at every request); `*found` is false when there is no such account. Since API 61,
+     * a state given, frozen or not, also erases the suspension kept (L-5.11-13); without one, it stays. */
     lantern_status (*change_account)(void* user, lantern_str name, bool has_frozen, bool frozen,
         const char* const* scopes, size_t scope_count, bool* found, lantern_error* error);
     /* Forgets an account at once and whole: its devices, its invitations and the pairings
@@ -4884,6 +4902,13 @@ typedef struct lantern_account_callbacks
      * the minute): called once a minute at most per device. An unknown device
      * is nothing to say. NULL: no such time is kept. */
     lantern_status (*used)(void* user, lantern_str id, int64_t when, lantern_error* error);
+    /* Since API 61. Freezes an account and keeps why (`suspension`, not NULL) in place of any former one,
+     * with its scopes when `scopes` is not NULL, all at once; `*found` is false when there is no such
+     * account. account() and accounts() then give it back in `lantern_account_info.suspension`. NULL: the
+     * store keeps none, and an administrator who gives one gets a 500. */
+    lantern_status (*suspend_account)(void* user, lantern_str name,
+        const lantern_suspension_input* suspension, const char* const* scopes, size_t scope_count,
+        bool* found, lantern_error* error);
 } lantern_account_callbacks;
 typedef struct lantern_account_store lantern_account_store;
 LANTERN_API lantern_status lantern_account_store_create(const lantern_account_callbacks* callbacks,
@@ -4898,6 +4923,15 @@ LANTERN_API void lantern_account_store_free(lantern_account_store* store);
  * a scope that is not § 4.2's, a name already taken, or a store of callbacks). `created`: Unix seconds. */
 LANTERN_API lantern_status lantern_account_store_add_account(
     lantern_account_store* store, const lantern_account_info* account, lantern_error* error);
+/* Since API 61. Suspends an account of a store of the library's own (§ 5.11): frozen, with `suspension` in
+ * place of any former one; NULL: no reason, no end, its messages open. USAGE for no such account, a reason or
+ * a language that is not § 5.11's, or a store of callbacks. */
+LANTERN_API lantern_status lantern_account_store_suspend(lantern_account_store* store, lantern_str account,
+    const lantern_suspension_input* suspension, lantern_error* error);
+/* Since API 61. Lifts an account's suspension and erases it, the reason included (L-5.11-13). The same
+ * stores; USAGE for no such account. */
+LANTERN_API lantern_status lantern_account_store_unsuspend(
+    lantern_account_store* store, lantern_str account, lantern_error* error);
 /* A token this store did not issue (a demo's, one moved from another store) to an account of a
  * store of the library's own, kept as its hash; `key` (32 bytes) binds it to a device key (§ 5.4), NULL: not
  * bound. `expires`: NULL for a token until it is revoked. The device's id comes from the hash. */

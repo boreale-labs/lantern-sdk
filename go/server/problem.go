@@ -44,6 +44,8 @@ type Problem struct {
 	Asks *lantern.Asks
 	// Pairing is how a pairing ended, `refused` or `expired`, for the 410 of its poll address (SPEC.md § 5.2).
 	Pairing string
+	// noLanguage leaves `language` out: the Detail is somebody's words, in a language nobody said.
+	noLanguage bool
 }
 
 // NewProblem is an error with status and code, and detail for people.
@@ -61,7 +63,7 @@ func (p *Problem) Error() string {
 }
 
 func (p *Problem) language() string {
-	if p.Language == "" {
+	if p.Language == "" && !p.noLanguage {
 		return ProblemLanguage
 	}
 	return p.Language
@@ -75,7 +77,10 @@ func (p *Problem) Document() lantern.Problem {
 	}
 	kind := problemType + strings.ReplaceAll(p.Code, "_", "-")
 	language := p.language()
-	doc := lantern.Problem{Schema: lantern.Schema, Type: &kind, Status: int64(p.Status), Code: p.Code, Language: &language, Maintenance: p.Maintenance, Queue: p.Queue}
+	doc := lantern.Problem{Schema: lantern.Schema, Type: &kind, Status: int64(p.Status), Code: p.Code, Maintenance: p.Maintenance, Queue: p.Queue}
+	if language != "" {
+		doc.Language = &language
+	}
 	if title != "" {
 		doc.Title = &title
 	}
@@ -146,7 +151,9 @@ func answerProblem(w http.ResponseWriter, r *http.Request, p *Problem) {
 		h[http.CanonicalHeaderKey(k)] = v
 	}
 	h.Set("Content-Type", "application/problem+json")
-	h.Set("Content-Language", p.language())
+	if language := p.language(); language != "" {
+		h.Set("Content-Language", language)
+	}
 	h.Set("Content-Length", strconv.Itoa(len(body)))
 	w.WriteHeader(p.Status)
 	if r.Method != http.MethodHead {

@@ -166,7 +166,10 @@ export class HttpProblem extends Error {
   readonly language: string;
   readonly members: Readonly<Record<string, unknown>>;
 
-  /** `language`: the detail's, the toolkit's own (English) without one; `members`: those the code adds. */
+  /**
+   * `language`: the detail's, the toolkit's own (English) without one, and none when empty (somebody's words in a
+   * language nobody said); `members`: those the code adds.
+   */
   constructor(
     status: number,
     code: string,
@@ -197,7 +200,7 @@ export class HttpProblem extends Error {
       code: this.code,
     };
     if (this.detail) doc["detail"] = this.detail;
-    doc["language"] = this.language;
+    if (this.language) doc["language"] = this.language;
     return Object.assign(doc, this.members);
   }
 }
@@ -248,7 +251,7 @@ export function problemResponse(request: ServerRequest, error: HttpProblem): Ser
   const headers = cachingHeaders(request);
   for (const [k, v] of Object.entries(error.headers)) headers.set(k, v);
   headers.set("Content-Type", PROBLEM_JSON);
-  headers.set("Content-Language", error.language);
+  if (error.language) headers.set("Content-Language", error.language);
   headers.set("Content-Length", String(body.length));
   return { status: error.status, headers, body: request.method === "HEAD" ? new Uint8Array() : body };
 }

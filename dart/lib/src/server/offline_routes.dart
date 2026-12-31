@@ -88,7 +88,7 @@ extension _OfflineRoutes on LanternServer {
       final key = record.key;
       final expires = record.expires;
       if (key == null ||
-          record.suspended ||
+          record.suspendedAt(now) ||
           (expires != null && expires <= now) ||
           !devices.contains(record.id)) {
         continue;
@@ -98,7 +98,7 @@ extension _OfflineRoutes on LanternServer {
       }
       final account = accounts[record.account];
       if (account == null ||
-          account.frozen ||
+          account.frozenAt(now) ||
           !record.scopes.contains('library') ||
           !account.scopes.contains('library')) {
         continue;

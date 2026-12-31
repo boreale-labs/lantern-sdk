@@ -1632,7 +1632,10 @@ impl Server {
         if reader.caller.rating_cap.is_some() && (hidden || name.is_none()) {
             return None;
         }
-        if reader.caller.scopes.iter().any(|s| s == "library") {
+        // A suspended access reads its messages as one without the scope library (L-5.11-10).
+        if reader.caller.state != super::auth::State::Frozen
+            && reader.caller.scopes.iter().any(|s| s == "library")
+        {
             doc.name = name;
         }
         Some(doc)
@@ -1711,6 +1714,10 @@ impl Server {
             .iter()
             .flatten()
             .filter(|action| offered.takes(&action.kind))
+            .filter(|action| {
+                reader.caller.state != super::auth::State::Frozen
+                    || matches!(action.kind.as_str(), "answer" | "link")
+            })
             .filter_map(|action| self.action_doc(reader, action, chosen))
             .collect();
         doc.actions = Some(actions).filter(|actions| !actions.is_empty());
@@ -1980,7 +1987,9 @@ impl Server {
         let fail = self.mail_failed(request);
         let found = {
             let mut state = mail.lock();
-            let seen = caller.scopes.iter().any(|s| s == "admin")
+            let admin = caller.state != super::auth::State::Frozen
+                && caller.scopes.iter().any(|s| s == "admin");
+            let seen = admin
                 || mail
                     .view(&mut state, user, self.now())
                     .map_err(&fail)?

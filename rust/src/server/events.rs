@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use super::auth::{
-    Accounts, Caller, State as AccountState, StoreError, Tokens, granted, token_hash,
+    Accounts, Caller, State as AccountState, StoreError, Tokens, frozen_problem, granted,
+    suspension_of, token_hash,
 };
 use super::caps::Hider;
 use super::event_store::{EventStore, MemoryEvents, StoredEvent};
@@ -695,8 +696,8 @@ impl Alive {
             .ok_or_else(gone)?;
         let account = self.accounts.account(&token.account);
         let account = account.map_err(Refused::Store)?.ok_or_else(gone)?;
-        if account.frozen || token.suspended {
-            return Err(Refused::Token(Server::frozen()));
+        if let Some((_, why)) = suspension_of(&account, &token, (self.clock)()) {
+            return Err(Refused::Token(frozen_problem(Some(&why))));
         }
         Ok(Seer {
             scopes: granted(&token, &account),
@@ -989,14 +990,6 @@ impl Server {
         hub.forget(user).map_err(|e| self.store_error(request, &e))
     }
 
-    fn frozen() -> Problem {
-        Problem::new(
-            403,
-            "account_frozen",
-            "This account may do nothing for now.",
-        )
-    }
-
     /// Tells every stream that the server stops (`shutdown`, L-18.2-2) and ends them: call it
     /// before the application stops on purpose. A stream opened after it ends at once.
     pub fn shutdown(&self) {
@@ -1020,7 +1013,7 @@ impl Server {
                 "This server asks for a token: pair this device first.",
                 false,
             )),
-            AccountState::Frozen => Err(Self::frozen()),
+            AccountState::Frozen => Err(frozen_problem(caller.suspension.as_ref().map(|(_, s)| s))),
             _ if !caller
                 .scopes
                 .iter()

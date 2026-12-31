@@ -1138,7 +1138,19 @@ ratingCap, suspended })`): a token's caller holds the stricter of the two caps
 until it is lifted (SPEC.md § 5.11). Its key is not paired again while the suspension lasts, by an approval
 (`409`; `desk.approve()` throws `SuspendedKey`) or by an invitation (`403`), even after it signed out: the store
 then holds the key (`holds()`, `releaseHold()`; a store of your own adds `hold()`, `holds()`, `releaseHold()` and
-`keySuspended()`). Deleting the account, or the administrator revoking a device still paired, ends it. Without `accounts`, an
+`keySuspended()`). Deleting the account, or the administrator revoking a device still paired, ends it.
+
+A suspension may say why (§ 5.11): `updateUser(name, { state: "frozen", suspension: { reason: "Back on Monday.",
+language: "en", until: "2026-12-07T00:00:00Z" } })`, and the same on `updateDevice()` with `suspended: true`. The
+handshake gives it to the one suspended (`account.suspension`, `of` `account` or `device`), the reason is also the
+`detail` of their `account_frozen` errors, and the suspension ends by itself at `until` (ask `isFrozen(user)` and
+`isFrozen(device)` rather than `state` and `suspended`). Their messages stay open (`messages: false` closes them),
+with no button but `answer` and `link`; nothing else does. Write in `reason` only what that person may read. The
+administration API takes and gives the same `suspension`, and an `authenticate` hook may give one on its `Account`. A
+store of your own keeps `suspension` on its accounts and devices (and `until` on its holds); one that does not still
+serves, its suspensions without a reason or an end.
+
+Without `accounts`, an
 `authenticate(request)` hook resolves the server's own tokens to an
 `Account` (one with a `key` is still checked for its signature).
 

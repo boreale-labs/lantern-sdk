@@ -62,7 +62,7 @@ class PickupRoutes(AppBase):
             raise not_found("No such account.")
         account = Account(
             scopes=frozenset(found.scopes),
-            state="frozen" if found.state == "frozen" else "active",
+            state="frozen" if found.frozen else "active",
             name=found.name,
             rating_cap=found.rating_cap,
         )

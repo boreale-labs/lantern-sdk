@@ -162,10 +162,15 @@ impl Problem {
         problem
     }
 
+    /// The language of the `detail`: empty for somebody's words in a language nobody said.
     pub(crate) fn language(&self) -> &str {
-        self.maintenance
-            .as_ref()
-            .and_then(|said| said.language.as_deref())
+        // The reason of a suspension says its own (SPEC.md § 5.11), in the header it goes out with.
+        let written = (self.code == "account_frozen")
+            .then(|| self.headers.iter().find(|(n, _)| n == "Content-Language"))
+            .flatten()
+            .map(|(_, language)| language.as_str());
+        written
+            .or_else(|| self.maintenance.as_ref()?.language.as_deref())
             .unwrap_or(PROBLEM_LANGUAGE)
     }
 
@@ -184,7 +189,7 @@ impl Problem {
             status: i64::from(self.status),
             detail: (!self.detail.is_empty()).then(|| self.detail.clone()),
             code: self.code.clone(),
-            language: Some(self.language().to_owned()),
+            language: Some(self.language().to_owned()).filter(|l| !l.is_empty()),
             maintenance: self.maintenance.as_ref().map(|said| said.document.clone()),
             queue: self.queue.as_deref().cloned(),
             asks: self.asks.as_deref().cloned(),

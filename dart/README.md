@@ -879,6 +879,20 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
   spent), even after it signed out: a `Tokens` that also implements `Holds`, as
   `MemoryTokens` does, then holds the key (`holds()`, `releaseHold()`).
   Deleting the account, or revoking a device still paired, ends it.
+
+  A suspension may say why (§ 5.11): `suspendUser('lea',
+  AccessSuspension(reason: 'Back on Monday.', language: 'en', until: seconds))`
+  (`SuspensionAdmin`, which a store of accounts implements beside
+  `AccountAdmin`; without it a `suspension` given to the administration API is
+  a 409), and for one device `TokenRecord.suspension` or `setSuspended`. The
+  handshake gives it to the one suspended (`account.suspension`, `of`
+  `account` or `device`), the reason is also the `detail` of their
+  `account_frozen` errors, and the suspension ends by itself at `until` (ask
+  `frozen` and `suspended`, which know). Their messages stay open
+  (`messages: false` closes them), with no button but `answer` and `link`;
+  nothing else does. Write in `reason` only what that person may read. The
+  administration API takes and gives the same `suspension`.
+
   `ServerOptions.about` (`ServerAbout`: who runs the server, a text in
   one or several languages, an icon, a site, the account's page) is given to
   every caller, with or without a token: put in it only what may be public;

@@ -378,7 +378,7 @@ enum CallerState {
   /// A token of an account that works.
   active('active'),
 
-  /// A token of a frozen account.
+  /// A token of a suspended access: a frozen account, or a suspended device.
   frozen('frozen');
 
   /// The word the handshake says.
@@ -413,6 +413,10 @@ final class Caller {
   /// requires by it (SPEC.md § 5.10).
   final int? paired;
 
+  /// Why the call is suspended (SPEC.md § 5.11), with what is suspended;
+  /// `null` for an active one.
+  final AccessSuspension? suspension;
+
   /// The 32 bytes of the key the token is bound to, when it is.
   final Uint8List? _key;
 
@@ -426,6 +430,7 @@ final class Caller {
     this.device,
     this.deviceId,
     this.paired,
+    this.suspension,
   }) : _key = null;
 
   const Caller._ofToken({
@@ -437,6 +442,7 @@ final class Caller {
     this.device,
     this.deviceId,
     this.paired,
+    this.suspension,
   }) : bound = key != null,
        _key = key;
 }
@@ -1332,6 +1338,7 @@ final class LanternServer extends _Core
         scopes: caller.scopes,
         bound: caller.name == null ? null : caller.bound,
         ratingCap: caller.ratingCap,
+        suspension: _suspensionDoc(caller.suspension), // L-5.11-1
       ),
       auth: gate == null
           ? null

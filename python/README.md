@@ -1232,6 +1232,14 @@ device reads as `frozen` (SPEC.md § 5.11). Its key is not paired again while th
 `release_hold()`; a store of your own adds `hold()`, `holds()`, `release_hold()` and `key_suspended()`). Deleting
 the account, or the administrator revoking a device still paired, ends it.
 
+A suspension may say why (§ 5.11): `update_user(name, state="frozen", suspension=Suspension(reason="Back on Monday.",
+language="en", until="2026-12-07T00:00:00Z"))`, and the same on `update_device()` with `suspended=True`. The handshake
+gives it to the one suspended (`account.suspension`, `of` `account` or `device`), the reason is also the `detail` of
+their `account_frozen` errors, and the suspension ends by itself at `until` (ask `user.frozen` and `device.frozen`
+rather than `state` and `suspended`). Their messages stay open (`Suspension(messages=False)` closes them), with no
+button but `answer` and `link`; nothing else does. Write in `reason` only what that person may read. The
+administration API takes and gives the same `suspension`.
+
 ```python
 from lantern.server import LanternApp, SqliteAccounts
 

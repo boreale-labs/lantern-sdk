@@ -11,7 +11,7 @@ import { short } from "../spki.ts";
 import { RANKINGS } from "../telemetry.ts";
 import { FAMILIES } from "../vocabulary.ts";
 import { inLanguage, type LocalText, languageOf, type ServerAbout } from "./about.ts";
-import { type Accounts, type Device, parseTime, utc } from "./accounts.ts";
+import { type Accounts, type Device, isFrozen, parseTime, utc } from "./accounts.ts";
 import {
   ACTIVITY_DAYS,
   ACTIVITY_DAYS_LIMIT,
@@ -44,6 +44,7 @@ import {
   type Route,
   SCOPE_OF,
   type Streams,
+  suspensionDoc,
   trimSlashes,
 } from "./app_common.ts";
 import { checkDeprecated, type Deprecated, markDeprecated } from "./deprecation.ts";
@@ -933,12 +934,19 @@ export abstract class AppBase {
     const device = await this.accounts.deviceOf(token);
     const user = device !== undefined ? await this.accounts.user(device.user) : undefined;
     if (device === undefined || user === undefined) return undefined;
+    // The account's suspension wins over the device's (L-5.11-1).
+    const suspension = isFrozen(user)
+      ? { ...user.suspension, of: "account" as const }
+      : isFrozen(device)
+        ? { ...device.suspension, of: "device" as const }
+        : undefined;
     const account: Account = {
       scopes: new Set(device.scopes.filter((s) => user.scopes.includes(s))),
-      state: user.state === "frozen" || device.suspended === true ? "frozen" : "active",
+      state: suspension === undefined ? "active" : "frozen",
       name: user.name,
       device: device.id,
     };
+    if (suspension !== undefined) account.suspension = suspension;
     if (device.key !== undefined) account.key = device.key;
     const cap = ratings.stricter(device.ratingCap, user.ratingCap);
     if (cap !== undefined) account.ratingCap = cap;
@@ -1196,8 +1204,7 @@ export abstract class AppBase {
     if (family === "sections" && account.state === "anonymous" && !this.curates())
       throw unauthorized("The rankings are for the accounts.");
     if (family === "sign_out") return; // a frozen account's device too (L-5.8-7)
-    if (account.state === "frozen")
-      throw new HttpProblem(403, "account_frozen", "This account may do nothing for now.", { title: "Account frozen" });
+    if (account.state === "frozen" && !AppBase.keptOpen(account, family)) throw AppBase.frozen(account);
     if (family === "events") {
       // Offered to whoever may read one kind of event (SPEC.md § 18.2).
       if (![...new Set(Object.values(EVENT_SCOPES))].some((s) => account.scopes.has(s)))
@@ -1216,6 +1223,25 @@ export abstract class AppBase {
       throw new HttpProblem(403, "forbidden", `This account lacks the scope ${scope}.`);
     if (family === "offline" && (account.key === undefined || account.device === undefined))
       throw new HttpProblem(403, "forbidden", "A permit is for a device whose token is bound to a key."); // L-27-1
+  }
+
+  /**
+   * Whether a suspended access keeps this: its own messages, unless its operator closed them (L-5.11-8), and nothing
+   * else (L-5.11-9).
+   */
+  private static keptOpen(account: Account, family: string): boolean {
+    if ((family !== "messages" && family !== "messages.image") || !account.scopes.has("messages")) return false;
+    return account.suspension?.messages !== false;
+  }
+
+  /** What a suspended access is answered: the operator's own words when they wrote some (L-5.11-7). */
+  private static frozen(account: Account): HttpProblem {
+    const { reason, language } = account.suspension ?? {};
+    const own = reason === undefined;
+    return new HttpProblem(403, "account_frozen", own ? "This account may do nothing for now." : reason, {
+      title: "Account frozen",
+      language: own ? undefined : (language ?? ""),
+    });
   }
 
   /** Whether `account` may use `family`. */
@@ -1259,6 +1285,9 @@ export abstract class AppBase {
     if (account.name) acc["name"] = account.name;
     if (account.state !== "anonymous") acc["bound"] = account.key !== undefined;
     if (account.ratingCap !== undefined) acc["rating_cap"] = account.ratingCap;
+    // To who it suspends alone (L-5.11-1).
+    if (account.state === "frozen" && account.suspension !== undefined)
+      acc["suspension"] = suspensionDoc(account.suspension);
     const doc: Record<string, unknown> = { schema: SCHEMA, uid: this.uid, name: this.name };
     if (this.software) doc["software"] = { name: this.software[0], version: this.software[1] };
     doc["base"] = this.base;

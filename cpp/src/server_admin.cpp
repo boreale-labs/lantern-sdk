@@ -45,19 +45,67 @@ bool has_control(std::string_view text) noexcept
         });
 }
 
+// The `suspension` an administrator gives with `state: frozen`, or a 400 (L-5.11-3).
+std::expected<Suspension, ProblemError> suspension_given(const ServerState& state, const json::Value& value)
+{
+    const auto bad
+        = [&](std::string_view detail) { return std::unexpected(detail::bad_request(state, detail)); };
+    if (!value.is_object())
+        return bad("suspension is an object (SPEC.md § 5.11).");
+    Suspension out(state.allocator);
+    if (const json::Value* reason = value.find("reason"); reason != nullptr)
+    {
+        if (!reason->is_string() || !is_suspension_reason(reason->text()))
+            return bad("reason is a text of 1 to 512 bytes, a line feed its only control character.");
+        out.reason = reason->text();
+    }
+    if (const json::Value* language = value.find("language"); language != nullptr)
+    {
+        if (!language->is_string() || !is_suspension_language(language->text()))
+            return bad("language is a language tag.");
+        out.language = language->text();
+    }
+    if (const json::Value* until = value.find("until"); until != nullptr)
+    {
+        // YYYY-MM-DDTHH:MM:SSZ, without a fraction
+        const auto when = until->is_string() && until->text().size() == 20 ? detail::parse_time(until->text())
+                                                                           : std::nullopt;
+        if (!when || *when <= state.clock->unix_seconds())
+            return bad("until is a time to come, as 2026-12-07T00:00:00Z.");
+        out.until = when;
+    }
+    if (const json::Value* messages = value.find("messages"); messages != nullptr)
+    {
+        if (messages->kind() != json::Kind::boolean)
+            return bad("messages is true or false.");
+        out.messages = messages->boolean();
+    }
+    return out;
+}
+
 // An account as listed (§ 5.7), in an object the caller has opened.
-void write_user_members(
-    json::Writer& w, const StoredAccount& account, std::uint64_t devices, const Allocator& allocator)
+void write_user_members(json::Writer& w, const StoredAccount& account, std::uint64_t devices,
+    std::int64_t now, const Allocator& allocator)
 {
     w.key("name");
     w.string(account.name);
     w.key("state");
-    w.string(account.frozen ? "frozen" : "active");
+    w.string(account.suspended(now) ? "frozen" : "active");
     detail::write_scopes(w, account.scopes);
     w.key("devices");
     w.number(devices);
     w.key("created");
     w.string(detail::utc_text(account.created, allocator));
+    if (account.suspended(now))
+    {
+        const Suspension* why = account.suspension ? &*account.suspension : nullptr;
+        w.key("suspension");
+        w.begin_object();
+        detail::write_suspension_members(w, why, allocator);
+        w.key("messages");
+        w.boolean(why == nullptr || why->messages);
+        w.end_object();
+    }
 }
 
 // The live devices of an account, counted.
@@ -81,7 +129,7 @@ Answer user_answer(const ServerState& state, const ServerRequest& request, const
     w.begin_object();
     w.key("schema");
     w.number(known_schema);
-    write_user_members(w, account, *devices, state.allocator);
+    write_user_members(w, account, *devices, state.clock->unix_seconds(), state.allocator);
     w.end_object();
     return detail::json_response(state, request, std::move(out), status, false);
 }
@@ -131,7 +179,7 @@ Answer users_route(const ServerState& state, const ServerRequest& request)
                 const StoredAccount& account = (*accounts)[i];
                 const auto held              = std::ranges::count_if(
                     *devices, [&](const PairedDevice& device) { return device.user == account.name; });
-                write_user_members(w, account, static_cast<std::uint64_t>(held), state.allocator);
+                write_user_members(w, account, static_cast<std::uint64_t>(held), now, state.allocator);
             });
     }
     const auto prepared = detail::request_document(state, request);
@@ -282,8 +330,33 @@ Answer user_route(
     std::optional<bool> frozen;
     if (!doc.state.empty())
         frozen = doc.state == "frozen";
+    // Read from the text: a reason given empty differs from none
+    const auto raw = json::parse(prepared->text, prepared->options.limits, state.allocator.resource());
+    if (!raw)
+        return std::unexpected(detail::internal_error(state));
+    std::optional<Suspension> suspension;
+    if (const json::Value* given = raw->root().find("suspension"); given != nullptr)
+    {
+        if (doc.state != "frozen")
+            return std::unexpected(
+                detail::bad_request(state, "suspension comes with state: frozen (SPEC.md § 5.11)."));
+        auto checked = suspension_given(state, *given);
+        if (!checked)
+            return std::unexpected(std::move(checked.error()));
+        suspension = std::move(*checked);
+    }
     const Vector<String>* given = scopes ? &*scopes : nullptr;
-    const auto changed          = state.accounts->change_account(name, frozen, given);
+    auto changed                = suspension ? state.accounts->suspend_account(name, *suspension, given)
+                                             : state.accounts->change_account(name, frozen, given);
+    if (suspension && !changed && changed.error().category() == Category::unsupported)
+    {
+        // A plain freeze says nothing a store without suspensions would lose
+        if (!suspension->reason.empty() || !suspension->language.empty() || suspension->until
+            || !suspension->messages)
+            return std::unexpected(
+                detail::bad_request(state, "This server keeps no reason for a suspension."));
+        changed = state.accounts->change_account(name, frozen, given);
+    }
     if (!changed)
         return std::unexpected(detail::internal_error(state));
     if (!*changed)

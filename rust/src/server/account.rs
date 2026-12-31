@@ -238,7 +238,10 @@ impl Server {
         let tokens = &self.pairing_gate()?.auth.tokens;
         let failed = |e| self.store_error(request, &e);
         let devices = tokens.list().map_err(failed)?;
-        if let Some((_, record)) = devices.iter().find(|(_, r)| r.id == id && r.suspended) {
+        if let Some((_, record)) = devices
+            .iter()
+            .find(|(_, r)| r.id == id && r.suspended_at(self.now()))
+        {
             tokens.hold(record, self.now()).map_err(failed)?;
         }
         self.revoke_device(id)?;
@@ -311,7 +314,9 @@ impl Server {
         match family {
             "events" => Self::allow_events(caller),
             // Who may see a message with it (L-5.9-37).
-            "messages.image" if caller.scopes.iter().any(|s| s == "admin") => {
+            "messages.image"
+                if caller.state != State::Frozen && caller.scopes.iter().any(|s| s == "admin") =>
+            {
                 Self::allow(caller, "admin")
             }
             "messages.image" => Self::allow(caller, "messages"),

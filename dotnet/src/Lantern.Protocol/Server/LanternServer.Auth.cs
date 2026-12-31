@@ -138,8 +138,11 @@ public sealed partial class LanternServer
             CheckDigest(request, _bodyMax);
         }
 
+        var now = Now();
+        var frozen = account.FrozenAt(now);
+        var suspended = frozen || record.SuspendedAt(now);
         return new Caller(
-            account.Frozen || record.Suspended ? CallerState.Frozen : CallerState.Active,
+            suspended ? CallerState.Frozen : CallerState.Active,
             [.. record.Scopes.Where(account.Scopes.Contains)])
         {
             Name = account.Name,
@@ -149,6 +152,8 @@ public sealed partial class LanternServer
             DeviceId = record.Id,
             Device = record.Device,
             Paired = record.Created,
+            Suspension = !suspended ? null : (frozen ? account.Suspension : record.Suspension) ?? new KeptSuspension(),
+            SuspensionOf = !suspended ? null : frozen ? "account" : "device",
         };
     }
 

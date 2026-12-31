@@ -535,7 +535,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
             || sets_views)
             scope = "messages";
         if (chosen.kind == Route::Kind::message_image) // L-5.9-37
-            scope = caller->has("admin") ? "admin" : "messages";
+            scope = caller->has("admin") && caller->state != detail::Caller::State::frozen ? "admin"
+                                                                                           : "messages";
         if (chosen.kind == Route::Kind::app_backups || chosen.kind == Route::Kind::app_backups_of
             || chosen.kind == Route::Kind::app_backup)
             scope = "app_backups";

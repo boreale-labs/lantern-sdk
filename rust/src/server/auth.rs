@@ -31,8 +31,11 @@ pub struct AccountInfo {
     pub name: String,
     /// The scopes it holds; a token never holds one the account does not (SPEC.md § 5.1).
     pub scopes: Vec<String>,
-    /// A frozen account may do nothing; its tokens are kept.
+    /// A frozen account may do nothing but what a [`Suspension`] leaves it; its tokens are
+    /// kept. Ask [`frozen_at`](Self::frozen_at) whether it is frozen now.
     pub frozen: bool,
+    /// Why, and until when, with `frozen` (SPEC.md § 5.11).
+    pub suspension: Option<Suspension>,
     /// When it was made, Unix seconds; `None` when the store does not know.
     pub created: Option<i64>,
     /// A cap that holds for every device of the account, whatever the cap its
@@ -48,10 +51,75 @@ impl AccountInfo {
             name: name.to_owned(),
             scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
             frozen: false,
+            suspension: None,
             created: None,
             rating_cap: None,
         }
     }
+
+    /// Whether the account is suspended at `now` (Unix seconds): `frozen`, and its
+    /// suspension not over (L-5.11-4).
+    #[must_use]
+    pub fn frozen_at(&self, now: i64) -> bool {
+        lasting(self.frozen, self.suspension.as_ref(), now)
+    }
+}
+
+/// Why an access is suspended and until when (SPEC.md § 5.11), as its account or its device
+/// keeps it. The one suspended reads it: their handshake gives it, and `reason` is the
+/// `detail` of their `account_frozen` errors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Suspension {
+    /// What the person who runs the server wrote for the one suspended to read: never a
+    /// private note (L-5.11-2). Plain text of 512 bytes at most, a line feed its only
+    /// control character: the administration API refuses another, and an application that
+    /// writes it itself holds to the same.
+    pub reason: Option<String>,
+    /// The language tag of `reason`.
+    pub language: Option<String>,
+    /// When it ends by itself, Unix seconds; `None` when somebody lifts it.
+    pub until: Option<i64>,
+    /// Whether the messages of the account stay open meanwhile (L-5.11-8); `true` by default.
+    pub messages: bool,
+}
+
+impl Suspension {
+    /// A suspension that says nothing, has no end and keeps the messages open.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            reason: None,
+            language: None,
+            until: None,
+            messages: true,
+        }
+    }
+
+    /// Whether its `until` has passed at `now` (Unix seconds): it is lifted then.
+    #[must_use]
+    pub fn over(&self, now: i64) -> bool {
+        self.until.is_some_and(|until| until <= now)
+    }
+}
+
+impl Default for Suspension {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn lasting(suspended: bool, suspension: Option<&Suspension>, now: i64) -> bool {
+    suspended && !suspension.is_some_and(|s| s.over(now))
+}
+
+/// The time of the system, Unix seconds: for a store asked without one.
+pub(super) fn system_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
 }
 
 /// The accounts of a server, the application's to keep. The server only reads them.
@@ -88,10 +156,17 @@ impl MemoryAccounts {
             .insert(account.name.clone(), account);
     }
 
-    /// Freezes or thaws the account `name`; false when there is none.
+    /// Freezes or thaws the account `name`, without a word of why; false when there is none.
+    /// [`AccountAdmin::suspend_user`] says why.
     pub fn set_frozen(&self, name: &str, frozen: bool) -> bool {
         let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
-        table.get_mut(name).map(|a| a.frozen = frozen).is_some()
+        table
+            .get_mut(name)
+            .map(|a| {
+                a.frozen = frozen;
+                a.suspension = None;
+            })
+            .is_some()
     }
 
     /// Removes the account `name`; false when there is none.
@@ -144,8 +219,11 @@ pub struct TokenRecord {
     /// When a request last came with the token, Unix seconds, to the minute (SPEC.md § 5.8).
     pub last_used: Option<i64>,
     /// The device alone is held back: it may do nothing, as one of a frozen
-    /// account, and keeps its token.
+    /// account, and keeps its token. Ask [`suspended_at`](Self::suspended_at) whether it
+    /// is now.
     pub suspended: bool,
+    /// Why, and until when, with `suspended` (SPEC.md § 5.11).
+    pub suspension: Option<Suspension>,
 }
 
 impl TokenRecord {
@@ -168,7 +246,15 @@ impl TokenRecord {
             app: None,
             last_used: None,
             suspended: false,
+            suspension: None,
         }
+    }
+
+    /// Whether the device is suspended at `now` (Unix seconds): `suspended`, and its
+    /// suspension not over (L-5.11-4).
+    #[must_use]
+    pub fn suspended_at(&self, now: i64) -> bool {
+        lasting(self.suspended, self.suspension.as_ref(), now)
     }
 }
 
@@ -188,6 +274,9 @@ pub struct Hold {
     pub key: Vec<u8>,
     /// When it was held, Unix seconds.
     pub created: i64,
+    /// When the suspension it keeps ends by itself, Unix seconds; `None` when it is
+    /// released by hand (SPEC.md § 5.11).
+    pub until: Option<i64>,
 }
 
 impl Hold {
@@ -200,7 +289,14 @@ impl Hold {
             device: device.to_owned(),
             key,
             created,
+            until: None,
         }
+    }
+
+    /// Whether its `until` has passed at `now` (Unix seconds).
+    #[must_use]
+    pub fn over(&self, now: i64) -> bool {
+        self.until.is_some_and(|until| until <= now)
     }
 }
 
@@ -300,7 +396,7 @@ pub trait Tokens: Send + Sync {
     }
     /// Whether `key` is that of a suspended device (an expired one too), or a held one: such a
     /// key is not paired again (L-5.11-11). By default the devices of [`list`](Self::list)
-    /// alone answer.
+    /// alone answer. The server asks [`key_suspended_at`](Self::key_suspended_at).
     ///
     /// # Errors
     ///
@@ -310,6 +406,35 @@ pub trait Tokens: Send + Sync {
         Ok(devices
             .iter()
             .any(|(_, r)| r.suspended && r.key.as_deref() == Some(key)))
+    }
+    /// [`key_suspended`](Self::key_suspended) at `now` (Unix seconds): a key is free once
+    /// every suspension that holds it is over. By default, what `key_suspended` says, unless
+    /// each suspended device of [`list`](Self::list) and each hold of [`holds`](Self::holds)
+    /// with this key is over.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails: nothing is then paired.
+    fn key_suspended_at(&self, key: &[u8], now: i64) -> Result<bool, StoreError> {
+        if !self.key_suspended(key)? {
+            return Ok(false);
+        }
+        let same = |r: &TokenRecord| r.suspended && r.key.as_deref() == Some(key);
+        let devices: Vec<bool> = self
+            .list()?
+            .iter()
+            .filter(|(_, r)| same(r))
+            .map(|(_, r)| r.suspended_at(now))
+            .collect();
+        let holds: Vec<bool> = self
+            .holds()?
+            .iter()
+            .filter(|h| h.key == key)
+            .map(|h| !h.over(now))
+            .collect();
+        // Held by something neither of them shows: the store is believed.
+        let unseen = devices.is_empty() && holds.is_empty();
+        Ok(unseen || devices.into_iter().chain(holds).any(|lasts| lasts))
     }
 }
 
@@ -325,6 +450,29 @@ impl MemoryTokens {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Holds back the device `id` alone, or lets it go on, without a word of why; false for
+    /// an unknown id.
+    pub fn set_suspended(&self, id: &str, suspended: bool) -> bool {
+        self.change_suspension(id, suspended, None)
+    }
+
+    /// Suspends the device `id` alone, saying why (SPEC.md § 5.11); false for an unknown id.
+    pub fn suspend_device(&self, id: &str, suspension: &Suspension) -> bool {
+        self.change_suspension(id, true, Some(suspension.clone()))
+    }
+
+    fn change_suspension(&self, id: &str, suspended: bool, why: Option<Suspension>) -> bool {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        table
+            .values_mut()
+            .find(|r| r.id == id)
+            .map(|record| {
+                record.suspended = suspended;
+                record.suspension = why;
+            })
+            .is_some()
     }
 }
 
@@ -393,13 +541,14 @@ impl Tokens for MemoryTokens {
 
     fn hold(&self, record: &TokenRecord, when: i64) -> Result<(), StoreError> {
         if let Some(key) = &record.key {
-            let hold = Hold::new(
+            let mut hold = Hold::new(
                 &record.id,
                 &record.account,
                 &record.device,
                 key.clone(),
                 when,
             );
+            hold.until = record.suspension.as_ref().and_then(|s| s.until);
             self.holds
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -421,19 +570,23 @@ impl Tokens for MemoryTokens {
     }
 
     fn key_suspended(&self, key: &[u8]) -> Result<bool, StoreError> {
+        self.key_suspended_at(key, system_now())
+    }
+
+    fn key_suspended_at(&self, key: &[u8], now: i64) -> Result<bool, StoreError> {
         let held = self
             .holds
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .values()
-            .any(|h| h.key == key);
+            .any(|h| h.key == key && !h.over(now));
         Ok(held
             || self
                 .table
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .values()
-                .any(|r| r.suspended && r.key.as_deref() == Some(key)))
+                .any(|r| r.suspended_at(now) && r.key.as_deref() == Some(key)))
     }
 }
 
@@ -647,10 +800,46 @@ pub(crate) fn granted(record: &TokenRecord, account: &AccountInfo) -> Vec<String
         .collect()
 }
 
+/// What suspends a token at `now`: its account's suspension, which wins, or its device's.
+pub(crate) fn suspension_of(
+    account: &AccountInfo,
+    record: &TokenRecord,
+    now: i64,
+) -> Option<(&'static str, Suspension)> {
+    if account.frozen_at(now) {
+        Some(("account", account.suspension.clone().unwrap_or_default()))
+    } else if record.suspended_at(now) {
+        Some(("device", record.suspension.clone().unwrap_or_default()))
+    } else {
+        None
+    }
+}
+
+/// What a suspended access is answered: the operator's own words when they wrote some
+/// (L-5.11-7), in their language or in none.
+pub(crate) fn frozen_problem(suspension: Option<&Suspension>) -> Problem {
+    let said = suspension.and_then(|s| Some((s.reason.as_deref()?, s.language.as_deref())));
+    let Some((reason, language)) = said else {
+        return Problem::new(
+            403,
+            "account_frozen",
+            "This account may do nothing for now.",
+        );
+    };
+    let mut problem = Problem::new(403, "account_frozen", reason);
+    problem.headers.push((
+        "Content-Language".to_owned(),
+        language.unwrap_or_default().to_owned(),
+    ));
+    problem
+}
+
 /// Who a request is from, once its token and its signature were checked.
 #[derive(Debug, Clone)]
 pub(crate) struct Caller {
     pub(crate) state: State,
+    /// With [`State::Frozen`]: why, and what is suspended (`account` or `device`).
+    pub(crate) suspension: Option<(&'static str, Suspension)>,
     pub(crate) name: Option<String>,
     pub(crate) scopes: Vec<String>,
     pub(crate) bound: bool,
@@ -667,10 +856,18 @@ pub(crate) struct Caller {
 }
 
 impl Caller {
+    /// Whether a suspended access keeps its own messages (L-5.11-8): it holds the scope, and
+    /// its operator did not close them.
+    fn keeps_messages(&self) -> bool {
+        self.scopes.iter().any(|s| s == "messages")
+            && self.suspension.as_ref().is_none_or(|(_, s)| s.messages)
+    }
+
     /// Who sends no token, to a server whose library is `public` or not.
     pub(crate) fn anonymous(public: bool) -> Self {
         Self {
             state: State::Anonymous,
+            suspension: None,
             name: None,
             scopes: if public {
                 vec!["library".to_owned()]
@@ -791,12 +988,14 @@ impl Server {
         }
         check_digest(request, self.body_limit())?;
         let scopes = granted(&record, &account);
+        let suspension = suspension_of(&account, &record, self.now());
         Ok(Caller {
-            state: if account.frozen || record.suspended {
+            state: if suspension.is_some() {
                 State::Frozen
             } else {
                 State::Active
             },
+            suspension,
             name: Some(account.name),
             scopes,
             bound: record.key.is_some(),
@@ -926,11 +1125,8 @@ impl Server {
                 "This server asks for a token: pair this device first.",
                 false,
             )),
-            State::Frozen => Err(Problem::new(
-                403,
-                "account_frozen",
-                "This account may do nothing for now.",
-            )),
+            State::Frozen if family == "messages" && caller.keeps_messages() => Ok(()),
+            State::Frozen => Err(frozen_problem(caller.suspension.as_ref().map(|(_, s)| s))),
             _ if caller.scopes.iter().any(|s| s == family) => Ok(()),
             _ => Err(Problem::new(
                 403,

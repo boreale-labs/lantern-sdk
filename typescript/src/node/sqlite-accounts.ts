@@ -13,7 +13,8 @@
  * (StoreSchemaError) and nothing is written to it; a column or a table this version does not know is left as it
  * is. The layout is the Python store's: the same file opens on both sides. A file of schema 2 written before a
  * device had an `app` (its client's name and version) gets that column, which changes no schema: whoever does not
- * know it reads the rest as before.
+ * know it reads the rest as before. The same holds for the suspensions (§ 5.11): `users.suspension`,
+ * `devices.suspension` (JSON, without what is absent, `messages` only when false) and `holds.until`.
  */
 
 import type { DatabaseSync } from "node:sqlite";
@@ -35,7 +36,11 @@ import {
   newToken,
   orderedScopes,
   redeemable,
+  type Suspension,
   sameCode,
+  suspendedDevice,
+  suspendedUser,
+  suspensionOver,
   tokenHash,
   typedCode,
   type User,
@@ -94,9 +99,10 @@ CREATE TABLE IF NOT EXISTS holds (
     created TEXT NOT NULL
 )`;
 
-const USER = "name, scopes, state, created, rating_cap";
+const USER = "name, scopes, state, created, rating_cap, suspension";
 const DEVICE =
-  "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app";
+  "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app, " +
+  "suspension";
 const INVITATION = "id, code, user, scopes, expires, devices, used, rating_cap, note, created";
 
 const capText = (cap: RatingCap | undefined): string | null => (cap === undefined ? null : JSON.stringify(cap));
@@ -104,6 +110,16 @@ const capOf = (value: unknown): RatingCap | undefined =>
   typeof value === "string" ? (JSON.parse(value) as RatingCap) : undefined;
 const appText = (app: ClientApp | undefined): string | null => (app === undefined ? null : JSON.stringify(app));
 const list = (value: unknown): string[] => JSON.parse(String(value)) as string[];
+
+function suspensionText(kept: Suspension | undefined): string | null {
+  if (kept === undefined) return null;
+  const { reason, language, until, messages } = kept;
+  return JSON.stringify({ reason, language, until, messages: messages === false ? false : undefined });
+}
+
+function suspensionOf(value: unknown): Suspension | undefined {
+  return typeof value === "string" ? (JSON.parse(value) as Suspension) : undefined;
+}
 
 function user(row: SqlRow): User {
   const out: User = {
@@ -114,6 +130,8 @@ function user(row: SqlRow): User {
   };
   const cap = capOf(row["rating_cap"]);
   if (cap !== undefined) out.ratingCap = cap;
+  const suspension = suspensionOf(row["suspension"]);
+  if (suspension !== undefined) out.suspension = suspension;
   return out;
 }
 
@@ -136,6 +154,8 @@ function device(row: SqlRow): Device {
   const lastUsed = text(row["last_used"]);
   if (lastUsed !== undefined) out.lastUsed = lastUsed;
   if (Number(row["suspended"]) === 1) out.suspended = true;
+  const suspension = suspensionOf(row["suspension"]);
+  if (suspension !== undefined) out.suspension = suspension;
   const app = text(row["app"]);
   if (app !== undefined) out.app = JSON.parse(app) as ClientApp;
   return out;
@@ -182,11 +202,14 @@ export class SqliteAccounts implements Accounts {
         }
       },
     });
-    // A file of schema 2 without `app`: written before 0.6.0, or by another language's toolkit, which may still
-    // write some. Goes when all of them create it.
+    // A file of schema 2 without some column: written by an older version, or by another language's toolkit, which
+    // may still write some. Each goes when all of them create it.
     this.#file.transaction((db) => {
-      addColumn(db, "devices", "app", "TEXT");
       db.exec(HOLDS);
+      addColumn(db, "devices", "app", "TEXT");
+      addColumn(db, "users", "suspension", "TEXT");
+      addColumn(db, "devices", "suspension", "TEXT");
+      addColumn(db, "holds", "until", "TEXT");
     });
   }
 
@@ -230,8 +253,7 @@ export class SqliteAccounts implements Accounts {
     return this.#file.transaction((db) => {
       const row = db.prepare(`SELECT ${USER} FROM users WHERE name = ?`).get(name);
       if (row === undefined) throw new AccountError(404, "not_found", "No such account.");
-      const found = user(row);
-      if (change.state !== undefined) found.state = change.state;
+      const found = suspendedUser(user(row), change);
       if (change.ratingCap === null) delete found.ratingCap;
       else if (change.ratingCap !== undefined) found.ratingCap = change.ratingCap;
       if (change.scopes !== undefined) {
@@ -243,10 +265,11 @@ export class SqliteAccounts implements Accounts {
             String(d["id"]),
           );
       }
-      db.prepare("UPDATE users SET scopes = ?, state = ?, rating_cap = ? WHERE name = ?").run(
+      db.prepare("UPDATE users SET scopes = ?, state = ?, rating_cap = ?, suspension = ? WHERE name = ?").run(
         JSON.stringify(found.scopes),
         found.state,
         capText(found.ratingCap),
+        suspensionText(found.suspension),
         name,
       );
       return found;
@@ -303,7 +326,7 @@ export class SqliteAccounts implements Accounts {
     }
     this.#file.transaction((db) =>
       db
-        .prepare(`INSERT INTO devices (${DEVICE}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?)`)
+        .prepare(`INSERT INTO devices (${DEVICE}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL)`)
         .run(
           record.id,
           record.tokenHash,
@@ -337,22 +360,21 @@ export class SqliteAccounts implements Accounts {
     return this.#file.transaction((db) => {
       const row = db.prepare(`SELECT ${DEVICE} FROM devices WHERE id = ?`).get(deviceId);
       if (row === undefined) throw new AccountError(404, "not_found", "No such device.");
-      const record = device(row);
+      const record = suspendedDevice(device(row), change);
       if (change.device !== undefined) record.device = change.device;
       if (change.scopes !== undefined) record.scopes = record.scopes.filter((s) => change.scopes?.includes(s));
       if (change.ratingCap === null) delete record.ratingCap;
       else if (change.ratingCap !== undefined) record.ratingCap = change.ratingCap;
-      if (change.suspended !== undefined) {
-        if (change.suspended) record.suspended = true;
-        else delete record.suspended;
-      }
       if (change.app !== undefined) record.app = change.app;
-      db.prepare("UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ?, app = ? WHERE id = ?").run(
+      db.prepare(
+        "UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ?, app = ?, suspension = ? WHERE id = ?",
+      ).run(
         record.device,
         JSON.stringify(record.scopes),
         capText(record.ratingCap),
         record.suspended === true ? 1 : 0,
         appText(record.app),
+        suspensionText(record.suspension),
         deviceId,
       );
       return record;
@@ -376,22 +398,27 @@ export class SqliteAccounts implements Accounts {
     if (key === undefined) return;
     this.#file.transaction((db) =>
       db
-        .prepare("INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES (?, ?, ?, ?, ?)")
-        .run(device.id, device.user, device.device, key, utc()),
+        .prepare("INSERT OR REPLACE INTO holds (id, user, device, key, created, until) VALUES (?, ?, ?, ?, ?, ?)")
+        .run(device.id, device.user, device.device, key, utc(), device.suspension?.until ?? null),
     );
   }
 
   holds(): Hold[] {
     return this.#file.db
-      .prepare("SELECT id, user, device, key, created FROM holds ORDER BY created, id")
+      .prepare("SELECT id, user, device, key, created, until FROM holds ORDER BY created, id")
       .all()
-      .map((row) => ({
-        id: String(row["id"]),
-        user: String(row["user"]),
-        device: String(row["device"]),
-        key: new Uint8Array(row["key"] as Uint8Array),
-        created: String(row["created"]),
-      }));
+      .map((row) => {
+        const held: Hold = {
+          id: String(row["id"]),
+          user: String(row["user"]),
+          device: String(row["device"]),
+          key: new Uint8Array(row["key"] as Uint8Array),
+          created: String(row["created"]),
+        };
+        const until = text(row["until"]);
+        if (until !== undefined) held.until = until;
+        return held;
+      });
   }
 
   releaseHold(holdId: string): boolean {
@@ -399,8 +426,11 @@ export class SqliteAccounts implements Accounts {
   }
 
   keySuspended(key: Uint8Array): boolean {
-    const sql = "SELECT 1 FROM holds WHERE key = ? UNION SELECT 1 FROM devices WHERE key = ? AND suspended <> 0";
-    return this.#file.db.prepare(sql).get(key, key) !== undefined;
+    const { db } = this.#file;
+    const held = db.prepare("SELECT until FROM holds WHERE key = ?").all(key);
+    if (held.some((row) => !suspensionOver({ until: text(row["until"]) }))) return true;
+    const paired = db.prepare("SELECT suspension FROM devices WHERE key = ? AND suspended <> 0").all(key);
+    return paired.some((row) => !suspensionOver(suspensionOf(row["suspension"])));
   }
 
   // Invitations.

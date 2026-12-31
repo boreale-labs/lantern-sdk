@@ -8,6 +8,9 @@ part of 'server.dart';
 
 final RegExp _languageTag = RegExp(r'^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*$');
 
+/// The buttons left to a suspended access.
+const Set<String> _suspendedActions = {'answer', 'link'};
+
 /// A body above `limits.message_size` answers 413, not § 13's 400: its size is
 /// read here, not there.
 const Map<String, int> _bodyCaps = {'body': bodyLimit};
@@ -563,12 +566,16 @@ extension _Messages on LanternServer {
     if (caller.ratingCap != null && (hidden || name == null)) {
       return null;
     }
+    // A suspended access reads its messages as one without the scope library
+    // (L-5.11-10)
+    final named =
+        caller.scopes.contains('library') && caller.state != CallerState.frozen;
     return MessageSubject(
       kind: subject.kind,
       platform: platform,
       titleId: title ? ident : null,
       homebrew: title ? null : ident,
-      name: caller.scopes.contains('library') ? name : null,
+      name: named ? name : null,
     );
   }
 
@@ -597,7 +604,9 @@ extension _Messages on LanternServer {
     final image = _parts.image > 0 ? images[m.image] : null;
     final actions = [
       for (final action in m.actions ?? const <Map<String, Object?>>[])
-        if (_parts.actions.contains(action['kind']))
+        if (_parts.actions.contains(action['kind']) &&
+            (caller.state != CallerState.frozen ||
+                _suspendedActions.contains(action['kind']))) // L-5.11-10
           ?await _actionDoc(caller, action, hider, chosen),
     ];
     // Each console once, whichever of its apps it was chosen by
@@ -915,7 +924,8 @@ extension _Messages on LanternServer {
     final (image, data) = await _messagesLock.run(() async {
       await _purgeMessages(store);
       final seen =
-          caller.scopes.contains('admin') ||
+          (caller.scopes.contains('admin') &&
+              caller.state != CallerState.frozen) ||
           _live(await store.view(user)).any((m) => m.image == sha256);
       return seen
           ? (await store.image(sha256), await store.imageData(sha256))

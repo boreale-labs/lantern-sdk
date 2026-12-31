@@ -40,6 +40,7 @@ from lantern.server.about import ServerAbout, Text, in_language, language_of
 from lantern.server.accounts import (
     Accounts,
     Device,
+    Suspension,
     parse_time,
     utc,
 )
@@ -70,6 +71,7 @@ from lantern.server.app_common import (
     _epoch,
     _ordinal,
     check_content_digest,
+    suspension_doc,
 )
 from lantern.server.companions import PER_HOUR, CompanionBook, named
 from lantern.server.deprecation import Deprecated, check_deprecated, mark_deprecated
@@ -601,9 +603,15 @@ class AppBase:
         user = self.accounts.user(device.user) if device is not None else None
         if device is None or user is None:
             return None
+        suspension = None
+        if user.frozen:
+            suspension = dataclasses.replace(user.suspension or Suspension(), of="account")
+        elif device.frozen:
+            suspension = dataclasses.replace(device.suspension or Suspension(), of="device")
         return Account(
             scopes=frozenset(s for s in device.scopes if s in user.scopes),
-            state="frozen" if user.state == "frozen" or device.suspended else "active",
+            state="active" if suspension is None else "frozen",
+            suspension=suspension,
             name=user.name,
             key=device.key,
             rating_cap=ratings.stricter(device.rating_cap, user.rating_cap),
@@ -836,8 +844,8 @@ class AppBase:
             raise unauthorized("The rankings are for the accounts.")  # even where the library is public (L-5.10-55)
         if family == "sign_out":  # a frozen account's device too (L-5.8-7)
             return
-        if account.state == "frozen":
-            raise ProblemError(403, "account_frozen", "This account may do nothing for now.", title="Account frozen")
+        if account.state == "frozen" and not self._kept_open(account, family):
+            raise self._frozen(account)
         if family == "events":  # SPEC.md § 18: offered to whoever may read one kind of event
             if not set(EVENT_SCOPES.values()) & account.scopes:
                 raise ProblemError(403, "forbidden", "This account may read no event.")
@@ -856,6 +864,22 @@ class AppBase:
             raise ProblemError(403, "forbidden", "A permit is for a device whose token is bound to its key.")
         if family == "companions" and not self.companions_of(account, address):  # no list, rather than an empty one
             raise not_found("This server does not offer it.")
+
+    @staticmethod
+    def _kept_open(account: Account, family: str) -> bool:
+        """Whether a suspended access keeps this: its own messages, unless its operator closed them (L-5.11-8), and
+        nothing else (L-5.11-9)."""
+        if family not in ("messages", "messages.image") or "messages" not in account.scopes:
+            return False
+        return account.suspension is None or account.suspension.messages
+
+    @staticmethod
+    def _frozen(account: Account) -> ProblemError:
+        """What a suspended access is answered: the operator's own words when they wrote some (L-5.11-7)."""
+        said = account.suspension
+        if said is None or said.reason is None:
+            return ProblemError(403, "account_frozen", "This account may do nothing for now.", title="Account frozen")
+        return ProblemError(403, "account_frozen", said.reason, title="Account frozen", language=said.language or "")
 
     def features(self, account: Account, address: str | None = None) -> dict[str, int]:
         out = {}
@@ -898,6 +922,8 @@ class AppBase:
             acc["bound"] = account.bound
         if account.rating_cap is not None:
             acc["rating_cap"] = account.rating_cap.to_json()
+        if account.state == "frozen" and account.suspension is not None:  # to who it suspends alone (L-5.11-1)
+            acc["suspension"] = suspension_doc(account.suspension)
         doc: JSONObject = {"schema": SCHEMA, "uid": self.uid, "name": self.name}
         if self.software:
             doc["software"] = {"name": self.software[0], "version": self.software[1]}

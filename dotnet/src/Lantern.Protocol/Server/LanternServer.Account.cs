@@ -427,7 +427,7 @@ public sealed partial class LanternServer
         var gate = PairingGate();
         if (Holds(gate.Auth) is { } holds)
         {
-            foreach (var (_, device) in (await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false)).Where(e => e.Record.Id == caller.DeviceId && e.Record.Suspended))
+            foreach (var (_, device) in (await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false)).Where(e => e.Record.Id == caller.DeviceId && e.Record.SuspendedAt(Now())))
             {
                 await holds.HoldAsync(device, ct).ConfigureAwait(false);
             }

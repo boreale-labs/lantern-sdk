@@ -1049,6 +1049,18 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
       of your own adds `hold`, `holds`, `release_hold` and `key_suspended`, or
       only the devices it lists count). Deleting the account, or revoking a
       device still paired, ends it.
+    - A suspension may say why (SPEC.md § 5.11): `suspend_user(name, None, &suspension)`,
+      with a `Suspension`'s `reason`, `language`, `until` (Unix seconds) and `messages`,
+      and `suspend_device` on `MemoryTokens` and `SqliteAccounts`. The handshake gives it
+      to the one suspended (`account.suspension`, `of` `account` or `device`), the reason
+      is also the `detail` of their `account_frozen` errors, and the suspension ends by
+      itself at `until` (ask `frozen_at` and `suspended_at` rather than `frozen` and
+      `suspended`). Their messages stay open (`messages: false` closes them), with no
+      button but `answer` and `link`; nothing else does. Write in `reason` only what that
+      person may read. The administration API takes and gives the same `suspension`.
+      A store of your own keeps the `suspension` of `AccountInfo` and `TokenRecord` and
+      the `until` of a `Hold`, and adds `suspend_user`; without it, a suspension that says
+      something is refused (400).
     - The TypeScript library's file of events has another layout: only Python's
       is read here.
 

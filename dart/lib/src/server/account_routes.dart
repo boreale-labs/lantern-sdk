@@ -324,7 +324,7 @@ extension _OwnAccount on LanternServer {
     final tokens = _pairingGate().auth.tokens;
     if (tokens case final Holds holds) {
       final (_, _, record) = await _me(caller);
-      if (record.suspended) {
+      if (record.suspendedAt(_now())) {
         await holds.hold(record);
       }
     }

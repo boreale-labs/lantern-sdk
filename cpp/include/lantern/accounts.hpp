@@ -47,6 +47,54 @@ inline constexpr std::array<std::string_view, 11> known_scopes { "library", "sav
 // lengths are not secret.
 [[nodiscard]] bool constant_time_equal(std::string_view a, std::string_view b) noexcept;
 
+// Whether `text` is a suspension's reason (§ 5.11, L-5.11-3): not blank, 512 bytes at most, a line feed its
+// only control character.
+[[nodiscard]] bool is_suspension_reason(std::string_view text) noexcept;
+// Whether `tag` is a language tag, of 35 characters at most.
+[[nodiscard]] bool is_suspension_language(std::string_view tag) noexcept;
+
+// Why an access is suspended and until when (§ 5.11). `reason` is what the person who runs the server wrote
+// for the one suspended to read, in `language`: never a private note. `messages` false closes their messages,
+// which a suspension keeps open otherwise.
+struct Suspension
+{
+    using allocator_type = Allocator;
+
+    String reason; // empty: none
+    String language; // of `reason`; empty: unsaid
+    std::optional<std::int64_t> until; // Unix seconds: lifted then (L-5.11-4); none: until lifted
+    bool messages = true;
+
+    Suspension()
+        : Suspension(allocator_type {})
+    {
+    }
+    explicit Suspension(const allocator_type& allocator)
+        : reason(allocator)
+        , language(allocator)
+    {
+    }
+    Suspension(const Suspension& other, const allocator_type& allocator)
+        : reason(other.reason, allocator)
+        , language(other.language, allocator)
+        , until(other.until)
+        , messages(other.messages)
+    {
+    }
+    Suspension(Suspension&& other, const allocator_type& allocator)
+        : reason(std::move(other.reason), allocator)
+        , language(std::move(other.language), allocator)
+        , until(other.until)
+        , messages(other.messages)
+    {
+    }
+    Suspension(const Suspension&)            = default;
+    Suspension(Suspension&&)                 = default;
+    Suspension& operator=(const Suspension&) = default;
+    Suspension& operator=(Suspension&&)      = default;
+    ~Suspension()                            = default;
+};
+
 // An account (§ 5.7): its name, its scopes, and whether it may do nothing.
 // Signing in belongs to the app: an account has no password here.
 struct StoredAccount
@@ -57,6 +105,13 @@ struct StoredAccount
     Vector<String> scopes;
     bool frozen          = false;
     std::int64_t created = 0; // Unix seconds
+    std::optional<Suspension> suspension; // why, with `frozen` (§ 5.11)
+
+    // Frozen at `now` (Unix seconds): `frozen`, and its suspension not over.
+    [[nodiscard]] bool suspended(std::int64_t now) const noexcept
+    {
+        return frozen && (!suspension || !suspension->until || *suspension->until > now);
+    }
 
     StoredAccount()
         : StoredAccount(allocator_type {})
@@ -72,6 +127,7 @@ struct StoredAccount
         , scopes(other.scopes, allocator)
         , frozen(other.frozen)
         , created(other.created)
+        , suspension(with_allocator(other.suspension, allocator))
     {
     }
     StoredAccount(StoredAccount&& other, const allocator_type& allocator)
@@ -79,6 +135,7 @@ struct StoredAccount
         , scopes(std::move(other.scopes), allocator)
         , frozen(other.frozen)
         , created(other.created)
+        , suspension(with_allocator(std::move(other.suspension), allocator))
     {
     }
     StoredAccount(const StoredAccount&)            = default;
@@ -442,11 +499,20 @@ class AccountStore
         return fail(Category::unsupported, "this store takes no new account");
     }
     // Changes an account's state and its scopes (the devices' are cut back at
-    // every request); false when there is no such account.
+    // every request); false when there is no such account. A state given, frozen or not, erases the
+    // suspension kept (L-5.11-13); without one, it stays.
     [[nodiscard]] virtual Result<bool> change_account(
         std::string_view /*name*/, std::optional<bool> /*frozen*/, const Vector<String>* /*scopes*/)
     {
         return fail(Category::unsupported, "this store changes no account");
+    }
+    // Freezes an account and keeps why (§ 5.11) in place of any former suspension, with its scopes when
+    // given, all at once; false when there is no such account. A store that keeps no suspension leaves this:
+    // the server then answers 400 to an administrator who gives one, and serves the rest as before.
+    [[nodiscard]] virtual Result<bool> suspend_account(
+        std::string_view /*name*/, const Suspension& /*why*/, const Vector<String>* /*scopes*/)
+    {
+        return fail(Category::unsupported, "this store keeps no suspension");
     }
     // Forgets an account at once and whole (§ 5.7): its devices, its
     // invitations and the pairings approved for it. False when there is none. The server erases the rest
@@ -553,6 +619,9 @@ class MemoryAccountStore : public AccountStore
     [[nodiscard]] Result<bool> create_account(const StoredAccount& account) override;
     [[nodiscard]] Result<bool> change_account(
         std::string_view name, std::optional<bool> frozen, const Vector<String>* scopes) override;
+    // Category::usage for a reason or a language that is not § 5.11's.
+    [[nodiscard]] Result<bool> suspend_account(
+        std::string_view name, const Suspension& why, const Vector<String>* scopes) override;
     [[nodiscard]] Result<bool> delete_account(std::string_view name) override;
     [[nodiscard]] Result<Vector<PairedDevice>> all_devices(
         std::string_view user, std::int64_t now, const Allocator& allocator) override;

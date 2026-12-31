@@ -627,6 +627,7 @@ struct ProblemError
     std::string_view title;
     String detail;
     String language; // of `detail`; empty: the server's own words
+    bool unsaid_language = false; // somebody's words in a language nobody said: none is given
     ResponseHeaders headers;
     std::optional<SaidMaintenance> maintenance; // with Code::maintenance (L-4.4-3)
     std::optional<QueuePlace> queue; // with Code::queued (L-25.1-2)
@@ -1130,6 +1131,13 @@ struct Caller
     std::optional<PublicKey> key; // the token is bound to it
     std::optional<RatingCap> rating_cap; // what its device may see (§ 5.6)
     std::int64_t paired = 0; // Unix seconds: when its device paired, by which it is held (§ 5.10)
+    std::optional<Suspension> suspension; // why, with `state` frozen, when the store says (§ 5.11)
+
+    // Whether a suspended access keeps its own messages (L-5.11-8), and nothing else (L-5.11-9).
+    [[nodiscard]] bool keeps_messages() const noexcept
+    {
+        return has("messages") && (!suspension || suspension->messages);
+    }
 
     explicit Caller(const Allocator& allocator)
         : name(allocator)
@@ -1152,6 +1160,11 @@ struct Caller
 // bound tokens). 401 with the code § 5.4 gives, 422 `digest_mismatch`.
 [[nodiscard]] std::optional<ProblemError> check_request_signature(
     const ServerState& state, const ServerRequest& request, const Caller& caller);
+// The members of `suspension` as the handshake and the administration API give them (§ 5.11): `of` account,
+// then what the operator wrote for the one suspended to read, and no more.
+void write_suspension_members(json::Writer& w, const Suspension* why, const Allocator& allocator);
+// The 403 `account_frozen` of a suspended access: the operator's words when they wrote some (L-5.11-7).
+[[nodiscard]] ProblemError frozen_problem(const ServerState& state, const Caller& caller);
 // Whether the caller may read the library (§ 5.1): nothing, or the problem.
 [[nodiscard]] std::optional<ProblemError> check_library(const ServerState& state, const Caller& caller);
 // The same for another scope of § 4.2: anonymous callers hold `library` and

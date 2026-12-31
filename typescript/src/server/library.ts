@@ -32,6 +32,7 @@ import { profile, singleFilePath } from "../profiles.ts";
 import { definition } from "../schema.ts";
 import { trimTrailingSlashes } from "../text.ts";
 import { uniqueTokens } from "../variants.ts";
+import type { Suspension } from "./accounts.ts";
 import { utc } from "./accounts.ts";
 import { packageConsoles } from "./consoles.ts";
 import type { LibraryChange } from "./events.ts";
@@ -66,7 +67,10 @@ function* piecesOf(path: string): Generator<Uint8Array> {
  * signature, § 5.4); `ratingCap`, the cap its token carries (§ 5.6); `device`,
  * its device's id (§ 5.7), and `deviceName` the name it paired with (a save
  * backup's `device`, § 9.1); `paired`, when that was (a time, § 2.3): a device
- * is held to what its server requires by it (§ 5.10).
+ * is held to what its server requires by it (§ 5.10); `suspension`, why
+ * the access is suspended, with `state` `frozen` (§ 5.11): what a suspended
+ * access keeps and is told follows from it. A host gives `frozen` only while
+ * the suspension lasts.
  */
 export interface Account {
   scopes: ReadonlySet<string>;
@@ -77,6 +81,7 @@ export interface Account {
   device?: string;
   deviceName?: string;
   paired?: string;
+  suspension?: Suspension;
 }
 
 /** A cheat set to write (SPEC.md § 10), as LanternApp checked it. */

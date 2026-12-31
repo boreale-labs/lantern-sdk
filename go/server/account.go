@@ -248,7 +248,7 @@ func (s *Server) handleSignOut(w http.ResponseWriter, r *http.Request) *Problem 
 		if p != nil {
 			return p
 		}
-		if device := devices[current]; device.Suspended {
+		if device := devices[current]; device.Frozen(s.now()) {
 			if err := keeper.Hold(r.Context(), device); err != nil {
 				return s.fail(r, err)
 			}

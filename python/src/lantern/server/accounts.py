@@ -120,6 +120,29 @@ UNSET = _Unset()
 
 
 @dataclass(frozen=True)
+class Suspension:
+    """Why an access is suspended and until when (SPEC.md § 5.11), as its account or its device keeps it.
+    `reason` is what the person who runs the server wrote for the one suspended to read, in `language`: never a
+    private note. `messages` False closes their messages, which a suspension keeps open otherwise. `of` says what is
+    suspended, `account` or `device`: the server sets it when it answers, and no store keeps it."""
+
+    reason: str | None = None
+    language: str | None = None
+    until: str | None = None
+    messages: bool = True
+    of: str = "account"
+
+    def over(self, now: datetime | None = None) -> bool:
+        """Whether its `until` has passed: the suspension is lifted then (L-5.11-4)."""
+        until = parse_time(self.until)
+        return until is not None and until <= (now or datetime.now(UTC))
+
+
+def _lasting(suspended: bool, suspension: Suspension | None) -> bool:
+    return suspended and (suspension is None or not suspension.over())
+
+
+@dataclass(frozen=True)
 class User:
     """An account (SPEC.md § 5.7): its name, state and scopes. No password: a
     server's own means may give it one, outside this. Its `rating_cap` holds for every device of the account,
@@ -130,6 +153,13 @@ class User:
     state: str = "active"
     created: str = field(default_factory=utc)
     rating_cap: RatingCap | None = None
+    #: Why, with `state` `frozen` (SPEC.md § 5.11).
+    suspension: Suspension | None = None
+
+    @property
+    def frozen(self) -> bool:
+        """Whether the account is suspended now: `state` `frozen`, and its suspension not over."""
+        return _lasting(self.state == "frozen", self.suspension)
 
 
 @dataclass(frozen=True)
@@ -153,6 +183,13 @@ class Device:
     #: Held back by the server's owner: the device stays paired, and is answered as a frozen account until it is
     #: lifted. Not in the specification; the wire shows it as `frozen` (SPEC.md § 5.1, § 5.7).
     suspended: bool = False
+    #: Why, with `suspended` (SPEC.md § 5.11).
+    suspension: Suspension | None = None
+
+    @property
+    def frozen(self) -> bool:
+        """Whether this device is suspended now: `suspended`, and its suspension not over."""
+        return _lasting(self.suspended, self.suspension)
 
     @property
     def bound(self) -> bool:
@@ -195,6 +232,11 @@ class Hold:
     device: str
     key: bytes
     created: str = field(default_factory=utc)
+    #: When the suspension it keeps ends by itself; None: when it is released (SPEC.md § 5.11).
+    until: str | None = None
+
+    def over(self) -> bool:
+        return Suspension(until=self.until).over()
 
 
 def key_suspended(accounts: Accounts, key: bytes) -> bool:
@@ -203,7 +245,25 @@ def key_suspended(accounts: Accounts, key: bytes) -> bool:
     ask = getattr(accounts, "key_suspended", None)
     if ask is not None:
         return bool(ask(key))
-    return any(d.suspended and d.key == key for d in accounts.devices())
+    return any(d.frozen and d.key == key for d in accounts.devices())
+
+
+def suspended_user(user: User, state: str | None, suspension: Suspension | None | _Unset) -> User:
+    """`user` after `update_user(state=…, suspension=…)`, for a store to keep."""
+    if state is not None:
+        user = replace(user, state=state, suspension=None)
+    if not isinstance(suspension, _Unset):
+        user = replace(user, suspension=suspension)
+    return user if user.state == "frozen" else replace(user, suspension=None)
+
+
+def suspended_device(device: Device, suspended: bool | None, suspension: Suspension | None | _Unset) -> Device:
+    """`device` after `update_device(suspended=…, suspension=…)`, for a store to keep."""
+    if suspended is not None:
+        device = replace(device, suspended=suspended, suspension=None)
+    if not isinstance(suspension, _Unset):
+        device = replace(device, suspension=suspension)
+    return device if device.suspended else replace(device, suspension=None)
 
 
 class AccountError(Exception):
@@ -233,9 +293,12 @@ class Accounts(Protocol):
         state: str | None = None,
         scopes: Sequence[str] | None = None,
         rating_cap: RatingCap | None | _Unset = UNSET,
+        suspension: Suspension | None | _Unset = UNSET,
     ) -> User:
         """An account changed; AccountError 404 when there is none. Its devices' scopes are cut back with its own.
-        `rating_cap` None removes the account's cap, `UNSET` leaves it."""
+        `rating_cap` None removes the account's cap, `UNSET` leaves it. `state` given replaces its suspension with
+        `suspension` (none when `UNSET`); an active account keeps none, its reason erased (L-5.11-13). LanternApp
+        passes `suspension` only when an administrator gave one, so that a store written without it still serves."""
         ...
 
     def delete_user(self, name: str) -> None:
@@ -274,6 +337,7 @@ class Accounts(Protocol):
         rating_cap: RatingCap | None | _Unset = UNSET,
         suspended: bool | None = None,
         app: ClientApp | None = None,
+        suspension: Suspension | None | _Unset = UNSET,
     ) -> Device:
         """A device changed, at once, token and key kept; AccountError 404 when there is none. `device` is its
         name, `scopes` the ones it keeps (never more than it has: the others are ignored), `rating_cap` None
@@ -359,13 +423,13 @@ class MemoryAccounts:
         state: str | None = None,
         scopes: Sequence[str] | None = None,
         rating_cap: RatingCap | None | _Unset = UNSET,
+        suspension: Suspension | None | _Unset = UNSET,
     ) -> User:
         with self._lock:
             user = self._users.get(name)
             if user is None:
                 raise AccountError(404, "not_found", "No such account.")
-            if state is not None:
-                user = replace(user, state=state)
+            user = suspended_user(user, state, suspension)
             if not isinstance(rating_cap, _Unset):
                 user = replace(user, rating_cap=rating_cap)
             if scopes is not None:
@@ -466,6 +530,7 @@ class MemoryAccounts:
         rating_cap: RatingCap | None | _Unset = UNSET,
         suspended: bool | None = None,
         app: ClientApp | None = None,
+        suspension: Suspension | None | _Unset = UNSET,
     ) -> Device:
         with self._lock:
             found = next(((h, d) for h, d in self._devices.items() if d.id == device_id), None)
@@ -478,8 +543,7 @@ class MemoryAccounts:
                 record = replace(record, scopes=tuple(s for s in record.scopes if s in scopes))
             if not isinstance(rating_cap, _Unset):
                 record = replace(record, rating_cap=rating_cap)
-            if suspended is not None:
-                record = replace(record, suspended=suspended)
+            record = suspended_device(record, suspended, suspension)
             if app is not None:
                 record = replace(record, app=app)
             self._devices[digest] = record
@@ -505,7 +569,8 @@ class MemoryAccounts:
         if device.key is None:
             return
         with self._lock:
-            self._holds[device.id] = Hold(device.id, device.user, device.device, device.key)
+            until = device.suspension.until if device.suspension else None
+            self._holds[device.id] = Hold(device.id, device.user, device.device, device.key, until=until)
 
     def holds(self) -> list[Hold]:
         with self._lock:
@@ -517,8 +582,8 @@ class MemoryAccounts:
 
     def key_suspended(self, key: bytes) -> bool:
         with self._lock:
-            return any(h.key == key for h in self._holds.values()) or any(
-                d.suspended and d.key == key for d in self._devices.values()
+            return any(h.key == key and not h.over() for h in self._holds.values()) or any(
+                d.frozen and d.key == key for d in self._devices.values()
             )
 
     # Invitations.

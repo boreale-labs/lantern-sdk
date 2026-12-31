@@ -5,7 +5,7 @@ import { isUuid } from "../peers.ts";
 import * as ratings from "../ratings.ts";
 import { keyid } from "../signatures.ts";
 import { SHA256_HEX } from "../vocabulary.ts";
-import { type Accounts, live, type User, utc } from "./accounts.ts";
+import { type Accounts, isFrozen, live, type User, utc } from "./accounts.ts";
 import { AppBase } from "./app_base.ts";
 import { AppSync } from "./app_sync.ts";
 import {
@@ -45,10 +45,10 @@ export abstract class AppOffline extends AppSync {
     const hides = new Map<string, (platform: string, titleId: string) => boolean>();
     const callers = new Map<string, { key: string; cap: RatingCap | undefined }>();
     for (const device of await accounts.devices()) {
-      if (!devices.has(device.id) || device.key === undefined || !live(device) || device.suspended) continue;
+      if (!devices.has(device.id) || device.key === undefined || !live(device) || isFrozen(device)) continue;
       if (!users.has(device.user)) users.set(device.user, await accounts.user(device.user));
       const user = users.get(device.user);
-      if (user === undefined || user.state === "frozen") continue;
+      if (user === undefined || isFrozen(user)) continue;
       if (!device.scopes.includes("library") || !user.scopes.includes("library")) continue;
       const cap = ratings.stricter(device.ratingCap, user.ratingCap);
       callers.set(device.id, { key: keyid(device.key), cap });

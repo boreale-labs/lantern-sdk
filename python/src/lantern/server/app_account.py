@@ -152,7 +152,7 @@ class AccountRoutes(AppBase):
         hold = getattr(self.accounts, "hold", None)
         if hold is not None:
             _, device = self._me(account)
-            if device.suspended:
+            if device.frozen:
                 hold(device)
         self.revoke_device(account.device or "")
         return _no_content(request)

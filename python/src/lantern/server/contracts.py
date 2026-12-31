@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import inspect
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -29,7 +30,7 @@ from lantern._base import JSONObject
 from lantern.digest import sha256_hex
 from lantern.models import AppBackup, AppEncryption, ClientApp, RatingCap
 from lantern.offline import Withdrawn
-from lantern.server.accounts import AccountError, Accounts, key_suspended, token_hash, typed_code
+from lantern.server.accounts import AccountError, Accounts, Suspension, key_suspended, token_hash, typed_code
 from lantern.server.activity import ACTIVITY_LIMIT, ActivityStore, StoredActivity
 from lantern.server.app_backups import AppBackupStore
 from lantern.server.file_index import Entry, IndexStore
@@ -146,6 +147,23 @@ def deleting_an_account_takes_its_devices_and_invitations(accounts: Accounts) ->
     _refused(404, lambda: accounts.delete_user("lea"))
 
 
+def a_suspension_is_kept(accounts: Accounts) -> None:
+    """For a store that keeps why an access is suspended (SPEC.md § 5.11); one without it is left alone."""
+    if "suspension" not in inspect.signature(accounts.update_user).parameters:
+        return
+    why = Suspension("Back soon.", "en", "2999-01-01T00:00:00Z", messages=False)
+    accounts.create_user("lea", ["library"])
+    _, device = accounts.issue("lea", "console", ["library"])
+    assert accounts.update_user("lea", state="frozen", suspension=why).suspension == why
+    user = accounts.user("lea")
+    assert user is not None and user.suspension == why
+    assert accounts.update_user("lea", scopes=["library"]).suspension == why  # not named: left as it is
+    assert accounts.update_user("lea", state="active").suspension is None  # its reason erased (L-5.11-13)
+    assert accounts.update_device(device.id, suspended=True, suspension=why).suspension == why
+    assert accounts.update_device(device.id, device="Salon").suspension == why
+    assert accounts.update_device(device.id, suspended=False).suspension is None
+
+
 def a_suspended_key_is_held_until_released(accounts: Accounts) -> None:
     """For a store that keeps holds (SPEC.md § 5.11, L-5.11-11); a store without them is left alone."""
     if not hasattr(accounts, "hold"):
@@ -254,6 +272,7 @@ ACCOUNTS_CONTRACT: tuple[Callable[[Accounts], None], ...] = (
     codes_are_distinct,
     a_device_says_its_app_and_when_it_came,
     a_suspended_key_is_held_until_released,
+    a_suspension_is_kept,
 )
 
 

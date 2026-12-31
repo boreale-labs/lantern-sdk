@@ -712,7 +712,7 @@ impl Server {
         let now = self.now();
         let mut accounts = HashMap::new();
         for (_, record) in gate.auth.tokens.list().map_err(failed)? {
-            let live = !record.suspended && record.expires.is_none_or(|end| now < end);
+            let live = !record.suspended_at(now) && record.expires.is_none_or(|end| now < end);
             let Some(key) = record
                 .key
                 .as_ref()
@@ -731,7 +731,7 @@ impl Server {
             let Some(account) = accounts.get(&record.account).and_then(Option::as_ref) else {
                 continue;
             };
-            if account.frozen || !granted(&record, account).iter().any(|s| s == "library") {
+            if account.frozen_at(now) || !granted(&record, account).iter().any(|s| s == "library") {
                 continue;
             }
             let cap = stricter_cap(record.rating_cap.clone(), account.rating_cap.clone());

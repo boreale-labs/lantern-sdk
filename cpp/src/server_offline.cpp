@@ -180,7 +180,7 @@ class Rights
         const auto account = state_->accounts->account(user, state_->allocator);
         if (!account)
             return detail::internal_error(*state_);
-        if (!*account || (*account)->frozen || !reads((*account)->scopes))
+        if (!*account || (*account)->suspended(now) || !reads((*account)->scopes))
             return std::nullopt;
         const auto devices = state_->accounts->devices(user, now, state_->allocator);
         if (!devices)

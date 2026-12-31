@@ -51,7 +51,8 @@ final class ServerProblem implements Exception {
   /// What to tell people.
   final String detail;
 
-  /// The language [detail] is in; [problemLanguage] by default.
+  /// The language [detail] is in; [problemLanguage] by default. Empty when
+  /// [detail] is somebody's words in a language nobody said: none is named.
   final String language;
 
   /// The server's maintenance, for the code `maintenance` (SPEC.md § 4.4).
@@ -199,7 +200,7 @@ final class ServerProblem implements Exception {
     status: status,
     detail: detail.isEmpty ? null : detail,
     code: code,
-    language: language,
+    language: language.isEmpty ? null : language,
     maintenance: maintenance,
     queue: queue,
     asks: asks,

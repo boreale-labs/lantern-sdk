@@ -6,6 +6,7 @@ import base64
 import binascii
 import re
 import threading
+import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -13,6 +14,7 @@ from datetime import date, datetime
 from typing import TypeVar
 
 from lantern import ed25519, ratings
+from lantern._base import JSONObject
 from lantern._generated.models import (
     CheatSet,
     ClientApp,
@@ -20,6 +22,7 @@ from lantern._generated.models import (
 )
 from lantern.digest import digest_sha256, sha256_hex
 from lantern.limits import NAME, printable
+from lantern.server.accounts import Suspension, parse_time
 from lantern.server.http import (
     ProblemError,
     ServerRequest,
@@ -176,6 +179,45 @@ ACCOUNT_FAMILIES = (
     "offline",
 )
 Handler = Callable[[ServerRequest, Account, Sequence[str]], ServerResponse]
+
+
+#: The longest reason of a suspension, in bytes of UTF-8 (SPEC.md § 5.11).
+REASON_SIZE = 512
+_TAG = re.compile(r"^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*\Z")
+_TIME = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\Z")
+
+
+def suspension_doc(kept: Suspension) -> JSONObject:
+    """`account.suspension`: what the operator wrote for the one suspended to read, and no more."""
+    doc: JSONObject = {"of": kept.of}
+    for name, value in (("reason", kept.reason), ("language", kept.language), ("until", kept.until)):
+        if value is not None:
+            doc[name] = value
+    return doc
+
+
+def suspension_given(value: object) -> Suspension:
+    """The `suspension` an administrator gives with `state: frozen`; 400 on another form (L-5.11-3)."""
+    if not isinstance(value, dict):
+        raise bad_request("suspension is an object (SPEC.md § 5.11).")
+    reason, language, until = value.get("reason"), value.get("language"), value.get("until")
+    messages = value.get("messages")
+    if reason is not None and not (
+        isinstance(reason, str)
+        and reason.strip()
+        and len(reason.encode("utf-8", "surrogatepass")) <= REASON_SIZE
+        and not any(c != "\n" and unicodedata.category(c) in ("Cc", "Cs") for c in reason)
+    ):
+        raise bad_request(f"reason is a text of 1 to {REASON_SIZE} bytes, a line feed its only control character.")
+    if language is not None and not (isinstance(language, str) and len(language) <= 35 and _TAG.match(language)):
+        raise bad_request("language is a language tag.")
+    if until is not None:
+        lasting = isinstance(until, str) and _TIME.match(until) and parse_time(until) is not None
+        if not lasting or Suspension(until=until).over():
+            raise bad_request("until is a time to come, as 2026-12-07T00:00:00Z.")
+    if messages is not None and not isinstance(messages, bool):
+        raise bad_request("messages is true or false.")
+    return Suspension(reason, language, until, messages is not False)
 
 
 @dataclass(frozen=True)

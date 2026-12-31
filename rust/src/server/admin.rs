@@ -12,7 +12,7 @@ use regex::Regex;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
-use super::auth::{AccountInfo, Caller, Gate, StoreError, known_scope};
+use super::auth::{AccountInfo, Caller, Gate, StoreError, Suspension, known_scope};
 use super::families::Route;
 use super::paging::{Key, SortKey, page_size, scope};
 use super::pairing::{random, same, shown, slow_down, typed};
@@ -23,7 +23,7 @@ use crate::documents::SCHEMA;
 use crate::generated::models::{
     AdminDevice, AdminDevices, AdminPairing, AdminPairingDecision, AdminPairings, AdminUser,
     AdminUserCreate, AdminUserUpdate, AdminUsers, Invitation as InvitationDoc, InvitationCreate,
-    Invitations, RatingCap, SCOPES,
+    Invitations, RatingCap, SCOPES, Suspension as SuspensionDoc,
 };
 use crate::limits::{NOTE, printable};
 use crate::ratings::cap_problem;
@@ -40,6 +40,12 @@ const INVITATIONS_LIMIT: usize = 1000;
 
 /// An account's name: 1 to 64 letters, digits, `.`, `_` and `-` (SPEC.md § 5.7).
 static ACCOUNT_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[A-Za-z0-9._-]{1,64}$"));
+/// The longest reason of a suspension, in bytes of UTF-8 (SPEC.md § 5.11).
+const REASON_SIZE: usize = 512;
+static LANGUAGE_TAG: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$"));
+static TIME: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"));
 
 /// An invitation lets a device pair without anyone signing in (SPEC.md § 5.5).
 #[derive(Debug, Clone, PartialEq)]
@@ -165,6 +171,28 @@ pub trait AccountAdmin: Send + Sync {
         frozen: Option<bool>,
         scopes: Option<Vec<String>>,
     ) -> Result<Option<AccountInfo>, StoreError>;
+    /// Freezes the account `name` and says why (SPEC.md § 5.11), its scopes changed too when
+    /// given, in one step; `None` when there is no such account. A store that keeps it also
+    /// erases it on every [`update_user`](Self::update_user) that gives `frozen` (L-5.11-13).
+    /// By default the store keeps none: one that says nothing is a plain freeze, another is
+    /// refused (400) and changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the store fails, or keeps no suspension.
+    fn suspend_user(
+        &self,
+        name: &str,
+        scopes: Option<Vec<String>>,
+        suspension: &Suspension,
+    ) -> Result<Option<AccountInfo>, StoreError> {
+        if *suspension == Suspension::new() {
+            return self.update_user(name, Some(true), scopes);
+        }
+        Err(Box::new(Problem::bad_request(
+            "This server's accounts keep no suspension: freeze the account without one.",
+        )))
+    }
 
     /// Deletes the account; false for an unknown name,
     /// [`AdminError::Kept`] for one the store will not delete. Its devices,
@@ -237,7 +265,25 @@ impl AccountAdmin for MemoryAccounts {
         Ok(table.get_mut(name).map(|account| {
             if let Some(frozen) = frozen {
                 account.frozen = frozen;
+                account.suspension = None;
             }
+            if let Some(scopes) = scopes {
+                account.scopes = scopes;
+            }
+            account.clone()
+        }))
+    }
+
+    fn suspend_user(
+        &self,
+        name: &str,
+        scopes: Option<Vec<String>>,
+        suspension: &Suspension,
+    ) -> Result<Option<AccountInfo>, StoreError> {
+        let mut table = self.table.lock().unwrap_or_else(PoisonError::into_inner);
+        Ok(table.get_mut(name).map(|account| {
+            account.frozen = true;
+            account.suspension = Some(suspension.clone());
             if let Some(scopes) = scopes {
                 account.scopes = scopes;
             }
@@ -365,8 +411,66 @@ pub(super) fn no_content(request: &Request) -> Reply {
     }
 }
 
-fn state_of(account: &AccountInfo) -> &'static str {
-    if account.frozen { "frozen" } else { "active" }
+/// `suspension` as the wire says it: what the operator wrote for the one suspended to read.
+pub(super) fn said_suspension(of: &str, kept: &Suspension) -> SuspensionDoc {
+    let mut said = SuspensionDoc::default();
+    of.clone_into(&mut said.of);
+    said.reason.clone_from(&kept.reason);
+    said.language.clone_from(&kept.language);
+    said.until = kept.until.map(format_rfc3339);
+    said
+}
+
+/// The `suspension` an administrator gives with `state: frozen`; 400 on another form
+/// (L-5.11-3).
+fn suspension_given(value: &Value, now: i64) -> Result<Suspension, Problem> {
+    let Some(given) = value.as_object() else {
+        return Err(Problem::bad_request(
+            "suspension is an object (SPEC.md § 5.11).",
+        ));
+    };
+    // A member that is `null` is read as absent.
+    let member = |name: &str| given.get(name).filter(|v| !v.is_null());
+    let mut suspension = Suspension::new();
+    if let Some(value) = member("reason") {
+        let reason = value.as_str().filter(|r| {
+            !r.trim().is_empty()
+                && r.len() <= REASON_SIZE
+                && !r.chars().any(|c| c != '\n' && c.is_control())
+        });
+        suspension.reason = Some(
+            reason
+                .ok_or_else(|| {
+                    Problem::bad_request(
+                        "reason is a text of 1 to 512 bytes, a line feed its only control character.",
+                    )
+                })?
+                .to_owned(),
+        );
+    }
+    if let Some(value) = member("language") {
+        let tag = value
+            .as_str()
+            .filter(|t| t.len() <= 35 && LANGUAGE_TAG.is_match(t));
+        let tag = tag.ok_or_else(|| Problem::bad_request("language is a language tag."))?;
+        suspension.language = Some(tag.to_owned());
+    }
+    if let Some(value) = member("until") {
+        let until = value
+            .as_str()
+            .filter(|t| TIME.is_match(t))
+            .and_then(parse_rfc3339)
+            .filter(|until| *until > now);
+        suspension.until = Some(until.ok_or_else(|| {
+            Problem::bad_request("until is a time to come, as 2026-12-07T00:00:00Z.")
+        })?);
+    }
+    if let Some(value) = member("messages") {
+        suspension.messages = value
+            .as_bool()
+            .ok_or_else(|| Problem::bad_request("messages is true or false."))?;
+    }
+    Ok(suspension)
 }
 
 impl Server {
@@ -490,16 +594,30 @@ impl Server {
         ))
     }
 
-    fn user_doc(devices: &HashMap<String, usize>, account: &AccountInfo) -> AdminUser {
+    fn user_doc(&self, devices: &HashMap<String, usize>, account: &AccountInfo) -> AdminUser {
         let devices = devices.get(&account.name).copied().unwrap_or(0);
+        let now = self.now();
+        // While suspended (L-5.11-1), with what the one suspended is not told.
+        let suspension = account.frozen_at(now).then(|| {
+            let kept = account.suspension.clone().unwrap_or_default();
+            let mut said = said_suspension("account", &kept);
+            said.extra
+                .insert("messages".to_owned(), Value::from(kept.messages));
+            said
+        });
         AdminUser {
             schema: None,
             name: account.name.clone(),
-            state: state_of(account).to_owned(),
+            state: if account.frozen_at(now) {
+                "frozen"
+            } else {
+                "active"
+            }
+            .to_owned(),
             scopes: account.scopes.clone(),
             devices: Some(i64::try_from(devices).unwrap_or(i64::MAX)),
             created: account.created.map(format_rfc3339),
-            suspension: None,
+            suspension,
             extra: Map::new(),
         }
     }
@@ -515,7 +633,7 @@ impl Server {
         }
         let users = admin.users().map_err(|e| self.store_error(request, &e))?;
         let devices = self.devices_by_account(request, gate)?;
-        let docs: Vec<AdminUser> = users.iter().map(|u| Self::user_doc(&devices, u)).collect();
+        let docs: Vec<AdminUser> = users.iter().map(|u| self.user_doc(&devices, u)).collect();
         let (items, total, next) = self.admin_page(
             request,
             &docs,
@@ -566,7 +684,7 @@ impl Server {
             Err(AdminError::Exists) => return Err(conflict("An account of this name exists.")),
             Err(error) => return Err(self.admin_failed(request, &error)),
         }
-        let mut doc = Self::user_doc(&self.devices_by_account(request, gate)?, &account);
+        let mut doc = self.user_doc(&self.devices_by_account(request, gate)?, &account);
         doc.schema = Some(SCHEMA);
         json_reply(request, 201, &doc)
     }
@@ -584,8 +702,10 @@ impl Server {
             return self.delete_user_route(request, caller, gate, name);
         }
         query(request)?;
-        let body: AdminUserUpdate =
-            typed_document(request, "A change is {schema, state?, scopes?}.")?;
+        let raw = document(request)?;
+        let given = raw.get("suspension").cloned();
+        let body: AdminUserUpdate = serde_json::from_value(Value::Object(raw))
+            .map_err(|_| Problem::bad_request("A change is {schema, state?, scopes?}."))?;
         if body.state.is_none() && body.scopes.is_none() {
             return Err(Problem::bad_request(
                 "Give state (active or frozen), scopes, or both.",
@@ -602,12 +722,24 @@ impl Server {
             .as_deref()
             .map(|s| scopes_of(s, "scopes"))
             .transpose()?;
-        let account = admin
-            .update_user(name, frozen, scopes)
+        let suspension = match given {
+            None => None,
+            Some(_) if frozen != Some(true) => {
+                return Err(Problem::bad_request(
+                    "suspension comes with state: frozen (SPEC.md § 5.11).",
+                ));
+            }
+            Some(value) => Some(suspension_given(&value, self.now())?),
+        };
+        let account = match &suspension {
+            None => admin.update_user(name, frozen, scopes),
+            Some(suspension) => admin.suspend_user(name, scopes, suspension),
+        };
+        let account = account
             .map_err(|e| self.store_error(request, &e))?
             .ok_or_else(|| Problem::not_found("No such account."))?;
         self.wake_streams(); // those of an account frozen end now
-        let mut doc = Self::user_doc(&self.devices_by_account(request, gate)?, &account);
+        let mut doc = self.user_doc(&self.devices_by_account(request, gate)?, &account);
         doc.schema = Some(SCHEMA);
         json_reply(request, 200, &doc)
     }

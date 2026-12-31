@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -599,6 +600,74 @@ func TestAFileMadeBeforeTheRankingsGainsThem(t *testing.T) {
 	}
 }
 
+// L-5.11: a file keeps why an access is suspended, and one made before the columns gains them.
+func TestAFileKeepsSuspensions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "accounts")
+	why := &server.Suspension{Reason: "Plus tard.", Language: "fr", Until: time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC), NoMessages: true}
+	key := []byte(strings.Repeat("k", 32))
+	reopen := func() *sqlitestore.Accounts {
+		t.Helper()
+		store, err := sqlitestore.OpenAccounts(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		return store
+	}
+	store := reopen()
+	if err := store.CreateUser(ctx, server.User{Name: "lea", Scopes: []string{"library"}, State: "frozen", Suspension: why}); err != nil {
+		t.Fatal(err)
+	}
+	_, device, err := store.Issue(ctx, "lea", "console", []string{"library"}, server.IssueOptions{Key: key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SuspendDevice(ctx, device.ID, why); err != nil {
+		t.Fatal(err)
+	}
+	device.Suspended, device.Suspension = true, why
+	if err := errors.Join(store.Hold(ctx, *device), store.Close()); err != nil {
+		t.Fatal(err)
+	}
+	var user, held, until string
+	db := raw(t, path)
+	if err := db.QueryRow("SELECT (SELECT suspension FROM users), (SELECT suspension FROM devices), (SELECT until FROM holds)").
+		Scan(&user, &held, &until); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"reason":"Plus tard.","language":"fr","until":"2999-01-01T00:00:00Z","messages":false}`
+	if !sameJSON(t, user, want) || !sameJSON(t, held, want) || until != "2999-01-01T00:00:00Z" {
+		t.Errorf("as kept: %s, %s, %s", user, held, until)
+	}
+	store = reopen()
+	got, err1 := store.User(ctx, "lea")
+	devices, err2 := store.Devices(ctx, "lea")
+	holds, err3 := store.Holds(ctx)
+	suspended, err4 := store.KeySuspended(ctx, key)
+	if err := errors.Join(err1, err2, err3, err4); err != nil || !reflect.DeepEqual(got.Suspension, why) || !reflect.DeepEqual(devices[0].Suspension, why) ||
+		!holds[0].Until.Equal(why.Until) || !suspended {
+		t.Errorf("reopened: %+v %+v %+v %v %v", got, devices, holds, suspended, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// as made before § 5.11
+	if _, err := db.Exec("ALTER TABLE users DROP COLUMN suspension; ALTER TABLE devices DROP COLUMN suspension; ALTER TABLE holds DROP COLUMN until"); err != nil {
+		t.Fatal(err)
+	}
+	store = reopen()
+	got, err1 = store.User(ctx, "lea")
+	holds, err2 = store.Holds(ctx)
+	suspended, err3 = store.KeySuspended(ctx, key)
+	if err := errors.Join(err1, err2, err3); err != nil || got.State != "frozen" || got.Suspension != nil || !holds[0].Until.IsZero() || !suspended {
+		t.Errorf("gained: %+v %+v %v %v", got, holds, suspended, err)
+	}
+	if done, err := store.SetSuspension(ctx, "lea", why); !done || err != nil {
+		t.Error(done, err)
+	}
+}
+
 // sameJSON is whether both are the same JSON, whatever the order of their fields.
 func sameJSON(t *testing.T, a, b string) bool {
 	t.Helper()
@@ -663,7 +732,24 @@ func TestTheLayoutOfThePythonStores(t *testing.T) {
 		if err := open(path); err != nil {
 			t.Fatal(err)
 		}
-		if ours, theirs := layout(path, ""), layout(path+"-python", tables); !slices.Equal(ours, theirs) {
+		theirPath := path + "-python"
+		layout(theirPath, tables)
+		if _, after, more := strings.Cut(text, "\n_LATER = ("); more { // columns added at an open, when not there
+			line, _, _ := strings.Cut(after, "\n")
+			for _, column := range regexp.MustCompile(`\("(\w+)", "(\w+)"\)`).FindAllStringSubmatch(line, -1) {
+				db := raw(t, theirPath)
+				var n int
+				if err := db.QueryRow("SELECT count(*) FROM pragma_table_info(?) WHERE name = ?", column[1], column[2]).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n == 0 {
+					if _, err := db.Exec("ALTER TABLE " + column[1] + " ADD COLUMN " + column[2] + " TEXT"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		if ours, theirs := layout(path, ""), layout(theirPath, ""); !slices.Equal(ours, theirs) {
 			t.Errorf("%s:\n%s\nnot\n%s", what, strings.Join(ours, "\n"), strings.Join(theirs, "\n"))
 		}
 	}

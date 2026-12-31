@@ -210,6 +210,23 @@ for (const [kind, make] of accountStores) {
       assert.equal(await keySuspended(accounts, key), false);
     });
 
+    test("a suspension is kept until it is lifted (L-5.11-13)", async () => {
+      const accounts = make();
+      const why = { reason: "Back soon.", language: "en", until: "2999-01-01T00:00:00Z", messages: false };
+      await accounts.createUser("lea", ["library"]);
+      const [, device] = await accounts.issue("lea", "console", ["library"]);
+      await accounts.updateUser("lea", { state: "frozen", suspension: why });
+      assert.deepEqual((await accounts.user("lea"))?.suspension, why);
+      assert.deepEqual((await accounts.updateUser("lea", { scopes: ["library"] })).suspension, why);
+      assert.equal((await accounts.updateUser("lea", { suspension: null })).suspension, undefined);
+      await accounts.updateUser("lea", { state: "frozen", suspension: why });
+      assert.equal((await accounts.updateUser("lea", { state: "active" })).suspension, undefined);
+      assert.equal((await accounts.updateUser("lea", { suspension: why })).suspension, undefined);
+      assert.deepEqual((await accounts.updateDevice(device.id, { suspended: true, suspension: why })).suspension, why);
+      assert.deepEqual((await accounts.updateDevice(device.id, { device: "Salon" })).suspension, why);
+      assert.equal((await accounts.updateDevice(device.id, { suspended: false })).suspension, undefined);
+    });
+
     test("deleting an account takes its devices and invitations", async () => {
       const accounts = make();
       await accounts.createUser("lea", ["library"]);

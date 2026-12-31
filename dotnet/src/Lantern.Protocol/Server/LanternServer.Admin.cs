@@ -129,19 +129,66 @@ public sealed partial class LanternServer
         return _cursors.Paginate(items, key, size, q.GetValueOrDefault("cursor"), scope);
     }
 
-    private static async Task<AdminUser> UserDocAsync(Gate gate, AccountInfo account, long? schema, CancellationToken ct)
+    private async Task<AdminUser> UserDocAsync(Gate gate, AccountInfo account, long? schema, CancellationToken ct)
     {
         var devices = (await gate.Auth.Tokens.ListAsync(ct).ConfigureAwait(false)).Count(e => e.Record.Account == account.Name);
         return new AdminUser
         {
             Schema = schema,
             Name = account.Name,
-            State = account.Frozen ? "frozen" : "active",
+            State = account.FrozenAt(Now()) ? "frozen" : "active",
+            Suspension = account.FrozenAt(Now()) ? AdminSuspensionDocument(account.Suspension ?? new KeptSuspension()) : null,
             Scopes = account.Scopes,
             Devices = devices,
             Created = account.Created is { } created ? ServerTime.FormatRfc3339(created) : null,
         };
     }
+
+    private static Suspension AdminSuspensionDocument(KeptSuspension kept)
+    {
+        var said = SuspensionDocument("account", kept);
+        return new Suspension
+        {
+            Of = said.Of,
+            Reason = said.Reason,
+            Language = said.Language,
+            Until = said.Until,
+            Extra = new Dictionary<string, JsonNode?> { ["messages"] = kept.Messages },
+        };
+    }
+
+    /// <summary>The <c>suspension</c> an administrator gives with <c>state: frozen</c>; 400 on another form (L-5.11-3).</summary>
+    private KeptSuspension SuspensionGiven(AdminUserUpdateSuspension given)
+    {
+        if (given.Reason is { } reason
+            && (string.IsNullOrWhiteSpace(reason) || Encoding.UTF8.GetByteCount(reason) > ReasonSize || reason.Any(c => c != '\n' && char.IsControl(c))))
+        {
+            throw ServerProblemException.BadRequest(Text.Format($"reason is a text of 1 to {ReasonSize} bytes, a line feed its only control character."));
+        }
+
+        if (given.Language is { } language && (language.Length > 35 || !LanguageTagPattern().IsMatch(language)))
+        {
+            throw ServerProblemException.BadRequest("language is a language tag.");
+        }
+
+        long? until = null;
+        if (given.Until is { } time)
+        {
+            until = UtcTimePattern().IsMatch(time) ? ServerTime.ParseRfc3339(time) : null;
+            if (until is null || until <= Now())
+            {
+                throw ServerProblemException.BadRequest("until is a time to come, as 2026-12-07T00:00:00Z.");
+            }
+        }
+
+        return new KeptSuspension { Reason = given.Reason, Language = given.Language, Until = until, Messages = given.Messages ?? true };
+    }
+
+    /// <summary>The longest reason of a suspension, in bytes of UTF-8 (SPEC.md § 5.11).</summary>
+    private const int ReasonSize = 512;
+
+    [GeneratedRegex(@"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\z", RegexOptions.CultureInvariant)]
+    private static partial Regex UtcTimePattern();
 
     // Accounts.
 
@@ -207,7 +254,7 @@ public sealed partial class LanternServer
 
         Query(request);
         var raw = DocumentOf(request);
-        var body = Model("A change is {schema, state?, scopes?}.", () => AdminUserUpdate.FromJson(raw));
+        var body = Model("A change is {schema, state?, scopes?, suspension?}.", () => AdminUserUpdate.FromJson(raw));
         if (body.State is null && body.Scopes is null)
         {
             throw ServerProblemException.BadRequest("Give state (active or frozen), scopes, or both.");
@@ -220,8 +267,28 @@ public sealed partial class LanternServer
             "frozen" => true,
             _ => throw ServerProblemException.BadRequest("state is active or frozen."),
         };
-        var account = await admin.UpdateUserAsync(name, frozen, body.Scopes is { } given ? ScopesOf(given, "scopes") : null, ct).ConfigureAwait(false)
-            ?? throw ServerProblemException.NotFound("No such account.");
+        KeptSuspension? suspension = null;
+        if (raw.TryGetProperty("suspension", out _))
+        {
+            if (frozen != true)
+            {
+                throw ServerProblemException.BadRequest("suspension comes with state: frozen (SPEC.md § 5.11).");
+            }
+
+            suspension = SuspensionGiven(body.Suspension ?? throw ServerProblemException.BadRequest("suspension is an object (SPEC.md § 5.11)."));
+        }
+
+        var narrowed = body.Scopes is { } given ? ScopesOf(given, "scopes") : null;
+        var keeps = admin as IAccountSuspensions;
+        if (keeps is null && suspension is not null && suspension != new KeptSuspension())
+        {
+            throw ServerProblemException.BadRequest("This server does not keep why an account is suspended.");
+        }
+
+        var changed = keeps is not null && suspension is not null
+            ? await keeps.SuspendUserAsync(name, suspension, narrowed, ct).ConfigureAwait(false)
+            : await admin.UpdateUserAsync(name, frozen, narrowed, ct).ConfigureAwait(false);
+        var account = changed ?? throw ServerProblemException.NotFound("No such account.");
         _hub?.Wake(); // its streams and long polls look again at what it may read
         return JsonReply(request, 200, (await UserDocAsync(gate, account, Documents.Schema, ct).ConfigureAwait(false)).ToJson());
     }

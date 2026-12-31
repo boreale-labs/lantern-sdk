@@ -656,6 +656,7 @@ struct Reader
     const ServerState& state;
     Subjects subjects;
     bool admin         = false;
+    bool suspended     = false; // no button but `answer` and `link` (L-5.11-10)
     std::uint64_t read = 0;
     detail::OfferedParts parts;
     Vector<std::pair<String, String>> chosen; // the account's own answers, by message
@@ -666,8 +667,8 @@ struct Reader
         auto subjects = Subjects::of(state, caller, messages);
         if (!subjects)
             return std::unexpected(std::move(subjects.error()));
-        Reader out { state, std::move(*subjects), admin, 0, detail::parts_now(state),
-            Vector<std::pair<String, String>>(state.allocator) };
+        Reader out { state, std::move(*subjects), admin, !admin && caller.state == Caller::State::frozen, 0,
+            detail::parts_now(state), Vector<std::pair<String, String>>(state.allocator) };
         if (admin)
             return out;
         const auto mark = state.messages->read_up_to(caller.name);
@@ -728,7 +729,8 @@ bool write_parts(json::Writer& w, const StoredMessage& message, const Reader& re
     bool begun = false;
     for (const MessageAction& action : message.actions)
     {
-        if (!reader.parts.has_action(action.kind))
+        if (!reader.parts.has_action(action.kind)
+            || (reader.suspended && action.kind != "answer" && action.kind != "link"))
             continue;
         MessageAction shown(action, state.allocator);
         if (const auto opened = opened_by(action, state.allocator))

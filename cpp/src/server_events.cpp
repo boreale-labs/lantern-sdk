@@ -1042,6 +1042,9 @@ void record_pairing_event(const ServerState& state, const PendingPairing& pairin
 
 std::optional<ProblemError> check_events(const ServerState& state, const Caller& caller)
 {
+    // No event stream for a suspended access, even one that keeps its messages (L-5.11-9)
+    if (caller.state == Caller::State::frozen)
+        return frozen_problem(state, caller);
     for (const std::string_view scope : { "library", "requests", "saves", "admin", "sync.read", "messages" })
     {
         if (!check_scope(state, caller, scope))

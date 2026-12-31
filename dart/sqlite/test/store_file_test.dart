@@ -947,10 +947,23 @@ void main() {
   }
 
   test('the tables are the Python stores\'', () {
-    List<String> layout(String path, [String? tables]) {
+    List<String> layout(
+      String path, [
+      String? tables,
+      List<(String, String)> later = const [],
+    ]) {
       final db = sqlite3.open(path);
       if (tables != null) {
         db.execute(tables);
+      }
+      for (final (table, column) in later) {
+        final known = db.select(
+          'SELECT 1 FROM pragma_table_info(?) WHERE name = ?',
+          [table, column],
+        );
+        if (known.isEmpty) {
+          db.execute('ALTER TABLE $table ADD COLUMN $column TEXT');
+        }
       }
       final rows = db.select(
         "SELECT name || ': ' || sql FROM sqlite_master "
@@ -986,7 +999,14 @@ void main() {
       ].join(';\n');
       final path = '${folder.path}/$what';
       open(path);
-      expect(layout(path), layout('$path-python', tables), reason: what);
+      // The columns added at an open, in every language
+      final later = [
+        for (final m in RegExp(r'\("(\w+)", "(\w+)"\)').allMatches(
+          RegExp(r'^_LATER = .*$', multiLine: true).stringMatch(source) ?? '',
+        ))
+          (m[1]!, m[2]!),
+      ];
+      expect(layout(path), layout('$path-python', tables, later), reason: what);
     }
   });
 
@@ -1045,6 +1065,83 @@ void main() {
         ..setSuspended('d_1', suspended: false)
         ..close();
     }
+    final db = sqlite3.open(path);
+    expect(db.userVersion, 2);
+    db.close();
+  });
+
+  test('the suspensions stay in the file (SPEC.md § 5.11)', () {
+    final path = '${folder.path}/accounts';
+    const why = AccessSuspension(
+      reason: 'Plus tard.',
+      language: 'fr',
+      until: 32503680000,
+      messages: false,
+    );
+    final key = Uint8List(32)..fillRange(0, 32, 7);
+    final first = SqliteAccounts.open(path)
+      ..createUser(const AccountInfo('lea', ['library']))
+      ..suspendUser('lea', why)
+      ..insert(
+        'hash',
+        TokenRecord(
+          id: 'd_1',
+          account: 'lea',
+          device: 'console',
+          scopes: const ['library'],
+          created: 0,
+          key: key,
+        ),
+      );
+    expect(first.setSuspended('d_1', suspended: true, suspension: why), isTrue);
+    first
+      ..hold(first.find('hash')!)
+      ..close();
+    final again = SqliteAccounts.open(path);
+    expect(again.account('lea')?.suspension, why);
+    expect(again.find('hash')?.suspension, why);
+    expect(again.holds().single.until, why.until);
+    again
+      ..setSuspended('d_1', suspended: false)
+      ..updateUser('lea', frozen: false);
+    expect(again.find('hash')?.suspension, isNull);
+    expect(again.account('lea')?.suspension, isNull);
+    again.close();
+    // What the other languages' stores read: absent keys left out
+    final db = sqlite3.open(path);
+    expect(db.select('SELECT suspension FROM users').single.values, [null]);
+    expect(db.select('SELECT suspension FROM devices').single.values, [null]);
+    db.execute("UPDATE holds SET until = '2000-01-01T00:00:00Z'");
+    db.close();
+    final last = SqliteAccounts.open(path);
+    addTearDown(last.close);
+    last.revoke('hash');
+    expect(last.keySuspended(key), isFalse); // the hold is over
+    last.suspendUser('lea', const AccessSuspension(reason: 'Why.'));
+    final read = sqlite3.open(path);
+    expect(read.select('SELECT suspension FROM users').single.values, [
+      '{"reason":"Why."}',
+    ]);
+    read.close();
+  });
+
+  test('a file without the suspensions\' columns gains them', () {
+    final path = '${folder.path}/accounts';
+    SqliteAccounts.open(path)
+      ..createUser(const AccountInfo('lea', ['library'], frozen: true))
+      ..close();
+    sqlite3.open(path)
+      ..execute('ALTER TABLE users DROP COLUMN suspension')
+      ..execute('ALTER TABLE devices DROP COLUMN suspension')
+      ..execute('ALTER TABLE holds DROP COLUMN until')
+      ..close();
+    final store = SqliteAccounts.open(path);
+    addTearDown(store.close);
+    expect(store.account('lea')?.frozen, isTrue);
+    expect(store.account('lea')?.suspension, isNull);
+    store.suspendUser('lea', const AccessSuspension(reason: 'Why.'));
+    expect(store.account('lea')?.suspension?.reason, 'Why.');
+    expect(store.holds(), isEmpty);
     final db = sqlite3.open(path);
     expect(db.userVersion, 2);
     db.close();

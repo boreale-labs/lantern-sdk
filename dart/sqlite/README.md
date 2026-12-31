@@ -5,7 +5,7 @@ the server of [`lantern_protocol`](../README.md):
 
 | Store | What it keeps | SPEC.md |
 | --- | --- | --- |
-| `SqliteAccounts` | the accounts, their devices (a token's hash, never the token) and their invitations | § 5.1, § 5.5, § 5.7 |
+| `SqliteAccounts` | the accounts, their devices (a token's hash, never the token) and their invitations | § 5.1, § 5.5, § 5.7, § 5.11 |
 | `SqliteRequests` | the requests for games | § 11 |
 | `SqliteSync` | the sync data | § 20 |
 | `SqliteEvents` | the events, for the clients that come back | § 18 |
@@ -81,7 +81,10 @@ for (final close in [
   `setSuspended` holds one device back without unpairing it; one that another
   library held back stays so. A held device that signs out leaves its key in
   the file (`Holds`: `holds()`, `releaseHold()`), which is not paired again
-  until released or the account deleted. A revocation is on the disk before the
+  until released or the account deleted. Why an account (`suspendUser`) or a
+  device (`setSuspended`) is suspended stays in the file too, and a hold ends
+  with its suspension's `until`: the columns are added at the next open of a
+  file without them, without a new schema. A revocation is on the disk before the
   call returns.
 - **Private**: a file is made readable by its owner alone (on Windows, it takes
   the folder's rights). A link in its place is refused, or replaced in the folders

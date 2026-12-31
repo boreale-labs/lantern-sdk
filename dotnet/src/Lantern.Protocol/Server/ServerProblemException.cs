@@ -40,7 +40,10 @@ public class ServerProblemException : Exception
     /// <summary>A short title; the status's by default.</summary>
     public string? Title { get; }
 
-    /// <summary>The language <see cref="Detail"/> is in; <see cref="Language"/> by default.</summary>
+    /// <summary>
+    /// The language <see cref="Detail"/> is in; <see cref="Language"/> by default, and empty for somebody's words in a
+    /// language nobody said: the answer then names none.
+    /// </summary>
     public string DetailLanguage { get; init; } = Language;
 
     /// <summary>The server's maintenance, for the code <c>maintenance</c> (SPEC.md § 4.4).</summary>
@@ -149,7 +152,7 @@ public class ServerProblemException : Exception
         Status = Status,
         Detail = Detail.Length == 0 ? null : Detail,
         Code = Code,
-        Language = DetailLanguage,
+        Language = DetailLanguage.Length == 0 ? null : DetailLanguage,
         Maintenance = Maintenance,
         Queue = Queue,
         Asks = Asks,

@@ -18,7 +18,16 @@ lantern.server.fastapi (their extras)."""
 
 from lantern.missing import missing
 from lantern.server.about import ServerAbout
-from lantern.server.accounts import UNSET, AccountError, Accounts, Device, Invitation, MemoryAccounts, User
+from lantern.server.accounts import (
+    UNSET,
+    AccountError,
+    Accounts,
+    Device,
+    Invitation,
+    MemoryAccounts,
+    Suspension,
+    User,
+)
 from lantern.server.activity import ActivityStore, MemoryActivity, StoredActivity
 from lantern.server.app import LanternApp, check_content_digest
 from lantern.server.app_backups import (
@@ -223,6 +232,7 @@ __all__ = [
     "StoredRequest",
     "StoredTelemetry",
     "Subject",
+    "Suspension",
     "Target",
     "TelemetryHistory",
     "TelemetryRecords",
