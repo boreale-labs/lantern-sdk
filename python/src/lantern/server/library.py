@@ -42,6 +42,7 @@ from lantern.consoles import package_consoles
 from lantern.grants import MIRRORS_LIMIT, mirror_ok
 from lantern.limits import CHEAT_SET
 from lantern.profiles import profile, served
+from lantern.server.accounts import Suspension
 from lantern.server.events import LibraryChange
 from lantern.server.files import FileRef
 from lantern.server.http import ServerRequest
@@ -76,6 +77,8 @@ class Account:
     device: str | None = None
     device_name: str | None = None
     paired: str | None = None
+    #: Why the access is suspended, with `state` `frozen` (SPEC.md § 5.11): the handshake says it.
+    suspension: Suspension | None = None
 
     @property
     def bound(self) -> bool:

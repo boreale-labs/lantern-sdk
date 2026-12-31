@@ -27,6 +27,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from lantern._base import JSONObject
 from lantern._generated.models import ClientApp, RatingCap
 from lantern.server._sqlite import write_ahead
 from lantern.server.accounts import (
@@ -37,6 +38,7 @@ from lantern.server.accounts import (
     Device,
     Hold,
     Invitation,
+    Suspension,
     User,
     _Unset,
     new_code,
@@ -44,6 +46,8 @@ from lantern.server.accounts import (
     new_token,
     ordered_scopes,
     same_code,
+    suspended_device,
+    suspended_user,
     token_hash,
     typed_code,
     utc,
@@ -103,9 +107,13 @@ CREATE TABLE IF NOT EXISTS holds (
 )
 """
 
-_USER = "name, scopes, state, created, rating_cap"
+#: Columns added at an open without a new schema: whoever does not know one reads the rest as before.
+_LATER = (("devices", "app"), ("users", "suspension"), ("devices", "suspension"), ("holds", "until"))
+
+_USER = "name, scopes, state, created, rating_cap, suspension"
 _DEVICE = (
-    "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app"
+    "id, token_hash, user, device, scopes, created, key, rating_cap, invitation, expires, last_used, suspended, app, "
+    "suspension"
 )
 _INVITATION = "id, code, user, scopes, expires, devices, used, rating_cap, note, created"
 
@@ -126,6 +134,25 @@ def _app_text(app: ClientApp | None) -> str | None:
     return None if app is None else json.dumps(app.to_json(), ensure_ascii=False)
 
 
+def _suspension_text(kept: Suspension | None) -> str | None:
+    if kept is None:
+        return None
+    doc: JSONObject = {}
+    for name, value in (("reason", kept.reason), ("language", kept.language), ("until", kept.until)):
+        if value is not None:
+            doc[name] = value
+    if not kept.messages:
+        doc["messages"] = False
+    return json.dumps(doc, ensure_ascii=False)
+
+
+def _suspension(text: object) -> Suspension | None:
+    if not isinstance(text, str):
+        return None
+    doc = json.loads(text)
+    return Suspension(doc.get("reason"), doc.get("language"), doc.get("until"), doc.get("messages") is not False)
+
+
 def _user(row: tuple[object, ...]) -> User:
     return User(
         str(row[0]),
@@ -133,6 +160,7 @@ def _user(row: tuple[object, ...]) -> User:
         str(row[2]),
         str(row[3]),
         _cap(row[4] if isinstance(row[4], str) else None),
+        _suspension(row[5]),
     )
 
 
@@ -151,6 +179,7 @@ def _device(row: tuple[object, ...]) -> Device:
         expires=row[9] if isinstance(row[9], str) else None,
         last_used=row[10] if isinstance(row[10], str) else None,
         suspended=bool(row[11]),
+        suspension=_suspension(row[13]),
         app=ClientApp.from_json(json.loads(row[12])) if isinstance(row[12], str) else None,
     )
 
@@ -223,11 +252,12 @@ class SqliteAccounts:
                     self._add_column("users", "rating_cap", "TEXT")
                     self._add_column("devices", "suspended", "INTEGER NOT NULL DEFAULT 0")
                 self._db.execute(f"PRAGMA user_version = {SCHEMA}")
-        # A file of schema 2 without `app`: written before 0.6.0, or by another language's toolkit, which may still
-        # write some. Goes when all of them create it.
+        # A file of schema 2 without some column: written by an older version, or by another language's toolkit, which
+        # may still write some. Each goes when all of them create it.
         with self._transaction():
-            self._add_column("devices", "app", "TEXT")
             self._db.execute(_HOLDS)
+            for table, column in _LATER:
+                self._add_column(table, column, "TEXT")
 
     def _add_column(self, table: str, column: str, definition: str) -> None:
         names = {str(r[1]) for r in self._db.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -289,14 +319,14 @@ class SqliteAccounts:
         state: str | None = None,
         scopes: Sequence[str] | None = None,
         rating_cap: RatingCap | None | _Unset = UNSET,
+        suspension: Suspension | None | _Unset = UNSET,
     ) -> User:
         with self._transaction() as db:
             row = db.execute(f"SELECT {_USER} FROM users WHERE name = ?", (name,)).fetchone()  # noqa: S608
             if row is None:
                 raise AccountError(404, "not_found", "No such account.")
             user = _user(row)
-            if state is not None:
-                user = replace(user, state=state)
+            user = suspended_user(user, state, suspension)
             if not isinstance(rating_cap, _Unset):
                 user = replace(user, rating_cap=rating_cap)
             if scopes is not None:
@@ -308,8 +338,14 @@ class SqliteAccounts:
                     kept = [s for s in json.loads(device_scopes) if s in user.scopes]
                     db.execute("UPDATE devices SET scopes = ? WHERE id = ?", (json.dumps(kept), device_id))
             db.execute(
-                "UPDATE users SET scopes = ?, state = ?, rating_cap = ? WHERE name = ?",
-                (json.dumps(user.scopes), user.state, _cap_text(user.rating_cap), name),
+                "UPDATE users SET scopes = ?, state = ?, rating_cap = ?, suspension = ? WHERE name = ?",
+                (
+                    json.dumps(user.scopes),
+                    user.state,
+                    _cap_text(user.rating_cap),
+                    _suspension_text(user.suspension),
+                    name,
+                ),
             )
         return user
 
@@ -435,6 +471,7 @@ class SqliteAccounts:
         rating_cap: RatingCap | None | _Unset = UNSET,
         suspended: bool | None = None,
         app: ClientApp | None = None,
+        suspension: Suspension | None | _Unset = UNSET,
     ) -> Device:
         with self._transaction() as db:
             row = db.execute(f"SELECT {_DEVICE} FROM devices WHERE id = ?", (device_id,)).fetchone()  # noqa: S608
@@ -447,18 +484,19 @@ class SqliteAccounts:
                 record = replace(record, scopes=tuple(s for s in record.scopes if s in scopes))
             if not isinstance(rating_cap, _Unset):
                 record = replace(record, rating_cap=rating_cap)
-            if suspended is not None:
-                record = replace(record, suspended=suspended)
+            record = suspended_device(record, suspended, suspension)
             if app is not None:
                 record = replace(record, app=app)
             db.execute(
-                "UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ?, app = ? WHERE id = ?",
+                "UPDATE devices SET device = ?, scopes = ?, rating_cap = ?, suspended = ?, app = ?, suspension = ? "
+                "WHERE id = ?",
                 (
                     record.device,
                     json.dumps(record.scopes),
                     _cap_text(record.rating_cap),
                     int(record.suspended),
                     _app_text(record.app),
+                    _suspension_text(record.suspension),
                     device_id,
                 ),
             )
@@ -479,14 +517,23 @@ class SqliteAccounts:
             return
         with self._transaction() as db:
             db.execute(
-                "INSERT OR REPLACE INTO holds (id, user, device, key, created) VALUES (?, ?, ?, ?, ?)",
-                (device.id, device.user, device.device, device.key, utc()),
+                "INSERT OR REPLACE INTO holds (id, user, device, key, created, until) VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    device.id,
+                    device.user,
+                    device.device,
+                    device.key,
+                    utc(),
+                    device.suspension.until if device.suspension else None,
+                ),
             )
 
     def holds(self) -> list[Hold]:
         with self._lock:
-            rows = self._db.execute("SELECT id, user, device, key, created FROM holds ORDER BY created, id").fetchall()
-        return [Hold(str(r[0]), str(r[1]), str(r[2]), bytes(r[3]), str(r[4])) for r in rows]
+            rows = self._db.execute(
+                "SELECT id, user, device, key, created, until FROM holds ORDER BY created, id"
+            ).fetchall()
+        return [Hold(str(r[0]), str(r[1]), str(r[2]), bytes(r[3]), str(r[4]), r[5]) for r in rows]
 
     def release_hold(self, hold_id: str) -> bool:
         with self._transaction() as db:
@@ -494,11 +541,13 @@ class SqliteAccounts:
 
     def key_suspended(self, key: bytes) -> bool:
         with self._lock:
-            found = self._db.execute(
-                "SELECT 1 FROM holds WHERE key = ? UNION SELECT 1 FROM devices WHERE key = ? AND suspended <> 0",
-                (key, key),
-            ).fetchone()
-        return found is not None
+            held = self._db.execute("SELECT until FROM holds WHERE key = ?", (key,)).fetchall()
+            live = self._db.execute(
+                "SELECT suspension FROM devices WHERE key = ? AND suspended <> 0", (key,)
+            ).fetchall()
+        return any(not Suspension(until=r[0]).over() for r in held) or any(
+            not ((kept := _suspension(r[0])) is not None and kept.over()) for r in live
+        )
 
     # Invitations.
 

@@ -55,7 +55,7 @@ class _Rights:
         user = self._user(found.user) if found is not None else None
         if found is None or user is None or found.key is None or keyid(found.key) != key or not found.live():
             return None
-        if found.suspended or user.state == "frozen" or "library" not in found.scopes or "library" not in user.scopes:
+        if found.frozen or user.frozen or "library" not in found.scopes or "library" not in user.scopes:
             return None
         cap = ratings.stricter(found.rating_cap, user.rating_cap)
         caller = Account(name=user.name, device=device, rating_cap=cap)

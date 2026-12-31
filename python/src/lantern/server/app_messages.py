@@ -390,7 +390,8 @@ class MessageRoutes(AppBase):
             doc = {"kind": "homebrew", "platform": subject.platform, "homebrew": subject.ident}
         if account.rating_cap is not None and (hidden or name is None):
             return None
-        if name is not None and "library" in account.scopes:
+        # A suspended access reads its messages as one without the scope library (L-5.11-10).
+        if name is not None and "library" in account.scopes and account.state != "frozen":
             doc["name"] = name
         return doc
 
@@ -430,6 +431,8 @@ class MessageRoutes(AppBase):
             }
         actions: list[JSONValue] = []
         for action in m.actions or ():
+            if account.state == "frozen" and action["kind"] not in ("answer", "link"):  # L-5.11-10
+                continue
             doc = self._action_doc(account, action) if action["kind"] in offered.actions else None
             if doc is not None:
                 if doc["kind"] == "answer" and chosen is not None:

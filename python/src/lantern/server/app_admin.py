@@ -21,6 +21,7 @@ from lantern.server.accounts import (
     AccountError,
     Device,
     Invitation,
+    Suspension,
     key_suspended,
     ordered_scopes,
     parse_time,
@@ -35,6 +36,8 @@ from lantern.server.app_common import (
     _device_key,
     _device_name,
     _no_content,
+    suspension_doc,
+    suspension_given,
 )
 from lantern.server.http import (
     ProblemError,
@@ -148,11 +151,14 @@ class AdminRoutes(AppBase):
             raise not_found("No such account.")
         doc: JSONObject = {
             "name": user.name,
-            "state": "frozen" if user.state == "frozen" else "active",
+            "state": "frozen" if user.frozen else "active",
             "scopes": list(user.scopes),
             "devices": len(self.accounts.devices(user.name)),
             "created": user.created,
         }
+        if user.frozen:
+            kept = user.suspension or Suspension()
+            doc["suspension"] = {**suspension_doc(kept), "messages": kept.messages}
         return doc
 
     @staticmethod
@@ -186,8 +192,9 @@ class AdminRoutes(AppBase):
         assert self.accounts is not None
         if request.method == "DELETE":
             return self.delete_user(request, account, args[0])
+        raw = read_document(request)
         try:
-            doc = AdminUserUpdate.from_json(read_document(request), "the body")
+            doc = AdminUserUpdate.from_json(raw, "the body")
         except DocumentError as e:
             raise bad_request(f"A change is {{schema, state?, scopes?}}: {e}") from None
         if doc.state is None and doc.scopes is None:
@@ -195,8 +202,16 @@ class AdminRoutes(AppBase):
         if doc.state is not None and doc.state not in ("active", "frozen"):
             raise bad_request("state is active or frozen.")
         scopes = None if doc.scopes is None else self._scopes(doc.scopes)
+        suspension = None
+        if "suspension" in raw:
+            if doc.state != "frozen":
+                raise bad_request("suspension comes with state: frozen (SPEC.md § 5.11).")
+            suspension = suspension_given(raw["suspension"])
         try:
-            self.accounts.update_user(args[0], state=doc.state, scopes=scopes)
+            if suspension is None:
+                self.accounts.update_user(args[0], state=doc.state, scopes=scopes)
+            else:
+                self.accounts.update_user(args[0], state=doc.state, scopes=scopes, suspension=suspension)
         except AccountError as e:
             raise ProblemError(e.status, e.code, e.detail) from None
         if self.hub is not None:
