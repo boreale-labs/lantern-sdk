@@ -1214,10 +1214,10 @@ struct ServerOptions
     // an account deleted takes its backups along. It must outlive the server.
     AppBackupStore* app_backups     = nullptr;
     AppBackupsMode app_backups_mode = AppBackupsMode::off;
-    AppBackupLimits app_backup_limits;
     // How it asks what a backup holds (`limits.app_backup_parts`); `none` takes none of it, and erases what
     // the store kept when the server is made. Anything else needs `app_backups`.
     AppBackupParts app_backup_parts = AppBackupParts::none;
+    AppBackupLimits app_backup_limits;
 
     // The telemetry of the accounts' consoles, once their user agreed to it (§ 5.10), for the scope
     // `account`: where it is kept, and what the server's owner decides, each use they make of it above all:

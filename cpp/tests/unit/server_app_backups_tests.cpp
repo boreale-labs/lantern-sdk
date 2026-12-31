@@ -740,9 +740,9 @@ TEST_CASE("app backups: a server that asks no more erases what it was told, in e
     FakeClock clock;
     CHECK_FALSE(Server::create(library, options, random, clock));
     options.app_backup_parts = AppBackupParts::none;
-    auto without             = Server::create(library, options, random, clock);
-    REQUIRE(without);
-    CHECK_FALSE(without->set_app_backup_parts(AppBackupParts::optional));
+    auto storeless           = Server::create(library, options, random, clock);
+    REQUIRE(storeless);
+    CHECK_FALSE(storeless->set_app_backup_parts(AppBackupParts::optional));
 }
 
 TEST_CASE("app backups: a durable store brings them back, and keeps what a later version added")
