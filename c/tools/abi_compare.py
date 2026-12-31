@@ -19,7 +19,9 @@ enumerator value, when LANTERN_C_ABI_VERSION is the same in both headers, and
 when abidiff itself fails. A callback member whose own type stays, when only a
 struct one of its parameters points to grew, is reported by abidiff as a
 changed member: it is none, and what changed in that struct is judged where the
-report shows it. A compatible change (a function, an enumerator or
+report shows it. A function that returns a pointer to a struct beginning with
+`struct_size`, when that struct only grew, is reported as a changed return type:
+it is none either. A compatible change (a function, an enumerator or
 a member appended) passes, its report printed.
 
 Standard library only; abidiff (apt install abigail-tools).
@@ -85,9 +87,42 @@ def only_reaches_a_function(lines: list[str], member: int) -> bool:
     )
 
 
-def breaks(report: str) -> list[str]:
+def sized_structs(header: str) -> set[str]:
+    """The structs of the header that begin with `size_t struct_size`."""
+    found = re.finditer(r"typedef struct (\w+)\s*\{\s*size_t struct_size;", header)
+    return {match.group(1) for match in found}
+
+
+def only_grew(lines: list[str], returned: int, sized: set[str]) -> bool:
+    """Whether the return type changed at that line is a pointer to a struct
+    that begins with `struct_size` and only had members inserted: the library
+    owns it, and an older app reads the members it knows where they were."""
+    at, pointed = returned, False
+    while True:
+        under = children(lines, at)
+        if len(under) != 1:
+            return False
+        at = under[0]
+        struct = re.match(r"\s*underlying type 'struct (\w+)' changed:", lines[at])
+        if struct:
+            break
+        if re.match(r"\s*in pointed to type ", lines[at]):
+            pointed = True
+        elif not re.match(r"\s*in unqualified underlying type ", lines[at]):
+            return False
+    allowed = r"\s*(type size changed from \d+ to \d+ .*|\d+ data members? insertions?:)"
+    under = children(lines, at)
+    return pointed and struct.group(1) in sized and all(re.fullmatch(allowed, lines[i]) for i in under)
+
+
+def breaks(report: str, sized: set[str]) -> list[str]:
     lines = report.splitlines()
-    found = [line.strip() for pattern in BREAKING for line in lines if pattern.search(line)]
+    found = [
+        line.strip()
+        for pattern in BREAKING
+        for at, line in enumerate(lines)
+        if pattern.search(line) and not (line.strip() == "return type changed:" and only_grew(lines, at, sized))
+    ]
     for at, line in enumerate(lines):
         if MEMBER_CHANGE.match(line):
             members = children(lines, at)
@@ -129,7 +164,8 @@ def main() -> int:
     if status & (ERROR | USAGE_ERROR):
         print(f"abidiff failed (status {status})", file=sys.stderr)
         return 1
-    broken = breaks(run.stdout)
+    header = (args.new_include / "lantern" / "lantern.h").read_text(encoding="utf-8")
+    broken = breaks(run.stdout, sized_structs(header))
     if status & INCOMPATIBLE_CHANGE or broken:
         if new_version > old_version:
             print(f"incompatible change, LANTERN_C_ABI_VERSION {old_version} -> {new_version}: allowed")
