@@ -696,6 +696,24 @@ export interface SealedBlock {
   name?: string;
   /** contentSha256() of the save's files. */
   content_sha256?: string;
+  /**
+   * The copy the backup is: 32 lower-case hex digits drawn at random when the copy is made, kept wherever it goes and
+   * given to no other (L-9.6-11).
+   */
+  copy?: string;
+  /**
+   * The `copy` of each copy it was made from, the newest first. After a copy is written into a console, the next one
+   * made of that save names it (L-9.6-14). sealBlock() keeps the 8 newest, and drops the oldest, then the field,
+   * rather than pass 1,024 bytes (L-9.6-12).
+   */
+  copy_parents?: string[];
+}
+
+const COPY_ID = /^[0-9a-f]{32}$/;
+const COPY_PARENTS = 8;
+
+function isCopyId(value: unknown): value is string {
+  return typeof value === "string" && COPY_ID.test(value);
 }
 
 /** The key of a sealed block of a platform's title: 32 bytes of HKDF. Wipe it after. */
@@ -706,7 +724,8 @@ function sealWrappingKey(key: SaveKey, platform: string, titleId: string): Promi
 
 /**
  * The `sealed` of a backup, in Base64, for the title it is sent to: `block` as JSON, under a new file key and wrap
- * nonce (L-9.4-3; `fileKey` and `wrapNonce` are for the test vectors alone). RangeError for a block over 1,024 bytes.
+ * nonce (L-9.4-3; `fileKey` and `wrapNonce` are for the test vectors alone). RangeError for a `copy` or `copy_parents`
+ * of another form, or a block over 1,024 bytes once `copy_parents` is dropped.
  */
 export async function sealBlock(
   key: SaveKey,
@@ -715,9 +734,20 @@ export async function sealBlock(
   block: Omit<SealedBlock, "schema">,
   fixed: FixedRandom = {},
 ): Promise<string> {
-  const { sha256, parents, person, name, content_sha256 } = block;
+  const { sha256, parents, person, name, content_sha256, copy, copy_parents } = block;
+  if (copy !== undefined && !isCopyId(copy)) throw new RangeError("a copy is 32 lower-case hex digits");
+  if (copy_parents !== undefined && !copy_parents.every(isCopyId))
+    throw new RangeError("copy_parents are 32 lower-case hex digits each");
+  let line = copy_parents?.slice(0, COPY_PARENTS);
   // In this order; JSON.stringify leaves out what is undefined.
-  const plain = utf8(JSON.stringify({ schema: 1, sha256, parents, person, name, content_sha256 }));
+  const document = (): Uint8Array =>
+    utf8(JSON.stringify({ schema: 1, sha256, parents, person, name, content_sha256, copy, copy_parents: line }));
+  let plain = document();
+  // The oldest go first, then the field (L-9.6-12).
+  while (plain.length > SEALED_BLOCK && line !== undefined) {
+    line = line.length > 1 ? line.slice(0, -1) : undefined;
+    plain = document();
+  }
   if (plain.length > SEALED_BLOCK)
     throw new RangeError(`a sealed block holds ${SEALED_BLOCK} bytes at most, not ${plain.length}`);
   const fileKey = fixed.fileKey !== undefined ? new Uint8Array(fixed.fileKey) : randomBytes(32);
@@ -793,6 +823,10 @@ export async function readBlock(
     return undefined;
   for (const k of ["person", "name", "content_sha256"])
     if (said[k] !== undefined && typeof said[k] !== "string") return undefined;
+  // A field of another form is absent, the rest of the block read (L-9.6-13).
+  if (!isCopyId(said["copy"])) delete said["copy"];
+  const line = said["copy_parents"];
+  if (!(Array.isArray(line) && line.length <= COPY_PARENTS && line.every(isCopyId))) delete said["copy_parents"];
   return said as unknown as SealedBlock;
 }
 

@@ -5,7 +5,9 @@ package lantern_test
 import (
 	"bytes"
 	"encoding/base64"
+	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -168,6 +170,79 @@ func TestSaveBlocks(t *testing.T) {
 		{{Path: "a", Size: -1, SHA256: sum}}, {{Path: "a", SHA256: "zz"}}} {
 		if _, err := lantern.ContentSHA256(bad); err == nil {
 			t.Errorf("taken: %+v", bad)
+		}
+	}
+}
+
+// The copy a backup is (L-9.6-11 to L-9.6-13).
+func TestSaveCopies(t *testing.T) {
+	var v struct {
+		SaveKey string `json:"save_key"`
+		Sealed  struct {
+			Entry     lineageEntry `json:"entry"`
+			FileKey   string       `json:"file_key"`
+			WrapNonce string       `json:"wrap_nonce"`
+		} `json:"sealed"`
+		Copies []struct {
+			Name        string   `json:"name"`
+			Block       string   `json:"block"`
+			Sealed      string   `json:"sealed"`
+			Copy        string   `json:"copy"`
+			CopyParents []string `json:"copy_parents"`
+		} `json:"copies"`
+	}
+	testutil.Vectors(t, "save-lineage", &v)
+	key, err := lantern.NewSaveKey(unhex(t, v.SaveKey))
+	if err != nil || len(v.Copies) == 0 {
+		t.Fatal(err)
+	}
+	s := v.Sealed
+	for _, c := range v.Copies {
+		block, ok := lantern.ReadSaveBlock(key, s.Entry.save(c.Sealed))
+		if !ok || block.Name != "Lea" || block.Copy != c.Copy || !reflect.DeepEqual(block.CopyParents, c.CopyParents) {
+			t.Errorf("%s: %+v %v", c.Name, block, ok)
+		}
+		random := bytes.NewReader(append(unhex(t, s.FileKey), unhex(t, s.WrapNonce)...))
+		made, err := lantern.SealSaveBlockFrom(key, s.Entry.Platform, s.Entry.TitleID, []byte(c.Block), random)
+		if err != nil || made != c.Sealed {
+			t.Errorf("%s: sealed %s %v", c.Name, made, err)
+		}
+	}
+
+	var ids []string
+	for n := range 10 {
+		ids = append(ids, fmt.Sprintf("%032x", n))
+	}
+	const platform, title = "switch", "0100ABCD00010000"
+	read := func(line []string, name string) []string {
+		t.Helper()
+		block := lantern.SaveBlock{SHA256: "ab", Parents: []string{"s_03"}, Name: name, Copy: ids[1], CopyParents: line}
+		sealed, err := lantern.SealSaveBlock(key, platform, title, block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, ok := lantern.ReadSaveBlock(key, &lantern.Save{Platform: platform, TitleID: title, SHA256: "ab", Parents: []string{"s_03"}, Sealed: &sealed})
+		if !ok || got.Copy != ids[1] {
+			t.Fatalf("%+v %v", got, ok)
+		}
+		return got.CopyParents
+	}
+	for _, c := range []struct {
+		line, want []string
+		name       string
+	}{
+		{ids, ids[:8], ""},
+		{ids, ids[:4], strings.Repeat("x", 762)},
+		{ids, nil, strings.Repeat("x", 900)},
+		{[]string{}, []string{}, ""},
+	} {
+		if got := read(c.line, c.name); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%d of name: %v, want %v", len(c.name), got, c.want)
+		}
+	}
+	for _, bad := range []lantern.SaveBlock{{Copy: strings.Repeat("A", 32)}, {CopyParents: append(slices.Clone(ids[:8]), "no")}} {
+		if _, err := lantern.SealSaveBlock(key, platform, title, bad); err == nil {
+			t.Errorf("%+v sealed", bad)
 		}
 	}
 }

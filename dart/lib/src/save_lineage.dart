@@ -33,6 +33,43 @@ const int saveBlockBytes = 1024;
 /// The most backups a backup names in `parents`.
 const int saveParentsMax = 8;
 
+/// The most copies a block says its copy was made from.
+const int saveCopyParentsMax = 8;
+
+final RegExp _copyId = RegExp(r'^[0-9a-f]{32}$');
+
+bool _isCopyId(Object? value) => value is String && _copyId.hasMatch(value);
+
+/// [block]'s JSON as sealed: the 8 newest `copy_parents`, the oldest dropped
+/// first, then the field, rather than pass [saveBlockBytes] (L-9.6-12).
+List<int> _sealedDocument(SaveBlock block) {
+  if (block.copy != null && !_isCopyId(block.copy)) {
+    throw const DocumentException('a copy is 32 lower-case hex digits', 'copy');
+  }
+  if (!(block.copyParents?.every(_isCopyId) ?? true)) {
+    throw const DocumentException(
+      'copy_parents are 32 lower-case hex digits each',
+      'copy_parents',
+    );
+  }
+  final document = block.toJson();
+  var line = block.copyParents?.take(saveCopyParentsMax).toList();
+  if (line != null) {
+    document['copy_parents'] = line;
+  }
+  var out = utf8.encode(jsonEncode(document));
+  while (out.length > saveBlockBytes && line != null) {
+    if (line.length > 1) {
+      line.removeLast();
+    } else {
+      line = null;
+      document.remove('copy_parents');
+    }
+    out = utf8.encode(jsonEncode(document));
+  }
+  return out;
+}
+
 /// The most a `sealed` takes, in Base64 characters.
 const int saveSealedChars = 1536;
 
@@ -58,6 +95,16 @@ final class SaveBlock {
   /// The digest of what the save holds ([saveContentSha256]).
   final String? contentSha256;
 
+  /// The copy the backup is: 32 lower-case hex digits drawn at random when the
+  /// copy is made, kept wherever it goes and given to no other (L-9.6-11).
+  final String? copy;
+
+  /// The [copy] of each copy it was made from, the newest first. After a copy
+  /// is written into a console, the next one made of that save names it
+  /// (L-9.6-14). Sealing keeps the [saveCopyParentsMax] newest, and drops the
+  /// oldest, then the field, rather than pass [saveBlockBytes] (L-9.6-12).
+  final List<String>? copyParents;
+
   /// A block.
   const SaveBlock({
     this.sha256 = '',
@@ -65,6 +112,8 @@ final class SaveBlock {
     this.person,
     this.name,
     this.contentSha256,
+    this.copy,
+    this.copyParents,
   });
 
   /// The JSON document that is sealed, of `schema` 1.
@@ -75,6 +124,8 @@ final class SaveBlock {
     'person': ?person,
     'name': ?name,
     'content_sha256': ?contentSha256,
+    'copy': ?copy,
+    'copy_parents': ?copyParents,
   };
 }
 
@@ -131,8 +182,9 @@ Future<Uint8List> sealSaveBytes(
 /// [key], in Base64, with a new file key and wrap nonce from [entropy], the
 /// platform's secure random source unless a test says otherwise (L-9.4-3).
 ///
-/// Throws a [DocumentException] when the block's JSON is above
-/// [saveBlockBytes].
+/// Throws a [DocumentException] for a `copy` or `copy_parents` of another
+/// form, or when the block's JSON is above [saveBlockBytes] once
+/// `copy_parents` is dropped.
 Future<String> sealSaveBlock(
   SaveKey key,
   String platform,
@@ -149,7 +201,7 @@ Future<String> sealSaveBlock(
       key,
       platform,
       titleId,
-      utf8.encode(jsonEncode(block.toJson())),
+      _sealedDocument(block),
       fileKey,
       wrapNonce,
     ),
@@ -227,12 +279,22 @@ Future<SaveBlock?> readSaveBlock(SaveKey key, Save entry) async {
   if (person is! String? || name is! String? || content is! String?) {
     return null;
   }
+  // A field of another form is absent, the rest of the block read (L-9.6-13).
+  final copy = document['copy'];
+  final line = document['copy_parents'];
   return SaveBlock(
     sha256: entry.sha256,
     parents: parents,
     person: person,
     name: name,
     contentSha256: content,
+    copy: copy is String && _isCopyId(copy) ? copy : null,
+    copyParents:
+        line is List<Object?> &&
+            line.length <= saveCopyParentsMax &&
+            line.every(_isCopyId)
+        ? line.cast<String>().toList()
+        : null,
   );
 }
 

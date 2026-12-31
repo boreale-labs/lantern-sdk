@@ -40,7 +40,7 @@ JNIEXPORT jbyteArray JNICALL Java_dev_boreale_lantern_Native_clientOpenSave(
     JNIEnv* env, jobject self, jlong handle, jstring id, jbyteArray key);
 JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEnv* env, jobject self,
     jbyteArray key, jstring platform, jstring title_id, jbyteArray sha256, jobjectArray parents,
-    jstring person, jstring name, jbyteArray content);
+    jstring person, jstring name, jbyteArray content, jstring copy, jobjectArray copy_parents);
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaveBlock(
     JNIEnv* env, jobject self, jlong handle, jstring id, jbyteArray key);
 JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_newPersonId(JNIEnv* env, jobject self);
@@ -713,7 +713,7 @@ static bool digest_of_array(JNIEnv* env, jbyteArray array, uint8_t out[32])
 
 JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEnv* env, jobject self,
     jbyteArray key, jstring platform, jstring title_id, jbyteArray sha256, jobjectArray parents,
-    jstring person, jstring name, jbyteArray content)
+    jstring person, jstring name, jbyteArray content, jstring copy, jobjectArray copy_parents)
 {
     (void)self;
     lantern_save_key* read = key_of(env, key);
@@ -729,11 +729,16 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEn
     block.has_content_sha256              = digest_of_array(env, content, block.content_sha256);
     block.person                          = text_of(env, person);
     block.name                            = text_of(env, name);
+    text_list copied                      = read_texts(env, copy_parents);
+    block.has_copy_parents                = copy_parents != NULL;
+    block.copy_parents                    = (const char* const*)copied.items;
+    block.copy_parent_count               = copied.count;
+    block.copy                            = text_of(env, copy);
     const char* on                        = text_of(env, platform);
     const char* of                        = text_of(env, title_id);
     lantern_random* random                = NULL;
     char out[LANTERN_SAVE_SEALED_MAX + 1] = "";
-    lantern_status status                 = lined.failed ? LANTERN_ERROR_MEMORY : LANTERN_OK;
+    lantern_status status                 = lined.failed || copied.failed ? LANTERN_ERROR_MEMORY : LANTERN_OK;
     if (status != LANTERN_OK)
         lantern_error_set(&error, status, "no memory");
     else
@@ -742,9 +747,11 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEn
         status = lantern_seal_save_block(read, random, on, of, &block, out, &error);
     release_text(env, title_id, of);
     release_text(env, platform, on);
+    release_text(env, copy, block.copy);
     release_text(env, name, block.name);
     release_text(env, person, block.person);
     free_texts(&lined);
+    free_texts(&copied);
     lantern_random_free(random);
     lantern_save_key_free(read);
     if (status == LANTERN_OK)
@@ -753,8 +760,8 @@ JNIEXPORT jstring JNICALL Java_dev_boreale_lantern_Native_saveKeySealBlock(JNIEn
     return NULL;
 }
 
-/* [sha256, whether it has parents, how many, each, person, name, content_sha256 (empty without one)], or null
- * for a block to ignore */
+/* [sha256, whether it has parents, how many, each, person, name, content_sha256 (empty without one), copy,
+ * whether it has copy_parents, how many, each], or null for a block to ignore */
 JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaveBlock(
     JNIEnv* env, jobject self, jlong handle, jstring id, jbyteArray key)
 {
@@ -793,6 +800,11 @@ JNIEXPORT jobject JNICALL Java_dev_boreale_lantern_Native_clientSaveBlock(
     add_chars(&out, info->name);
     const lantern_str content = { (const char*)info->content_sha256, info->has_content_sha256 ? 32U : 0U };
     add_text(&out, content);
+    add_chars(&out, info->copy);
+    add_flag(&out, info->has_copy_parents);
+    add_count(&out, info->copy_parent_count);
+    for (size_t i = 0; i < info->copy_parent_count; ++i)
+        add_chars(&out, info->copy_parents[i]);
     lantern_save_block_free(block);
     return out.list;
 }

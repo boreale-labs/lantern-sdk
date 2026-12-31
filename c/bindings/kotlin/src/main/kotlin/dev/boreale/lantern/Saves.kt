@@ -31,6 +31,7 @@ class SaveKey private constructor(val bytes: ByteArray) : AutoCloseable {
         return Native.saveKeySealBlock(
             bytes, platform, titleId, block.sha256, block.parents?.let { texts(*it.toTypedArray()) },
             block.person, block.name, block.contentSha256,
+            block.copy, block.copyParents?.let { texts(*it.toTypedArray()) },
         )
     }
 
@@ -53,7 +54,9 @@ class SaveKey private constructor(val bytes: ByteArray) : AutoCloseable {
 
 /**
  * What a backup says of itself between consoles. `person`, for a save of kind "account", is `newPersonId()`,
- * the same on each console; `person` and `name` are "" when absent.
+ * the same on each console; `person`, `name` and `copy` are "" when absent. `copy` names the copy the backup
+ * is, 32 lower-case hex digits drawn at random when it is made and kept wherever it goes; `copyParents` the
+ * copies it was made from, the newest first, of which sealing keeps 8.
  */
 class SaveBlock(
     val sha256: ByteArray,
@@ -61,6 +64,8 @@ class SaveBlock(
     val person: String = "",
     val name: String = "",
     val contentSha256: ByteArray? = null,
+    val copy: String = "",
+    val copyParents: List<String>? = null,
 )
 
 /** A file of a save: its path from the save's root, names joined by '/'. */
@@ -140,7 +145,13 @@ fun Client.saveBlock(save: Save, key: SaveKey): SaveBlock? =
             val person = text()
             val name = text()
             val content = bytes()
-            SaveBlock(sha256, if (lined) parents else null, person, name, content.takeIf { c -> c.isNotEmpty() })
+            val copy = text()
+            val copied = flag()
+            val copyParents = list { text() }
+            SaveBlock(
+                sha256, if (lined) parents else null, person, name, content.takeIf { c -> c.isNotEmpty() },
+                copy, if (copied) copyParents else null,
+            )
         }
     }
 

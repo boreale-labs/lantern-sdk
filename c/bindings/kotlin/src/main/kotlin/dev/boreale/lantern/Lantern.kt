@@ -354,7 +354,7 @@ internal object Native {
     ): ArrayList<ByteArray>?
     external fun saveKeySealBlock(
         key: ByteArray, platform: String, titleId: String, sha256: ByteArray, parents: Array<ByteArray?>?,
-        person: String?, name: String?, contentSha256: ByteArray?,
+        person: String?, name: String?, contentSha256: ByteArray?, copy: String?, copyParents: Array<ByteArray?>?,
     ): String
     external fun clientSaveBlock(handle: Long, id: String, key: ByteArray): ArrayList<ByteArray>?
     external fun newPersonId(): String

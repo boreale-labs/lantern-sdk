@@ -88,6 +88,70 @@ public sealed class SaveLineageTests
         Assert.NotEqual(SaveLineage.NewPersonId(), SaveLineage.NewPersonId());
     }
 
+    // The copy a backup is (L-9.6-11 to L-9.6-13).
+    [Fact]
+    public void TheVectorsCopiesAreMadeAndRead()
+    {
+        var file = Spec.Vectors("save-lineage");
+        var key = SaveKey.FromBytes(Convert.FromHexString(Text(file, "save_key")));
+        var made = file.GetProperty("sealed");
+        var from = made.GetProperty("entry");
+        byte[] random = [.. Convert.FromHexString(Text(made, "file_key")), .. Convert.FromHexString(Text(made, "wrap_nonce"))];
+        foreach (var one in file.GetProperty("copies").EnumerateArray())
+        {
+            var block = SaveLineage.ReadBlock(key, Entry(from, Text(one, "sealed")));
+            Assert.NotNull(block);
+            Assert.Equal("Lea", block.Name);
+            Assert.Equal(one.GetProperty("copy").GetString(), block.Copy);
+            var line = one.GetProperty("copy_parents");
+            Assert.Equal(line.ValueKind == JsonValueKind.Null ? null : line.EnumerateArray().Select(p => p.GetString()!), block.CopyParents);
+            if (block is { Copy: not null, CopyParents.Count: > 0 })
+            {
+                var at = 0;
+                Assert.Equal(Text(one, "sealed"), SaveLineage.SealBlock(key, Text(from, "platform"), Text(from, "title_id"), block, into =>
+                {
+                    random.AsSpan(at, into.Length).CopyTo(into);
+                    at += into.Length;
+                }));
+            }
+        }
+    }
+
+    [Fact]
+    public void TheOldestCopyParentsGoFirstThenTheField()
+    {
+        var file = Spec.Vectors("save-lineage");
+        var key = SaveKey.FromBytes(Convert.FromHexString(Text(file, "save_key")));
+        var from = file.GetProperty("sealed").GetProperty("entry");
+        string[] ids = [.. Enumerable.Range(0, 10).Select(n => n.ToString("x32", System.Globalization.CultureInfo.InvariantCulture))];
+        IReadOnlyList<string>? Read(string[] line, int name)
+        {
+            var block = new SaveBlock
+            {
+                Sha256 = Text(from, "sha256"),
+                Parents = [.. from.GetProperty("parents").EnumerateArray().Select(p => p.GetString()!)],
+                Name = new string('x', name),
+                Copy = new string('a', 32),
+                CopyParents = line,
+            };
+            var sealedBlock = SaveLineage.SealBlock(key, Text(from, "platform"), Text(from, "title_id"), block);
+            var said = SaveLineage.ReadBlock(key, Entry(from, sealedBlock));
+            Assert.NotNull(said);
+            Assert.Equal(block.Copy, said.Copy);
+            return said.CopyParents;
+        }
+
+        Assert.Equal(ids[..8], Read(ids, 1));
+        var some = Read(ids, 700);
+        Assert.NotNull(some);
+        Assert.InRange(some.Count, 1, 7);
+        Assert.Equal(ids[..some.Count], some);
+        Assert.Null(Read(ids, 840));
+        Assert.Empty(Read([], 1)!);
+        Assert.Throws<DocumentException>(() => SaveLineage.SealBlock(key, "switch", "0100ABCD00010000", new SaveBlock { Copy = new string('A', 32) }));
+        Assert.Throws<DocumentException>(() => SaveLineage.SealBlock(key, "switch", "0100ABCD00010000", new SaveBlock { CopyParents = ["no"] }));
+    }
+
     [Fact]
     public void TheVectorsConclusions()
     {
@@ -125,7 +189,7 @@ public sealed class SaveLineageTests
         Assert.Empty(Body(transport.Requests[^1])["parents"]!.AsArray());
 
         // A block is sealed by the upload, over the bytes it sends
-        await client.SaveUploadEncryptedAsync(Title, Zip, key, new SaveMeta { Parents = ["s_1"], Block = new SaveBlock { Name = "Lea" } });
+        await client.SaveUploadEncryptedAsync(Title, Zip, key, new SaveMeta { Parents = ["s_1"], Block = new SaveBlock { Name = "Lea", Copy = new string('a', 32), CopyParents = [new string('b', 32)] } });
         var sent = transport.Requests[^1];
         var entry = new Save
         {
@@ -138,7 +202,9 @@ public sealed class SaveLineageTests
             Parents = ["s_1"],
             Sealed = sent.Headers["Lantern-Save-Sealed"],
         };
-        Assert.Equal("Lea", SaveLineage.ReadBlock(key, entry)!.Name);
+        var said = SaveLineage.ReadBlock(key, entry)!;
+        Assert.Equal(("Lea", new string('a', 32)), (said.Name, said.Copy));
+        Assert.Equal([new string('b', 32)], said.CopyParents);
 
         await Assert.ThrowsAsync<DocumentException>(() => client.SaveUploadAsync(Title, Zip, new SaveMeta { Sealed = "TFRO" }));
         await Assert.ThrowsAsync<DocumentException>(() => client.SaveUploadAsync(Title, Zip, new SaveMeta { Parents = ["a", "a"] }));

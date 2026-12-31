@@ -26,6 +26,19 @@ public sealed record SaveBlock
 
     /// <summary>The digest of what the save holds (<see cref="SaveLineage.ContentSha256"/>).</summary>
     public string? ContentSha256 { get; init; }
+
+    /// <summary>
+    /// The copy the backup is: 32 lower-case hex digits drawn at random when the copy is made, kept wherever it goes and given
+    /// to no other (L-9.6-11).
+    /// </summary>
+    public string? Copy { get; init; }
+
+    /// <summary>
+    /// The <see cref="Copy"/> of each copy it was made from, the newest first. After a copy is written into a console, the next
+    /// one made of that save names it (L-9.6-14). Sealing keeps the <see cref="SaveLineage.MaxCopyParents"/> newest, and drops
+    /// the oldest, then the field, rather than pass <see cref="SaveLineage.MaxBlockSize"/> bytes (L-9.6-12).
+    /// </summary>
+    public IReadOnlyList<string>? CopyParents { get; init; }
 }
 
 /// <summary>One file of a save, to digest it (SPEC.md § 9.6).</summary>
@@ -65,6 +78,9 @@ public static class SaveLineage
     /// <summary>The most backups one names as its parents.</summary>
     public const int MaxParents = 8;
 
+    /// <summary>The most copies a block says its copy was made from.</summary>
+    public const int MaxCopyParents = 8;
+
     /// <summary>The most a sealed block holds, before it is sealed.</summary>
     public const int MaxBlockSize = 1024;
 
@@ -89,7 +105,9 @@ public static class SaveLineage
     /// The <c>sealed</c> of a backup of <paramref name="titleId"/> on <paramref name="platform"/>: <paramref name="block"/> under a
     /// new file key and wrap nonce, in Base64.
     /// </summary>
-    /// <exception cref="DocumentException">The block is over 1,024 bytes.</exception>
+    /// <exception cref="DocumentException">
+    /// <c>copy</c> or <c>copy_parents</c> is not of its form, or the block is over 1,024 bytes once <c>copy_parents</c> is dropped.
+    /// </exception>
     public static string SealBlock(SaveKey key, string platform, string titleId, SaveBlock block, Action<Span<byte>>? entropy = null)
     {
         ArgumentNullException.ThrowIfNull(key);
@@ -110,7 +128,42 @@ public static class SaveLineage
             }
         }
 
+        if (block.Copy is { } copy)
+        {
+            document["copy"] = IsCopyId(copy) ? copy : throw new DocumentException("copy", "a copy is 32 lower-case hex digits");
+        }
+
+        List<string>? line = null;
+        if (block.CopyParents is { } copyParents)
+        {
+            if (!copyParents.All(IsCopyId))
+            {
+                throw new DocumentException("copy_parents", "copy_parents are 32 lower-case hex digits each");
+            }
+
+            line = [.. copyParents.Take(MaxCopyParents)];
+            document["copy_parents"] = Array(line);
+        }
+
         var clear = JsonSerializer.SerializeToUtf8Bytes(document, Plain);
+
+        // The oldest go first, then the field (L-9.6-12).
+        while (clear.Length > MaxBlockSize && line is not null)
+        {
+            if (line.Count > 1)
+            {
+                line.RemoveAt(line.Count - 1);
+                document["copy_parents"] = Array(line);
+            }
+            else
+            {
+                line = null;
+                document.Remove("copy_parents");
+            }
+
+            clear = JsonSerializer.SerializeToUtf8Bytes(document, Plain);
+        }
+
         if (clear.Length > MaxBlockSize)
         {
             throw new DocumentException("block", Text.Format($"a sealed block holds {MaxBlockSize} bytes at most"));
@@ -178,13 +231,29 @@ public static class SaveLineage
                 return null;
             }
 
-            return new SaveBlock { Sha256 = sha256, Parents = parents, Person = person, Name = name, ContentSha256 = content };
+            // A field of another form is absent, the rest of the block read (L-9.6-13).
+            _ = TryText(root, "copy", out var copy);
+            _ = TryList(root, "copy_parents", out var line);
+            return new SaveBlock
+            {
+                Sha256 = sha256,
+                Parents = parents,
+                Person = person,
+                Name = name,
+                ContentSha256 = content,
+                Copy = copy is not null && IsCopyId(copy) ? copy : null,
+                CopyParents = line is { Count: <= MaxCopyParents } && line.All(IsCopyId) ? line : null,
+            };
         }
         catch (Exception error) when (error is JsonException or ArgumentException or InvalidOperationException)
         {
             return null; // not UTF-8, not JSON, or a string that is not Unicode
         }
     }
+
+    private static bool IsCopyId(string? id) => id is { Length: 32 } && id.All(char.IsAsciiHexDigitLower);
+
+    private static JsonArray Array(IEnumerable<string> ids) => new([.. ids.Select(id => (JsonNode?)JsonValue.Create(id))]);
 
     /// <summary>A member that is text or absent.</summary>
     private static bool TryText(JsonElement root, string name, out string? value)

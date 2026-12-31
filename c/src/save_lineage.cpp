@@ -22,6 +22,7 @@ struct lantern_save_block
         : resource(r)
         , block(std::move(read))
         , parents(lantern::Allocator(r))
+        , copy_parents(lantern::Allocator(r))
     {
         info.struct_size = sizeof(info);
         copy_digest(block.sha256, info.sha256);
@@ -40,11 +41,21 @@ struct lantern_save_block
             info.has_content_sha256 = true;
             copy_digest(*block.content_sha256, info.content_sha256);
         }
+        info.copy = block.copy.c_str();
+        if (block.copy_parents)
+        {
+            for (const lantern::String& id : *block.copy_parents)
+                copy_parents.push_back(id.c_str());
+            info.has_copy_parents  = true;
+            info.copy_parents      = copy_parents.data();
+            info.copy_parent_count = copy_parents.size();
+        }
     }
 
     Resource* resource;
     lantern::SaveBlock block;
     lantern::Vector<const char*> parents;
+    lantern::Vector<const char*> copy_parents;
     lantern_save_block_info info {};
 };
 
@@ -66,6 +77,8 @@ lantern_status seal(const lantern_save_key* key, lantern_random* random, const s
     const lantern_save_block_info block = copy_struct(given);
     if (block.has_parents && block.parent_count != 0 && block.parents == nullptr)
         return usage(error, "parents is NULL");
+    if (block.has_copy_parents && block.copy_parent_count != 0 && block.copy_parents == nullptr)
+        return usage(error, "copy_parents is NULL");
     const lantern::Allocator allocator(Resource::standard());
     lantern::SaveBlock made { allocator };
     made.sha256 = digest_of(block.sha256);
@@ -79,6 +92,14 @@ lantern_status seal(const lantern_save_key* key, lantern_random* random, const s
     made.name.assign(text(block.name));
     if (block.has_content_sha256)
         made.content_sha256 = digest_of(block.content_sha256);
+    made.copy.assign(text(block.copy));
+    if (block.has_copy_parents)
+    {
+        // All are read: each must be of the form, the oldest too
+        made.copy_parents.emplace(allocator);
+        for (std::size_t i = 0; i < block.copy_parent_count; ++i)
+            made.copy_parents->emplace_back(text(block.copy_parents[i]));
+    }
 
     auto sealed = [&] {
         if (random != nullptr)

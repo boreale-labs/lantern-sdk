@@ -1118,6 +1118,42 @@ pub fn app_encryption_header(key_id: &str) -> String {
     format!("{APP_SCHEME}; key_id={key_id}")
 }
 
+/// The most copies a block says its copy was made from (SPEC.md § 9.6).
+pub const COPY_PARENTS_MAX: usize = 8;
+
+fn is_copy_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A `copy` of another form is absent, the rest of the block read (L-9.6-13).
+fn copy_of_form<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    Ok(match Value::deserialize(from)? {
+        Value::String(id) if is_copy_id(&id) => Some(id),
+        _ => None,
+    })
+}
+
+/// The same for `copy_parents`.
+fn copy_parents_of_form<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    let Value::Array(items) = Value::deserialize(from)? else {
+        return Ok(None);
+    };
+    if items.len() > COPY_PARENTS_MAX {
+        return Ok(None);
+    }
+    Ok(items
+        .into_iter()
+        .map(|item| match item {
+            Value::String(id) if is_copy_id(&id) => Some(id),
+            _ => None,
+        })
+        .collect())
+}
+
 /// What a save backup's sealed block says (SPEC.md § 9.6): at most
 /// [`BLOCK_MAX`] bytes of JSON, encrypted.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1141,6 +1177,26 @@ pub struct SaveBlock {
     /// ([`content_sha256`](crate::lineage::content_sha256)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_sha256: Option<String>,
+    /// The copy the backup is: 32 lower-case hex digits drawn at random when
+    /// the copy is made, kept wherever it goes and given to no other
+    /// (L-9.6-11).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "copy_of_form"
+    )]
+    pub copy: Option<String>,
+    /// The `copy` of each copy it was made from, the newest first. After a
+    /// copy is written into a console, the next one made of that save names it
+    /// (L-9.6-14). Sealing keeps the [`COPY_PARENTS_MAX`] newest, and drops
+    /// the oldest, then the field, rather than pass [`BLOCK_MAX`] bytes
+    /// (L-9.6-12).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "copy_parents_of_form"
+    )]
+    pub copy_parents: Option<Vec<String>>,
     /// The fields this version does not know, kept (SPEC.md § 3.2).
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1164,7 +1220,8 @@ impl SaveBlock {
 ///
 /// # Errors
 ///
-/// When the block is over [`BLOCK_MAX`] bytes.
+/// When `copy` or `copy_parents` is not of its form, or the block is over
+/// [`BLOCK_MAX`] bytes once `copy_parents` is dropped.
 pub fn seal_block(
     key: &SaveKey,
     platform: &str,
@@ -1172,7 +1229,37 @@ pub fn seal_block(
     block: &SaveBlock,
     entropy: &dyn Entropy,
 ) -> Result<String> {
-    let json = serde_json::to_vec(block).map_err(|e| Error::document(e.to_string()))?;
+    if block.copy.as_deref().is_some_and(|id| !is_copy_id(id)) {
+        return Err(Error::field("a copy is 32 lower-case hex digits", "copy"));
+    }
+    if block
+        .copy_parents
+        .iter()
+        .flatten()
+        .any(|id| !is_copy_id(id))
+    {
+        return Err(Error::field(
+            "copy_parents are 32 lower-case hex digits each",
+            "copy_parents",
+        ));
+    }
+    let mut block = block.clone();
+    if let Some(line) = &mut block.copy_parents {
+        line.truncate(COPY_PARENTS_MAX);
+    }
+    let document =
+        |block: &SaveBlock| serde_json::to_vec(block).map_err(|e| Error::document(e.to_string()));
+    let mut json = document(&block)?;
+    // The oldest go first, then the field (L-9.6-12).
+    while json.len() > BLOCK_MAX && block.copy_parents.is_some() {
+        match &mut block.copy_parents {
+            Some(line) if line.len() > 1 => {
+                line.pop();
+            }
+            line => *line = None,
+        }
+        json = document(&block)?;
+    }
     let mut file_key = Zeroizing::new([0u8; KEY]);
     let mut wrap_nonce = [0u8; NONCE];
     entropy.fill(&mut *file_key);

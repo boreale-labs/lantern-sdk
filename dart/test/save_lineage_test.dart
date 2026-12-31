@@ -100,6 +100,71 @@ void main() {
     );
   });
 
+  // The copy a backup is (L-9.6-11 to L-9.6-13).
+  test('the copies of the vectors, made and read', () async {
+    final key = await SaveKey.fromBytes(hex(file['save_key']));
+    final v = map(file['sealed']);
+    final from = map(v['entry']);
+    final cases = list(file['copies']).map(map);
+    expect(cases, isNotEmpty);
+    for (final c in cases) {
+      final made = await sealSaveBytes(
+        key,
+        from['platform']! as String,
+        from['title_id']! as String,
+        utf8.encode(c['block']! as String),
+        hex(v['file_key']),
+        hex(v['wrap_nonce']),
+      );
+      expect(toBase64(made), c['sealed'], reason: '${c['name']}');
+      final block = (await readSaveBlock(
+        key,
+        entry(from, sealed: c['sealed']! as String),
+      ))!;
+      expect(block.name, 'Lea');
+      expect(block.copy, c['copy'], reason: '${c['name']}');
+      expect(block.copyParents, c['copy_parents'], reason: '${c['name']}');
+    }
+  });
+
+  test('the oldest copy_parents go first, then the field', () async {
+    final key = await SaveKey.fromBytes(hex(file['save_key']));
+    final from = map(map(file['sealed'])['entry']);
+    final ids = [
+      for (var n = 0; n < 10; n++) n.toRadixString(16).padLeft(32, '0'),
+    ];
+    Future<List<String>?> read(List<String> line, int name) async {
+      final block = SaveBlock(
+        sha256: from['sha256']! as String,
+        parents: list(from['parents']).cast<String>(),
+        name: 'x' * name,
+        copy: 'a' * 32,
+        copyParents: line,
+      );
+      final sealed = await sealSaveBlock(key, 'switch', title, block);
+      final said = (await readSaveBlock(key, entry(from, sealed: sealed)))!;
+      expect(said.copy, block.copy);
+      return said.copyParents;
+    }
+
+    expect(await read(ids, 1), ids.sublist(0, 8));
+    final some = (await read(ids, 700))!;
+    expect(some, isNotEmpty);
+    expect(some, ids.sublist(0, some.length));
+    expect(some.length, lessThan(8));
+    expect(await read(ids, 840), isNull);
+    expect(await read(const [], 1), isEmpty);
+    for (final bad in [
+      SaveBlock(copy: 'A' * 32),
+      const SaveBlock(copyParents: ['no']),
+    ]) {
+      await expectLater(
+        sealSaveBlock(key, 'switch', title, bad),
+        throwsA(isA<DocumentException>()),
+      );
+    }
+  });
+
   test('the blocks a reader ignores', () async {
     final key = await SaveKey.fromBytes(hex(file['save_key']));
     for (final c in list(file['refused']).map(map)) {
@@ -231,6 +296,25 @@ void main() {
     final listed = (await client.saves()).saves.single;
     expect(listed.parents, isEmpty);
     expect(listed.sealed, sealed);
+
+    // A block the client seals keeps the copy it names
+    await client.saveUploadEncrypted(
+      title,
+      data,
+      key,
+      meta: SaveMeta(
+        block: SaveBlock(copy: 'a' * 32, copyParents: ['b' * 32]),
+      ),
+    );
+    final sent = transport.sent.last;
+    final said = (await readSaveBlock(
+      key,
+      entry({
+        'sha256': sha256Hex(sent.body),
+      }, sealed: sent.headers['Lantern-Save-Sealed']),
+    ))!;
+    expect(said.copy, 'a' * 32);
+    expect(said.copyParents, ['b' * 32]);
 
     for (final bad in [
       SaveMeta(parents: [for (var i = 0; i < 9; i++) 's$i']),

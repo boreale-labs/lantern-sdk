@@ -184,6 +184,76 @@ TEST_CASE("vectors: save-lineage")
     }
 }
 
+// The copy a backup is (L-9.6-11 to L-9.6-13).
+TEST_CASE("vectors: save-lineage copies")
+{
+    const std::string text = spec_file("vectors/save-lineage.json");
+    const auto parsed      = json::parse(text);
+    REQUIRE(parsed);
+    const json::Value& root   = parsed->root();
+    const SaveKey key         = SaveKey::from_bytes(fixed<32>(member(root, "save_key").text()));
+    const json::Value& sealed = member(root, "sealed");
+    Save entry                = entry_of(member(sealed, "entry"));
+    REQUIRE(!member(root, "copies").items().empty());
+    for (const json::Value& copy : member(root, "copies").items())
+    {
+        CAPTURE(text_of(copy, "name"));
+        entry.sealed.assign(member(copy, "sealed").text());
+        const auto block = read_save_block(key, entry);
+        REQUIRE(block);
+        CHECK(block->name == "Lea");
+        const json::Value& id = member(copy, "copy");
+        CHECK(std::string_view(block->copy) == (id.is_string() ? id.text() : std::string_view()));
+        const json::Value& line = member(copy, "copy_parents");
+        REQUIRE(block->copy_parents.has_value() == line.is_array());
+        if (!line.is_array())
+            continue;
+        CHECK(block->copy_parents->size() == line.items().size());
+        if (!block->copy.empty() && !block->copy_parents->empty())
+        {
+            const auto again = seal_save_block(key, entry.platform, entry.title_id, *block,
+                fixed<32>(member(sealed, "file_key").text()), fixed<24>(member(sealed, "wrap_nonce").text()));
+            REQUIRE(again);
+            CHECK(*again == entry.sealed);
+        }
+    }
+
+    SaveBlock block = *read_save_block(key, entry);
+    block.copy_parents.emplace();
+    for (char n = '0'; n <= '9'; ++n)
+        block.copy_parents->emplace_back(std::string(32, n));
+    const auto kept = [&](std::size_t name) -> std::optional<std::size_t>
+    {
+        block.name.assign(name, 'x');
+        const auto again = seal_save_block(key, entry.platform, entry.title_id, block,
+            fixed<32>(member(sealed, "file_key").text()), fixed<24>(member(sealed, "wrap_nonce").text()));
+        REQUIRE(again);
+        Save other = entry;
+        other.sealed.assign(*again);
+        const auto read = read_save_block(key, other);
+        REQUIRE(read);
+        CHECK(read->copy == block.copy);
+        if (!read->copy_parents)
+            return std::nullopt;
+        for (std::size_t i = 0; i < read->copy_parents->size(); ++i)
+            CHECK((*read->copy_parents)[i] == (*block.copy_parents)[i]);
+        return read->copy_parents->size();
+    };
+    CHECK(kept(1) == 8U);
+    const auto some = kept(600); // with a person and a content digest too
+    REQUIRE(some);
+    CHECK((*some > 0 && *some < 8));
+    CHECK(!kept(700));
+    block.name                 = "Lea";
+    block.copy_parents->back() = "no";
+    CHECK(!seal_save_block(key, entry.platform, entry.title_id, block,
+        fixed<32>(member(sealed, "file_key").text()), fixed<24>(member(sealed, "wrap_nonce").text())));
+    block.copy_parents.reset();
+    block.copy.assign(32, 'A');
+    CHECK(!seal_save_block(key, entry.platform, entry.title_id, block,
+        fixed<32>(member(sealed, "file_key").text()), fixed<24>(member(sealed, "wrap_nonce").text())));
+}
+
 TEST_CASE("save lineage: a block has its bound, a person's identifier its form")
 {
     const SaveKey key = SaveKey::from_bytes({});

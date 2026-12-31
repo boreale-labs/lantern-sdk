@@ -146,6 +146,63 @@ static void blocks(void)
     console_close(&c);
 }
 
+/* The copy a backup is (L-9.6-11 to L-9.6-13) */
+static void copies(void)
+{
+    console c;
+    if (!console_open(&c))
+    {
+        console_close(&c);
+        REQUIRE(false);
+    }
+    uint8_t file_key[32];
+    uint8_t nonce[24];
+    CHECK(hex_to_bytes(sealed_file_key, file_key, 32) && hex_to_bytes(sealed_wrap_nonce, nonce, 24));
+    for (size_t i = 0; i < COUNT(copy_blocks); ++i)
+    {
+        const copy_block* v       = &copy_blocks[i];
+        lantern_saves* saves      = list(&c, v->listing);
+        lantern_save_block* block = NULL;
+        CHECK_STATUS(lantern_read_save_block(c.key, lantern_saves_get_saves_at(saves, 0), NULL, &block, NULL),
+            LANTERN_OK);
+        const lantern_save_block_info* info = lantern_save_block_get(block);
+        if (info != NULL)
+        {
+            CHECK(strcmp(info->copy, v->copy == NULL ? "" : v->copy) == 0);
+            CHECK(info->has_copy_parents == (v->copy_parents != NULL));
+            char joined[512] = "";
+            for (size_t at = 0; at < info->copy_parent_count; ++at)
+            {
+                const size_t used = strlen(joined);
+                snprintf(
+                    joined + used, sizeof(joined) - used, "%s%s", at == 0 ? "" : ",", info->copy_parents[at]);
+            }
+            CHECK(strcmp(joined, v->copy_parents == NULL ? "" : v->copy_parents) == 0);
+            if (v->copy != NULL && info->copy_parent_count != 0)
+            {
+                char out[LANTERN_SAVE_SEALED_MAX + 1];
+                CHECK_STATUS(lantern_seal_save_block_with(
+                                 c.key, file_key, nonce, "switch", "0100ABCD00010000", info, out, NULL),
+                    LANTERN_OK);
+                CHECK(strcmp(out, v->sealed) == 0);
+                lantern_save_block_info bad = *info;
+                bad.copy                    = "no";
+                CHECK_STATUS(
+                    lantern_seal_save_block(c.key, c.random, "switch", "0100ABCD00010000", &bad, out, NULL),
+                    LANTERN_ERROR_USAGE);
+                bad.copy         = NULL;
+                bad.copy_parents = NULL;
+                CHECK_STATUS(
+                    lantern_seal_save_block(c.key, c.random, "switch", "0100ABCD00010000", &bad, out, NULL),
+                    LANTERN_ERROR_USAGE);
+            }
+        }
+        lantern_save_block_free(block);
+        lantern_saves_free(saves);
+    }
+    console_close(&c);
+}
+
 static void conclusions(void)
 {
     console c;
@@ -236,6 +293,7 @@ static void the_client_sends_both(void)
 const test_case save_lineage_tests[] = {
     { "save lineage: the vectors' content digests", contents },
     { "save lineage: the vectors' sealed blocks", blocks },
+    { "save lineage: the vectors' copies", copies },
     { "save lineage: the vectors' conclusions", conclusions },
     { "save lineage: the client sends parents and sealed", the_client_sends_both },
 };

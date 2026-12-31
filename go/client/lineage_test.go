@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -90,7 +91,8 @@ func TestSaveLineageIsSentAndListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	block := &lantern.SaveBlock{Person: lantern.NewPersonID(), Name: "Lea"}
+	block := &lantern.SaveBlock{Person: lantern.NewPersonID(), Name: "Lea", Copy: strings.Repeat("a", 32),
+		CopyParents: []string{strings.Repeat("b", 32)}}
 	meta := client.SaveMeta{Parents: []string{"s_1"}, Block: block}
 	one, err := c.UploadEncryptedSave(ctx, title, meta, key, zip)
 	if err != nil {
@@ -107,7 +109,8 @@ func TestSaveLineageIsSentAndListed(t *testing.T) {
 	read := 0
 	for _, save := range listed.Saves {
 		if got, ok := lantern.ReadSaveBlock(key, &save); ok && (save.SaveID == one.SaveID || save.SaveID == chunked.SaveID) &&
-			got.Name == "Lea" && got.Person == block.Person {
+			got.Name == "Lea" && got.Person == block.Person &&
+			got.Copy == block.Copy && slices.Equal(got.CopyParents, block.CopyParents) {
 			read++
 		}
 	}

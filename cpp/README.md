@@ -2145,6 +2145,11 @@ auto said = lantern::conclude_saves(entries, base);  // same, newer(save_id) or 
 Write a backup into a console only when its user asks. Where `conclude_saves()` says `ask`, show each choice;
 the backup sent after it names every head shown in `parents`, 8 at most, newest first.
 
+`copy` and `copy_parents` name the copy itself, so that it stays the same from one console or server to another:
+32 lower-case hex digits drawn at random when a copy is made, and those of the copies it was made from, the newest
+first. After writing a copy into a console, name it in the next one's `copy_parents`. Sealing keeps the 8 newest
+and drops the oldest, then the field, rather than pass 1,024 bytes; a reader takes a field of another form as absent.
+
 On a server, a `SaveStore` that `keeps_lineage()` (`MemorySaveStore` does) keeps both fields and, from
 `senders()`, the device that sent each backup, never given to a client: only then does the handshake say
 `save_lineage`, and beyond `SaveLimits::kept` neither a head nor a device's newest is dropped. An app's own store

@@ -841,6 +841,8 @@ Write a backup into a console only when its user asks. After a choice, the next 
 newest first, 8 at most: `parents=list(found.heads[:8])`. `read_block()` gives `None` for a block to ignore and never
 stops a listing. `limits.save_lineage` says the server keeps both; a full account gets `413 too_large`.
 
+A block can also name the copy itself (`copy` and `copy_parents`, 32 lower-case hex digits each, drawn at random when a copy is made), so that it stays the same from one console or server to another. After writing a copy into a console, name it in the next one's `copy_parents`. Sealing keeps the 8 newest and drops the oldest, then the field, rather than pass 1,024 bytes.
+
 ### An app's own backups
 
 What an app holds of its user and is no game's save (a play history, settings,

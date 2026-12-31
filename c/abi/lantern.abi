@@ -265,7 +265,7 @@ define LANTERN_APP_BACKUP_SCHEME: "lantern-app-e2e-1"
 define LANTERN_CLIENT_ID_SIZE: 65
 define LANTERN_CONSOLE_ID_SIZE: 23
 define LANTERN_C_ABI_VERSION: 1
-define LANTERN_C_API_VERSION: 64
+define LANTERN_C_API_VERSION: 65
 define LANTERN_KNOWN_SCHEMA: 1
 define LANTERN_MAX_APP_BACKUP_SIZE: 67108864
 define LANTERN_MESSAGE_ACTIONS_MAX: 3
@@ -2451,7 +2451,7 @@ struct lantern_request_info: size_t struct_size; const char*id; const char*user;
 struct lantern_request_signer_callbacks: size_t struct_size; void*user; lantern_status(*sign)(void*user, const lantern_signing_input*request, lantern_header_sink*headers, lantern_error*error); void(*release)(void*user)
 struct lantern_required_data_entry: const char*path; bool has_size; uint64_t size; const lantern_accepted_entry*accept; size_t accept_count; const char*hint; bool has_optional; bool optional
 struct lantern_requires_pair: const char*key; const char*value
-struct lantern_save_block_info: size_t struct_size; uint8_t sha256[32]; bool has_parents; const char*const*parents; size_t parent_count; const char*person; const char*name; bool has_content_sha256; uint8_t content_sha256[32]
+struct lantern_save_block_info: size_t struct_size; uint8_t sha256[32]; bool has_parents; const char*const*parents; size_t parent_count; const char*person; const char*name; bool has_content_sha256; uint8_t content_sha256[32]; const char*copy; bool has_copy_parents; const char*const*copy_parents; size_t copy_parent_count
 struct lantern_save_callbacks: size_t struct_size; void*user; lantern_status(*saves)(void*user, lantern_str account, lantern_save_sink*sink, lantern_error*error); lantern_status(*archive)(void*user, lantern_str account, lantern_str save_id, lantern_file_sink*sink, lantern_error*error); lantern_status(*drop)(void*user, lantern_str account, lantern_str save_id, bool*found, lantern_error*error); lantern_status(*open_upload)(void*user, const lantern_stored_upload*upload, lantern_error*error); lantern_status(*upload)(void*user, lantern_str id, lantern_upload_sink*sink, lantern_error*error); lantern_status(*uploads)(void*user, lantern_upload_sink*sink, lantern_error*error); lantern_status(*append)(void*user, lantern_str id, const uint8_t*bytes, size_t size, uint64_t*offset, lantern_error*error); lantern_status(*truncate)(void*user, lantern_str id, uint64_t size, lantern_error*error); lantern_status(*upload_state)(void*user, lantern_str id, lantern_upload_state*out, lantern_error*error); lantern_status(*keep_upload)(void*user, lantern_str id, const lantern_stored_save*save, lantern_error*error); lantern_status(*abandon)(void*user, lantern_str id, lantern_error*error); lantern_status(*forget)(void*user, lantern_str account, lantern_error*error); void(*release)(void*user); bool keeps_lineage
 struct lantern_save_file: const char*path; uint64_t size; uint8_t sha256[32]
 struct lantern_save_info: size_t struct_size; const char*platform; const char*kind; const char*slot; bool has_game_version_code; uint64_t game_version_code; const char*profile; const char*note; const char*encryption_key_id; bool has_parents; const char*const*parents; size_t parent_count; const char*sealed

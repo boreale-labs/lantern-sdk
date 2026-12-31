@@ -26,6 +26,14 @@ pub struct SaveDetails {
     pub name: Option<String>,
     /// The digest of what the save holds ([`content_sha256`]).
     pub content_sha256: Option<String>,
+    /// The copy the backup is: 32 lower-case hex digits drawn at random when
+    /// the copy is made, kept wherever it goes and given to no other
+    /// (L-9.6-11).
+    pub copy: Option<String>,
+    /// The `copy` of each copy it was made from, the newest first. After a
+    /// copy is written into a console, the next one made of that save names it
+    /// (L-9.6-14). The 8 newest are kept (`e2e::seal_block`).
+    pub copy_parents: Option<Vec<String>>,
 }
 
 /// One file of a save, for [`content_sha256`]: a caller hashes a large file as

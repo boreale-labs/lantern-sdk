@@ -40,6 +40,8 @@ extension ClientEncryptedSaves on Client {
           person: block.person,
           name: block.name,
           contentSha256: block.contentSha256,
+          copy: block.copy,
+          copyParents: block.copyParents,
         ),
         entropy: _options.entropy,
       ),

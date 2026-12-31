@@ -736,6 +736,8 @@ const found = e2e.conclude(mine, base); // { kind: "same" | "newer", saveId } or
 - Nothing is written into a console unless its user asks (L-9.6-8). On `ask`, show each choice, the console's own
   save among them; the backup sent after it names them in `parents`, `heads.slice(0, 8)` (L-9.6-10).
 
+A block can also name the copy itself (`copy` and `copy_parents`, 32 lower-case hex digits each, drawn at random when a copy is made), so that it stays the same from one console or server to another. After writing a copy into a console, name it in the next one's `copy_parents`. Sealing keeps the 8 newest and drops the oldest, then the field, rather than pass 1,024 bytes.
+
 ### End-to-end encrypted saves
 
 ```ts
