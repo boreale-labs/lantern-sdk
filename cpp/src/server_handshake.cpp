@@ -191,6 +191,14 @@ Answer handshake(const ServerState& state, const ServerRequest& request, const d
             detail::write_rating_cap(w, *caller.rating_cap);
         }
     }
+    if (caller.state == detail::Caller::State::frozen) // to who it suspends alone (L-5.11-1)
+    {
+        w.key("suspension");
+        w.begin_object();
+        detail::write_suspension_members(
+            w, caller.suspension ? &*caller.suspension : nullptr, state.allocator);
+        w.end_object();
+    }
     w.end_object();
     const TelemetrySettings settings = telemetry ? detail::telemetry_now(state) : TelemetrySettings {};
     w.key("features");

@@ -208,7 +208,9 @@ Result<Opened> open_blob(
     return out;
 }
 
-constexpr std::array<std::string_view, 4> account_keys { "name", "scopes", "frozen", "created" };
+constexpr std::array<std::string_view, 5> account_keys { "name", "scopes", "frozen", "created",
+    "suspension" };
+constexpr std::array<std::string_view, 4> suspension_keys { "reason", "language", "until", "messages" };
 constexpr std::array<std::string_view, 12> device_keys { "id", "user", "name", "scopes", "key", "created",
     "expires", "rating_cap", "invitation", "app", "last_used", "token_hash" };
 constexpr std::array<std::string_view, 2> app_keys { "name", "version" };
@@ -277,11 +279,28 @@ Result<void> DurableAccountStore::load()
             auto made   = integer_of(item, "created", 0);
             if (!name || !scopes || !frozen || !made || !is_account_name(*name))
                 return std::unexpected(malformed("an account"));
-            account.name    = std::move(*name);
-            account.scopes  = std::move(*scopes);
-            account.frozen  = *frozen;
-            account.created = *made;
-            extras_->keep(path_of("account", account.name, allocator_), item, account_keys);
+            account.name      = std::move(*name);
+            account.scopes    = std::move(*scopes);
+            account.frozen    = *frozen;
+            account.created   = *made;
+            const String path = path_of("account", account.name, allocator_);
+            // With a frozen account alone: an older version that lifted one left it behind
+            if (const json::Value* held = item.find("suspension"); held != nullptr && account.frozen)
+            {
+                auto reason   = text_of(*held, "reason", false, allocator_);
+                auto language = text_of(*held, "language", false, allocator_);
+                auto until    = optional_integer_of(*held, "until");
+                auto messages = flag_of(*held, "messages", true);
+                if (!held->is_object() || !reason || !language || !until || !messages)
+                    return std::unexpected(malformed("an account's suspension"));
+                account.suspension.emplace(allocator_);
+                account.suspension->reason   = std::move(*reason);
+                account.suspension->language = std::move(*language);
+                account.suspension->until    = *until;
+                account.suspension->messages = *messages;
+                extras_->keep(path + "/suspension", *held, suspension_keys);
+            }
+            extras_->keep(path, item, account_keys);
             accounts_.push_back(std::move(account));
         }
     }
@@ -406,7 +425,36 @@ Result<void> DurableAccountStore::changed()
         w.boolean(account.frozen);
         w.key("created");
         w.number(account.created);
-        extras_->write(w, path_of("account", account.name, allocator_));
+        const String path = path_of("account", account.name, allocator_);
+        if (account.frozen && account.suspension)
+        {
+            const Suspension& why = *account.suspension;
+            w.key("suspension");
+            w.begin_object();
+            if (!why.reason.empty())
+            {
+                w.key("reason");
+                w.string(why.reason);
+            }
+            if (!why.language.empty())
+            {
+                w.key("language");
+                w.string(why.language);
+            }
+            if (why.until)
+            {
+                w.key("until");
+                w.number(*why.until);
+            }
+            if (!why.messages)
+            {
+                w.key("messages");
+                w.boolean(false);
+            }
+            extras_->write(w, path + "/suspension");
+            w.end_object();
+        }
+        extras_->write(w, path);
         w.end_object();
     }
     w.end_array();

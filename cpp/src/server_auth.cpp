@@ -431,8 +431,10 @@ std::expected<Caller, ProblemError> identify(const ServerState& state, const Ser
         return std::unexpected(internal_error(state));
     if (!*account)
         return std::unexpected(unauthorized(state, "Unknown, revoked or expired token.", true));
-    caller.state = (*account)->frozen ? Caller::State::frozen : Caller::State::active;
-    caller.name  = (*account)->name;
+    caller.state = (*account)->suspended(now) ? Caller::State::frozen : Caller::State::active;
+    if (caller.state == Caller::State::frozen && (*account)->suspension)
+        caller.suspension.emplace(*(*account)->suspension, state.allocator);
+    caller.name = (*account)->name;
     caller.device.assign((*device)->name);
     caller.device_id.assign((*device)->id);
     // A token never holds a scope its account does not (§ 5.1)
@@ -466,6 +468,47 @@ std::optional<ProblemError> check_request_signature(
     return std::nullopt;
 }
 
+void write_suspension_members(json::Writer& w, const Suspension* why, const Allocator& allocator)
+{
+    w.key("of");
+    w.string("account");
+    if (why == nullptr)
+        return;
+    // What a store holds that is not § 5.11's is not sent: a client would refuse the whole document
+    if (is_suspension_reason(why->reason))
+    {
+        w.key("reason");
+        w.string(why->reason);
+    }
+    if (is_suspension_language(why->language))
+    {
+        w.key("language");
+        w.string(why->language);
+    }
+    if (why->until)
+    {
+        w.key("until");
+        w.string(utc_text(*why->until, allocator));
+    }
+}
+
+ProblemError frozen_problem(const ServerState& state, const Caller& caller)
+{
+    const Suspension* said = caller.suspension ? &*caller.suspension : nullptr;
+    const bool theirs      = said != nullptr && is_suspension_reason(said->reason);
+    ProblemError error     = make_problem(state, 403, Code::account_frozen,
+        theirs ? std::string_view(said->reason) : std::string_view("This account may do nothing for now."),
+            "Account frozen");
+    if (theirs)
+    {
+        if (is_suspension_language(said->language))
+            error.language = said->language;
+        else
+            error.unsaid_language = true;
+    }
+    return error;
+}
+
 std::optional<ProblemError> check_scope(
     const ServerState& state, const Caller& caller, std::string_view scope)
 {
@@ -477,8 +520,9 @@ std::optional<ProblemError> check_scope(
                 return unauthorized(state, "This server asks for a token.", false);
             return std::nullopt;
         case Caller::State::frozen:
-            return make_problem(
-                state, 403, Code::account_frozen, "This account may do nothing for now.", "Account frozen");
+            if (scope == "messages" && caller.keeps_messages())
+                return std::nullopt;
+            return frozen_problem(state, caller);
         case Caller::State::active:
             break;
     }

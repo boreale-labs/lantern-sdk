@@ -475,10 +475,18 @@ server->approve_pairing(typed_code, "lea");              // the scopes asked for
   every request. An unknown, revoked or expired token, another scheme and an
   empty token give `401` with `WWW-Authenticate: Bearer` (and
   `error="invalid_token"` when a token was sent); a valid token without the
-  scope, `403 forbidden`; one of a frozen account, `403 account_frozen`.
+  scope, `403 forbidden`; one of a frozen account, `403 account_frozen`, but for its messages (below).
   `options.token_lifetime` makes new tokens expire. A server without accounts
   takes no token at all. Secrets are never written to an error, and the
   library keeps no log.
+- **Suspension** (§ 5.11): `accounts.suspend_account("lea", why, nullptr)`, with a `Suspension` of a `reason`, its
+  `language`, an `until` (Unix seconds) and `messages`, or `PATCH .../admin/users/{name}` with `state: frozen` and
+  `suspension`. The handshake says it to the one suspended (`account.suspension`: `of`, `reason`, `language`,
+  `until`, which a `Client` reads into `Handshake::account.suspension`), the reason is also the `detail` of their
+  `account_frozen` errors, and it ends by itself at `until`. Their messages stay open (`messages = false` closes
+  them), with no button but `answer` and `link`; nothing else does. Write in `reason` only what that person may
+  read. A store of your own keeps it by overriding `suspend_account()`, and erases it in `change_account()` when given
+  a state; a store without them serves as before.
 - **Pairing** (§ 5.2): `POST <base>/v1/pairing` gives a code of the specified
   alphabet (8 symbols, 40 bits, in groups of 4), the approval address with the
   code in it (`verify_complete`), and a poll address of 192 random bits;

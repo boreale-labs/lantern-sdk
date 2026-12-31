@@ -95,6 +95,40 @@ MemoryAccountStore::MemoryAccountStore(const Allocator& allocator, std::size_t m
 {
 }
 
+bool is_suspension_reason(std::string_view text) noexcept
+{
+    if (text.empty() || text.size() > 512 || text.find_first_not_of(" \n") == std::string_view::npos)
+        return false;
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        const auto byte = static_cast<unsigned char>(text[i]);
+        // C0 but the line feed, DEL, and C1 (U+0080 to U+009F: C2 80 to C2 9F)
+        if ((byte < 0x20 && byte != '\n') || byte == 0x7f
+            || (byte == 0xc2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) < 0xa0))
+            return false;
+    }
+    return true;
+}
+
+bool is_suspension_language(std::string_view tag) noexcept
+{
+    if (tag.size() > 35)
+        return false;
+    const auto letter = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
+    for (bool first = true;; first = false)
+    {
+        const std::size_t end       = std::min(tag.find('-'), tag.size());
+        const std::string_view part = tag.substr(0, end);
+        if (part.size() < (first ? 2U : 1U) || part.size() > 8
+            || !std::ranges::all_of(
+                part, [&](char c) { return letter(c) || (!first && c >= '0' && c <= '9'); }))
+            return false;
+        if (end == tag.size())
+            return true;
+        tag.remove_prefix(end + 1);
+    }
+}
+
 Result<void> MemoryAccountStore::add_account(
     std::string_view name, std::span<const std::string_view> scopes, bool frozen, std::int64_t created)
 {
@@ -124,6 +158,7 @@ Result<bool> MemoryAccountStore::set_frozen(std::string_view name, bool frozen)
     if (found == accounts_.end())
         return false;
     found->frozen = frozen;
+    found->suspension.reset();
     if (auto saved = save(); !saved)
         return std::unexpected(saved.error());
     return true;
@@ -463,7 +498,36 @@ Result<bool> MemoryAccountStore::change_account(
     if (found == accounts_.end())
         return false;
     if (frozen)
+    {
         found->frozen = *frozen;
+        found->suspension.reset();
+    }
+    if (scopes != nullptr)
+    {
+        Vector<std::string_view> views(allocator_);
+        for (const String& scope : *scopes)
+            views.emplace_back(scope);
+        found->scopes = ordered_scopes(views, allocator_);
+    }
+    if (auto saved = save(); !saved)
+        return std::unexpected(saved.error());
+    return true;
+}
+
+Result<bool> MemoryAccountStore::suspend_account(
+    std::string_view name, const Suspension& why, const Vector<String>* scopes)
+{
+    if (!why.reason.empty() && !is_suspension_reason(why.reason))
+        return fail(Category::usage, "a suspension's reason is a text of 1 to 512 bytes (SPEC.md 5.11)");
+    if (!why.language.empty() && !is_suspension_language(why.language))
+        return fail(Category::usage, "a suspension's language is a language tag");
+    const std::scoped_lock lock(mutex_);
+    const auto found
+        = std::ranges::find_if(accounts_, [&](const StoredAccount& item) { return item.name == name; });
+    if (found == accounts_.end())
+        return false;
+    found->frozen = true;
+    found->suspension.emplace(why, allocator_);
     if (scopes != nullptr)
     {
         Vector<std::string_view> views(allocator_);

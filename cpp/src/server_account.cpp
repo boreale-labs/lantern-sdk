@@ -107,7 +107,7 @@ Answer details_route(const ServerState& state, const ServerRequest& request, con
     w.key("name");
     w.string(own->account.name);
     w.key("state");
-    w.string(own->account.frozen ? "frozen" : "active");
+    w.string(own->account.suspended(state.clock->unix_seconds()) ? "frozen" : "active");
     w.key("created");
     w.string(detail::utc_text(own->account.created, allocator));
     const auto may = [&](std::string_view scope) { return !detail::check_scope(state, caller, scope); };
@@ -437,8 +437,7 @@ std::optional<ProblemError> check_account(const ServerState& state, const Caller
     if (caller.state == Caller::State::anonymous)
         return token_problem(state, "This server asks for a token.", false);
     if (caller.state == Caller::State::frozen)
-        return make_problem(
-            state, 403, Code::account_frozen, "This account may do nothing for now.", "Account frozen");
+        return frozen_problem(state, caller);
     return std::nullopt;
 }
 
