@@ -85,7 +85,7 @@ jobs:
           python3 c/tools/abi_dump.py --update
           python3 tools/site_data.py --write
           # The esbuild that tools/build_playground.mjs asks for; no install script runs
-          npm install --silent --no-save --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/esbuild" esbuild@0.25.5
+          npm install --silent --no-save --no-audit --no-fund --ignore-scripts --prefix "$RUNNER_TEMP/esbuild" esbuild@0.28.2
           NODE_PATH="$RUNNER_TEMP/esbuild/node_modules" node tools/build_playground.mjs
           python3 tools/release_versions.py --expect "$version"
           git diff --name-only > "$RUNNER_TEMP/changed"
