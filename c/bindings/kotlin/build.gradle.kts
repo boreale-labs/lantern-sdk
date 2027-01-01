@@ -26,6 +26,8 @@ kotlin {
 
 tasks.test {
     useJUnitPlatform()
+    // The tests load liblantern_jni: a newer JDK warns unless the load is allowed
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
     // The directory of liblantern_jni (-PlanternJniDir=build/jni); the tests
     // read the specification's examples from the submodule
     val jni = providers.gradleProperty("lanternJniDir")

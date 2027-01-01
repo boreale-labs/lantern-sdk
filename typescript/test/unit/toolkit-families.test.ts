@@ -177,7 +177,7 @@ describe("the handshake of the families that write", () => {
       },
       body: body as BodyInit,
     });
-    const handler = fetchHandler(app);
+    const handler = fetchHandler(app, { remote: () => "192.0.2.1" });
     const target = `api/lantern/v1/saves/${OWN}`;
     assert.equal((await handler(new Request(`http://shelf.example.org/${target}`, init(data)))).status, 201);
     assert.equal(

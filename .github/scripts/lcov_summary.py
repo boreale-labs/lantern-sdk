@@ -3,8 +3,8 @@
 
     lcov_summary.py <title> <file.lcov> [--strip <prefix>] >> "$GITHUB_STEP_SUMMARY"
 
-One row per source file (lines, functions and branches covered, in per cent),
-the least covered first, then the total. cpp.yml's coverage job writes it with
+The total first; then, folded, one row per source file (lines and branches
+covered, in per cent), the least covered first. cpp.yml's coverage job writes it with
 llvm-cov export --format=lcov, dart.yml with `dart test --coverage-path` (lines
 only), dotnet.yml with coverlet and rust.yml with cargo-llvm-cov.
 """
@@ -67,17 +67,14 @@ def main() -> int:
         total.add(counts)
 
     out = sys.stdout
-    out.write(f"### {args.title}\n\n")
-    out.write(f"**{percent(total.lines_hit, total.lines)}** of {total.lines} lines, ")
-    out.write(f"{percent(total.functions_hit, total.functions)} of the functions, ")
-    out.write(f"{percent(total.branches_hit, total.branches)} of the branches, in {len(files)} files.\n\n")
+    # The figure first, then what is behind it, folded: three columns fit a phone
+    out.write(f"### 📊 {args.title}: {percent(total.lines_hit, total.lines)} of the lines\n\n")
+    out.write(f"{total.lines} lines in {len(files)} files; {percent(total.functions_hit, total.functions)} of the functions, ")
+    out.write(f"{percent(total.branches_hit, total.branches)} of the branches.\n\n")
     out.write("<details><summary>Per file, the least covered first</summary>\n\n")
-    out.write("| File | Lines | Functions | Branches |\n|---|--:|--:|--:|\n")
+    out.write("| File | Lines | Branches |\n|---|--:|--:|\n")
     for name, c in sorted(files.items(), key=lambda item: (item[1].lines_hit / (item[1].lines or 1), item[0])):
-        out.write(
-            f"| `{name}` | {percent(c.lines_hit, c.lines)} | {percent(c.functions_hit, c.functions)} "
-            f"| {percent(c.branches_hit, c.branches)} |\n"
-        )
+        out.write(f"| `{name}` | {percent(c.lines_hit, c.lines)} | {percent(c.branches_hit, c.branches)} |\n")
     out.write("\n</details>\n\n")
     return 0
 

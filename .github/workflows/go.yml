@@ -70,7 +70,9 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
-          cache-dependency-path: go/go.mod
+          # No cache: the first setup-go has put the modules back already, and
+          # unpacking a second one over them fails on every file
+          cache: false
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }} ./...
       - name: go.mod is tidy

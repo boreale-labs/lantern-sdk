@@ -107,11 +107,11 @@ jobs:
         working-directory: c
         run: |
           gcc --version | head -n 1
-          cmake --preset "$PRESET" -DLANTERN_WERROR=ON
+          cmake --preset "$PRESET" -DLANTERN_WERROR=ON -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1
           cmake --build --preset "$PRESET"
-          ccache --show-stats
         env:
           PRESET: ${{ matrix.preset }}
+      - uses: ./.github/actions/ccache
       # Unit tests (shared and static), the ABI and the exports, the
       # README's example, then the integration tests against spec/server,
       # side by side
@@ -153,11 +153,11 @@ jobs:
         working-directory: c
         run: |
           export CC="clang-$CLANG" CXX="clang++-$CLANG"
-          cmake --preset "$PRESET" -DLANTERN_WERROR=ON -DCMAKE_REQUIRE_FIND_PACKAGE_JNI=ON
+          cmake --preset "$PRESET" -DLANTERN_WERROR=ON -DCMAKE_REQUIRE_FIND_PACKAGE_JNI=ON -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1
           cmake --build --preset "$PRESET"
-          ccache --show-stats
         env:
           PRESET: ${{ matrix.preset }}
+      - uses: ./.github/actions/ccache
       - name: Test
         working-directory: c
         run: ctest --preset "$PRESET" --parallel "$(nproc)"
@@ -197,9 +197,10 @@ jobs:
         working-directory: c
         run: |
           export CC="clang-$CLANG" CXX="clang++-$CLANG"
-          cmake --preset fuzz -DLANTERN_WERROR=ON
+          cmake --preset fuzz -DLANTERN_WERROR=ON \
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG"
           cmake --build --preset fuzz
-          ccache --show-stats
+      - uses: ./.github/actions/ccache
       - name: Fuzz
         run: |
           mkdir -p fuzz-crashes fuzz-corpus/readers
@@ -255,8 +256,9 @@ jobs:
           else
             cmake -S c --preset dev -B build/tidy
           fi
+          mapfile -t files < <(git ls-files 'c/src/*.cpp' ':!:c/src/generated/**' | sed 's/$/$/')
           "run-clang-tidy-$TIDY" -clang-tidy-binary "clang-tidy-$TIDY" -config-file c/.clang-tidy -p build/tidy -quiet \
-            'c/src/[^g].*\.cpp$'
+            "${files[@]}"
         env:
           STDLIB: ${{ matrix.stdlib }}
 
@@ -294,6 +296,7 @@ jobs:
           cmake --build build/consumer
           build/consumer/lantern_c_consumer
           build/consumer/lantern_c_consumer_static
+      - uses: ./.github/actions/ccache
 
   windows:
     name: windows (${{ matrix.compiler }})
@@ -311,6 +314,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+      # MSVC's objects through ccache (not clang-cl's: the whole matrix alone)
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: ${{ matrix.compiler == 'msvc' && 'c-windows-msvc' || '' }}
       # Visual Studio's generator (Visual Studio 2026); the DLL (dllexport) and the static
       # library, unit tests and the ABI dump (the integration tests' adapter
       # is POSIX); no TLS adapter, as in cpp.yml. MSBuild compiles side by
@@ -318,12 +325,24 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          globals="UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
+          options=()
+          # ccache masquerading as cl.exe, which MSBuild is then told to run, one
+          # file at a time; no debug information, which a CI test run does not read
+          if [ -n "${CCACHE_KEY:-}" ]; then
+            mkdir -p "$RUNNER_TEMP/ccache-cl"
+            cp "$(command -v ccache)" "$RUNNER_TEMP/ccache-cl/cl.exe"
+            globals="CLToolExe=cl.exe;CLToolPath=$(cygpath -w "$RUNNER_TEMP/ccache-cl");TrackFileAccess=false;$globals"
+            options=(-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=)
+          fi
           # shellcheck disable=SC2086 # empty, or -T ClangCL
           cmake -S c -B build $TOOLSET -DLANTERN_WERROR=ON -DLANTERN_C_BUILD_TESTS=ON \
-            -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF "-DCMAKE_VS_GLOBALS=UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
+            -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF "-DCMAKE_VS_GLOBALS=$globals" "${options[@]}"
           cmake --build build --config Debug --parallel
         env:
           TOOLSET: ${{ matrix.compiler == 'clang-cl' && '-T ClangCL' || '' }}
+      - uses: ./.github/actions/ccache
+        if: matrix.compiler == 'msvc'
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure -R "c_unit|c_abi|c_readme"
 
@@ -361,10 +380,10 @@ jobs:
           cmake -S c -B build/swift -G Ninja -DCMAKE_BUILD_TYPE=Release -DLANTERN_C_BUILD_TESTS=OFF -DLANTERN_C_BUILD_EXAMPLES=OFF \
             -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF
           cmake --build build/swift
-          ccache --show-stats
           cmake --install build/swift --prefix "$RUNNER_TEMP/prefix"
           swift test --package-path c/bindings/swift -Xcc -I"$RUNNER_TEMP/prefix/include" \
             -Xlinker -L"$RUNNER_TEMP/prefix/lib" -Xlinker -rpath -Xlinker "$RUNNER_TEMP/prefix/lib"
+      - uses: ./.github/actions/ccache
 
   android:
     name: android (NDK, JNI, ${{ matrix.abi }})
@@ -393,6 +412,7 @@ jobs:
             -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON
           cmake --build build
           test -f build/liblantern_jni.so
+      - uses: ./.github/actions/ccache
 
   # The Swift package of c/bindings/swift compiled (warnings are errors) and
   # its tests run over the C library installed, as on macOS, whose runners are
@@ -415,8 +435,8 @@ jobs:
           cmake -S c -B build/swift -G Ninja -DCMAKE_BUILD_TYPE=Release -DLANTERN_C_BUILD_TESTS=OFF \
             -DLANTERN_C_BUILD_EXAMPLES=OFF -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF
           cmake --build build/swift
-          ccache --show-stats
           cmake --install build/swift --prefix "$RUNNER_TEMP/prefix"
+      - uses: ./.github/actions/ccache
       - name: Swift
         run: |
           swift --version
@@ -446,7 +466,7 @@ jobs:
           cmake -S c/bindings/kotlin/src/main/c -B build/jni -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DLANTERN_WERROR=ON -DLANTERN_C_BUILD_TESTS=OFF -DLANTERN_C_BUILD_EXAMPLES=OFF
           cmake --build build/jni
-          ccache --show-stats
+      - uses: ./.github/actions/ccache
       # Maven Central answers 429 to the runners' shared addresses at times: what
       # was downloaded once is kept until the build files change
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -523,6 +543,7 @@ jobs:
           }
           build "$RUNNER_TEMP/base" "$RUNNER_TEMP/build-old"
           build "$GITHUB_WORKSPACE" "$RUNNER_TEMP/build-new"
+      - uses: ./.github/actions/ccache
       # What the comparison lets pass and refuses, on two small libraries
       - name: test_abi_compare.py
         run: python3 -m unittest discover -s c/tools
