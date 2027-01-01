@@ -2165,7 +2165,7 @@ mod sqlite {
                     .skip(1)
                     .step_by(2)
                     .collect();
-                for pair in names.chunks_exact(2) {
+                for pair in names.as_chunks::<2>().0 {
                     let (table, column) = (pair[0], pair[1]);
                     let there: bool = theirs
                         .query_row(

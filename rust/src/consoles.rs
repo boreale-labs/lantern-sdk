@@ -74,7 +74,7 @@ pub fn program_console(head: &[u8]) -> Option<&'static str> {
         return None;
     }
     let records = head.get(start.checked_add(0x1c)?..)?;
-    for record in records.chunks_exact(12).take(8) {
+    for record in records.as_chunks::<12>().0.iter().take(8) {
         if record.starts_with(b"OUN0") {
             return match word(record, 4)? {
                 1 => Some("switch1"),

@@ -31,11 +31,10 @@ pub fn from_hex(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     bytes
-        .chunks_exact(2)
-        .map(|pair| match pair {
-            [high, low] => Some(nibble(*high)? << 4 | nibble(*low)?),
-            _ => None,
-        })
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| Some(nibble(*high)? << 4 | nibble(*low)?))
         .collect()
 }
 
@@ -87,10 +86,8 @@ pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
     let last = bytes.len() / 4;
-    for (index, quad) in bytes.chunks_exact(4).enumerate() {
-        let [first, second, third, fourth] = quad else {
-            return None;
-        };
+    for (index, quad) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let [first, second, third, fourth] = quad;
         let padding = usize::from(*third == b'=') + usize::from(*fourth == b'=');
         if padding > 0 && index + 1 != last || (*third == b'=' && *fourth != b'=') {
             return None;
