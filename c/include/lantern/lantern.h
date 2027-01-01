@@ -4964,10 +4964,10 @@ typedef struct lantern_library_callbacks
      * returns NULL's call. Not called: a library that never changes by itself,
      * or whose app calls lantern_server_library_changed(). */
     void (*observe)(void* user, lantern_library_observer* observer);
-    /* Since API 69. True for a server with no library (§ 6), which keeps saves or serves homebrew and holds no
-     * game: the handshake then gives `library`, `changes` and `sections` at 0 and their routes answer 404. The
-     * files of its homebrew are still served, with their line, grants and permits: give no app from `apps` nor
-     * an app's file from `file` then. */
+    /* Since API 69. True for a server with no library (§ 6), which keeps saves or serves homebrew and holds
+     * no game: the handshake then gives `library`, `changes` and `sections` at 0 and their routes answer 404.
+     * The files of its homebrew are still served, with their line, grants and permits: give no app from
+     * `apps` nor an app's file from `file` then. */
     bool no_library;
 } lantern_library_callbacks;
 typedef struct lantern_library lantern_library;

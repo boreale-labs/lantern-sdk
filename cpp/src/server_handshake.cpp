@@ -80,7 +80,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
     for (std::size_t i = 0; i < served_families.size(); ++i)
     {
         const std::string_view family = served_families[i];
-        out.on[i] = (family == "library" && games) || (family == "titles" && titles)
+        out.on[i]                     = (family == "library" && games) || (family == "titles" && titles)
             || (family == "changes" && changes) || (family == "sections" && sections)
             || (family == "homebrew" && homebrew) || (family == "cheats" && cheats)
             || (family == "saves" && saves) || (family == "encrypted_saves" && saves && state.encrypted_saves)

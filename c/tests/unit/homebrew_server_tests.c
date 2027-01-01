@@ -282,7 +282,7 @@ static bool body_has(const lantern_server_response* response, const char* part)
 static void a_server_with_no_library(void)
 {
     rig r;
-    no_library = true;
+    no_library        = true;
     const bool opened = rig_open(&r, true);
     no_library        = false;
     REQUIRE(opened);

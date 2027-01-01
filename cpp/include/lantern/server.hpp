@@ -513,9 +513,9 @@ class Library
     }
 
     // Whether there is a library of games (§ 6): false for a server with no library, which keeps saves or
-    // serves homebrew and holds no game. The handshake then gives `library`, `changes` and `sections` at 0 and
-    // their routes answer 404. The files of its homebrew are still served, with their line, grants and permits:
-    // give no app from apps() nor an app's file from file() then.
+    // serves homebrew and holds no game. The handshake then gives `library`, `changes` and `sections` at 0
+    // and their routes answer 404. The files of its homebrew are still served, with their line, grants and
+    // permits: give no app from apps() nor an app's file from file() then.
     [[nodiscard]] virtual bool has_library() { return true; }
 
     // Sections (§ 6.5), the family `sections`: offered when this is true.
