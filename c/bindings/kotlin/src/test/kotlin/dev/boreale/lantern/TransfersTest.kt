@@ -27,7 +27,7 @@ private const val PLACE =
     """{"schema":1,"state":"waiting","position":4,"wait":380,"retry":1,"keep":120,"passes":2}"""
 
 private const val CLOSED =
-    """{"active":true,"text":"The shelf moves to a larger disk 📚","end":"2027-01-01T00:00:00Z","retry":1,"open":["events","account"]}"""
+    """{"active":true,"text":"The shelf moves to a larger disk 📚","end":"2100-01-01T00:00:00Z","retry":1,"open":["events","account"]}"""
 
 /** Hears, and lets the time pass until `most` milliseconds of a wait. */
 private class Watch(private val most: Long = Long.MAX_VALUE) : PaceWatch {
@@ -162,7 +162,7 @@ class TransfersTest {
         val said = watch.maintenances.first()
         assertTrue(said.active)
         assertEquals("The shelf moves to a larger disk 📚", said.text)
-        assertEquals("2027-01-01T00:00:00Z", said.end)
+        assertEquals("2100-01-01T00:00:00Z", said.end)
         assertEquals("", said.start)
         assertEquals(listOf("events", "account"), said.open)
         assertEquals(1L, said.retrySeconds)

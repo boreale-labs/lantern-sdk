@@ -128,7 +128,7 @@ final class TransfersTests: XCTestCase {
 
     /// Closed once the file is asked for, and open again a second later: the handshake then says nothing of it.
     private func closed() throws -> ScriptedServer {
-        let said = #"{"active":true,"text":"The shelf moves to a larger disk","end":"2027-01-01T00:00:00Z","retry":1,"open":["events","account"]}"#
+        let said = #"{"active":true,"text":"The shelf moves to a larger disk","end":"2100-01-01T00:00:00Z","retry":1,"open":["events","account"]}"#
         // The specification's has one planned
         let hello = try example("handshake.json").replacingOccurrences(
             of: #""maintenance": \{[^}]*\},"#, with: "", options: .regularExpression)
@@ -155,7 +155,7 @@ final class TransfersTests: XCTestCase {
         let said = try XCTUnwrap(watch.maintenances.first)
         XCTAssertTrue(said.active)
         XCTAssertEqual(said.text, "The shelf moves to a larger disk")
-        XCTAssertEqual(said.end, "2027-01-01T00:00:00Z")
+        XCTAssertEqual(said.end, "2100-01-01T00:00:00Z")
         XCTAssertNil(said.start)
         XCTAssertEqual(said.open, ["events", "account"])
         XCTAssertEqual(said.retry, 1)
