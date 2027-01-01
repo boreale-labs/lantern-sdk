@@ -749,8 +749,8 @@ jobs:
     timeout-minutes: 30
     env:
       # Aurore's Emscripten, checked the same way
-      EMSDK_VERSION: 6.0.13
-      EMSDK_COMMIT: 35659964bc2762fffec0d257997fb61475f765b7
+      EMSDK_VERSION: 7.0.5
+      EMSDK_COMMIT: 5ae2b4675db7bf3f066f9b2c74f6e45837e2c0dd
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
