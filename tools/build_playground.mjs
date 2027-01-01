@@ -4,7 +4,7 @@
 //     node tools/build_playground.mjs          # writes the bundle
 //     node tools/build_playground.mjs --check  # fails unless the bundle is the one these sources give
 //
-// Needs esbuild 0.25.5 (npm i esbuild@0.25.5 anywhere, and NODE_PATH or run it from there). tools/check_site.py checks,
+// Needs esbuild 0.28.2 (npm i esbuild@0.28.2 anywhere, and NODE_PATH or run it from there). tools/check_site.py checks,
 // without esbuild, that the bundle's recorded SHA-256 of its sources (its first line) is that of the sources now:
 // change typescript/src/ or site/playground/ and CI says to run this again.
 import { createHash } from "node:crypto";
