@@ -446,8 +446,8 @@ class AppBase:
             with self._groups_lock:
                 devices = {d.device for d in self.groups.documents(name)}
                 live = {d.id for d in self.accounts.devices(name)}  # read last: a device just paired is there
-                for gone in devices - live:
-                    self.groups.erase(name, device=gone)
+                for left in devices - live:
+                    self.groups.erase(name, device=left)
 
     def services_asked(self) -> tuple[list[str], list[str]]:
         """(required, proposed) as `asks.services` says them now: what the owner set, of the services that are
