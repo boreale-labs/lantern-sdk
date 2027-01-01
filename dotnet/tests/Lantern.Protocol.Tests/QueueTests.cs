@@ -245,6 +245,23 @@ public sealed class QueueTests
     public async Task OneAsksForAll()
     {
         await using var bench = await BusyAsync(new ClientOptions { OnQueue = Wait });
+        var inside = 0;
+        bench.Before = http =>
+        {
+            Interlocked.Increment(ref inside);
+            http.Response.OnCompleted(() =>
+            {
+                Interlocked.Decrement(ref inside);
+                return Task.CompletedTask;
+            });
+        };
+        bench.OnSleep = async () =>
+        {
+            while (Volatile.Read(ref inside) > 0) // those that sleep would have hours pass during one request, and a turn end in it
+            {
+                await Task.Delay(1, Token);
+            }
+        };
         var (app, began) = (await bench.AppAsync(), bench.Now);
         await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => Task.Run(
             async () =>
