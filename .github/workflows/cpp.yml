@@ -641,7 +641,11 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # expanded by the image's shell
           printf '%s\n' 'set -e' 'cd /src' \
-            'command -v ccache > /dev/null || apk add --quiet --no-cache ccache' \
+            'if ! command -v ccache > /dev/null; then' \
+            '  if command -v apt-get > /dev/null; then apt-get update -q && apt-get install -y -q --no-install-recommends ccache' \
+            '  elif command -v pacman > /dev/null; then pacman -Sy --noconfirm ccache' \
+            '  else apk add --quiet --no-cache ccache; fi' \
+            'fi' \
             'export CCACHE_DIR=/src/.ccache CCACHE_BASEDIR=/src' \
             'cmake -S cpp -B build -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON' \
             'cmake --build build -j "$(nproc)"' > build_vita.sh
