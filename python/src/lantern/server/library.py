@@ -118,7 +118,8 @@ class Library(Protocol):
     """What a server serves. Every method is called per request: return what
     is there now (a database query, a scan kept in memory…)."""
 
-    #: The families offered, among library, titles, homebrew and cheats.
+    #: The families offered, among library, titles, homebrew and cheats. Without `library`, the server has no
+    #: library (SPEC.md § 6): `changes` and `sections` are at 0 too, and the files of homebrew are still served.
     families: frozenset[str]
 
     def apps(self) -> Iterable[App]: ...
@@ -134,7 +135,8 @@ class Library(Protocol):
     def cheats(self) -> Iterable[CheatSet]: ...
 
     def file(self, file_id: str) -> FileRef | None:
-        """The file of <base>/v1/files/{file_id}: an app's or a homebrew package's."""
+        """The file of <base>/v1/files/{file_id}: an app's or a homebrew package's. With no library, give no
+        app's file here: the route answers for homebrew."""
         ...
 
     def cheat_file(self, cheat_id: str) -> FileRef | None:

@@ -131,6 +131,13 @@ abstract class LanternLibrary {
   /// The bytes of the file named by [id].
   Future<LibraryFile> file(String id);
 
+  /// Whether there is a library of games (SPEC.md § 6): false for a server
+  /// with no library, which keeps saves or serves homebrew and holds no game.
+  /// The handshake then gives `library`, `changes` and `sections` at 0 and
+  /// their routes answer 404. The files of its homebrew are still served, with
+  /// their line, grants and permits: give no app's file from [file] then.
+  bool get hasLibrary => true;
+
   /// Whether the library has the family `titles`, `homebrew`, `cheats` or
   /// `sections` to serve (SPEC.md § 4.2): the handshake offers a family that it
   /// has, and the routes of one it has not are 404. `changes` is offered when
@@ -423,6 +430,11 @@ App _rebuilt(
 final class MemoryLibrary extends LanternLibrary implements Journal {
   /// The path every route lives under.
   final String base;
+
+  /// False for a library of no game (see [LanternLibrary.hasLibrary]): add no
+  /// app to it.
+  @override
+  final bool hasLibrary;
   final Entropy _entropy;
   final int Function() _clock;
   final List<String> _families;
@@ -453,6 +465,7 @@ final class MemoryLibrary extends LanternLibrary implements Journal {
     Entropy entropy = secureEntropy,
     int Function()? clock,
     List<String> families = memoryFamilies,
+    this.hasLibrary = true,
     ChangeLog? log,
   }) : _entropy = entropy,
        _families = [

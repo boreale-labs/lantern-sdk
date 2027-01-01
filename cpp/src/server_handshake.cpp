@@ -42,9 +42,11 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
 {
     const bool reads_library = !check_library(state, caller).has_value();
     const bool titles        = reads_library && state.library->offers_titles();
-    const bool changes       = reads_library && state.library->journal() != nullptr;
+    const bool games         = reads_library && state.library->has_library();
+    const bool files         = reads_library && detail::serves_files(state);
+    const bool changes       = games && state.library->journal() != nullptr;
     // The rankings are for the accounts, even where the library is public (L-5.10-55)
-    const bool sections = reads_library
+    const bool sections = games
         && (state.library->offers_sections()
             || (caller.state == Caller::State::active && ranks_games(state)));
     const bool homebrew = reads_library && state.library->offers_homebrew();
@@ -53,10 +55,10 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
     const bool requests = state.requests != nullptr && !check_scope(state, caller, "requests").has_value();
     const bool admin    = state.admin && !check_scope(state, caller, "admin").has_value();
     const bool events   = state.events && !check_events(state, caller).has_value();
-    const bool peers    = state.peers && reads_library;
+    const bool peers    = state.peers && files;
     const bool deltas   = state.deltas && reads_library;
-    const bool queue    = state.line.load() != nullptr && reads_library;
-    const bool offline  = reads_library && may_have_permit(caller) && !offline_now(state).off;
+    const bool queue    = state.line.load() != nullptr && files;
+    const bool offline  = files && may_have_permit(caller) && !offline_now(state).off;
     const bool sync     = state.sync != nullptr && !check_scope(state, caller, "sync.read").has_value();
     const bool account  = state.accounts != nullptr && caller.state == Caller::State::active;
     const bool messages = state.messages != nullptr && !check_scope(state, caller, "messages").has_value();
@@ -78,7 +80,7 @@ std::expected<Offered, ProblemError> offered_to(const ServerState& state, const 
     for (std::size_t i = 0; i < served_families.size(); ++i)
     {
         const std::string_view family = served_families[i];
-        out.on[i] = (family == "library" && reads_library) || (family == "titles" && titles)
+        out.on[i]                     = (family == "library" && games) || (family == "titles" && titles)
             || (family == "changes" && changes) || (family == "sections" && sections)
             || (family == "homebrew" && homebrew) || (family == "cheats" && cheats)
             || (family == "saves" && saves) || (family == "encrypted_saves" && saves && state.encrypted_saves)

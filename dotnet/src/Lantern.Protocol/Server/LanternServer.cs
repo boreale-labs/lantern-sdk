@@ -743,6 +743,7 @@ public sealed partial class LanternServer
         app.File.Contains('/', StringComparison.Ordinal) ? app : AppCopy.With(app, file: LanternLibrary.FilePath(Base, app.File));
 
     private async Task<List<App>> AllAppsAsync(CancellationToken ct) =>
+        !_library.HasLibrary ? [] : // a server with no library holds no game (SPEC.md § 6)
         [.. (await _library.AppsAsync(ct).ConfigureAwait(false)).Where(a => a.Platform != "web").Select(Complete)]; // nothing is of `web` (Annex A.7)
 
     /// <summary>The handshake (SPEC.md § 4.2): the same at <c>/.well-known/lantern</c> and at <c>&lt;base&gt;/v1/</c>, for every caller.</summary>

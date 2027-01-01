@@ -1245,7 +1245,7 @@ final class LanternServer extends _Core
       if (segments.length == 2 &&
           segments[0] == 'files' &&
           segments[1].isNotEmpty)
-        _Route('library', ['GET', 'HEAD'], (r, c, s) => _file(r, c, s[1])),
+        _Route('files', ['GET', 'HEAD'], (r, c, s) => _file(r, c, s[1])),
       ..._familyRoutes(segments),
     ];
     if (segments.first == 'telemetry') {
@@ -1443,8 +1443,9 @@ final class LanternServer extends _Core
     );
   }
 
+  // A server with no library holds no game (SPEC.md § 6).
   Future<List<App>> _allApps() async => [
-    for (final a in await _lib.apps())
+    for (final a in _lib.hasLibrary ? await _lib.apps() : const <App>[])
       if (a.platform != 'web') _complete(a), // nothing is of `web` (Annex A.7)
   ];
 

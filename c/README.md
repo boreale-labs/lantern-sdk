@@ -6,7 +6,7 @@ client library: a thin, stable C ABI over the C++23 library of
 through JNI) and any language with a C FFI. One header,
 `include/lantern/lantern.h` (C11 or later, and C++), and one library,
 `Lantern::c` (shared) or `Lantern::c_static`. It follows the
-specification's **draft 0.11** (C API version 68).
+specification's **draft 0.11** (C API version 69).
 
 **Status: draft 0.11, the C++ client whole.** The handshake, pairing with a
 device key, signed requests, invitations, the library and its cursors,
@@ -67,6 +67,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `offline` | ✓ | ✓ |
 | `groups` | ✓ | ✓ |
 <!-- families:end -->
+
+A server may have no library of games (SPEC.md § 6), and keep saves or serve homebrew: set `no_library` in `lantern_library_callbacks` (since API 69). `library`, `changes` and `sections` are then at 0, and the files of its homebrew are still served.
 
 ## Building
 

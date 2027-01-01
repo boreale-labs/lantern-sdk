@@ -200,6 +200,9 @@ typedef struct rig
     lantern_server* server;
 } rig;
 
+/* lantern_library_callbacks.no_library of the next rig */
+static bool no_library = false;
+
 static bool rig_open(rig* r, bool offered)
 {
     memset(r, 0, sizeof(*r));
@@ -215,6 +218,7 @@ static bool rig_open(rig* r, bool offered)
     callbacks.apps                            = no_apps;
     callbacks.file                            = no_file;
     callbacks.release                         = release_state;
+    callbacks.no_library                      = no_library;
     if (offered)
         callbacks.homebrew = homebrew;
     static const char* const origins[] = { "https://app.example.org" };
@@ -272,6 +276,28 @@ static bool body_has(const lantern_server_response* response, const char* part)
 {
     const lantern_str body = lantern_server_response_body(response);
     return body.data != NULL && strstr(body.data, part) != NULL;
+}
+
+/* L-6-1, L-6-2 */
+static void a_server_with_no_library(void)
+{
+    rig r;
+    no_library        = true;
+    const bool opened = rig_open(&r, true);
+    no_library        = false;
+    REQUIRE(opened);
+    lantern_server_response* response = NULL;
+    REQUIRE_STATUS(ask(&r, "/.well-known/lantern", NULL, &response), LANTERN_OK);
+    CHECK(body_has(response, "\"library\":0"));
+    CHECK(body_has(response, "\"homebrew\":1"));
+    lantern_server_response_free(response);
+    REQUIRE_STATUS(ask(&r, BASE "/v1/apps", NULL, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 404);
+    lantern_server_response_free(response);
+    REQUIRE_STATUS(ask(&r, BASE "/v1/homebrew", NULL, &response), LANTERN_OK);
+    CHECK(lantern_server_response_status(response) == 200);
+    lantern_server_response_free(response);
+    rig_close(&r);
 }
 
 /* L-8.1-4, L-8.2-5 */
@@ -405,6 +431,7 @@ static void a_bad_entry_or_a_failing_callback_is_told(void)
 }
 
 const test_case homebrew_server_tests[] = {
+    { "homebrew: a server with no library", a_server_with_no_library },
     { "homebrew: listed, read, filtered and signed", homebrew_is_listed_and_read },
     { "homebrew: a library without it offers none", a_library_without_homebrew_offers_none },
     { "homebrew: a bad entry or a failing callback is told", a_bad_entry_or_a_failing_callback_is_told },

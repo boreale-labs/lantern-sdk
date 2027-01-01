@@ -22,6 +22,14 @@ type FamilySource interface {
 	Families() []string
 }
 
+// LibrarySource says whether there is a library of games (SPEC.md § 6); without it, there is one. A server with
+// no library keeps saves or serves homebrew and holds no game: when HasLibrary is false, the handshake gives
+// `library`, `changes` and `sections` at 0 and their routes answer 404. The files of its homebrew are still served,
+// with their line, grants and permits: give no app's file from Library.File then.
+type LibrarySource interface {
+	HasLibrary() bool
+}
+
 // TitleSource is the family `titles` (SPEC.md § 7): what the library knows about its games.
 type TitleSource interface {
 	// Titles are every title, each with its texts in the best of languages it has (Accept-Language,
@@ -96,6 +104,16 @@ type Journal interface {
 	// TitleChanges are the titles added or changed since after and still there, and those removed.
 	TitleChanges(ctx context.Context, after int64, platform string, languages []string) (titles []lantern.Title, removed []lantern.RemovedTitle, err error)
 }
+
+// hasLibrary reports whether there is a library of games.
+func (s *Server) hasLibrary() bool {
+	l, ok := s.lib.(LibrarySource)
+	return !ok || l.HasLibrary()
+}
+
+// servesFiles reports whether a family that names files is offered: the library, or homebrew, whose packages a
+// server with no library serves too (L-6-4).
+func (s *Server) servesFiles() bool { return s.hasLibrary() || s.homebrewSource() != nil }
 
 // listed reports whether the library offers the family: it implements the interface and, when it names its
 // families, lists it.

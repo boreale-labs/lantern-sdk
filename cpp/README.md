@@ -63,6 +63,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `groups` | ✓ | ✓ |
 <!-- families:end -->
 
+A server may have no library of games (SPEC.md § 6), and keep saves or serve homebrew: return `false` from `Library::has_library()` (`MemoryLibrary::without_library()`). `library`, `changes` and `sections` are then at 0, and the files of its homebrew are still served.
+
 ## What it does
 
 - **Pairing** (SPEC.md § 5.2): the device flow, with `verify_complete` for

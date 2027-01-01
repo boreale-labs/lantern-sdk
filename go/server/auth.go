@@ -134,15 +134,17 @@ func (s *Server) Pairing() *PairingDesk { return s.desk }
 func (s *Server) offered(family string) bool {
 	switch family {
 	case "library":
-		return true
+		return s.hasLibrary()
+	case "files": // not a family of `features`: the route of the files
+		return s.servesFiles()
 	case "pairing", "signatures":
 		return s.accounts != nil
 	case "titles":
 		return s.titleSource() != nil
 	case "changes":
-		return s.journal() != nil
+		return s.hasLibrary() && s.journal() != nil
 	case "sections":
-		return s.sectionSource() != nil || s.ranks()
+		return s.hasLibrary() && (s.sectionSource() != nil || s.ranks())
 	case "homebrew":
 		return s.homebrewSource() != nil
 	case "cheats":
@@ -178,11 +180,11 @@ func (s *Server) offered(family string) bool {
 	case "events":
 		return s.events != nil
 	case "peers":
-		return s.grantKey != nil
+		return s.grantKey != nil && s.servesFiles()
 	case "queue":
-		return s.Queue() != nil
+		return s.Queue() != nil && s.servesFiles()
 	case "offline":
-		return !s.OfflineSettings().Off
+		return !s.OfflineSettings().Off && s.servesFiles()
 	case "groups": // its documents are sealed from the save key (L-28-2)
 		return s.groups != nil && s.GroupsOn() && s.offered("encrypted_saves")
 	case "sync", "sync.write":
@@ -404,7 +406,7 @@ func (s *Server) mayUse(c *caller, family string) bool {
 
 // scopeOf is the scope each family of routes asks for.
 var scopeOf = map[string]string{
-	"library": "library", "titles": "library", "changes": "library", "sections": "library", "homebrew": "library",
+	"library": "library", "files": "library", "titles": "library", "changes": "library", "sections": "library", "homebrew": "library",
 	"cheats": "cheats", "cheats.write": "cheats.write", "saves": "saves", "encrypted_saves": "saves", "requests": "requests",
 	"admin": "admin", "admin.requests": "admin", "peers": "library", "deltas": "library", "sync": "sync.read",
 	"sync.write": "sync.write", "events": "", "account": "", "account.read": "account", "messages": "messages",

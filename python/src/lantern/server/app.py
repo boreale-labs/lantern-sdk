@@ -23,6 +23,8 @@ events (a stream and long polling, § 18), grants for peers (with a grant
 key, § 19.3), sync (with a sync store, § 20) and chunk indexes (with a library
 that cuts files, § 22); answers a browser's page of the origins it allows
 (§ 2.5); and refuses the others with 404 (their features are 0).
+A library whose `families` lack `library` makes a server with no library (§ 6):
+it still serves the files of its homebrew, with their line, grants and permits.
 
 Who calls is decided one of two ways:
 

@@ -51,13 +51,20 @@ public sealed partial class LanternServer
     };
 
     /// <summary>
+    /// Whether a family that names files is offered: the library, or homebrew, whose packages a server with no library
+    /// serves too (L-6-4).
+    /// </summary>
+    private bool ServesFiles => _library.HasLibrary || _library.Offers("homebrew");
+
+    /// <summary>
     /// Whether the server has the family: the library's, or what the server itself decides (<c>changes</c> needs a
     /// journal, writing cheat sets needs accounts to hold the scope).
     /// </summary>
     private bool Offered(string family) => family switch
     {
-        "library" => true,
-        "changes" => _library.Journal is not null,
+        "library" => _library.HasLibrary,
+        "files" => ServesFiles, // not a family of `features`: the route of the files
+        "changes" => _library.HasLibrary && _library.Journal is not null,
         "cheats.write" => _gate is not null && _library.Offers("cheats") && _library.WritesCheats,
         "saves" => _gate is not null && _saves is not null,
         "encrypted_saves" => _gate is not null && _saves is { Encrypted: true },
@@ -68,12 +75,12 @@ public sealed partial class LanternServer
         "app_backups" => _gate is not null && _appBackups is not null && AppBackupsMode != AppBackupsMode.Off, // L-9.5-1
         "telemetry" => _telemetry is not null, // and OfferedAsync
         "groups" => _gate is not null && _groups is not null && GroupsOn && Offered("encrypted_saves"), // L-28-2
-        "sections" => _library.Offers(family) || Ranks,
+        "sections" => _library.HasLibrary && (_library.Offers(family) || Ranks),
         "events" => _hub is not null,
-        "queue" => Queue is not null,
-        "offline" => !OfflineSettings.Off,
+        "queue" => Queue is not null && ServesFiles,
+        "offline" => !OfflineSettings.Off && ServesFiles,
         "sync" => _gate is not null && _sync is not null,
-        "peers" => _grantKey is not null,
+        "peers" => _grantKey is not null && ServesFiles,
         "admin" => _gate?.Auth.Admin is not null,
         "admin.requests" => _gate?.Auth.Admin is not null && _requests is not null,
         _ => _library.Offers(family),
@@ -215,7 +222,7 @@ public sealed partial class LanternServer
                     break;
                 case "changes":
                     // Long polling is `changes` with `wait`: it needs events, not a journal
-                    Add(_library.Journal is not null ? "changes" : "events", Read, (r, c, _, t) => ChangesAsync(r, c, t));
+                    Add(_library.HasLibrary && _library.Journal is not null ? "changes" : "events", Read, (r, c, _, t) => ChangesAsync(r, c, t));
                     break;
                 case "titles":
                     Add("titles", Read, (r, c, _, t) => TitlesListAsync(r, c, t));
@@ -285,7 +292,7 @@ public sealed partial class LanternServer
                     Add("queue", ["PUT"], (r, c, _, t) => QueuePassAsync(r, c, t));
                     break;
                 case "files":
-                    Add("library", Read, (r, c, _, t) => FileAsync(r, c, second, t));
+                    Add("files", Read, (r, c, _, t) => FileAsync(r, c, second, t));
                     break;
                 case "media":
                     Add("titles", Read, (r, _, _, t) => MediaRouteAsync(r, second, t));
@@ -486,7 +493,7 @@ public sealed partial class LanternServer
             return _hub is null ? throw NotOffered : await LongPollAsync(request, caller, q, wait, ct).ConfigureAwait(false);
         }
 
-        if (_library.Journal is null)
+        if (!_library.HasLibrary || _library.Journal is null)
         {
             throw NotOffered;
         }

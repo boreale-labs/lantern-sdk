@@ -36,6 +36,7 @@ from lantern.server.library import Account
 #: The scope each family needs (SPEC.md § 4.2); pairing needs none.
 SCOPE_OF = {
     "library": "library",
+    "files": "library",  # not a family of `features`: see LanternApp.serves_files()
     "titles": "library",
     "changes": "library",
     "homebrew": "library",
@@ -237,7 +238,7 @@ class Route:
 ROUTES = (
     Route(("apps",), ("GET", "HEAD"), "library", "apps"),
     Route(("apps", "missing"), ("POST",), "library", "missing"),
-    Route(("files", "{}"), ("GET", "HEAD"), "library", "file"),
+    Route(("files", "{}"), ("GET", "HEAD"), "files", "file"),
     Route(("changes",), ("GET", "HEAD"), "changes", "changes"),  # with wait, a long poll: family events
     Route(("events",), ("GET",), "events", "events"),
     Route(("queue",), ("GET", "HEAD", "DELETE"), "queue", "queue"),

@@ -289,7 +289,7 @@ Answer changes_route(const ServerState& state, const ServerRequest& request, con
     if (state.events && request.param("wait"))
         return long_poll_route(state, request, caller);
     Journal* journal = state.library->journal();
-    if (journal == nullptr)
+    if (journal == nullptr || !state.library->has_library())
         return std::unexpected(not_found(state, "This server does not offer it."));
     const auto cap = CapFilter::of(state, caller);
     if (!cap)

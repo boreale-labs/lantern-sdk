@@ -26,6 +26,12 @@ import (
 // MemoryOption tunes a MemoryLibrary.
 type MemoryOption func(*MemoryLibrary)
 
+// WithoutLibrary makes a library of no game (SPEC.md § 6, LibrarySource): add no app to it.
+func WithoutLibrary() MemoryOption { return func(m *MemoryLibrary) { m.noLibrary = true } }
+
+// HasLibrary implements LibrarySource.
+func (m *MemoryLibrary) HasLibrary() bool { return !m.noLibrary }
+
 // WithJournal keeps a journal of the library's changes in memory, of the last keep ones (default 10000 when keep is 0),
 // which gives the family `changes` (SPEC.md § 6.4) and /v1/titles/changes (§ 7.3).
 func WithJournal(keep int) MemoryOption { return WithChangeLog(NewMemoryJournal(keep)) }

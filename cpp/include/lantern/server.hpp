@@ -512,6 +512,12 @@ class Library
         return std::optional<LibraryFile> {};
     }
 
+    // Whether there is a library of games (§ 6): false for a server with no library, which keeps saves or
+    // serves homebrew and holds no game. The handshake then gives `library`, `changes` and `sections` at 0
+    // and their routes answer 404. The files of its homebrew are still served, with their line, grants and
+    // permits: give no app from apps() nor an app's file from file() then.
+    [[nodiscard]] virtual bool has_library() { return true; }
+
     // Sections (§ 6.5), the family `sections`: offered when this is true.
     [[nodiscard]] virtual bool offers_sections() { return false; }
     // Every shelf the library curates, its title in the best of `languages`.
@@ -680,6 +686,10 @@ class MemoryLibrary final : public Library, public Journal
     // False when there is none of that id.
     bool remove_section(std::string_view id);
 
+    // A library of no game (see Library::has_library()): add no app to it.
+    void without_library() noexcept { has_library_ = false; }
+    [[nodiscard]] bool has_library() override { return has_library_; }
+
     // The family `homebrew`, with no entry yet (add_homebrew() offers it too).
     void offer_homebrew() noexcept { homebrew_offered_ = true; }
     // Serves the entry; one of that platform and id is replaced. `contents`
@@ -826,6 +836,7 @@ class MemoryLibrary final : public Library, public Journal
     Vector<Stored> indexes_;
     bool deltas_offered_ = false;
     ChunkingOptions deltas_;
+    bool has_library_      = true;
     bool titles_offered_   = false;
     bool sections_offered_ = false;
     bool homebrew_offered_ = false;

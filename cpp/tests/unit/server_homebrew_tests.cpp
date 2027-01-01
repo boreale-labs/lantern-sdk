@@ -575,6 +575,28 @@ TEST_CASE("homebrew: the library refuses what § 8 and the profile do not allow"
         library.file("f_" + std::string(to_hex(first.package.sha256).data(), 24), {}).value().has_value());
 }
 
+TEST_CASE("no library (L-6-1, L-6-2, L-6-4): its routes are not found, the files of homebrew are served")
+{
+    Fixture f;
+    f.library.without_library();
+    const auto hello = read_handshake(f.get("/", reader_token).body);
+    REQUIRE(hello);
+    REQUIRE(*hello);
+    CHECK((*hello)->features.library == 0);
+    CHECK((*hello)->features.changes == 0);
+    CHECK((*hello)->features.sections == 0);
+    CHECK((*hello)->features.homebrew == 1);
+    refused(f.get("/apps", reader_token, "switch"), 404, "not_found");
+    refused(f.get("/changes", reader_token, "switch"), 404, "not_found");
+    refused(f.get("/sections", reader_token, "switch"), 404, "not_found");
+
+    const auto listed = page_of(f.get("/homebrew", reader_token, "switch"));
+    REQUIRE(!listed.items.empty());
+    const std::string file(listed.items.front().package.file);
+    REQUIRE(file.starts_with(base));
+    CHECK(f.get(file.substr(base.size()), reader_token).status == 200);
+}
+
 TEST_CASE("homebrew: a library that offers none has no route, and the handshake says so")
 {
     const Fixture f(true, false);
