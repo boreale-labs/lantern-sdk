@@ -601,6 +601,7 @@ struct lantern_library final : lantern::Library, lantern::Journal, CallbackHolde
     }
 
     [[nodiscard]] bool offers_homebrew() override { return callbacks().homebrew != nullptr; }
+    [[nodiscard]] bool has_library() override { return !callbacks().no_library; }
 
     [[nodiscard]] lantern::Result<lantern::Vector<lantern::Homebrew>> homebrew(
         std::string_view languages, const lantern::Allocator& allocator) override

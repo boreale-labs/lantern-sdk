@@ -68,6 +68,9 @@ func (s *Server) platforms(r *http.Request, apps []lantern.App) ([]string, error
 
 // apps are the library's apps, their `file` completed with the base when it holds an id alone.
 func (s *Server) apps(r *http.Request) ([]lantern.App, error) {
+	if !s.hasLibrary() {
+		return nil, nil // a server with no library holds no game (SPEC.md § 6)
+	}
 	apps, err := s.lib.Apps(r.Context())
 	if err != nil {
 		return nil, err

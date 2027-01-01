@@ -170,6 +170,14 @@ public abstract class LanternLibrary
     public abstract Task<LibraryFile> FileAsync(string id, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Whether there is a library of games (SPEC.md § 6): false for a server with no library, which keeps saves or serves
+    /// homebrew and holds no game. The handshake then gives <c>library</c>, <c>changes</c> and <c>sections</c> at 0 and
+    /// their routes answer 404. The files of its homebrew are still served, with their line, grants and permits: give no
+    /// app's file from <see cref="FileAsync"/> then.
+    /// </summary>
+    public virtual bool HasLibrary => true;
+
+    /// <summary>
     /// Whether the library has the family <c>titles</c>, <c>homebrew</c>, <c>cheats</c> or <c>sections</c> to serve
     /// (SPEC.md § 4.2): the handshake offers a family that it has, and the routes of one it has not are 404.
     /// <c>changes</c> is offered when <see cref="Journal"/> gives one.
@@ -333,6 +341,12 @@ public sealed partial class MemoryLibrary : LanternLibrary, IJournal
 
     /// <summary>The path every route lives under.</summary>
     public string Base { get; }
+
+    /// <summary>True for a library of no game (see <see cref="LanternLibrary.HasLibrary"/>): add no app to it.</summary>
+    public bool WithoutLibrary { get; init; }
+
+    /// <inheritdoc />
+    public override bool HasLibrary => !WithoutLibrary;
 
     /// <summary>
     /// Adds <paramref name="app"/> with its <paramref name="file"/>: the size, the digest and the path of the file are

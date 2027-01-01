@@ -90,13 +90,21 @@ fn no_content(request: &Request) -> Reply {
 }
 
 impl Server {
+    /// Whether a family that names files is offered: the library, or homebrew,
+    /// whose packages a server with no library serves too (L-6-4).
+    fn serves_files(&self) -> bool {
+        self.lib.has_library() || self.lib.offers("homebrew")
+    }
+
     /// Whether the server has the family: the library's, or what the server
     /// itself decides (`changes` needs a journal, writing cheat sets needs
     /// accounts to hold the scope).
     pub(super) fn offers(&self, family: &str) -> bool {
         match family {
-            "library" => true,
-            "changes" => self.lib.journal().is_some(),
+            "library" => self.lib.has_library(),
+            // Not a family of `features`: the route of the files.
+            "files" => self.serves_files(),
+            "changes" => self.lib.has_library() && self.lib.journal().is_some(),
             "cheats.write" => {
                 self.gate.is_some() && self.lib.offers("cheats") && self.lib.writes_cheats()
             }
@@ -120,13 +128,13 @@ impl Server {
             "messages.image" => self.offers("messages") && self.parts_now().image > 0,
             "admin.messages.image" => self.offers("admin.messages") && self.parts_now().image > 0,
             "telemetry" => self.offers_telemetry(),
-            "sections" => self.curates() || self.ranks(),
+            "sections" => self.lib.has_library() && (self.curates() || self.ranks()),
             "events" => self.events.is_some(),
-            "queue" => self.queue().is_some(),
-            "offline" => !self.offline_settings().off,
+            "queue" => self.queue().is_some() && self.serves_files(),
+            "offline" => !self.offline_settings().off && self.serves_files(),
             // Its documents are sealed from the save key (L-28-2).
             "groups" => self.gate.is_some() && self.groups_on() && self.offers("encrypted_saves"),
-            "peers" => self.peers.is_some(),
+            "peers" => self.peers.is_some() && self.serves_files(),
             "sync" | "sync.write" => self.gate.is_some() && self.sync.is_some(),
             other => self.lib.offers(other),
         }

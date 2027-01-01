@@ -392,9 +392,17 @@ Answer route(const ServerState& state, const ServerRequest& request)
     bool offered = true;
     switch (chosen.kind)
     {
+        case Route::Kind::apps:
+        case Route::Kind::missing:
+            offered = state.library->has_library();
+            break;
+        case Route::Kind::file:
+            offered = detail::serves_files(state);
+            break;
         case Route::Kind::changes:
             // With `wait`, a long poll of the events, which a library with no journal gives too (§ 18.3)
-            offered = state.library->journal() != nullptr || (state.events && request.param("wait"));
+            offered = (state.library->has_library() && state.library->journal() != nullptr)
+                || (state.events && request.param("wait"));
             break;
         case Route::Kind::events:
             offered = state.events;
@@ -406,7 +414,8 @@ Answer route(const ServerState& state, const ServerRequest& request)
             offered = state.library->offers_titles();
             break;
         case Route::Kind::sections:
-            offered = state.library->offers_sections() || detail::ranks_games(state);
+            offered = state.library->has_library()
+                && (state.library->offers_sections() || detail::ranks_games(state));
             break;
         case Route::Kind::homebrew_list:
         case Route::Kind::homebrew_updates:
@@ -437,20 +446,20 @@ Answer route(const ServerState& state, const ServerRequest& request)
             offered = state.sync != nullptr;
             break;
         case Route::Kind::grant:
-            offered = state.peers;
+            offered = state.peers && detail::serves_files(state);
             break;
         case Route::Kind::chunks:
             offered = state.deltas;
             break;
         case Route::Kind::queue:
         case Route::Kind::queue_pass:
-            offered = state.line.load() != nullptr;
+            offered = state.line.load() != nullptr && detail::serves_files(state);
             break;
         case Route::Kind::offline:
         case Route::Kind::offline_files:
         case Route::Kind::offline_withdrawn:
         case Route::Kind::offline_card:
-            offered = !detail::offline_now(state).off;
+            offered = !detail::offline_now(state).off && detail::serves_files(state);
             break;
         case Route::Kind::icon:
             offered = state.about && state.about->icon;

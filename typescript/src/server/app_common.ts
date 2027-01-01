@@ -34,6 +34,7 @@ import type { TelemetrySettings, TelemetryStore } from "./telemetry.ts";
 
 export const SCOPE_OF: Readonly<Record<string, string>> = {
   library: "library",
+  files: "library", // not a family of `features`: see servesFiles()
   titles: "library",
   changes: "library",
   sections: "library",
@@ -155,7 +156,7 @@ export interface Route {
 export const ROUTES: Route[] = [
   { pattern: ["apps"], methods: ["GET", "HEAD"], family: "library", handler: "hApps" },
   { pattern: ["apps", "missing"], methods: ["POST"], family: "library", handler: "hMissing" },
-  { pattern: ["files", "{}"], methods: ["GET", "HEAD"], family: "library", handler: "hFile" },
+  { pattern: ["files", "{}"], methods: ["GET", "HEAD"], family: "files", handler: "hFile" },
   { pattern: ["changes"], methods: ["GET", "HEAD"], family: "changes|events", handler: "hChanges" },
   { pattern: ["events"], methods: ["GET"], family: "events", handler: "hEvents" },
   { pattern: ["queue"], methods: ["GET", "HEAD", "DELETE"], family: "queue", handler: "hQueue" },

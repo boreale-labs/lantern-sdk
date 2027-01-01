@@ -1270,10 +1270,19 @@ export abstract class AppBase {
     }
   }
 
+  /**
+   * Whether a family that names files is offered: the library, or homebrew, whose packages are served by a server with
+   * no library too (L-6-4), with their line, their grants and their permits.
+   */
+  private servesFiles(): boolean {
+    return this.library.families.has("library") || this.library.families.has("homebrew");
+  }
+
   offered(family: string): boolean {
     if (family === "changes|events") return this.offered("changes") || this.offered("events");
     if (family === "events") return this.hub !== undefined;
-    if (family === "peers") return this.grantKey !== undefined && this.library.families.has("library");
+    if (family === "files") return this.servesFiles();
+    if (family === "peers") return this.grantKey !== undefined && this.servesFiles();
     if (family === "offline") return this.permits?.settings.on === true && this.offered("peers");
     if (family === "sync") return this.syncStore !== undefined;
     // Its documents are sealed from the save key (L-28-2).
@@ -1291,7 +1300,7 @@ export abstract class AppBase {
     // Until the server's owner turns it on, nothing (L-9.5-1).
     if (family === "app_backups") return this.appBackupStore !== undefined && this.appBackupsMode !== "off";
     if (family === "telemetry") return this.telemetry?.offered === true; // off, 0 once nothing is kept (L-5.10-5)
-    if (family === "queue") return this.queue !== undefined && this.library.families.has("library");
+    if (family === "queue") return this.queue !== undefined && this.servesFiles();
     if (family === "icon") return this.about?.iconFile !== undefined;
     if (family === "changes") return this.library.families.has("library") && this.library.journal() !== undefined;
     return this.library.families.has(family);
@@ -1528,9 +1537,10 @@ export abstract class AppBase {
 
   // The rankings (SPEC.md § 5.10, § 6.5).
 
-  /** Whether the library has shelves of its own. */
+  /** Whether the library has shelves of its own: never on a server with no library (L-6-1). */
   protected curates(): boolean {
-    return this.library.families.has("sections") && this.library.sections !== undefined;
+    const families = this.library.families;
+    return families.has("library") && families.has("sections") && this.library.sections !== undefined;
   }
 
   /** Whether this server ranks its games: the use `rankings` of its telemetry. */

@@ -1091,6 +1091,12 @@ template <class Sink> Pumped pump(const ServerState& state, const ServerRequest&
 // Whether the server ranks its games, and the week's rankings of those of `names`, as the settings show
 // them; nothing when it does not.
 [[nodiscard]] bool ranks_games(const ServerState& state);
+// Whether a family that names files is offered: the library, or homebrew, whose packages a server with no
+// library serves too (L-6-4).
+[[nodiscard]] inline bool serves_files(const ServerState& state)
+{
+    return state.library->has_library() || state.library->offers_homebrew();
+}
 [[nodiscard]] Read<GameRankings> week_rankings(
     const ServerState& state, const std::pmr::map<RankedGame, String>& names);
 // What a caller with an account gets of them among the sections: those of enough apps it may see (L-6.5-3).

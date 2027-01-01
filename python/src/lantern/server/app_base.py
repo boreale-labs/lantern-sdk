@@ -859,6 +859,11 @@ class AppBase:
                 None,
             )
 
+    def serves_files(self) -> bool:
+        """Whether a family that names files is offered: the library, or homebrew, whose packages are served by a
+        server with no library too (L-6-4), with their line, their grants and their permits."""
+        return bool({"library", "homebrew"} & self.library.families)
+
     def offered(self, family: str) -> bool:
         if family in ("pairing", "signatures"):
             return self.accounts is not None
@@ -877,11 +882,13 @@ class AppBase:
         if family == "groups":  # its documents are sealed from the save key (L-28-2)
             return self.groups is not None and self.groups_on and self.offered("encrypted_saves")
         if family == "queue":
-            return self.queue is not None and "library" in self.library.families
+            return self.queue is not None and self.serves_files()
         if family == "companions":
             return self.companions is not None
         if family == "offline":
             return self.permits is not None and self.offline_settings.on and self.offered("peers")
+        if family == "files":
+            return self.serves_files()
         if family == "icon":
             return self.about is not None and self.about.icon is not None
         if family == "changes":
@@ -889,7 +896,7 @@ class AppBase:
         if family == "events":
             return self.hub is not None
         if family == "peers":
-            return self.grant_seed is not None and "library" in self.library.families
+            return self.grant_seed is not None and self.serves_files()
         if family in ("sync", "sync.write"):
             return self.sync is not None
         if family == "saves":
@@ -1217,8 +1224,8 @@ class AppBase:
     # The rankings (SPEC.md § 5.10, § 6.5).
 
     def curates(self) -> bool:
-        """Whether the library has shelves of its own."""
-        return "sections" in self.library.families and isinstance(self.library, SectionSource)
+        """Whether the library has shelves of its own: never on a server with no library (L-6-1)."""
+        return {"library", "sections"} <= self.library.families and isinstance(self.library, SectionSource)
 
     def ranks(self) -> bool:
         """Whether this server ranks its games: the use `rankings` of its telemetry."""

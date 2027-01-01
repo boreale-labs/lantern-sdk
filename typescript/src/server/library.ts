@@ -121,7 +121,10 @@ export interface Journal {
 
 /** What a server serves. Every method is called per request: return what is there now (a database query…). */
 export interface Library {
-  /** The families offered, among library, titles, sections, homebrew and cheats. */
+  /**
+   * The families offered, among library, titles, sections, homebrew and cheats. Without `library`, the server has no
+   * library (SPEC.md § 6): `changes` and `sections` are at 0 too, and the files of homebrew are still served.
+   */
   readonly families: ReadonlySet<string>;
   apps(): Maybe<readonly App[]>;
   /** Every title, its texts in the best of `languages` it has. */
@@ -143,7 +146,10 @@ export interface Library {
   writeCheat?(init: CheatInit, replacing?: string): Maybe<CheatSet>;
   /** Removes a cheat set; false when there is none of that id. */
   deleteCheat?(cheatId: string): Maybe<boolean>;
-  /** The file of <base>/v1/files/{fileId}: an app's or a homebrew package's. */
+  /**
+   * The file of <base>/v1/files/{fileId}: an app's or a homebrew package's. With no library, give no app's file here:
+   * the route answers for homebrew.
+   */
   file(fileId: string): Maybe<FileRef | undefined>;
   /**
    * The chunk index of the file whose SHA-256 is `sha256`, its canonical bytes as the app's or package's `chunks`

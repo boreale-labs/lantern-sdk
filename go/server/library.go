@@ -46,6 +46,7 @@ type MemoryLibrary struct {
 	media      map[string]File
 	journal    *libraryJournal
 	families   map[string]bool
+	noLibrary  bool
 	listeners  []func(int64, []LibraryChange)
 	chunkSize  int64
 	chunkFixed bool              // by lantern-fixed-1, with WithFixedChunks

@@ -199,6 +199,16 @@ pub trait Library: Send + Sync {
     /// As [`Library::apps`].
     fn file(&self, id: &str) -> Result<File, LibraryError>;
 
+    /// Whether there is a library of games (SPEC.md § 6): false for a server
+    /// with no library, which keeps saves or serves homebrew and holds no
+    /// game. The handshake then gives `library`, `changes` and `sections` at 0
+    /// and their routes answer 404. The files of its homebrew are still
+    /// served, with their line, grants and permits: give no app's file from
+    /// [`Library::file`] then.
+    fn has_library(&self) -> bool {
+        true
+    }
+
     /// Whether the library has the family `titles`, `homebrew`, `cheats` or
     /// `sections` to serve (SPEC.md § 4.2): the handshake offers a family that
     /// it has, and the routes of one it has not are 404. `changes` is offered
@@ -347,6 +357,8 @@ pub struct MemoryLibrary {
     entropy: Arc<dyn Entropy>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     families: Vec<&'static str>,
+    /// Set by [`MemoryLibrary::without_library`].
+    no_library: bool,
     /// Whether the library writes chunk indexes (SPEC.md § 22.1), and at which chunker size:
     /// the size each file's length suits when `None`.
     deltas: bool,
@@ -456,6 +468,7 @@ impl MemoryLibrary {
                     .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
             }),
             families: MEMORY_FAMILIES.to_vec(),
+            no_library: false,
             deltas: false,
             chunk_size: None,
             chunker: Chunker::Cdc,
@@ -464,6 +477,14 @@ impl MemoryLibrary {
             entropy,
             state: RwLock::new(State::default()),
         }
+    }
+
+    /// A library of no game (SPEC.md § 6): see [`Library::has_library`]. Add
+    /// no app to it.
+    #[must_use]
+    pub fn without_library(mut self) -> Self {
+        self.no_library = true;
+        self
     }
 
     /// Offers only these families besides `library`: `titles`, `homebrew`,
@@ -1102,6 +1123,10 @@ impl Library for MemoryLibrary {
             .get(id)
             .cloned()
             .ok_or_else(|| Problem::not_found("No such file; read the app again.").into())
+    }
+
+    fn has_library(&self) -> bool {
+        !self.no_library
     }
 
     fn offers(&self, family: &str) -> bool {

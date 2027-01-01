@@ -53,6 +53,8 @@ The families of the specification (SPEC.md § 4.2) this library reads as a clien
 | `groups` | ✓ | ✓ |
 <!-- families:end -->
 
+A server may have no library of games (SPEC.md § 6), and keep saves or serve homebrew: override `LanternLibrary.hasLibrary` (`MemoryLibrary(base, hasLibrary: false)`). `library`, `changes` and `sections` are then at 0, and the files of its homebrew are still served.
+
 ## What is there
 
 - **The documents** as typed classes, generated from the specification's JSON

@@ -559,7 +559,7 @@ var routes = []route{
 	{"telemetry", []string{"telemetry", "{}", "{}", "{}"}, []string{"DELETE"}, (*Server).handleTelemetryChoice},
 	{"library", []string{"apps"}, []string{"GET", "HEAD"}, (*Server).handleApps},
 	{"library", []string{"apps", "missing"}, []string{"POST"}, (*Server).handleMissing},
-	{"library", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
+	{"files", []string{"files", "{}"}, []string{"GET", "HEAD"}, (*Server).handleFile},
 	{"queue", []string{"queue"}, []string{"GET", "HEAD", "DELETE"}, (*Server).handleQueue},
 	{"queue", []string{"queue", "pass"}, []string{"PUT"}, (*Server).handleQueuePass},
 	{"groups", []string{"groups", "{}"}, []string{"POST"}, (*Server).handleGroupExchange},

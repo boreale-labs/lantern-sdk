@@ -123,17 +123,23 @@ final class _Hider {
 }
 
 extension _Families on LanternServer {
+  /// Whether a family that names files is offered: the library, or homebrew,
+  /// whose packages a server with no library serves too (L-6-4).
+  bool get _servesFiles => _lib.hasLibrary || _lib.offers('homebrew');
+
   /// Whether the server has the family: the library's, or what the server
   /// itself decides (`changes` needs a journal, writing cheat sets needs
   /// accounts to hold the scope).
   bool _offers(String family) => switch (family) {
-    'library' => true,
-    'changes' => _lib.journal != null,
+    'library' => _lib.hasLibrary,
+    // Not a family of `features`: the route of the files
+    'files' => _servesFiles,
+    'changes' => _lib.hasLibrary && _lib.journal != null,
     'events' => _hub != null,
     'sync' => _gate != null && _sync != null,
-    'peers' => _grantKey != null,
-    'queue' => queue != null,
-    'offline' => !offlineSettings.off,
+    'peers' => _grantKey != null && _servesFiles,
+    'queue' => queue != null && _servesFiles,
+    'offline' => !offlineSettings.off && _servesFiles,
     // Its documents are sealed from the save key (L-28-2)
     'groups' =>
       _gate != null &&
@@ -157,7 +163,7 @@ extension _Families on LanternServer {
     'admin.messages' => _gate?.auth.admin != null && _messages != null,
     'admin.messages.image' =>
       _gate?.auth.admin != null && _messages != null && _parts.image > 0,
-    'sections' => _curates || _ranks,
+    'sections' => _lib.hasLibrary && (_curates || _ranks),
     final other => _lib.offers(other),
   };
 
@@ -236,7 +242,7 @@ extension _Families on LanternServer {
         // Long polling is `changes` with `wait`: it needs events, not a journal
         'changes' => [
           route(
-            _lib.journal != null ? 'changes' : 'events',
+            _lib.hasLibrary && _lib.journal != null ? 'changes' : 'events',
             _read,
             (r, c, s) => _changes(r, c),
           ),
@@ -421,7 +427,7 @@ extension _Families on LanternServer {
       }
       return _longPoll(request, caller, q, wait);
     }
-    if (_lib.journal == null) {
+    if (!_lib.hasLibrary || _lib.journal == null) {
       throw _notOffered;
     }
     final platform = _platformOf(request, q, false);

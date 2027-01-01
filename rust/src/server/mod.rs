@@ -1075,7 +1075,7 @@ impl Server {
                 s.handle_missing(r, c)
             })],
             ["files", id] if !id.is_empty() => {
-                vec![route("library", &["GET", "HEAD"][..], |s, r, c, a| {
+                vec![route("files", &["GET", "HEAD"][..], |s, r, c, a| {
                     s.handle_file(r, c, arg(a, 1))
                 })]
             }
@@ -1174,6 +1174,9 @@ impl Server {
 
     /// The library's apps, their `file` completed with the base when it holds an id alone.
     fn apps(&self, request: &Request) -> std::result::Result<Vec<App>, Problem> {
+        if !self.lib.has_library() {
+            return Ok(Vec::new()); // a server with no library holds no game (SPEC.md § 6)
+        }
         let apps = self.lib.apps().map_err(|e| self.fail(request, e))?;
         Ok(apps
             .into_iter()
