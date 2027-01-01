@@ -156,7 +156,7 @@ public sealed partial class ServerConformanceTests
         string? kept = null; // the file a console keeps: nothing else goes through a restart
         async Task<ConsolePeer> StartAsync(Func<CancellationToken, Task<WithdrawnAnswer>> ask)
         {
-            var console = await ConsolePeer.OfAsync(library, grants);
+            var console = await ConsolePeer.OfAsync(library, grants, rate: 10);
             console.Holder = new Holder(new HolderOptions
             {
                 Uid = DemoLibrary.Uid,
