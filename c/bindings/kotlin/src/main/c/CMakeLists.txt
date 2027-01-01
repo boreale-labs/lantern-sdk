@@ -21,7 +21,12 @@ set_target_properties(lantern_jni PROPERTIES
     LINKER_LANGUAGE CXX)
 # The NDK's sysroot has jni.h; a desktop takes its JDK's
 if (NOT ANDROID)
-    find_package(JNI REQUIRED)
+    # Not find_package(... REQUIRED): CMake warns when a job also asks for it with
+    # CMAKE_REQUIRE_FIND_PACKAGE_JNI, which c/tests needs so as not to skip this
+    find_package(JNI)
+    if (NOT JNI_FOUND)
+        message(FATAL_ERROR "liblantern_jni needs a JDK (JAVA_HOME)")
+    endif ()
     target_include_directories(lantern_jni SYSTEM PRIVATE ${JNI_INCLUDE_DIRS})
 endif ()
 target_link_libraries(lantern_jni PRIVATE Lantern::c_static)
