@@ -22,7 +22,7 @@
       "run": ["node read.mjs"]
     },
     "go": {
-      "files": { "main.go": "read.go" },
+      "files": { "main.go": "go-read/main.go" },
       "get": ["go mod init hello", "go get github.com/boreale-labs/lantern-sdk/go"],
       "run": ["go mod tidy", "go run ."]
     },
@@ -54,7 +54,7 @@
       "run": ["node serve.mjs"]
     },
     "go": {
-      "files": { "main.go": "serve.go" },
+      "files": { "main.go": "go-serve/main.go" },
       "get": ["go mod init shelf", "go get github.com/boreale-labs/lantern-sdk/go"],
       "run": ["go mod tidy", "go run ."]
     },

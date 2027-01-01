@@ -39,3 +39,4 @@ jobs:
           shellcheck .github/scripts/*.sh
           python3 -m py_compile .github/scripts/*.py
           .github/scripts/test_release_commit.sh
+          python3 .github/scripts/test_ci.py

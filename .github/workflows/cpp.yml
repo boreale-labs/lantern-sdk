@@ -133,11 +133,11 @@ jobs:
         working-directory: cpp
         run: |
           gcc --version | head -n 1
-          cmake --preset "$PRESET" -DLANTERN_WERROR=ON
+          cmake --preset "$PRESET" -DLANTERN_WERROR=ON -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1
           cmake --build --preset "$PRESET"
-          ccache --show-stats
         env:
           PRESET: ${{ matrix.preset }}
+      - uses: ./.github/actions/ccache
       # The hybrid post-quantum exchange, against libcurl over this image's OpenSSL
       # (tls_curl.cpp reads LANTERN_PQ_TLS_URL)
       - name: A server that takes only the hybrid post-quantum TLS exchange (X25519MLKEM768)
@@ -210,17 +210,17 @@ jobs:
         run: |
           if [ "$CC_NAME" = gcc ]; then export CC="gcc-$GCC" CXX="g++-$GCC"; else export CC="clang-$CLANG" CXX="clang++-$CLANG"; fi
           # shellcheck disable=SC2086 # a list of options
-          cmake --preset "$PRESET" -DLANTERN_WERROR=ON $CMAKE_OPTIONS \
+          cmake --preset "$PRESET" -DLANTERN_WERROR=ON $CMAKE_OPTIONS -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
             ${MATRIX_CFLAGS:+-DCMAKE_C_FLAGS="$MATRIX_CFLAGS"} \
             ${MATRIX_CXXFLAGS:+-DCMAKE_CXX_FLAGS="$MATRIX_CXXFLAGS" -DCMAKE_EXE_LINKER_FLAGS="$MATRIX_CXXFLAGS"}
           cmake --build --preset "$PRESET"
-          ccache --show-stats
         env:
           PRESET: ${{ matrix.preset || 'dev' }}
           CC_NAME: ${{ matrix.cc }}
           CMAKE_OPTIONS: ${{ matrix.cmake }}
           MATRIX_CFLAGS: ${{ matrix.cflags }}
           MATRIX_CXXFLAGS: ${{ matrix.cxxflags }}
+      - uses: ./.github/actions/ccache
       # As the gcc job's tests
       - name: Test
         working-directory: cpp
@@ -282,11 +282,11 @@ jobs:
         working-directory: cpp
         run: |
           export CC="clang-$CLANG" CXX="clang++-$CLANG"
-          cmake --preset "$PRESET" -DLANTERN_WERROR=ON
+          cmake --preset "$PRESET" -DLANTERN_WERROR=ON -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1
           cmake --build --preset "$PRESET"
-          ccache --show-stats
         env:
           PRESET: ${{ matrix.preset }}
+      - uses: ./.github/actions/ccache
       - name: Test
         working-directory: cpp
         run: ctest --preset "$PRESET" --parallel "$(nproc)"
@@ -294,13 +294,15 @@ jobs:
           PRESET: ${{ matrix.preset }}
 
   tidy:
-    name: clang-tidy (${{ matrix.stdlib }})
+    name: clang-tidy (${{ matrix.stdlib }}, ${{ matrix.part }}/2)
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         stdlib: ${{ fromJSON(inputs.full && '["libc++","libstdc++"]' || '["libc++"]') }}
+        # clang-tidy is the longest thing here: every other file in each half
+        part: [1, 2]
     env:
       # Ubuntu's LLVM 22, whose checks the code is clean of: clang-tidy 23
       # brings new ones (readability-trailing-comma, pointees in
@@ -331,10 +333,14 @@ jobs:
           else
             cmake -S cpp --preset dev -B build/tidy
           fi
+          # Largest first, dealt in turn: two halves of about the same size
+          mapfile -t files < <(git ls-files 'cpp/src/*.cpp' 'cpp/adapters/*.cpp' ':!:cpp/src/generated/**' \
+            | xargs wc -c | grep -v ' total$' | sort -rn | awk -v part="$PART" '(NR - 1) % 2 == part - 1 { print $2 "$" }')
           "run-clang-tidy-$TIDY" -clang-tidy-binary "clang-tidy-$TIDY" -config-file cpp/.clang-tidy -p build/tidy -quiet \
-            'cpp/src/[^g].*\.cpp$' 'cpp/adapters/.*\.cpp$'
+            "${files[@]}"
         env:
           STDLIB: ${{ matrix.stdlib }}
+          PART: ${{ matrix.part }}
 
   # The libFuzzer targets of cpp/tests/fuzz, a minute each, under ASan and
   # UBSan, as Aurore's fuzz job: seeded with the repository's corpus and the
@@ -369,9 +375,10 @@ jobs:
       - name: Build
         run: |
           export CC="clang-$CLANG" CXX="clang++-$CLANG"
-          cmake -S cpp --preset fuzz -B build/fuzz -DLANTERN_WERROR=ON
+          cmake -S cpp --preset fuzz -B build/fuzz -DLANTERN_WERROR=ON \
+            "-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG" "-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -g1 -DNDEBUG"
           cmake --build build/fuzz
-          ccache --show-stats
+      - uses: ./.github/actions/ccache
       # Each target's output in its own log, printed once it ends
       - name: Fuzz
         run: |
@@ -431,6 +438,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/prefix"
           cmake --build build/consumer
           build/consumer/lantern_consumer
+      - uses: ./.github/actions/ccache
 
   windows:
     name: windows (${{ matrix.compiler }})
@@ -448,6 +456,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: true
+      # MSVC's objects through ccache (not clang-cl's: the whole matrix alone)
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: ${{ matrix.compiler == 'msvc' && 'cpp-windows-msvc' || '' }}
       # Visual Studio's generator, the runner's newest (Visual Studio 2026
       # on windows-2025 since June 2026); unit tests only (the
       # loopback adapter is POSIX). No TLS adapter: a libcurl the image
@@ -457,12 +469,24 @@ jobs:
       - name: Build
         shell: bash
         run: |
+          globals="UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
+          options=()
+          # ccache masquerading as cl.exe, which MSBuild is then told to run, one
+          # file at a time; no debug information, which a CI test run does not read
+          if [ -n "${CCACHE_KEY:-}" ]; then
+            mkdir -p "$RUNNER_TEMP/ccache-cl"
+            cp "$(command -v ccache)" "$RUNNER_TEMP/ccache-cl/cl.exe"
+            globals="CLToolExe=cl.exe;CLToolPath=$(cygpath -w "$RUNNER_TEMP/ccache-cl");TrackFileAccess=false;$globals"
+            options=(-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=)
+          fi
           # shellcheck disable=SC2086 # empty, or -T ClangCL
           cmake -S cpp -B build $TOOLSET -DLANTERN_WERROR=ON -DLANTERN_BUILD_TESTS=ON -DLANTERN_BUILD_EXAMPLES=OFF \
-            -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF -DLANTERN_ZSTD=OFF -DLANTERN_BROTLI=OFF "-DCMAKE_VS_GLOBALS=UseMultiToolTask=true;EnforceProcessCountAcrossBuilds=true"
+            -DLANTERN_CURL=OFF -DLANTERN_MBEDTLS=OFF -DLANTERN_ZSTD=OFF -DLANTERN_BROTLI=OFF "-DCMAKE_VS_GLOBALS=$globals" "${options[@]}"
           cmake --build build --config Debug --parallel
         env:
           TOOLSET: ${{ matrix.compiler == 'clang-cl' && '-T ClangCL' || '' }}
+      - uses: ./.github/actions/ccache
+        if: matrix.compiler == 'msvc'
       - name: Test
         run: ctest --test-dir build -C Debug --output-on-failure -R unit
 
@@ -492,7 +516,7 @@ jobs:
         run: |
           cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLANTERN_WERROR=ON
           cmake --build build
-          ccache --show-stats
+      - uses: ./.github/actions/ccache
       - name: Test
         run: ctest --test-dir build --output-on-failure -R unit
 
@@ -514,11 +538,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: cpp-switch
       - name: Build
         run: |
           cmake -S cpp -B build -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
             -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON -DLANTERN_MBEDTLS=ON
           cmake --build build -j "$(nproc)"
+      - uses: ./.github/actions/ccache
 
   # The Switch 2 (compile only: it has never run on a console), with the
   # mbedTLS adapter. libounce, a libnx fork, and its CMake toolchain come
@@ -557,6 +585,9 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o "$RUNNER_TEMP/install.sh" \
             "https://raw.githubusercontent.com/ouncebrew/ounce-devkit/$OUNCE_DEVKIT_COMMIT/install.sh"
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: cpp-switch2
       # The script calls dkp-pacman itself: the action's run mode gives it the same retries and offline fallback.
       - name: libounce
         uses: boreale-labs/.github/.github/actions/dkp-pacman@dd583509a0bff20065575f0233003acc6e14f2a9
@@ -570,6 +601,7 @@ jobs:
           . "$DEVKITPRO/switch2vars.sh"
           aarch64-none-elf-cmake -S cpp -B build -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON -DLANTERN_MBEDTLS=ON
           cmake --build build -j "$(nproc)"
+      - uses: ./.github/actions/ccache
 
   ctr:
     name: 3ds (devkitARM)
@@ -582,11 +614,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: cpp-3ds
       - name: Build
         run: |
           cmake -S cpp -B build -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/3DS.cmake" \
             -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON -DLANTERN_MBEDTLS=ON
           cmake --build build -j "$(nproc)"
+      - uses: ./.github/actions/ccache
 
   psv:
     name: vita (VitaSDK)
@@ -597,15 +633,29 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/cmake
+        with:
+          ccache: cpp-vita
       # VitaSDK's image (GCC 15.2), the one Aurore's GXM job runs
       - name: Build
         run: |
           # shellcheck disable=SC2016 # expanded by the image's shell
           printf '%s\n' 'set -e' 'cd /src' \
+            'if ! command -v ccache > /dev/null; then' \
+            '  if command -v apt-get > /dev/null; then apt-get update -q && apt-get install -y -q --no-install-recommends ccache' \
+            '  elif command -v pacman > /dev/null; then pacman -Sy --noconfirm ccache' \
+            '  else apk add --quiet --no-cache ccache; fi' \
+            'fi' \
+            'export CCACHE_DIR=/src/.ccache CCACHE_BASEDIR=/src' \
             'cmake -S cpp -B build -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON' \
             'cmake --build build -j "$(nproc)"' > build_vita.sh
-          docker run --rm -v "$(pwd)":/src/ vitasdk/vitasdk@sha256:61c173463b3d10d71464b6fc591f1fe1018736bf2e321e6852db06612eb05b07 \
+          docker run --rm -v "$(pwd)":/src/ -e CCACHE_COMPRESS -e CCACHE_COMPRESSLEVEL -e CCACHE_MAXSIZE -e CCACHE_COMPILERCHECK \
+            -e CMAKE_C_COMPILER_LAUNCHER -e CMAKE_CXX_COMPILER_LAUNCHER \
+            vitasdk/vitasdk@sha256:61c173463b3d10d71464b6fc591f1fe1018736bf2e321e6852db06612eb05b07 \
             sh /src/build_vita.sh
+          # What the image's root wrote
+          sudo chown -R "$(id -u):$(id -g)" .ccache
+      - uses: ./.github/actions/ccache
 
   ps4:
     name: ps4 (OpenOrbis, LLVM 23)
@@ -671,6 +721,7 @@ jobs:
           cmake -S cpp -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON
           cmake --build build
+      - uses: ./.github/actions/ccache
 
   ios:
     name: ios (Xcode)
@@ -725,6 +776,8 @@ jobs:
           ~/emsdk/emsdk install "$EMSDK_VERSION"
           ~/emsdk/emsdk activate "$EMSDK_VERSION"
       - uses: ./.github/actions/cmake
+        with:
+          ccache: cpp-web
       - name: Build
         run: |
           # shellcheck disable=SC1090 # emsdk's, installed above
@@ -732,3 +785,4 @@ jobs:
           export EM_CACHE="$HOME/.emscripten_cache"
           emcmake cmake -S cpp -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLANTERN_WERROR=ON
           cmake --build build
+      - uses: ./.github/actions/ccache

@@ -83,7 +83,7 @@ lantern_status sealed_by(const lantern_group_key* key, const std::uint8_t* plain
     return give_bytes(resource.get(), sealed->sealed, out, error);
 }
 
-lantern_status give_opened(lantern::Result<lantern::Vector<std::byte>>&& plain, Resource* resource,
+lantern_status give_opened(lantern::Result<lantern::Vector<std::byte>> plain, Resource* resource,
     lantern_string** out, lantern_error* error)
 {
     if (!plain)
@@ -339,9 +339,13 @@ LANTERN_API lantern_status lantern_group_to_resend(const lantern_group_turn* sen
     *count           = again.size();
     if (again.size() > capacity || (names == nullptr && !again.empty()))
         return usage(error, "capacity is too small");
-    std::size_t i = 0;
-    for (const std::string_view name : again)
-        names[i++] = { name.data(), name.size() }; // borrowed from `sent`
+    // NULL only with nothing to give (above)
+    if (names != nullptr)
+    {
+        std::size_t i = 0;
+        for (const std::string_view name : again)
+            names[i++] = { name.data(), name.size() }; // borrowed from `sent`
+    }
     return ok(error);
 }
 

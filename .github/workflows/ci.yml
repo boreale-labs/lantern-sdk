@@ -189,9 +189,53 @@ jobs:
     needs: [ changes, cpp, c, python, typescript, go, rust, dart, dotnet, release, workflows, reuse, matrix ]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
+      # The run's jobs, for its summary
+      actions: read
     steps:
+      # The run's summary, whatever the verdict: what failed first, then each
+      # part (.github/scripts/ci_summary.py). Never the reason the check fails
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Summary
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            --jq '.jobs[]' > "$RUNNER_TEMP/jobs.json"
+          python3 .github/scripts/ci_summary.py "$RUNNER_TEMP/jobs.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}
           allowed-skips: cpp, c, python, typescript, go, rust, dart, dotnet, release, workflows
+
+  # main's runs save a ccache per job: the ones they replace go, so that the
+  # repository stays under its 10 GB and GitHub evicts nothing still read
+  # (.github/scripts/ci_caches.py). Not required: it checks nothing.
+  caches:
+    name: caches
+    needs: [ cpp, c ]
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Delete what is not read any more
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" --jq '.actions_caches[]' > "$RUNNER_TEMP/caches.json"
+          python3 .github/scripts/ci_caches.py "$RUNNER_TEMP/caches.json" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2) \
+            | while read -r id; do
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || echo "cache $id is gone already"
+              done

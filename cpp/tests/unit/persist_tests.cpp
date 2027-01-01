@@ -1117,7 +1117,17 @@ TEST_CASE("sync: an account that would not be read back is not written")
     item.updated        = "2026-12-04T10:00:00Z";
     std::size_t refused = 0;
     std::uint64_t rev   = 0;
-    for (int i = 0; i < 70 && refused == 0; ++i)
+    // Most of the way in one write: each write serialises the whole account, so one item at a time
+    // from nothing is two gigabytes of it, minutes under the sanitizers
+    std::vector<SyncItem> most;
+    for (int i = 0; i < 56; ++i)
+    {
+        item.key = "k" + std::to_string(i);
+        item.rev = ++rev;
+        most.push_back(item);
+    }
+    REQUIRE(store.write("lea", "wishes", most, rev, 1000).has_value());
+    for (int i = 56; i < 70 && refused == 0; ++i)
     {
         item.key = "k" + std::to_string(i);
         item.rev = ++rev;

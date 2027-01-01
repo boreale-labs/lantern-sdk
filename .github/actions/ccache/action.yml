@@ -1,0 +1,30 @@
+# The end of a job's build with ccache (.github/actions/cmake gave it its
+# key): what this build neither read nor wrote leaves the cache, the job's
+# summary says how much came from it, and a push to main saves it under the
+# commit when something was new. ci.yml then removes main's older ones.
+name: ccache
+description: Trim, report and, on main, save the job's ccache
+runs:
+  using: composite
+  steps:
+    - name: ccache's use
+      id: use
+      shell: bash
+      run: |
+        ccache --evict-older-than "$(($(date +%s) - CCACHE_STARTED + 60))s" > /dev/null
+        stats=$(ccache --print-stats)
+        value() { printf '%s\n' "$stats" | awk -v key="$1" '$1 == key { print $2 }'; }
+        direct=$(value direct_cache_hit); preprocessed=$(value preprocessed_cache_hit); missed=$(value cache_miss)
+        hits=$((${direct:-0} + ${preprocessed:-0}))
+        total=$((hits + ${missed:-0}))
+        size=$(($(value cache_size_kibibyte) / 1024))
+        rate=0
+        if [ "$total" -gt 0 ]; then rate=$((100 * hits / total)); fi
+        echo "misses=${missed:-0}" >> "$GITHUB_OUTPUT"
+        echo "ccache: **$rate %** from the cache ($hits of $total), $size MB" | tee -a "$GITHUB_STEP_SUMMARY"
+
+    - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.use.outputs.misses != '0'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .ccache
+        key: ${{ env.CCACHE_KEY }}-${{ github.sha }}
