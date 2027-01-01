@@ -36,7 +36,7 @@ defaults:
 env:
   PUB_ENVIRONMENT: lantern_sdk_ci
   PYTHON_VERSION: "3.15"
-  UV_VERSION: 0.13.6
+  UV_VERSION: 0.14.0
 
 jobs:
   lint:
@@ -44,8 +44,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
-      DART_VERSION: "3.14.2"
-      DART_SHA256: 0cd47a07ebb8dc45d97ad8451448c08db545441005b4592773441e58640acd61
+      DART_VERSION: "3.14.5"
+      DART_SHA256: a3adc63537fd9b84a3cc53bd3efff002f9360afb73ca9da6c43e1295e1b1051c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -87,8 +87,8 @@ jobs:
           # `environment.sdk` of dart/pubspec.yaml: the oldest
           - dart: "3.10.0"
             sha256: a27681be873c3891692285db8d656e7494ca80c74e86613b8085fc6cffa3e31d
-          - dart: "3.14.2"
-            sha256: 0cd47a07ebb8dc45d97ad8451448c08db545441005b4592773441e58640acd61
+          - dart: "3.14.5"
+            sha256: a3adc63537fd9b84a3cc53bd3efff002f9360afb73ca9da6c43e1295e1b1051c
             # dart:io offers the hybrid post-quantum TLS exchange (3.10.0 does not)
             pq: true
             coverage: true
@@ -143,8 +143,8 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     env:
-      DART_VERSION: "3.14.2"
-      DART_SHA256: 0cd47a07ebb8dc45d97ad8451448c08db545441005b4592773441e58640acd61
+      DART_VERSION: "3.14.5"
+      DART_SHA256: a3adc63537fd9b84a3cc53bd3efff002f9360afb73ca9da6c43e1295e1b1051c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -21,7 +21,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: lukka/get-cmake@f86dd60acae0d132056913e248bdabf0e0580b7a # v4.4.5
+    - uses: lukka/get-cmake@bfa51c43844b33e09e8759b33b95d6b66f879944 # v4.5.2
       with:
         cmakeVersion: 4.4.5
         ninjaVersion: 1.13.2

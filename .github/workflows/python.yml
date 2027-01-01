@@ -38,7 +38,7 @@ env:
   PYTHONUTF8: "1"
   UV_LOCKED: "1"
   # The version of uv, as setup-uv's step installs it
-  UV_VERSION: 0.13.6
+  UV_VERSION: 0.14.0
 
 jobs:
   lint:

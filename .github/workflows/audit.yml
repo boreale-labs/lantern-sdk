@@ -16,11 +16,11 @@ permissions:
 
 env:
   # The pins of the language workflows (rust.yml, go.yml, python.yml)
-  CARGO_DENY_VERSION: "0.20.2"
-  GOVULNCHECK_VERSION: v1.9.0
+  CARGO_DENY_VERSION: "0.22.3"
+  GOVULNCHECK_VERSION: v1.11.0
   PIP_AUDIT_VERSION: "2.10.1"
   PYTHON_VERSION: "3.15"
-  UV_VERSION: 0.13.6
+  UV_VERSION: 0.14.0
   NODE_VERSION: "26"
   RUST_VERSION: "1.97.0"
 
