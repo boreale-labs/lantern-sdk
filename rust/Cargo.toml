@@ -48,6 +48,8 @@ unwrap_used = "deny"
 expect_used = "deny"
 indexing_slicing = "deny"
 panic = "deny"
+# `assert!(x.is_empty())` says what a test means; `assert_eq!` against a typed empty array would not say it better
+assert_is_empty = "allow"
 
 [features]
 # End-to-end encrypted backups: of saves, lantern-save-e2e-1, and of an app's own, lantern-app-e2e-1 (SPEC.md § 9.4, § 9.5)

@@ -614,9 +614,9 @@ impl<T: Transport> Client<T> {
                     status: Some(status),
                 }));
             }
-            let body = read_body(&mut response.body, JSON_DOCUMENT, call.what).map_err(&fail)?;
+            let body = read_body(&mut response.body, JSON_DOCUMENT, call.what).map_err(fail)?;
             if call.well_known {
-                self.accept_handshake(&body, &headers).map_err(&fail)?;
+                self.accept_handshake(&body, &headers).map_err(fail)?;
             }
             return Ok(Reply {
                 status,
