@@ -743,10 +743,17 @@ void main() {
 
     // L-5.2-9
     test('a poll is not answered faster than the interval', () async {
-      final pairing = await console.pair('Test console', ['library']);
-      expect(await console.pollPairing(pairing), isNull);
+      // a second would be over when the clock's changes between the two polls
+      final slow = await start(
+        pairs: true,
+        tune: (auth) => auth.pairInterval = 5,
+      );
+      addTearDown(slow.stop);
+      final device = clientOf(slow);
+      final pairing = await device.pair('Test console', ['library']);
+      expect(await device.pollPairing(pairing), isNull);
       await expectLater(
-        console.pollPairing(pairing),
+        device.pollPairing(pairing),
         throwsA(
           isA<ProblemException>()
               .having((e) => e.status, 'status', 429)
