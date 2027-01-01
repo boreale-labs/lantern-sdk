@@ -651,7 +651,7 @@ jobs:
             'cmake --build build -j "$(nproc)"' > build_vita.sh
           docker run --rm -v "$(pwd)":/src/ -e CCACHE_COMPRESS -e CCACHE_COMPRESSLEVEL -e CCACHE_MAXSIZE -e CCACHE_COMPILERCHECK \
             -e CMAKE_C_COMPILER_LAUNCHER -e CMAKE_CXX_COMPILER_LAUNCHER \
-            vitasdk/vitasdk@sha256:61c173463b3d10d71464b6fc591f1fe1018736bf2e321e6852db06612eb05b07 \
+            vitasdk/vitasdk@sha256:c09e4feba9e481f5c51ed6b1f1de4e6596c183a187aebc65ba3779102cc4290f \
             sh /src/build_vita.sh
           # What the image's root wrote
           sudo chown -R "$(id -u):$(id -g)" .ccache
