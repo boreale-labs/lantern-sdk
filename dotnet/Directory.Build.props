@@ -10,7 +10,7 @@
     <Deterministic>true</Deterministic>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.5.0</Version> <!-- x-release-please-version -->
+    <Version>0.6.0</Version> <!-- x-release-please-version -->
     <Authors>JigSawFr</Authors>
     <Copyright>2026 JigSawFr</Copyright>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
