@@ -1,6 +1,6 @@
 {
   "title_sdk": "Lantern SDK — Bibliotecas de cliente e servidor para o Lantern.",
-  "description_sdk": "Ler uma biblioteca Lantern em poucas linhas, ou servir a sua: um SDK de código aberto em C++, C, Python, TypeScript, Go, Rust, Dart e C#, com um primeiro programa para colar e executar.",
+  "description_sdk": "Leia ou sirva uma biblioteca Lantern em poucas linhas: SDK de código aberto em C++, C, Python, TypeScript, Go, Rust, Dart e C#.",
   "title_compare": "Comparar as oito linguagens · Lantern SDK",
   "title_examples": "Chamadas e exemplos · Lantern SDK",
   "nav_label": "Principal",
