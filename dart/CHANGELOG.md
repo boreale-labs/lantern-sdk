@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 <!-- x-release-please-version -->
+## 0.6.0 <!-- x-release-please-version -->
 
 The SDK has one version for every language, and one changelog: the
 [releases' notes](https://github.com/boreale-labs/lantern-sdk/releases) list the

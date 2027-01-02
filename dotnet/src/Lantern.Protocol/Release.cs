@@ -10,7 +10,7 @@ namespace Lantern;
 public static class Release
 {
     /// <summary>The SDK's version, the one of the package.</summary>
-    public const string Version = "0.5.0"; // x-release-please-version
+    public const string Version = "0.6.0"; // x-release-please-version
 
     /// <summary>The draft of the Lantern specification the library follows (<c>sdk.json</c> states the same).</summary>
     public const string SpecDraft = "0.11";
