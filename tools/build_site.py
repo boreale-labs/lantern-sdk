@@ -505,7 +505,10 @@ def main() -> None:
             target.write_text(page_html(template, language, page, catalogs[language], data, sections), encoding="utf-8")
         (out / folder(language) / "404.html").write_text(
             page_html(template, language, "lost", catalogs[language], data, sections), encoding="utf-8")
-    (out / "sitemap.xml").write_text(SDK.sitemap(PAGES.values()), encoding="utf-8")
+    # Each page dated by the last commit that touched the site's sources (a shallow clone dates none).
+    when = boreale.changed(ROOT, "site", "sdk.json", "tools/build_site.py")
+    (out / "sitemap.xml").write_text(SDK.sitemap(PAGES.values(), lastmod=dict.fromkeys(PAGES.values(), when)),
+                                     encoding="utf-8")
     (out / "robots.txt").write_text(f"User-agent: *\nAllow: /\nSitemap: {SITE_URL}sitemap.xml\n", encoding="utf-8")
     if os.environ.get("SITE_NOINDEX") != "1":
         (out / "llms.txt").write_text(SDK.llms(
