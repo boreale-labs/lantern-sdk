@@ -34,6 +34,7 @@ jobs:
       pages: read   # asked by the reusable workflow (the site's address)
     uses: boreale-labs/boreale-site/.github/workflows/site.yml@ae2f4f80242aa17a79c97cb1426cd3876115f7b7 # main after #80
     with:
+      fetch_depth: 0   # the history dates the sitemap
       build: python3 tools/build_site.py build
       # Their links, catalogs and Content-Security-Policy.
       check: python3 tools/check_site.py build
